@@ -1,5 +1,7 @@
 "use client";
 
+import theme from "./button-theme/classes.json";
+
 import {
   forwardRef,
   type InputHTMLAttributes,
@@ -7,12 +9,7 @@ import {
 } from "react";
 import { cn } from "./utils";
 
-const baseField =
-  "axo-input axo-focus-ring w-full [--axo-field-bg:var(--axo-surface)] bg-[var(--axo-field-bg)] border border-[var(--axo-border-strong)] " +
-  "text-[var(--axo-text)] placeholder:text-[var(--axo-text-faint)] " +
-  "transition-[border-color,box-shadow,background] duration-200 ease-out " +
-  "hover:border-[var(--axo-text-faint)] focus:border-[var(--axo-accent)] disabled:opacity-60 " +
-  "[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none";
+const baseField = theme.field;
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   leftIcon?: React.ReactNode;
@@ -37,7 +34,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           aria-invalid={invalid || undefined}
           className={cn(
             baseField,
-            "h-10 rounded-[12px] text-sm",
+            "h-10 rounded-[14px] text-sm",
             leftIcon ? "pl-10" : "pl-4",
             rightIcon ? "pr-10" : "pr-4",
             invalid && "border-[var(--axo-status-crit)]",
@@ -59,7 +56,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       aria-invalid={invalid || undefined}
       className={cn(
         baseField,
-        "h-10 px-4 rounded-[12px] text-sm",
+        theme.input,
         invalid && "border-[var(--axo-status-crit)]",
         className,
       )}
@@ -80,7 +77,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(
         aria-invalid={invalid || undefined}
         className={cn(
           baseField,
-          "min-h-[96px] p-3 rounded-[12px] text-sm resize-y",
+          theme.textarea,
           invalid && "border-[var(--axo-status-crit)]",
           className,
         )}

@@ -98,7 +98,7 @@ function mountRegionCheck(container, node) {
       element('h3', 'Регион выхода'),
       element('p', 'Каждый сервис отвечает на отдельный запрос с ноды. Результат сохраняется в движке панели.')
     );
-    const check = element('button', 'Проверить регион', 'xj-btn axo-focus-ring');
+    const check = flowButton('Проверить регион');
     check.type = 'button';
     header.append(title, check);
 

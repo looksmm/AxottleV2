@@ -1,4 +1,4 @@
-// Package buttontheme shares the native button styles with the Flow canvas.
+// Package buttontheme shares the native React classes with Core panel editors and the Flow canvas.
 package buttontheme
 
 import _ "embed"

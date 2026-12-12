@@ -100,7 +100,7 @@ function openTransitEditor(trigger, flow, edge = '') {
       }
       meta.append(element('span', br.ipv6_enabled ? 'IPv6 включён' : 'IPv4', 'axo-geo-pill ' + (br.ipv6_enabled ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted')));
 
-      const toggleBtn = element('button', br.ipv6_enabled ? 'Вернуть IPv4' : 'Включить IPv6', 'xj-btn ' + (br.ipv6_enabled ? '' : 'xj-primary ') + 'axo-focus-ring');
+      const toggleBtn = flowButton(br.ipv6_enabled ? 'Вернуть IPv4' : 'Включить IPv6', br.ipv6_enabled ? 'outline' : 'primary');
       toggleBtn.type = 'button';
       toggleBtn.disabled = busy || (br.ipv6_enabled ? !br.can_disable : !br.can_enable);
       toggleBtn.onclick = () => void applyMode(br.ipv6_enabled ? 'disable' : 'enable', [br.key]);
@@ -138,17 +138,17 @@ function openTransitEditor(trigger, flow, edge = '') {
     const canEnableAny = bridges.some(b => b.can_enable && !b.ipv6_enabled);
     const canDisableAny = bridges.some(b => b.can_disable && b.ipv6_enabled);
 
-    const enableAll = element('button', 'Включить IPv6 для всех', 'xj-btn xj-primary axo-focus-ring');
+    const enableAll = flowButton('Включить IPv6 для всех', 'primary');
     enableAll.type = 'button';
     enableAll.disabled = busy || !canEnableAny;
     enableAll.onclick = () => void applyMode('enable', []);
 
-    const disableAll = element('button', 'Вернуть IPv4 для всех', 'xj-btn axo-focus-ring');
+    const disableAll = flowButton('Вернуть IPv4 для всех');
     disableAll.type = 'button';
     disableAll.disabled = busy || !canDisableAny;
     disableAll.onclick = () => void applyMode('disable', []);
 
-    const refresh = element('button', 'Обновить', 'xj-btn axo-focus-ring');
+    const refresh = flowButton('Обновить');
     refresh.type = 'button';
     refresh.disabled = busy;
     refresh.onclick = () => void reload();

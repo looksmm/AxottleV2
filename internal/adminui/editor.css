@@ -1,0 +1,292 @@
+/* Component layout only. The panel owns the controls and their states.
+   Keep every rule scoped so switching routes cannot restyle the shell. */
+.axo-panel-editor {
+  display: block;
+  max-width: 1400px;
+  margin-inline: auto;
+  color: var(--axo-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.axo-panel-editor :where(div, section, label, input, select, textarea, fieldset, details, form) {
+  min-width: 0;
+}
+/* PageHeader usually wraps a button in a link. Here the link itself is the button. */
+.axo-panel-editor .axo-page-actions > a.button {
+  flex-direction: row;
+  align-items: center;
+}
+.axo-panel-editor header .badge {
+  align-self: center;
+}
+.axo-panel-editor [role='status'],
+axottle-geo-assets #output {
+  scroll-margin-block: 124px 24px;
+}
+.axo-panel-editor [hidden],
+.axo-panel-editor [role='status']:empty {
+  display: none;
+}
+.axo-panel-editor :where(.stack, .col, form) {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.axo-panel-editor .panel-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(310px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.axo-panel-editor :is(.row, .line, .actions, .inline-row) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.axo-panel-editor :is(.row, .line) {
+  justify-content: space-between;
+  gap: 12px;
+}
+.axo-panel-editor section p,
+.axo-panel-editor small,
+.axo-panel-editor .note {
+  display: block;
+  color: var(--axo-text-muted);
+  font-size: 13px;
+  line-height: 1.625;
+}
+.axo-panel-editor :is(h2, h3) + :is(small, p) {
+  margin-top: 4px;
+}
+.axo-panel-editor .note {
+  margin-block: 6px;
+}
+.axo-panel-editor hr {
+  border: 0;
+  border-top: 1px solid var(--axo-border);
+  width: 100%;
+}
+.axo-panel-editor :where(button, a.button) {
+  max-width: 100%;
+}
+.axo-panel-editor :where(button, a.button):active:not(:disabled) {
+  transform: scale(0.98);
+}
+.axo-panel-editor label {
+  display: block;
+}
+.axo-panel-editor label :is(input:not([type='checkbox']), textarea, select) {
+  margin-top: 6px;
+  display: block;
+  font-weight: 400;
+}
+.axo-panel-editor textarea {
+  display: block;
+}
+.axo-panel-editor label:is(.check, .option) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.axo-panel-editor :is(.countries, .choices) {
+  display: grid;
+  gap: 8px;
+  max-height: 300px;
+  overflow: auto;
+  padding: 4px;
+  margin: -4px;
+}
+.axo-panel-editor .countries {
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  margin-top: 8px;
+}
+.axo-panel-editor :is(.countries, .choices) label {
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-sm);
+  padding: 10px 12px;
+}
+.axo-panel-editor :is(.countries, .choices) label:has(input:checked) {
+  background: var(--axo-accent-soft);
+  border-color: var(--axo-accent);
+}
+.axo-panel-editor :is(.hint, [role='status']) {
+  border-radius: var(--axo-radius-sm);
+  padding: 12px 16px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.axo-panel-editor .hint {
+  color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+}
+.axo-panel-editor [role='status'] {
+  color: var(--axo-status-info);
+  background: var(--axo-status-info-soft);
+  margin-bottom: 16px;
+}
+.axo-panel-editor [role='status']:is(.err, .error) {
+  color: var(--axo-status-crit);
+  background: var(--axo-status-crit-soft);
+}
+.axo-panel-editor summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.axo-panel-editor details[open] > summary {
+  margin-bottom: 12px;
+}
+.axo-panel-editor :where(code, pre) {
+  font: 12px/1.6 var(--axo-font-mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  display: block;
+}
+.axo-panel-editor a:not(.button) {
+  color: var(--axo-accent);
+  overflow-wrap: anywhere;
+}
+.axo-panel-editor a:not(.button):hover {
+  text-decoration: underline;
+}
+
+axottle-statuspage form[inert] {
+  opacity: 0.6;
+}
+axottle-statuspage .link {
+  display: block;
+  font-size: 13px;
+  margin: 8px 0;
+}
+axottle-statuspage .state.live::before {
+  content: '';
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  background: currentColor;
+}
+
+axottle-geo-assets .compact {
+  gap: 6px;
+}
+axottle-geo-assets .inline-row input {
+  flex: 1 1 155px;
+}
+axottle-geo-assets .source {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+axottle-geo-assets .asset {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  padding: 16px;
+  background: var(--axo-surface-2);
+}
+axottle-geo-assets .asset a {
+  font: 12px/1.6 var(--axo-font-mono);
+}
+axottle-geo-assets .asset b {
+  font-weight: 600;
+  font-size: 15px;
+}
+axottle-geo-assets .asset summary {
+  color: var(--axo-text-muted);
+  font-size: 12px;
+}
+axottle-geo-assets #routing,
+axottle-geo-assets pre {
+  font: 12px/1.6 var(--axo-font-mono);
+}
+axottle-geo-assets pre {
+  background: var(--axo-surface-2);
+  border-radius: var(--axo-radius-sm);
+  padding: 12px;
+  margin-block: 12px;
+}
+axottle-geo-assets .actions details {
+  max-width: 100%;
+}
+@media (max-width: 950px) {
+  .axo-panel-editor .panel-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 680px) {
+  axottle-geo-assets .source {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .axo-panel-editor section {
+    padding: 16px;
+  }
+  .axo-panel-editor header .badge {
+    align-self: start;
+  }
+  .axo-panel-editor .actions > button {
+    flex-grow: 1;
+  }
+}
+
+/* Miniature of the public Horizon artwork in the publication card. */
+axottle-statuspage .banner {
+  padding: 21px 16px 27px;
+  background: linear-gradient(180deg, #b2d8fa, #ecf6ff 59%, #fff5d5);
+  border-radius: 13px;
+  text-align: center;
+  position: relative;
+  overflow: hidden;
+  color: #163356;
+  margin: 15px 0;
+}
+axottle-statuspage .banner:after,
+axottle-statuspage .banner:before {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 71%;
+  background: linear-gradient(165deg, #88b8e3, #4976a2);
+  clip-path: polygon(
+    0 28%,
+    6% 40%,
+    11% 18%,
+    24% 84%,
+    31% 68%,
+    45% 100%,
+    74% 100%,
+    90% 30%,
+    95% 49%,
+    100% 20%,
+    100% 100%,
+    0 100%
+  );
+}
+axottle-statuspage .banner:after {
+  background: linear-gradient(145deg, #345a88, #203d63);
+  transform: scaleX(-1) translateY(28%);
+}
+axottle-statuspage .banner b,
+axottle-statuspage .banner span {
+  position: relative;
+  z-index: 1;
+  display: block;
+  overflow-wrap: anywhere;
+}
+axottle-statuspage .banner b {
+  font-size: 19px;
+  max-width: 82%;
+  margin: auto;
+}
+axottle-statuspage .banner span {
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}

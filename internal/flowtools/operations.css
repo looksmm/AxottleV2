@@ -181,28 +181,16 @@ dialog.axo-transit > * + * {
   flex: 1 1 200px;
 }
 .xj-field > span {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--axo-text-muted);
-}
-.xj-input,
-.xj-select {
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 12px;
-  border: 1px solid var(--axo-border);
-  border-radius: var(--axo-radius-sm, 12px);
-  background: var(--axo-field-bg, var(--axo-surface-2));
-  color: var(--axo-text);
-  font: inherit;
   font-size: 13px;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  font-weight: 500;
+  color: var(--axo-text);
 }
-.xj-input:focus-visible,
-.xj-select:focus-visible {
-  outline: none;
-  border-color: var(--axo-accent);
-  box-shadow: var(--axo-shadow-glow);
+[data-flow-button]:active:not(:disabled) {
+  transform: scale(.98);
+}
+.xj-input, .xj-select {
+  min-width: 0;
+  font-weight: 400;
 }
 .xj-code {
   min-height: 300px;
@@ -211,70 +199,21 @@ dialog.axo-transit > * + * {
   font-size: 12px;
   line-height: 1.5;
 }
-.xj-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--axo-border-strong);
-  border-radius: var(--axo-radius-sm, 12px);
-  background: var(--axo-surface);
-  color: var(--axo-text);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
-}
-.xj-btn:hover:not(:disabled) {
-  background: var(--axo-surface-2);
-}
-.xj-btn:disabled {
-  opacity: 0.52;
-  cursor: not-allowed;
-}
-.xj-primary {
-  border-color: transparent;
-  background: var(--axo-accent);
-  color: var(--axo-accent-text);
-}
-.xj-primary:hover:not(:disabled) {
-  background: var(--axo-accent-hover);
-  box-shadow: var(--axo-shadow-accent-hover);
-}
-.xj-link {
-  border: 0;
-  padding: 0;
-  min-height: auto;
-  background: none;
-  color: var(--axo-accent);
-  font: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  justify-self: start;
-}
-.xj-link:hover {
-  text-decoration: underline;
-}
 .xj-tabs {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--axo-border);
-  border-radius: var(--axo-radius-sm, 12px);
+  border-radius: 14px;
   background: var(--axo-surface-2);
   width: fit-content;
 }
 .xj-tab {
-  min-height: 28px;
+  min-height: 32px;
   padding: 0 12px;
-  border: 0;
-  border-radius: var(--axo-radius-xs, 8px);
+  border: 1px solid transparent;
+  border-radius: 10px;
   background: transparent;
   color: var(--axo-text-muted);
   font: inherit;
@@ -284,6 +223,7 @@ dialog.axo-transit > * + * {
   transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
 .xj-tab[aria-pressed="true"] {
+  border-color: var(--axo-border);
   background: var(--axo-surface);
   color: var(--axo-text);
   box-shadow: var(--axo-shadow-sm);
@@ -327,23 +267,17 @@ dialog.axo-transit > * + * {
   font-size: 12px;
   white-space: nowrap;
 }
-.xj-icon {
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0;
-  border: 1px solid var(--axo-border);
-  border-radius: var(--axo-radius-xs, 8px);
-  background: var(--axo-surface);
-  color: var(--axo-text);
-  font-size: 12px;
-  cursor: pointer;
-}
-.xj-icon:hover:not(:disabled) {
-  background: var(--axo-surface-3);
-}
-.xj-icon:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
+@media (max-width: 640px) {
+  .xj-rule {
+    grid-template-columns: minmax(0,1fr) repeat(3,auto);
+  }
+  .xj-match {
+    grid-column: 1 / -1;
+  }
+  .xj-target {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 .xj-choices {
   display: flex;
@@ -372,9 +306,11 @@ dialog.axo-transit > * + * {
 .axo-geo-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: var(--axo-radius-pill, 999px);
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--axo-radius-xs, 8px);
   font-size: 11px;
   font-weight: 500;
   line-height: 1.5;
@@ -398,7 +334,7 @@ dialog.axo-transit > * + * {
 }
 .axo-geo-pill-muted {
   background: var(--axo-status-mute-soft);
-  color: var(--axo-status-mute);
+  color: var(--axo-text-muted);
 }
 .axo-flag-sm {
   width: 16px;
@@ -467,7 +403,7 @@ dialog.axo-transit > * + * {
 }
 .axo-cfg-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
   gap: 10px;
 }
 .axo-cfg-opt {
@@ -654,7 +590,4 @@ dialog.axo-transit > * + * {
 }
 .axo-cfg-preset-row > button {
   max-width: 100%;
-  white-space: normal;
-  height: auto;
-  min-height: 36px;
 }

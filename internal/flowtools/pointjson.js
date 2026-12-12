@@ -62,11 +62,15 @@ function xjTransit(doc,group,own){
   }else xjPool(doc,tag,self?['proxy']:[],others);
   return {balancerTag:tag};
 }
-const xjButton=(parent,label,handler,kind='')=>{
-  const b=element('button',label,'axo-focus-ring xj-btn '+kind);b.type='button';b.addEventListener('click',handler);parent.append(b);return b;
+const xjButton=(parent,label,handler,kind='outline')=>{
+  // Tabs and editable rule names are inline controls, not action buttons.
+  const b = kind === 'xj-tab' || kind === 'xj-match xj-edit'
+    ? element('button',label,'axo-focus-ring '+kind)
+    : kind === 'icon' ? flowButton(label,'ghost','icon') : flowButton(label,kind);
+  b.type='button';b.addEventListener('click',handler);parent.append(b);return b;
 };
 const xjSelect=(parent,label,entries)=>{
-  const el=element('select','','xj-input axo-focus-ring');el.setAttribute('aria-label',label);
+  const el=element('select','','xj-input');el.setAttribute('aria-label',label);
   for(const [value,title] of entries)el.add(new Option(title,value));parent.append(el);return el;
 };
 function xjField(parent,title) { const wrap=element('label','','xj-field');wrap.append(element('span',title));parent.append(wrap);return wrap; }
@@ -160,12 +164,12 @@ async function pointEditor(box,flow){
       b.setAttribute('aria-pressed',String(id===mode));
     }
     if(mode==='json'){
-      const input=element('textarea','','xj-input xj-code axo-focus-ring');input.value=raw;input.spellcheck=false;input.setAttribute('aria-label','Полный Xray JSON');
+      const input=element('textarea','','xj-input xj-code');input.value=raw;input.spellcheck=false;input.setAttribute('aria-label','Полный Xray JSON');
       input.oninput=()=>{raw=input.value;setDirty();refreshSave();};panel.append(input);
     }else if(mode==='rules'){drawRules();}else{drawPools();}
     const foot=element('div','','xj-foot'),note=element('span','','xj-muted');panel.append(foot);foot.append(note);
     if(ed.pinned||ed.actual)xjButton(foot,'По умолчанию',guarded(async()=>{if(okayToLeave()&&window.confirm('Снять привязку у этой точки и включить шаблон подписки по умолчанию?'))await save('release');}));
-    const commit=xjButton(foot,'',guarded(()=>save(dirty?'edit':'bind')),'xj-primary');
+    const commit=xjButton(foot,'',guarded(()=>save(dirty?'edit':'bind')),'primary');
     function refreshSave(){commit.textContent=dirty?'Сохранить для точки':'Привязать шаблон';commit.disabled=!dirty && ed.pinned===ed.source && ed.actual===ed.source;
       note.textContent=dirty?'Изменения сохранятся в копии для этой точки.':'Шаблон применяется при обновлении подписки.';}
     refreshSave();
@@ -181,7 +185,7 @@ async function pointEditor(box,flow){
       text.title=simple?'Редактировать правило · '+full:full;if(!simple)row.append(text);
       row.append(element('span',rule.balancerTag?'Пул · '+rule.balancerTag:(rule.outboundTag||'—'),'xj-target'));
       for(const [icon,label,to] of [['↑','Поднять правило',i-1],['↓','Опустить правило',i+1],['×','Удалить правило',-1]]){
-        const b=xjButton(row,icon,()=>draftChange(d=>{editing=-1;const a=d.routing.rules;a.splice(i,1);if(icon!=='×')a.splice(to,0,rule);}), 'xj-icon');
+        const b=xjButton(row,icon,()=>draftChange(d=>{editing=-1;const a=d.routing.rules;a.splice(i,1);if(icon!=='×')a.splice(to,0,rule);}), 'icon');
         b.setAttribute('aria-label',label+' '+(i+1));b.title=label;b.disabled=icon!=='×'&&(to<0||to>=rules.length);
       }
       list.append(row);
@@ -189,7 +193,7 @@ async function pointEditor(box,flow){
     if(!rules.length)list.append(element('p','Правил пока нет.','xj-muted'));
     const form=element('div','','xj-rule-form');panel.append(form);
     const kind=xjSelect(xjField(form,'Условие'),'Условие',[['domain','Домены'],['ip','IP / CIDR']]);
-    const val=element('input','','xj-input axo-focus-ring');val.placeholder='domain:example.org';xjField(form,'Значения через запятую').append(val);
+    const val=element('input','','xj-input');val.placeholder='domain:example.org';xjField(form,'Значения через запятую').append(val);
     kind.onchange=()=>val.placeholder=kind.value==='domain'?'domain:example.org':'192.0.2.0/24';
     const target=xjSelect(xjField(form,'Куда направлять'),'Куда направлять',xjTargets(doc));
     const attachGroups=()=>{if(target.isConnected)for(const g of groups)target.add(new Option('Транзитный пул · '+g.name,'transit:'+g.id));};
@@ -203,8 +207,8 @@ async function pointEditor(box,flow){
       const t=target.value;const field=t.startsWith('pool:')?'balancerTag':'outboundTag';const tag=t==='direct'?xjDirect(d):t.slice(t.indexOf(':')+1);
       const rule={type:'field',[kind.value]:v,...(t.startsWith('transit:')?xjTransit(d,groups.find(g=>g.id===tag),point):{[field]:tag})};
       if(old){if(old.ruleTag)rule.ruleTag=old.ruleTag;d.routing.rules[editing]=rule;editing=-1;}else xjInsert(d,[rule]);}));
-    if(old)xjButton(form,'Отмена',()=>{editing=-1;draw();},'xj-link');
-    xjButton(panel,'Российские домены и IP → DIRECT',()=>draftChange(xjRussian),'xj-link');
+    if(old)xjButton(form,'Отмена',()=>{editing=-1;draw();},'ghost');
+    xjButton(panel,'Российские домены и IP → DIRECT',()=>draftChange(xjRussian),'ghost');
   }
   function drawPools(){
     const pools=doc.routing?.balancers||[];
@@ -212,15 +216,15 @@ async function pointEditor(box,flow){
     for(const b of pools){const row=element('div','','xj-rule');row.append(element('strong',b.tag),element('span',(b.selector||[]).join(', '),'xj-match'),element('span',b.strategy?.type||'random','xj-target'));list.append(row);}
     panel.append(element('p','Пул клиента выбирает выход из шаблона или доступную точку подписки. Серверный каскад настраивается на холсте.','xj-muted'));
     const form=element('div','','xj-pool-form');panel.append(form);
-    const input=element('input','','xj-input axo-focus-ring');input.placeholder='video';xjField(form,'Название пула').append(input);
+    const input=element('input','','xj-input');input.placeholder='video';xjField(form,'Название пула').append(input);
     const choices=element('div','','xj-choices'),hostBox=element('div','','xj-choices');form.append(choices,hostBox);
-    const pick=(parent,text,id)=>{const label=element('label','','xj-option'),check=document.createElement('input');check.type='checkbox';check.value=id;label.append(check,document.createTextNode(text));parent.append(label);};
+    const pick=(parent,text,id)=>{const label=element('label','','xj-option'),check=element('input','',nativeButtonTheme.checkbox+' axo-panel-check');check.type='checkbox';check.value=id;label.append(check,document.createTextNode(text));parent.append(label);};
     const selectors=new Set((doc.outbounds||[]).filter(o=>o.tag && !['freedom','blackhole','loopback'].includes(o.protocol)).map(o=>o.tag));
     if(xjTargets(doc).some(t=>t[0]==='out:proxy'))selectors.add('proxy');
     for(const g of doc.remnawave?.injectHosts||[])if(g.tagPrefix)selectors.add(g.tagPrefix);
     for(const tag of selectors)pick(choices,'Выход · '+tag,tag);
     const showHosts=()=>{hostBox.replaceChildren();if(!hosts.length){hostBox.append(element('span','Других открытых точек нет.','xj-muted'));return;}
-      const search=element('input','','xj-input axo-focus-ring');search.type='search';search.placeholder='Найти точку';search.setAttribute('aria-label','Найти точку подписки');hostBox.append(search);
+      const search=element('input','','xj-input');search.type='search';search.placeholder='Найти точку';search.setAttribute('aria-label','Найти точку подписки');hostBox.append(search);
       for(const h of hosts)pick(hostBox,h.name,h.id);
       search.oninput=()=>{const q=search.value.trim().toLowerCase();for(const el of hostBox.querySelectorAll('label'))el.hidden=!el.textContent.toLowerCase().includes(q);};};
     if(hosts)showHosts();else xjButton(hostBox,'Выбрать точки подписки',guarded(async()=>{const n=gen;await getChoices();if(current(n)&&hostBox.isConnected)showHosts();}));

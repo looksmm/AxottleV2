@@ -239,10 +239,10 @@ function openPoolGeo(poolID, topBar) {
   titleBox.append(heading, subtitle);
 
   const actions = element('div', '', 'xj-tools');
-  const checkAllBtn = element('button', 'Проверить все ноды', 'xj-btn xj-primary axo-focus-ring');
+  const checkAllBtn = flowButton('Проверить все ноды', 'primary');
   checkAllBtn.type = 'button';
   checkAllBtn.disabled = true;
-  const refreshBtn = element('button', 'Обновить', 'xj-btn axo-focus-ring');
+  const refreshBtn = flowButton('Обновить');
   refreshBtn.type = 'button';
   actions.append(checkAllBtn, refreshBtn);
   head.append(titleBox, actions);
@@ -310,7 +310,7 @@ function openPoolGeo(poolID, topBar) {
       meta.append(pills);
 
       const job = m.region_check || {state: 'idle'};
-      const btn = element('button', job.state === 'pending' ? 'Проверяется…' : 'Проверить регион', 'xj-btn axo-focus-ring');
+      const btn = flowButton(job.state === 'pending' ? 'Проверяется…' : 'Проверить регион');
       btn.type = 'button';
       btn.disabled = loading || job.state === 'pending' || job.state === 'no_agent';
       btn.onclick = () => void triggerCheck(m.node_id);

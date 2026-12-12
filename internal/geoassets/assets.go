@@ -5,10 +5,14 @@ import (
 	_ "embed"
 	"net/http"
 	"time"
+
+	"github.com/looksmm/axottle/internal/adminui"
 )
 
 //go:embed admin.js
-var editor []byte
+var editorSource []byte
+
+var editor = adminui.Editor(editorSource)
 
 //go:embed legacy.js
 var adapter []byte

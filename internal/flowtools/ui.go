@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/looksmm/axottle/internal/adminui"
 	buttontheme "github.com/looksmm/axottle/web/admin/components/new/button-theme"
 )
 
@@ -94,7 +95,7 @@ var scriptAsset = sync.OnceValue(func() encodedAsset {
 })
 
 var styleAsset = sync.OnceValue(func() encodedAsset {
-	return buildAsset(stylesheet)
+	return buildAsset(bytes.Join([][]byte{adminui.Fields, stylesheet}, nil))
 })
 
 var injectGzipPool = sync.Pool{

@@ -1,0 +1,64 @@
+/* Native HTML controls for the non-React parts of the panel. */
+select.axo-panel-select.axo-input {
+  cursor: pointer;
+  padding-right: 36px;
+  background-image:
+    linear-gradient(
+      45deg,
+      transparent 44%,
+      var(--axo-text-muted) 46%,
+      var(--axo-text-muted) 62%,
+      transparent 64%
+    ),
+    linear-gradient(
+      -45deg,
+      transparent 44%,
+      var(--axo-text-muted) 46%,
+      var(--axo-text-muted) 62%,
+      transparent 64%
+    );
+  background-repeat: no-repeat;
+  background-position:
+    right 19px center,
+    right 14px center;
+  background-size: 5px 6px;
+}
+input.axo-panel-check[type='checkbox'] {
+  margin: 0;
+  display: grid;
+  place-content: center;
+  border-color: var(--axo-border-strong);
+  background: var(--axo-surface);
+  color: var(--axo-accent-text);
+  cursor: pointer;
+}
+input.axo-panel-check[type='checkbox']:hover:not(:disabled) {
+  border-color: var(--axo-accent);
+}
+input.axo-panel-check[type='checkbox']:checked {
+  border-color: var(--axo-accent);
+  background: var(--axo-accent);
+}
+input.axo-panel-check[type='checkbox']:checked::before {
+  content: '';
+  width: 10px;
+  height: 6px;
+  border-bottom: 2px solid currentColor;
+  border-left: 2px solid currentColor;
+  transform: translateY(-1px) rotate(-45deg);
+}
+input.axo-panel-check[type='checkbox']:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (forced-colors: active) {
+  input.axo-panel-check[type='checkbox'],
+  [data-axo-new] select.axo-panel-select.axo-input {
+    appearance: auto;
+    background-image: none;
+  }
+  input.axo-panel-check[type='checkbox']::before {
+    display: none;
+  }
+}

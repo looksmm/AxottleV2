@@ -22,7 +22,7 @@ function opsButton(box,title,run) {
   return b;
 }
 function opsLink(box,title,url) {
-  const a=element('a',title,diagStyle);a.href=url;box.append(a);
+  const a=element('a',title,flowButtonClasses('ghost','sm'));a.href=url;box.append(a);
 }
 function opsScope(box) {
   const workspace=project(),page=location.pathname;
@@ -432,7 +432,7 @@ function openFleetPackages(trigger,openNative){
     if(rows.has(n.id))return rows.get(n.id);
     const box=element('div','','grid gap-1');list.append(box);
     opsLink(box,n.name,'/new/nodes/'+encodeURIComponent(n.id));
-    const state=element('span','Проверяем…',diagText),choice=element('label','',diagStyle),check=element('input');
+    const state=element('span','Проверяем…',diagText),choice=element('label','',diagStyle),check=element('input','',nativeButtonTheme.checkbox+' axo-panel-check');
     choice.hidden=true;check.type='checkbox';choice.append(check,document.createTextNode(' Выбрать '+n.name));box.append(state,choice);
     const row={state,choice,check,available:false,pending:false};rows.set(n.id,row);
     check.onchange=()=>{if(check.checked)selected.add(n.id);else selected.delete(n.id);buttons();};

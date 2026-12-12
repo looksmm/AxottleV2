@@ -1,5 +1,7 @@
 "use client";
 
+import theme from "./button-theme/classes.json";
+
 import { useId, type CSSProperties } from "react";
 import { motion } from "framer-motion";
 import { Check, Minus } from "lucide-react";
@@ -51,7 +53,7 @@ export function Checkbox({
         disabled={disabled}
         onClick={() => onChange?.(indeterminate || !checked)}
         className={cn(
-          "axo-hit axo-focus-ring shrink-0 w-5 h-5 rounded-[7px] border transition-colors duration-150 appearance-none shadow-sm",
+          theme.checkbox,
           "flex items-center justify-center self-start",
           checked || indeterminate
             ? "bg-[var(--axo-accent)] border-[var(--axo-accent)]"

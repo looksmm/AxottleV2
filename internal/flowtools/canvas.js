@@ -4,12 +4,20 @@ const project = () => sessionStorage.getItem('axo.workspace') || '';
 const element = (tag, text, classes = '') => {
   const el = document.createElement(tag);
   el.textContent = text;
+  if (tag === 'select' || tag === 'textarea' || (tag === 'input' && classes === 'xj-input')) {
+    const field = tag === 'textarea' ? nativeButtonTheme.textarea : nativeButtonTheme.input;
+    classes = [classes, nativeButtonTheme.field, field, tag === 'select' ? 'axo-panel-select' : ''].join(' ').trim();
+  }
   el.className = classes;
   return el;
 };
 // The React Button and canvas actions share the same size, color and focus tokens.
+function flowButtonClasses(variant, size) {
+  return [nativeButtonTheme.base,nativeButtonTheme.variants[variant],nativeButtonTheme.sizes[size]].join(' ');
+}
 function flowButton(title,variant='outline',size='sm') {
-  const b=element('button',title,[nativeButtonTheme.base,nativeButtonTheme.variants[variant],nativeButtonTheme.sizes[size]].join(' '));
+  const b=element('button',title,flowButtonClasses(variant,size));
+  b.dataset.flowButton = '';
   b.type='button';
   return b;
 }
@@ -20,7 +28,7 @@ function flowBusy(button,busy) {
 function flowDialog(title,trigger) {
   const dialog=element('dialog','','axo-transit');
   const head=element('div','','axo-transit-head'),heading=element('h2',title);
-  const close=element('button','×','axo-focus-ring shrink-0 w-10 h-10 sm:w-9 sm:h-9 rounded-[12px] inline-flex items-center justify-center text-[var(--axo-text-muted)] hover:text-[var(--axo-text)] hover:bg-[var(--axo-surface-2)]');
+  const close=flowButton('×','ghost','icon');
   close.type='button';close.setAttribute('aria-label','Закрыть');
   dialog.setAttribute('aria-label',title);
   head.append(heading,close);dialog.append(head);(trigger.closest('[data-axo-new]')||document.body).append(dialog);
@@ -63,9 +71,7 @@ function picker(box, label, rows) {
     value.value=rows[0][0];box.append(value);return value;
   }
   const wrap = element('label',label,'grid gap-1 text-[12px] text-[var(--axo-text-muted)]');
-  const select = element('select','','rounded-lg px-2 py-1.5 text-[12px] text-[var(--axo-text)]');
-  select.style.background = 'var(--axo-surface)';
-  select.style.border = '1px solid var(--axo-border)';
+  const select = element('select','','xj-select');
   for (const [id,name] of rows) select.add(new Option(name,id));
   wrap.append(select);box.append(wrap);return select;
 }

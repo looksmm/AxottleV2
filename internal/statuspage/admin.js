@@ -10,51 +10,9 @@
   const lock = (v) => (v ? '' : 'disabled');
   const checked = (v) => (v ? 'checked' : '');
   const workspace = () => sessionStorage.getItem('axo.workspace') || '';
-  const style = `
-  :host{display:block;color:var(--axo-text,inherit);--sp-b:var(--axo-border,#8884);--sp-m:var(--axo-text-muted,#8995a8);--sp-s:var(--axo-surface-1,transparent);--sp-a:#3270e7;--sp-g:#159673;font-size:14px;line-height:1.55;max-width:1180px;margin:0 auto;width:100%;padding:clamp(12px,2.4vw,32px);box-sizing:border-box}
-  *{box-sizing:border-box;min-width:0}h1,h2,h3,p{margin:0}h1{font-size:26px;letter-spacing:-.7px}h2{font-size:18px;letter-spacing:-.35px}h3{font-size:15px}
-  header,.row,.actions,label.option{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-  header,.row{justify-content:space-between}header{margin-bottom:20px}
-  small,.note{font-size:13px;color:var(--sp-m);display:block}.note{margin:6px 0}
-  button,input,textarea,select,.button{font:inherit;color:inherit;border:1px solid var(--sp-b);border-radius:10px;padding:9px 13px;background:var(--sp-s)}
-  button,.button{font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;min-height:39px;gap:6px}
-  button:hover,.button:hover{border-color:var(--sp-a)}button:disabled,input:disabled,textarea:disabled,select:disabled{opacity:.6;cursor:default}
-  .primary{background:var(--sp-a);border-color:transparent;color:#fff}.danger,.err{color:#e15e53}
-  .grid{display:grid;grid-template-columns:minmax(0,1.36fr) minmax(290px,1fr);gap:20px;align-items:start}
-  .col,form{display:flex;flex-direction:column;gap:16px}
-  section{border:1px solid var(--sp-b);padding:21px;border-radius:17px;background:var(--sp-s)}
-  section h2+small{margin-top:5px}label{font-weight:550;font-size:13px;display:block}
-  input:not([type=checkbox]),textarea,select{margin-top:6px;width:100%;font-size:14px;font-weight:400;background:var(--axo-bg,transparent)}
-  textarea{display:block;resize:vertical;min-height:77px}
-  input[type=checkbox]{width:17px;height:17px;accent-color:var(--sp-a);margin:0;flex-shrink:0}
-  label.option{gap:9px;font-weight:500;cursor:pointer;flex-wrap:nowrap}
-  label:has(input:checked) .name{color:var(--sp-a)}
-  .countries{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-top:12px;max-height:300px;overflow:auto}
-  .countries label{border:1px solid var(--sp-b);padding:10px;border-radius:10px}
-  .countries label:has(input:checked){background:#3270e70b;border-color:#3270e759}
-  form[inert]{opacity:.65}
-  hr{border:0;border-top:1px solid var(--sp-b);width:100%;margin:1px 0}
-  .state{display:inline-flex;align-items:center;font-size:12px;padding:4px 10px;border-radius:18px;background:#8882;font-weight:600;gap:7px}
-  .state:before{content:'';border-radius:50%;width:7px;height:7px;background:currentColor}
-  .state.live{background:#15967316;color:var(--sp-g)}
-  .link{font-size:13px;overflow-wrap:anywhere;display:block;color:var(--sp-a);margin:8px 0;text-decoration:none}.link:hover{text-decoration:underline}
-  .banner{padding:21px 16px 27px;background:linear-gradient(180deg,#b2d8fa,#ecf6ff 59%,#fff5d5);border-radius:13px;text-align:center;position:relative;overflow:hidden;color:#163356;margin:15px 0}
-  .banner:after,.banner:before{content:'';position:absolute;inset:auto 0 0;height:71%;background:linear-gradient(165deg,#88b8e3,#4976a2);clip-path:polygon(0 28%,6% 40%,11% 18%,24% 84%,31% 68%,45% 100%,74% 100%,90% 30%,95% 49%,100% 20%,100% 100%,0 100%)}
-  .banner:after{background:linear-gradient(145deg,#345a88,#203d63);transform:scaleX(-1) translateY(28%)}
-  .banner b,.banner span{position:relative;z-index:1;display:block;overflow-wrap:anywhere}.banner b{font-size:19px;max-width:82%;margin:auto}.banner span{font-size:12px;letter-spacing:1px;text-transform:uppercase;margin-bottom:8px}
-  .toast:not(:empty){border-radius:10px;background:#3270e710;padding:12px 15px;margin-bottom:16px;overflow-wrap:anywhere}.toast.err{background:#d9564910}
-  .actions{gap:8px}.hint{border-radius:11px;background:#f1a34012;padding:11px;font-size:13px}
-  details summary{cursor:pointer;font-size:14px;font-weight:600}
-  details[open] summary{margin-bottom:12px}
-  [hidden]{display:none}code{overflow-wrap:anywhere;white-space:pre-wrap;display:block;font-size:12px}
-  @media(max-width:900px){.grid{grid-template-columns:1fr}section{padding:16px}.actions{gap:7px}:host{padding:12px}}
-  `;
   class Editor extends HTMLElement {
-    constructor() {
-      super();
-      this.root = this.attachShadow({ mode: 'open' });
-    }
     connectedCallback() {
+      this.classList.add('axo-panel-editor');
       this.sync();
       this.timer = setInterval(() => this.sync(), 400);
     }
@@ -85,28 +43,30 @@
       this.abort?.abort();
       this.abort = new AbortController();
       this.busy = false;
-      this.root.innerHTML =
+      this.innerHTML =
         '<style>' +
-        style +
+        panelStyle +
         '</style><h1>Statuspage</h1><p class="note">' +
         (this.workspace ? 'Загружаем настройки…' : 'Выберите проект в панели.') +
         '</p>';
+      decoratePanel(this);
       if (!this.workspace) return;
       try {
         this.data = await this.call('page');
         this.render();
       } catch (e) {
         if (e.name !== 'AbortError') {
-          this.root.querySelector('p').textContent = e.message;
+          this.querySelector('p').textContent = e.message;
           const btn = document.createElement('button');
           btn.textContent = 'Повторить';
           btn.onclick = () => this.load();
-          this.root.append(btn);
+          this.append(btn);
+          decorateActions(this);
         }
       }
     }
     show(message, error = false) {
-      const out = this.root.querySelector('.toast');
+      const out = this.querySelector('.toast');
       out.className = 'toast' + (error ? ' err' : '');
       out.textContent = message;
       out.scrollIntoView({ block: 'nearest' });
@@ -126,14 +86,12 @@
         return;
       this.busy = true;
       const signal = this.abort.signal;
-      this.root
-        .querySelectorAll(
-          'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)',
-        )
-        .forEach((el) => {
-          el.disabled = true;
-          el.dataset.busy = '1';
-        });
+      this.querySelectorAll(
+        'button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)',
+      ).forEach((el) => {
+        el.disabled = true;
+        el.dataset.busy = '1';
+      });
       try {
         const data = await this.call(action, body);
         if (signal.aborted) return;
@@ -145,7 +103,7 @@
       } finally {
         if (!signal.aborted) {
           this.busy = false;
-          this.root.querySelectorAll('[data-busy]').forEach((el) => {
+          this.querySelectorAll('[data-busy]').forEach((el) => {
             el.disabled = false;
             delete el.dataset.busy;
           });
@@ -179,24 +137,26 @@
         <small>Очистите текст и опубликуйте черновик, чтобы снять сообщение.</small>
         ` +
         (allowed && saved
-          ? '<div><button>Сохранить сообщение</button> <button type="button" data-action="reset">Отменить</button></div>'
+          ? '<div class="actions"><button>Сохранить сообщение</button> <button type="button" data-variant="ghost" data-action="reset">Отменить</button></div>'
           : '') +
         `</form></section>`;
-      this.root.innerHTML =
+      this.innerHTML =
         `<style>` +
-        style +
+        panelStyle +
         `</style>
-      <header><div><h1>Statuspage</h1><small>Публичная страница состояния сети</small></div>
-        <div class="actions">` +
+      <header><div><h1>Statuspage</h1><p>Публичная страница состояния сети</p></div>
+        <div>` +
         (saved
-          ? '<a target="_blank" rel="noopener" class="button" href="/api/v1/statuspage/preview/' +
+          ? '<a target="_blank" rel="noopener" class="button" data-icon="open" href="/api/v1/statuspage/preview/' +
             encodeURIComponent(p.project_id) +
-            '/">Предпросмотр ↗</a>'
+            '/">Предпросмотр</a>'
           : '') +
-        (r.publish && changes ? '<button class="primary" data-action="publish">Опубликовать</button>' : '') +
+        (r.publish && changes
+          ? '<button data-variant="primary" data-action="publish">Опубликовать</button>'
+          : '') +
         `</div></header>
       <div class="toast" role="status"></div>
-      <div class="grid"><div class="col">
+      <div class="panel-grid"><div class="col">
       <section><form data-form="draft">
         <div class="row"><h2>Настройки страницы</h2><span class="state">Горизонт</span></div>
         ` +
@@ -263,7 +223,7 @@
         `>Предлагать браузерные уведомления</label>
         ` +
         (r.edit
-          ? '<div class="actions"><button class="primary">Сохранить черновик</button><button type="button" data-action="reset">Отменить правки</button></div>'
+          ? '<div class="actions"><button data-variant="primary" data-icon="save">Сохранить черновик</button><button type="button" data-variant="ghost" data-action="reset">Отменить правки</button></div>'
           : '') +
         `
         </form></section>
@@ -312,7 +272,7 @@
             ' ↗</a>'
           : '') +
         (live && r.publish
-          ? '<button class="danger" data-action="unpublish">Снять с публикации</button>'
+          ? '<button data-variant="danger" data-action="unpublish">Снять с публикации</button>'
           : '') +
         `
         </section>
@@ -342,21 +302,22 @@
             <small>Сохранение ссылки не изменяет настройки домена и не запускает проверку URL.</small>
             ` +
             (r.deploy
-              ? '<div><button>Сохранить ссылку</button> <button type="button" data-action="reset">Отменить</button></div>'
+              ? '<div class="actions"><button>Сохранить ссылку</button> <button type="button" data-variant="ghost" data-action="reset">Отменить</button></div>'
               : '') +
             `
           </form></details></section>`
           : '') +
         `
       </div></div>`;
-      for (const form of this.root.querySelectorAll('form')) {
+      decoratePanel(this);
+      for (const form of this.querySelectorAll('form')) {
         const action = form.dataset.form;
         form.oninput = () => {
           this.dirty = action;
-          this.root.querySelectorAll('form').forEach((f) => {
+          this.querySelectorAll('form').forEach((f) => {
             if (f !== form) f.inert = true;
           });
-          this.root.getElementById('brand').textContent = this.root.querySelector('[name=brand]').value;
+          this.querySelector('#brand').textContent = this.querySelector('[name=brand]').value;
         };
         form.onsubmit = (e) => {
           e.preventDefault();
@@ -386,7 +347,7 @@
           );
         };
       }
-      this.root.querySelectorAll('[data-action]').forEach(
+      this.querySelectorAll('[data-action]').forEach(
         (btn) =>
           (btn.onclick = () => {
             if (btn.dataset.action === 'reset') this.render();

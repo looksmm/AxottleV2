@@ -1,17 +1,19 @@
 "use client";
 
+import theme from "./button-theme/classes.json";
+
 import { forwardRef, type HTMLAttributes } from "react";
 import { cn } from "./utils";
 
 type Tone = "neutral" | "ok" | "warn" | "crit" | "info" | "accent" | "muted";
 
 const toneClasses: Record<Tone, string> = {
-  neutral: "bg-[var(--axo-surface-2)] text-[var(--axo-text)] border-[var(--axo-border)]",
-  ok: "bg-[var(--axo-status-ok-soft)] text-[var(--axo-status-ok)] border-transparent",
+  neutral: theme.badgeNeutral,
+  ok: theme.badgeOk,
   warn: "bg-[var(--axo-status-warn-soft)] text-[var(--axo-status-warn)] border-transparent",
   crit: "bg-[var(--axo-status-crit-soft)] text-[var(--axo-status-crit)] border-transparent",
   info: "bg-[var(--axo-status-info-soft)] text-[var(--axo-status-info)] border-transparent",
-  accent: "bg-[var(--axo-accent-soft)] text-[var(--axo-accent)] border-transparent",
+  accent: theme.badgeAccent,
   muted: "bg-[var(--axo-status-mute-soft)] text-[var(--axo-text-muted)] border-transparent",
 };
 
@@ -30,8 +32,8 @@ export const Badge = forwardRef<HTMLSpanElement, BadgeProps>(function Badge(
     <span
       ref={ref}
       className={cn(
-        "inline-flex items-center gap-1.5 font-medium border whitespace-nowrap",
-        size === "sm" ? "h-6 px-2 text-[11px] rounded-[8px]" : "h-7 px-2.5 text-[12px] rounded-[10px]",
+        theme.badgeBase,
+        size === "sm" ? theme.badgeSmall : theme.badgeMedium,
         toneClasses[tone],
         className,
       )}

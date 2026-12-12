@@ -88,7 +88,7 @@ function cfgPresetEditor(root,save) {
   name.placeholder='Название шаблона';
   name.maxLength=64;
   name.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();if(!create.disabled)create.click();}});
-  const create=flowButton('Сохранить как шаблон');
+  const create=flowButton('Сохранить как шаблон','outline','md');
   create.dataset.preset='create';
   create.addEventListener('click',()=>save({preset:{action:'create',name:name.value.trim()}}));
   createLabel.append(element('span','Новый шаблон проекта'),name);
@@ -101,7 +101,7 @@ function cfgPresetEditor(root,save) {
   const actions=[];
   row.append(label);
   for(const [action,title] of [['apply','Использовать'],['update','Обновить'],['delete','Удалить']]){
-    const button=flowButton(title);
+    const button=flowButton(title,action==='delete'?'danger':'outline','md');
     button.dataset.preset=action;
     actions.push(button);
     button.addEventListener('click',()=>{

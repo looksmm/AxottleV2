@@ -1,5 +1,7 @@
 "use client";
 
+import theme from "./button-theme/classes.json";
+
 import { forwardRef } from "react";
 import { motion, type HTMLMotionProps } from "framer-motion";
 import { cn } from "./utils";
@@ -14,7 +16,7 @@ export interface CardProps extends HTMLMotionProps<"div"> {
 
 const variants: Record<Variant, string> = {
   default:
-    "bg-[var(--axo-surface)] border border-[var(--axo-border)] shadow-[var(--axo-shadow-sm)]",
+    theme.card,
   elevated:
     "bg-[var(--axo-surface)] border border-[var(--axo-border)] shadow-[var(--axo-shadow-md)]",
   flat:
@@ -40,7 +42,7 @@ export const Card = forwardRef<HTMLDivElement, CardProps>(function Card(
     <motion.div
       ref={ref}
       className={cn(
-        "rounded-[var(--axo-radius-xl)] transition-shadow duration-200",
+        theme.cardBase,
         variants[variant],
         paddings[padding],
         hoverable && "cursor-pointer hover:shadow-[var(--axo-shadow-lg)]",
@@ -67,7 +69,7 @@ export function CardHeader({
   return (
     <div className={cn("flex items-start justify-between gap-4 mb-4", className)}>
       <div className="min-w-0">
-        <div className="text-[15px] font-medium text-[var(--axo-text)] leading-tight">
+        <div className={theme.cardHeading}>
           {title}
         </div>
         {description && (
