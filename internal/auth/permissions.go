@@ -59,10 +59,6 @@ const (
 	PermSecurityView   Permission = "security.view"
 	PermSecurityManage Permission = "security.manage"
 
-	// CDN provider accounts, DNS connections, domain pools, operations.
-	PermCdnView   Permission = "cdn.view"
-	PermCdnManage Permission = "cdn.manage"
-
 	// SelfSteal / decoy sites, both the global registry and node-scoped
 	// deployments.
 	PermSelfStealView   Permission = "selfsteal.view"
@@ -136,7 +132,6 @@ func PermissionRegistry() []PermissionGroup {
 		{Key: "health", Permissions: []Permission{PermHealthView, PermHealthManage}},
 		{Key: "abuse", Permissions: []Permission{PermAbuseView, PermAbuseManage}},
 		{Key: "security", Permissions: []Permission{PermSecurityView, PermSecurityManage}},
-		{Key: "cdn", Permissions: []Permission{PermCdnView, PermCdnManage}},
 		{Key: "selfsteal", Permissions: []Permission{PermSelfStealView, PermSelfStealManage}},
 		{Key: "backups", Permissions: []Permission{PermBackupsView, PermBackupsManage, PermBackupsRestore}},
 		{Key: "eagent", Permissions: []Permission{PermEAgentView, PermEAgentOperate, PermEAgentManage}},
@@ -165,13 +160,19 @@ var knownPermissions = func() map[Permission]struct{} {
 	return m
 }()
 
-// Existing installations may retain this key in stored grants.
-const retiredGrant = "support.access"
+// Existing installations may retain these keys in stored grants.
+func retiredGrant(key string) bool {
+	switch strings.TrimSpace(key) {
+	case "support.access", "cdn.view", "cdn.manage":
+		return true
+	}
+	return false
+}
 
 // ActiveGrants removes retired entries in place after reading from storage.
 // New grants still require validation by NormalizePermissions.
 func ActiveGrants(stored []string) []string {
-	return slices.DeleteFunc(stored, func(p string) bool { return strings.TrimSpace(p) == retiredGrant })
+	return slices.DeleteFunc(stored, retiredGrant)
 }
 
 // NormalizePermissions validates and canonicalises a permission list coming
@@ -218,7 +219,7 @@ func NormalizePermissions(perms []string) ([]string, error) {
 // Can reports whether the admin holds the given permission (directly or via
 // a scoped wildcard or an explicit global grant). A nil admin can do nothing.
 func (a *Admin) Can(perm Permission) bool {
-	if a == nil || perm == retiredGrant {
+	if a == nil || retiredGrant(string(perm)) {
 		return false
 	}
 	for _, p := range a.Permissions {

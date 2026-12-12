@@ -95,9 +95,9 @@ func TestStaticUIHandlerRoutesAndFlowToolsInjection(t *testing.T) {
 	}
 }
 
-func TestRemovedSupportDoesNotFallBackToUIOrEngine(t *testing.T) {
+func TestRetiredModulesDoesNotFallBackToUIOrEngine(t *testing.T) {
 	dir := t.TempDir()
-	for _, file := range []string{"index.html", "new/support.html", "new/support/tickets.html", "_next/static/chunks/app/new/support/page-test.js"} {
+	for _, file := range []string{"index.html", "new/cdn.html", "new/support.html", "new/support/tickets.html", "_next/static/chunks/app/new/support/page-test.js"} {
 		name := filepath.Join(dir, file)
 		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			t.Fatal(err)
@@ -114,9 +114,12 @@ func TestRemovedSupportDoesNotFallBackToUIOrEngine(t *testing.T) {
 		"/support/analytics/complaints/flows/example", "/_next/static/chunks/app/new/support/page-test.js",
 		"/api/v1/support", "/api/v1/support/settings", "/api/v1/support/proxies/1",
 		"/api/v1/support/tickets", "/new/%73upport/incidents",
+		"/new/cdn", "/new/cdn.html", "/new/cdn.txt", "/new/%63dn", "/_next/static/chunks/app/new/cdn/page-test.js",
+		"/api/v1/cdn/operations/id", "/api/v1/cdn-providers", "/api/v1/cdn-provider", "/api/v1/cdn-provider-accounts?include_archived=1",
+		"/api/v1/cdn-provider-accounts/x/check", "/api/v1/telegram-proxies", "/api/v1/telegram-proxies/1/deploy",
 	} {
 		r := httptest.NewRequest("GET", p, nil)
-		for _, method := range []string{"GET", "HEAD", "PUT", "POST", "DELETE"} {
+		for _, method := range []string{"GET", "HEAD", "PATCH", "PUT", "POST", "DELETE"} {
 			rec := httptest.NewRecorder()
 			gateway.ServeHTTP(rec, httptest.NewRequest(method, p, nil))
 			if rec.Code != http.StatusNotFound {
@@ -129,7 +132,9 @@ func TestRemovedSupportDoesNotFallBackToUIOrEngine(t *testing.T) {
 			t.Errorf("%s returned %d", p, w.Code)
 		}
 	}
-	for _, p := range []string{"/new/nodes/support", "/new/supporting", "/api/v1/supporting", "/api/v1/projects/support", "/new/connection-units/test"} {
+	for _, p := range []string{"/new/nodes/support", "/new/supporting", "/api/v1/supporting", "/api/v1/projects/support", "/new/connection-units/test",
+		"/new/connection-units/cdn", "/new/providers", "/api/v1/providers/accounts", "/api/v1/notifications/telegram", "/api/v1/auth/telegram", "/api/v1/integrations/cloudflare", "/api/v1/geo-assets/profiles", "/api/v1/statuspage/instances",
+	} {
 		if !publicPathAllowed(httptest.NewRequest("GET", p, nil).URL) {
 			t.Errorf("unrelated page blocked: %s", p)
 		}

@@ -179,10 +179,11 @@ func servePath(t *testing.T, fsys fs.FS, urlPath string) string {
 func TestRetiredPageCannotBeServedFromEmbeddedExport(t *testing.T) {
 	h := NewHandler(fstest.MapFS{
 		"index.html":              {Data: []byte("index")},
+		"new/cdn.html":            {Data: []byte("stale")},
 		"new/support.html":        {Data: []byte("stale")},
 		"new/support/tickets.txt": {Data: []byte("stale RSC")},
 	})
-	for _, p := range []string{"/new/support", "/new/support.html", "/new/support/tickets.txt"} {
+	for _, p := range []string{"/new/cdn", "/new/cdn.html", "/new/support", "/new/support.html", "/new/support/tickets.txt"} {
 		req := httptest.NewRequest("GET", p, nil)
 		req.Header.Set("RSC", "1")
 		w := httptest.NewRecorder()

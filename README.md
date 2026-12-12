@@ -29,11 +29,11 @@ Connect existing servers over SSH or create VPS instances through supported prov
 
 ### Flow Studio
 
-Build visual topologies with entry points, transit nodes, WARP, CDN and routing rules on one canvas. Connect external HTTP proxies, import existing Remnawave configurations, manage Flow versions and inspect diagnostics before applying changes.
+Build visual topologies with entry points, transit nodes, WARP and routing rules on one canvas. Connect external HTTP proxies, import existing Remnawave configurations, manage Flow versions and inspect diagnostics before applying changes.
 
 ### Transports and load balancing
 
-Manage HAProxy servers, routes, pools, connection limits and port rotation. Run OpenFlux and Telegram proxy fleets alongside the rest of your network, with configuration and operational state available from the panel.
+Manage HAProxy servers, routes, pools, connection limits and port rotation. Run OpenFlux alongside the rest of your network, with configuration and operational state available from the panel.
 
 ### Flow Guard and RescueFlow
 
@@ -45,19 +45,15 @@ Connect several Remnawave panels to one Axottle installation. Organize work by p
 
 ### Monitoring and service status
 
-Inspect node metrics, service health, TLS and route checks, and external probes. Track incidents, receive Telegram notifications and publish component status and scheduled maintenance through Statuspage.
+Inspect node metrics, service health, TLS and route checks, and external probes. Receive Telegram notifications. The native Statuspage API is pending restoration.
 
-### DNS, CDN and GeoAssets
+### DNS and GeoAssets
 
-Manage Cloudflare AutoDNS, CDN provider accounts and resources, and SelfSteal masking. Maintain GeoIP, geosite and custom lists used by routing rules, with their updates managed from the panel.
+Manage Cloudflare AutoDNS and SelfSteal masking. The node agent can synchronize approved GeoIP and geosite files. See [GeoAssets in the native Core](docs/geo-assets.md) (Russian).
 
 ### Subscriptions and Happ
 
 Publish customer subscription pages connected to Remnawave. Configure Happ themes, personalize presentation, send announcements to users or groups and use the subscription API for integrations.
-
-### Support and team workflows
-
-Turn Telegram messages into tickets with priorities, SLA, ownership and conversation history. Work from the panel, a Telegram forum or a dedicated operator portal. Maintain a knowledge base, review support analytics and coordinate responses to shared incidents.
 
 ### Security and access controls
 
@@ -80,7 +76,7 @@ Connect external clients and automate operations through scoped permissions. The
 1. **Connect your installation.** Set up Axottle, connect Remnawave and register your nodes.
 2. **Build a Flow.** Choose the nodes, entry points and routing your service needs.
 3. **Check and apply.** Review the configuration, apply it and inspect the result.
-4. **Operate from one panel.** Watch health, configure recovery, handle support requests and publish service status.
+4. **Operate from one panel.** Monitor node health and configure recovery.
 
 ## Install
 
