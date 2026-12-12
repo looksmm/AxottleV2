@@ -45,7 +45,7 @@ Connect several Remnawave panels to one Axottle installation. Organize work by p
 
 ### Monitoring and service status
 
-Inspect node metrics, service health, TLS and route checks, and external probes. Receive Telegram notifications. The native Statuspage API is pending restoration.
+Inspect node metrics, service health, TLS and route checks, and external probes. Receive Telegram notifications. Manage a [public Horizon status page](docs/statuspage.md) per project, with private previews and separate edit and publish permissions.
 
 ### DNS and GeoAssets
 

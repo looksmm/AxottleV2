@@ -1,0 +1,39 @@
+\set ON_ERROR_STOP on
+-- Run as the database owner. The login axottle_status should have no
+-- memberships and no access to the private monitoring schema.
+BEGIN;
+CREATE SCHEMA IF NOT EXISTS axottle_status;
+REVOKE ALL ON SCHEMA axottle_status FROM PUBLIC;
+CREATE OR REPLACE VIEW axottle_status.regions WITH (security_barrier=true) AS
+SELECT upper(n.country_code) AS country, s.checked_at,
+ CASE
+  WHEN m.paused OR NOT m.collect OR s.checked_at IS NULL THEN 'unknown'
+  WHEN s.checked_at < now() - interval '3 minutes' THEN 'unknown'
+  WHEN NOT m.online OR m.last_heartbeat_at IS NULL OR m.last_heartbeat_at < now()-interval '2 minutes' THEN 'unknown'
+  WHEN s.services='degraded' OR s.warp='degraded'
+    OR s.incidents @> '[{"key":"listeners"}]' OR s.incidents @> '[{"key":"psiphon"}]' THEN 'down'
+  WHEN s.services IS DISTINCT FROM 'healthy' OR s.warp NOT IN ('healthy','unassigned') THEN 'unknown'
+  WHEN j.status IS DISTINCT FROM 'succeeded' OR j.created_at < now() - interval '12 minutes'
+    OR jsonb_typeof(j.result_json->'targets') IS DISTINCT FROM 'array'
+    OR jsonb_array_length(j.result_json->'targets')=0
+    OR EXISTS (SELECT FROM jsonb_array_elements(j.result_json->'targets') t
+       WHERE t->>'supported' IS DISTINCT FROM 'true' OR t->>'free' IS DISTINCT FROM 'false') THEN 'unknown'
+  -- An unrelated overdue administrative task alone is not a traffic failure.
+  WHEN s.health='healthy' OR (s.health='degraded' AND jsonb_array_length(s.incidents)>0
+    AND NOT EXISTS (SELECT FROM jsonb_array_elements(s.incidents) i WHERE i->>'key' IS DISTINCT FROM 'queue')) THEN 'up'
+  ELSE 'unknown'
+ END AS state
+FROM axottle_watch.managed m
+JOIN public.nodes n ON n.id=m.id
+LEFT JOIN axottle_watch.snapshot s ON s.node_id=m.id
+LEFT JOIN LATERAL (
+ SELECT a.status,a.created_at,a.result_json FROM public.agent_tasks a
+ WHERE a.node_id=m.id AND a.agent_id=m.agent_id AND a.kind='listener.inspect'
+ AND a.created_by='axottle-watch' AND a.finished_at IS NOT NULL
+ ORDER BY a.created_at DESC LIMIT 1
+) j ON true
+WHERE n.country_code ~ '^[A-Za-z]{2}$';
+REVOKE ALL ON axottle_status.regions FROM PUBLIC;
+GRANT USAGE ON SCHEMA axottle_status TO axottle_status;
+GRANT SELECT ON axottle_status.regions TO axottle_status;
+COMMIT;

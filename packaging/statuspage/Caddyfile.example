@@ -1,0 +1,9 @@
+status.example.org {
+	encode zstd gzip
+	tls {
+		issuer acme {
+			disable_tlsalpn_challenge
+		}
+	}
+	reverse_proxy 127.0.0.1:18084
+}

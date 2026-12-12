@@ -15,6 +15,7 @@ import (
 
 	"github.com/looksmm/axottle/internal/flowtools"
 	"github.com/looksmm/axottle/internal/staticui"
+	"github.com/looksmm/axottle/internal/statuspage"
 )
 
 var (
@@ -204,6 +205,9 @@ func (h *staticUIHandler) serveHTML(w http.ResponseWriter, r *http.Request, full
 		http.NotFound(w, r)
 		return
 	}
+	if strings.HasSuffix(full, "/new/statuspage.html") {
+		raw = statuspage.AdjustLegacy(raw)
+	}
 	// Inject our fork's operations.css and flow-tools.js cleanly before </head> (or </body>).
 	versionQuery := ""
 	if flowtools.Build != "" {
@@ -292,6 +296,9 @@ func (h *staticUIHandler) extractRSCFromHTML(full string) ([]byte, bool) {
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		return nil, false
+	}
+	if strings.HasSuffix(full, "/new/statuspage.html") {
+		raw = statuspage.AdjustLegacy(raw)
 	}
 	matches := nextFPushRe.FindAllSubmatch(raw, -1)
 	if len(matches) == 0 {

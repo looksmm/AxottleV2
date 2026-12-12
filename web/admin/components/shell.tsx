@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Activity,
   FileClock,
   FolderOpen,
   Workflow,
@@ -56,6 +57,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
       label: text("Проекты", "Projects"),
       icon: FolderOpen,
     },
+    ...(session.can("statuspage.view")
+      ? [{ href: "/new/statuspage", label: "Statuspage", icon: Activity }] : []),
     ...(presentation.node_agents === "enabled" && session.can("nodes.view")
       ? [{ href: "/new/nodes", label: text("Ноды", "Nodes"), icon: Server }] : []),
     ...(presentation.flow_archives === "enabled" && session.can("connection_units.view")

@@ -29,6 +29,7 @@ import (
 	"github.com/looksmm/axottle/internal/nodediag"
 	"github.com/looksmm/axottle/internal/pointjson"
 	"github.com/looksmm/axottle/internal/staticui"
+	"github.com/looksmm/axottle/internal/statuspage"
 	"github.com/looksmm/axottle/internal/version"
 	"github.com/looksmm/axottle/packaging/agentupdates"
 	"github.com/looksmm/axottle/packaging/nativeagent"
@@ -123,6 +124,9 @@ func New(cfg Config) (*Server, error) {
 		s.apiPlane = nativeengine.NewAPIPlane(s.database, s.agentPlane)
 		s.apiPlane.Secrets = cfg.Secrets
 		s.apiPlane.HasEngine = s.engine != nil
+		if s.engine == nil {
+			s.apiPlane.StatusPages.Start(mCtx)
+		}
 		s.apiPlane.RolloutPolicy = &s.agentPolicies
 		s.agentPolicies.Rollout = s.apiPlane.PollRollout
 		s.localReality.PostTask = s.postJSON
@@ -382,6 +386,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/axottle-assets/provider-icon" {
 		serveProviderIcon(w, r)
 		return
+	}
+	if s.engine == nil && s.apiPlane != nil {
+		if statuspage.AdminAsset(w, request) {
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/status/") {
+			s.apiPlane.StatusPages.Public(w, request)
+			return
+		}
 	}
 	if r.URL.Path == "/axottle-assets/operations.css" {
 		flowtools.Styles(w, r)

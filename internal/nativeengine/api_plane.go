@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/auth"
+	"github.com/looksmm/axottle/internal/statuspage"
 )
 
 const (
@@ -69,6 +70,7 @@ func (o *Operator) CanAccessProject(projectID string) bool {
 // Postgres (auth/me, projects, node agent, task queue async/sync, metrics, services)
 // so core requests no longer depend on the closed Axottle Engine.
 type APIPlane struct {
+	StatusPages   *statuspage.Store
 	RolloutPolicy interface {
 		Release() (string, string)
 		RegisterRollout(project, node, agent, prefix string) (string, error)
@@ -92,8 +94,9 @@ func NewAPIPlane(db *sql.DB, agents *AgentPlane) *APIPlane {
 		return nil
 	}
 	return &APIPlane{
-		db:     db,
-		agents: agents,
+		StatusPages: statuspage.New(db),
+		db:          db,
+		agents:      agents,
 	}
 }
 
@@ -168,6 +171,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if action, ok := strings.CutPrefix(p, "/api/v1/statuspage/"); ok && a.StatusPages != nil && !a.HasEngine {
+		a.handleStatusPage(w, r, action)
+		return true
+	}
 
 	switch {
 	case r.Method == http.MethodGet && p == "/api/v1/auth/me":

@@ -1,0 +1,30 @@
+[Unit]
+Description=Axottle public network status (Horizon)
+After=network-online.target docker.service axottle-watch.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=axottle-status
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/axottle-status
+EnvironmentFile=/etc/axottle-status.env
+ExecStart=/usr/local/bin/axottle-status
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+UMask=0077
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
