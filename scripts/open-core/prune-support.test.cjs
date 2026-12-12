@@ -57,6 +57,14 @@ test('real export retains every unrelated page and static dependency', { skip: !
       .filter((p) => p.endsWith('.html') && !excluded(p))
       .sort();
   assert.deepEqual(pages(out), pages(fixture));
+  for (const alias of ['favicons', 'manifest.json']) {
+    const src = path.join(fixture, alias);
+    if (!fs.existsSync(src) || !fs.statSync(src).isFile()) continue;
+    const prev = fs.readFileSync(src);
+    const isIndex = prev.equals(fs.readFileSync(path.join(fixture, 'index.html')));
+    const expected = isIndex ? fs.readFileSync(path.join(out, 'index.html')) : prev;
+    assert.deepEqual(fs.readFileSync(path.join(out, alias)), expected);
+  }
   for (const page of pages(out)) {
     const html = fs.readFileSync(path.join(out, page), 'utf8');
     for (const [, url] of html.matchAll(/(?:src|href)="\/(_next\/static\/[^?" ]+\.(?:js|css))/g)) {

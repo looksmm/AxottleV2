@@ -234,6 +234,15 @@ function prepare(root, dest) {
     edited.set(p, [p, html]);
     pages++;
   }
+  // Some static exports saved the SPA fallback at these two URLs. Refresh
+  // only exact copies of the old index, leaving actual icons and manifests alone.
+  const index = fs.readFileSync(path.join(root, 'index.html'));
+  for (const p of ['favicons', 'manifest.json']) {
+    const file = path.join(root, p);
+    if (files.includes(p) && fs.statSync(file).isFile() && fs.readFileSync(file).equals(index)) {
+      edited.set(p, [p, edited.get('index.html')[1]]);
+    }
+  }
   // Validate shared dependencies in HTML, Flight records and dynamic imports.
   // Never publish a mixed set of old and new content-addressed filenames.
   for (const p of files) {
