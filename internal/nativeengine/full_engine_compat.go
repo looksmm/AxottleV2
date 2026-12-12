@@ -170,7 +170,7 @@ func (a *APIPlane) handleFullEngineCompat(w http.ResponseWriter, r *http.Request
 		"security", "abuse", "telepurte", "performance-profiles", "openflux", "cdn-provider", "censor-check",
 		"decoy", "geo-assets", "integrations/cloudflare", "settings", "security-profiles", "transit-pool-policies",
 		"telegram-proxies", "internal-tokens", "mcp", "notifications/telegram", "providers", "statuspage",
-		"subscription-page", "subscription-presentation", "support",
+		"subscription-page", "subscription-presentation",
 	} {
 		path := "/api/v1/" + root
 		if p == path || strings.HasPrefix(p, path+"/") {

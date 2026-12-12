@@ -17,7 +17,7 @@ func TestNativeOperationResults(t *testing.T) {
  node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks node_network_state
  synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions flow_blocks
  decoy_site_templates decoy_site_deployments geo_asset_assignments security_profiles integrations agent_update_rollouts
- agent_update_rollout_nodes support_settings system_settings abuse_incidents audit_log`)
+ agent_update_rollout_nodes system_settings abuse_incidents audit_log`)
 	api := nativeengine.NewAPIPlane(db, nil)
 	call := func(method, path, body string, want int, fragment string) {
 		t.Helper()
@@ -94,7 +94,6 @@ func TestNativeOperationResults(t *testing.T) {
 	call("DELETE", "security-profiles/custom", "", 200, `"ok":true`)
 	call("DELETE", "security-profiles/custom", "", 404, "error")
 	call("DELETE", "integrations/cloudflare/absent", "", 404, "error")
-	call("GET", "support/settings", "", 200, `"timezone":"UTC"`)
 	call("GET", "agent/update-rollouts", "", 200, `"items":[]`)
 	call("POST", "abuse/incidents/missing/close", "{", 400, "error")
 	call("POST", "abuse/incidents/missing/close", "{}", 404, "error")
@@ -111,7 +110,7 @@ func TestNativeOperationResults(t *testing.T) {
 	call("DELETE", "nodes/node/domains/dom", "", 200, `"ok":true`)
 	call("DELETE", "nodes/node/domains/dom", "", 404, "error")
 	for _, tc := range []struct{ table, path, method, body string }{
-		{"health_unit_status", "health/summary", "GET", ""}, {"support_settings", "support/settings", "GET", ""},
+		{"health_unit_status", "health/summary", "GET", ""},
 		{"agent_update_rollouts", "agent/update-rollouts", "GET", ""}, {"agent_tasks", "nodes/node/network/refresh", "POST", "{}"},
 		{"health_incident_mutes", "health/incidents/mute", "DELETE", `{"node_id":"node","problem_key":"agent_offline"}`},
 		{"integrations", "integrations/cloudflare/absent", "DELETE", ""},

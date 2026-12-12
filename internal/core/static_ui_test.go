@@ -94,3 +94,44 @@ func TestStaticUIHandlerRoutesAndFlowToolsInjection(t *testing.T) {
 		t.Fatalf("unexpected installer response: code=%d", rec.Code)
 	}
 }
+
+func TestRemovedSupportDoesNotFallBackToUIOrEngine(t *testing.T) {
+	dir := t.TempDir()
+	for _, file := range []string{"index.html", "new/support.html", "new/support/tickets.html", "_next/static/chunks/app/new/support/page-test.js"} {
+		name := filepath.Join(dir, file)
+		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte("stale export"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newStaticUIHandler(dir)
+	gateway := &Server{config: Config{SourceEngine: true}, proxy: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Errorf("proxied %s %s", r.Method, r.URL.Path) })}
+	for _, p := range []string{
+		"/new/support", "/new/support/", "/new/support.html", "/new/support.txt",
+		"/new/support/tickets", "/new/support/tickets.txt", "/new/support/ai/", "/support-panel",
+		"/support/analytics/complaints/flows/example", "/_next/static/chunks/app/new/support/page-test.js",
+		"/api/v1/support", "/api/v1/support/settings", "/api/v1/support/proxies/1",
+		"/api/v1/support/tickets", "/new/%73upport/incidents",
+	} {
+		r := httptest.NewRequest("GET", p, nil)
+		for _, method := range []string{"GET", "HEAD", "PUT", "POST", "DELETE"} {
+			rec := httptest.NewRecorder()
+			gateway.ServeHTTP(rec, httptest.NewRequest(method, p, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s %s returned %d", method, p, rec.Code)
+			}
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 404 {
+			t.Errorf("%s returned %d", p, w.Code)
+		}
+	}
+	for _, p := range []string{"/new/nodes/support", "/new/supporting", "/api/v1/supporting", "/api/v1/projects/support", "/new/connection-units/test"} {
+		if !publicPathAllowed(httptest.NewRequest("GET", p, nil).URL) {
+			t.Errorf("unrelated page blocked: %s", p)
+		}
+	}
+}

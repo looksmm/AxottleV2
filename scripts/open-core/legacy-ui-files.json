@@ -1,0 +1,86 @@
+{
+  "_layout": [
+    "_next/static/chunks/app/layout-972618b28b666b00.js",
+    "4f0b7a5126e000ddc6f3d295e4a59cebf984d69647b076212a70b4383adbbdaf"
+  ],
+  "_1701": [
+    "_next/static/chunks/1701-3db520536e6762a6.js",
+    "7bce09225d01bed8f3013fddaaac92e20fd9b348a4420a18e0ed59a7088b0c25"
+  ],
+  "new_providers_orders_page": [
+    "_next/static/chunks/app/new/providers/orders/page-dc4d88c950e7c75b.js",
+    "8cb9c3abff742e90548c462d77e19f85914336cc814adf613695c1fb4ae8a759"
+  ],
+  "login_page": [
+    "_next/static/chunks/app/login/page-4b78a6d9fdcfc7d4.js",
+    "5cad23fec7fc2a34e290c02839048926ee6cd0b30e08d1c7c14be364d58a1958"
+  ],
+  "new_layout": [
+    "_next/static/chunks/app/new/layout-fb7d2f61d815c526.js",
+    "73279c68f8621cdd9640d0c2641c1adfedaf626669872dbde75fad674e60cab0"
+  ],
+  "_9996": [
+    "_next/static/chunks/9996-431d795b0b8dc9e2.js",
+    "e0d0d17bba5fb690ad496af5b14a4a2f69f6d29dfe606fa0ea55f39537601784"
+  ],
+  "_2744": [
+    "_next/static/chunks/2744-4ce33c2bb3ed768a.js",
+    "35aed0dd6631522850d811ec029bc49b3542eb120aa7ecf1d0ce12a5f6fd3101"
+  ],
+  "new_settings_page": [
+    "_next/static/chunks/app/new/settings/page-3809a80787251865.js",
+    "0a76ec2ef4c933963c20ea43c9fd879e139776371f7f8263831ea2e25d5672b9"
+  ],
+  "new_nodes_id_page": [
+    "_next/static/chunks/app/new/nodes/%5Bid%5D/page-fbbdba521c6c058b.js",
+    "085cd08f5239a04ac03e99d7e8cd6801732d502eda141e7f7a7132e32e259d6c"
+  ],
+  "new_connection-units_id_page": [
+    "_next/static/chunks/app/new/connection-units/%5Bid%5D/page-e0a21bb35b302790.js",
+    "3a5e9ed40f276c983ec275fa77ae31b0fa085c0d9d5f880eb76b43995436b7fd"
+  ],
+  "_3508": [
+    "_next/static/chunks/3508-ef35e640a9ebf773.js",
+    "b3fdb5cd4d55b8fad46d357cb421aae18ae1a66bf12901cce93c276f1258d969"
+  ],
+  "new_subscription-page_page": [
+    "_next/static/chunks/app/new/subscription-page/page-f4b914fb588d6100.js",
+    "41160da65a0f1299eeb22a1efb4f89be06e6c7ee01c71b6b4e0cd8f68ee100b7"
+  ],
+  "_3957": [
+    "_next/static/chunks/3957-182dc0014fefd27d.js",
+    "031c311805115c2653683b110e3f87136cd0fa680bb15134c3e122df9900c57a"
+  ],
+  "new_audit-log_page": [
+    "_next/static/chunks/app/new/audit-log/page-8a56ffd2a8916c93.js",
+    "e3757baa647949b7e0ac6bc7af9ee56f2247d8d0d104dfa8860fbf1ecd3cb214"
+  ],
+  "_3144": [
+    "_next/static/chunks/3144-6b5196a42a7752ba.js",
+    "ac21d6821412c5373aebcccde96e178302fba0449928dabf11c5504cca49cf94"
+  ],
+  "new_page": [
+    "_next/static/chunks/app/new/page-47ec713f453bc5a6.js",
+    "d14c7ed2febc07121ffffb62c04a0836832dee64f19cb8505f6b015f21e22802"
+  ],
+  "new_journal_page": [
+    "_next/static/chunks/app/new/journal/page-59f76f4415860021.js",
+    "571e0e4892a5a6ffa896cf667d9ecfb3a866c4f8ce1dd039c88cb1ce47256167"
+  ],
+  "new_health_page": [
+    "_next/static/chunks/app/new/health/page-62e7a19c3ce04b10.js",
+    "5ccd68c1a5fd0727dd449cc784f40396eb58b32655fb8cb4f7919e537a2fdfc9"
+  ],
+  "translations": [
+    "_next/static/chunks/999-43789a30278744dc.js",
+    "92a184e9383b3ee9dd26b3ceb85c8e6164d25522ff3f63e9953d2cf62d9b6855"
+  ],
+  "palette": [
+    "_next/static/css/a5559452f5d0cb0e.css",
+    "5b31839bbc0b1117a7b568d963dd9fd3f2d0bd57cb4f217764156d234a60b2f2"
+  ],
+  "_8180": [
+    "_next/static/chunks/8180-f40ded090e884217.js",
+    "ea7e2c57e4585e0327f5f4c0227624e21cc3e7668d74d35abf96c486615b2cc2"
+  ]
+}

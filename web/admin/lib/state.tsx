@@ -130,8 +130,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
             (v === "*" &&
               (me?.is_bootstrap_superuser ||
                 p === "accounts.manage" ||
-                /^(nodes|connection_units|remnawave)\./.test(p) ||
-                p === "support.access")),
+                /^(nodes|connection_units|remnawave)\./.test(p))),
         ),
       ),
     [me],

@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// CreateUserInput is the single request shape for provisioning a user, used by
-// both the settings "add user" flow and the support "add operator" flow (§5).
+// CreateUserInput describes a new panel account.
 type CreateUserInput struct {
 	DisplayName    string
 	ProjectIDs     []string

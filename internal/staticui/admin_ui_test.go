@@ -175,3 +175,20 @@ func servePath(t *testing.T, fsys fs.FS, urlPath string) string {
 	Serve(rec, req, fsys)
 	return rec.Body.String()
 }
+
+func TestRetiredPageCannotBeServedFromEmbeddedExport(t *testing.T) {
+	h := NewHandler(fstest.MapFS{
+		"index.html":              {Data: []byte("index")},
+		"new/support.html":        {Data: []byte("stale")},
+		"new/support/tickets.txt": {Data: []byte("stale RSC")},
+	})
+	for _, p := range []string{"/new/support", "/new/support.html", "/new/support/tickets.txt"} {
+		req := httptest.NewRequest("GET", p, nil)
+		req.Header.Set("RSC", "1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s served %d", p, w.Code)
+		}
+	}
+}

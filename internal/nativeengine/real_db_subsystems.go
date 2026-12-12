@@ -13,7 +13,7 @@ import (
 // handleRealDBSubsystems serves real Postgres-backed data and mutations for
 // security profiles, detectors, egress guard, Cloudflare & Telegram integrations,
 // anti-abuse policy/incidents/signals/identities, provider bundles, agent update
-// rollouts, persisted health settings, support settings, and telepurte state.
+// rollouts, persisted health settings, and telepurte state.
 func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 	switch {
@@ -136,18 +136,10 @@ func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request
 			return true
 		}
 
-	// --- Real Telepurte & Support Settings from Postgres ---
+	// --- Telepurte settings from Postgres ---
 	case r.Method == http.MethodGet && (p == "/api/v1/telepurte/installation" || p == "/api/v1/telepurte/setup"):
 		a.handleGetTelepurteState(w, r)
 		return true
-	case p == "/api/v1/support/settings":
-		if a.HasEngine {
-			return false
-		}
-		if r.Method == http.MethodGet {
-			a.handleGetSupportSettings(w, r)
-			return true
-		}
 	}
 	return false
 }
@@ -1034,34 +1026,5 @@ func (a *APIPlane) handleGetTelepurteState(w http.ResponseWriter, r *http.Reques
 		"installation":     map[string]any{"operation_id": opID, "status": st, "phase": phase, "error": errStr, "version": ver},
 		"nodes":            []any{},
 		"cloudflare_zones": zones,
-	})
-}
-
-func (a *APIPlane) handleGetSupportSettings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	var enabled, onboarding, incidents bool
-	var uiMode, tz, aiMode string
-	err := a.db.QueryRowContext(r.Context(), `
-		SELECT enabled, coalesce(primary_operator_ui,'panel'), coalesce(timezone,'UTC'),
-		       coalesce(ai_mode,'off'), onboarding_completed, incidents_enabled
-		FROM support_settings ORDER BY id ASC LIMIT 1`,
-	).Scan(&enabled, &uiMode, &tz, &aiMode, &onboarding, &incidents)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		storageFailure(w)
-		return
-	}
-	if err != nil {
-		uiMode, tz, aiMode = "panel", "UTC", "off"
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":              enabled,
-		"primary_operator_ui":  uiMode,
-		"timezone":             tz,
-		"ai_mode":              aiMode,
-		"onboarding_completed": onboarding,
-		"incidents_enabled":    incidents,
 	})
 }

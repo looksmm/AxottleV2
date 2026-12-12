@@ -55,6 +55,10 @@ func Serve(w http.ResponseWriter, r *http.Request, static fs.FS) {
 }
 
 func serve(w http.ResponseWriter, r *http.Request, static fs.FS, cache *sync.Map) {
+	if RetiredRoute(path.Clean("/" + r.URL.Path)) {
+		http.NotFound(w, r)
+		return
+	}
 	if strings.EqualFold(path.Ext(r.URL.Path), ".txt") {
 		w.Header().Add("Vary", "RSC")
 		if r.Header.Get("RSC") != "1" {

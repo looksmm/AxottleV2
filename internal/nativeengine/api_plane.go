@@ -346,6 +346,7 @@ func (a *APIPlane) AuthenticateOperator(r *http.Request) (*Operator, bool, bool)
 	if json.Unmarshal([]byte(permsRaw), &op.Permissions) != nil {
 		return nil, false, false
 	}
+	op.Permissions = auth.ActiveGrants(op.Permissions)
 	op.IsAdmin = (&auth.Admin{Permissions: op.Permissions, IsBootstrapSuperuser: op.IsBootstrapSuperuser}).FullAccess()
 
 	op.ProjectIDs = []string{}

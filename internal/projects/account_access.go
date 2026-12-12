@@ -28,7 +28,7 @@ func RequireAccount(ctx context.Context, db *sql.DB, adminID string) error {
 	return nil
 }
 
-// Support roles and login status belong to an account. A project operator may
+// Roles and login status belong to an account. A project operator may
 // only change an account owned solely by that project; shared accounts and
 // the bootstrap user are managed centrally to avoid affecting other projects.
 func RequireManagedAccount(ctx context.Context, db *sql.DB, adminID string) error {

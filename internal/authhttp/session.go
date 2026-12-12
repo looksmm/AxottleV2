@@ -88,11 +88,7 @@ func (s *Handler) Login(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		// The credentials were right and the account still has nothing to open
-		// — a switched-off support operator, typically. Say so: repeating
-		// "invalid credentials" at somebody whose password IS valid sends them
-		// resetting it instead of asking the owner. Not a brute-force signal,
-		// so the guard is left alone.
+		// Valid credentials without access do not count as a failed password.
 		var denied *auth.AccessDeniedError
 		if errors.As(err, &denied) {
 			s.log(r, "auth.login.denied", req.Username, "failed")

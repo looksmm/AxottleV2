@@ -28,6 +28,7 @@ import (
 	"github.com/looksmm/axottle/internal/nativeengine"
 	"github.com/looksmm/axottle/internal/nodediag"
 	"github.com/looksmm/axottle/internal/pointjson"
+	"github.com/looksmm/axottle/internal/staticui"
 	"github.com/looksmm/axottle/internal/version"
 	"github.com/looksmm/axottle/packaging/agentupdates"
 	"github.com/looksmm/axottle/packaging/nativeagent"
@@ -291,7 +292,7 @@ func publicPathAllowed(u *url.URL) bool {
 			return false
 		}
 		canonical := path.Clean(decoded)
-		if canonical == "/_axottle" || strings.HasPrefix(canonical, "/_axottle/") || strings.Contains(decoded, "\\") || strings.Contains(decoded, "//") {
+		if staticui.RetiredRoute(canonical) || canonical == "/_axottle" || strings.HasPrefix(canonical, "/_axottle/") || strings.Contains(decoded, "\\") || strings.Contains(decoded, "//") {
 			return false
 		}
 		for _, segment := range strings.Split(decoded, "/") {

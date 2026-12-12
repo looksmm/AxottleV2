@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/flowtools"
+	"github.com/looksmm/axottle/internal/staticui"
 )
 
 var (
@@ -65,6 +66,10 @@ func (h *staticUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reqPath := path.Clean("/" + r.URL.Path)
+	if staticui.RetiredRoute(reqPath) {
+		http.NotFound(w, r)
+		return
+	}
 
 	// 1. Direct exact file match (JS chunks, CSS, images, fonts, RSC .txt, /install/axottle-agent.sh).
 	// Next.js static export emits dynamic chunk directories with percent-encoded brackets
@@ -91,7 +96,7 @@ func (h *staticUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Static export embeds the exact Flight stream inside every page's HTML
 	// via self.__next_f.push([1,"..."]). Synthesizing .txt on demand (cached
 	// in memory) makes client-side prefetching & soft navigation return 200 OK
-	// across all 62 static routes and dynamic [id]/[section] routes with zero 404s.
+	// for static pages and dynamic node and Flow routes.
 	if strings.HasSuffix(reqPath, ".txt") && reqPath != "/robots.txt" && !strings.HasPrefix(reqPath, "/_next/") && !strings.HasPrefix(reqPath, "/api/") {
 		if payload, ok := h.resolveRSC(reqPath); ok {
 			w.Header().Set("Content-Type", "text/x-component; charset=utf-8")
@@ -148,8 +153,6 @@ func (h *staticUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			candidates = append(candidates, "/new/connection-units/_.html")
 		} else if strings.HasPrefix(trimmed, "/new/nodes/") {
 			candidates = append(candidates, "/new/nodes/_.html")
-		} else if strings.HasPrefix(trimmed, "/new/support/") {
-			candidates = append(candidates, "/new/support/tickets.html")
 		}
 		candidates = append(candidates, "/index.html")
 	}
@@ -250,8 +253,6 @@ func (h *staticUIHandler) resolveRSC(reqPath string) ([]byte, bool) {
 		} else if id, ok := strings.CutPrefix(trimmed, "/new/nodes/"); ok && !strings.Contains(id, "/") && rscDynamicID.MatchString(id) {
 			candidates = append(candidates, "/new/nodes/_.html")
 			dynID = id
-		} else if sec, ok := strings.CutPrefix(trimmed, "/new/support/"); ok && !strings.Contains(sec, "/") && rscDynamicID.MatchString(sec) {
-			candidates = append(candidates, "/new/support/tickets.html")
 		}
 	}
 

@@ -69,13 +69,7 @@ var (
 	ErrAccountDisabled = errors.New("account is disabled")
 )
 
-// AccessDeniedError refuses a session to credentials that are perfectly valid,
-// because the account has nothing left to open. A support operator who was
-// switched off is exactly that: their password still works, but every section
-// they had is closed, so letting them in would leave them staring at a panel
-// full of refusals with no idea why. Code travels to the login screen (the
-// Telegram callback carries it as ?auth_error=<code>), Reason is the sentence
-// the operator reads.
+// AccessDeniedError explains why a valid login has no panel access.
 type AccessDeniedError struct {
 	Code   string
 	Reason string
@@ -159,10 +153,7 @@ func (s *Service) checkAccess(ctx context.Context, adminID string) error {
 	return s.accessGate(ctx, adminID)
 }
 
-// RevokeSessions terminates every live session of an account. Called when
-// somebody's access is taken away: without it the change only lands whenever
-// the victim happens to log out, and until then a switched-off operator keeps
-// reading the tickets they were switched off from.
+// RevokeSessions ends live sessions when an account loses access.
 func (s *Service) RevokeSessions(ctx context.Context, adminID string) error {
 	if adminID == "" {
 		return nil
@@ -679,7 +670,7 @@ func decodePermissions(raw []byte) ([]string, error) {
 	if err := json.Unmarshal(raw, &perms); err != nil {
 		return nil, err
 	}
-	return NormalizePermissions(perms)
+	return NormalizePermissions(ActiveGrants(perms))
 }
 
 // DeleteAccount removes an admin by id. It refuses to delete the final

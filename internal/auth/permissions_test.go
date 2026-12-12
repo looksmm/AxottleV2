@@ -78,3 +78,27 @@ func TestRegistryRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestRetiredGrant(t *testing.T) {
+	if _, err := NormalizePermissions([]string{"support.access"}); !errors.Is(err, ErrUnknownPermission) {
+		t.Fatalf("new grant accepted: %v", err)
+	}
+	for _, perm := range []string{"support.access", PermissionAll, PermissionGlobalAdmin} {
+		a := Admin{Permissions: []string{perm}, IsBootstrapSuperuser: true}
+		if a.Can("support.access") {
+			t.Fatalf("retired permission available to %s", perm)
+		}
+	}
+	for _, raw := range []string{`["support.access","nodes.view"]`, `["nodes.view"," support.access "]`} {
+		got, err := decodePermissions([]byte(raw))
+		if err != nil || !reflect.DeepEqual(got, []string{"nodes.view"}) {
+			t.Fatal(got, err)
+		}
+	}
+	if got, err := decodePermissions([]byte(`["support.access"]`)); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	if _, err := decodePermissions([]byte(`["support.access","bogus"]`)); !errors.Is(err, ErrUnknownPermission) {
+		t.Fatal(err)
+	}
+}
