@@ -58,6 +58,12 @@ const edits = {
     [483965, 494588],
     [907570, 907635], // Telegram service card, including its polling hook
   ],
+  flow: [
+    [18179, 18196, "'Failure Lab подберёт сценарии, когда в Flow появятся вход, транзит или выход.'"],
+    [114702, 114719, "'grid-cols-2 md:grid-cols-4'"],
+    [115102, 115116],
+    [725446, 725541], // retired provider count on the Flow overview
+  ],
   units: [
     [
       95883,
@@ -118,13 +124,14 @@ function dictionaries(source) {
     }
     for (const [object, k] of [
       [d.flowStudio.empty, 'description'],
+      [d.flowStudio.failureLab, 'noScenariosDescription'],
       [d.onboarding.whatIs, 'canUnitsHint'],
       [d.connection.units, 'pageDescription'],
       [d.connection.units, 'emptyStateNoUnitsDescription'],
       [d.connection.units, 'explainBody'],
     ]) {
       object[k] = object[k].replace(
-        /whether there's a CDN layer, |есть ли CDN-прокладка, | (?:and|и) CDN\b|CDN, /g,
+        /whether there's a CDN layer, |есть ли CDN-прокладка, |CDN (?=или )| (?:and|и) CDN\b|CDN, /g,
         '',
       );
     }

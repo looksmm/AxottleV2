@@ -70,6 +70,9 @@ test(
       assert(!runtime.includes(file.slice(-19, -3)));
       if (file === assets.editor.file) assert(runtime.includes(hash));
     }
+    const overview = read(chunks.find((p) => p.startsWith(assets.flow.file.slice(0, -19))));
+    assert(overview.includes("'grid-cols-2 md:grid-cols-4'"));
+    assert(!overview.includes("'yhjHs':'CDN'"));
     const all = chunks.map(read).join('\n');
     assert.doesNotMatch(
       all,
