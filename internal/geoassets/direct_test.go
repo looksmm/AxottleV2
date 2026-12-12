@@ -1,0 +1,100 @@
+package geoassets
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestGeoCatalog(t *testing.T) {
+	var data []byte
+	for _, name := range []string{"RU", "PRIVATE", "category-!ir", "ru"} {
+		entry := append([]byte{10, byte(len(name))}, name...)
+		// A large nested record exercises skipping beyond the read buffer.
+		entry = binary.AppendUvarint(append(entry, 18), 75000)
+		entry = append(entry, make([]byte, 75000)...)
+		data = binary.AppendUvarint(append(data, 10), uint64(len(entry)))
+		data = append(data, entry...)
+	}
+	f := File{Name: "geoip.dat", Size: int64(len(data)), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+	if err := f.verify(bytes.NewReader(data)); err != nil || !slices.Equal(f.Codes, []string{"category-!ir", "private", "ru"}) {
+		t.Fatal(err, f.Codes)
+	}
+	f.Size++
+	if f.verify(bytes.NewReader(data)) == nil {
+		t.Fatal("size mismatch")
+	}
+	f.Size--
+	data[len(data)-1]++
+	if f.verify(bytes.NewReader(data)) == nil {
+		t.Fatal("checksum mismatch")
+	}
+	for _, bad := range [][]byte{nil, {10, 3, 10, 5, 'u'}, {10, 3, 10, 1, ':'}, data[:len(data)-1]} {
+		if _, err := codesFrom(bytes.NewReader(bad)); err == nil {
+			t.Fatal("accepted malformed file")
+		}
+	}
+}
+
+func TestGeoRulesAndHeader(t *testing.T) {
+	rel := &Release{Tag: "202610071030", Site: File{URL: "https://example.org/geosite.dat", Codes: []string{"private", "category-ru", "ru-available-only-inside"}}, IP: File{URL: "https://example.org/geoip.dat", Codes: []string{"private", "ru"}}}
+	p := Recommended()
+	p.Tag = rel.Tag
+	p.Domains = append(p.Domains, "  Example.Org. ", "domain:example.org", ".рф", "full:cdn.example.org")
+	p.IPs = append(p.IPs, "192.0.2.0/24", "2001:DB8::1")
+	if err := p.Normalize(rel); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Domains) != 8 || p.Domains[6] != "domain:example.org" || p.IPs[3] != "2001:db8::1" {
+		t.Fatal(p)
+	}
+	payload, ok := strings.CutPrefix(p.Happ(rel), "happ://routing/onadd/")
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	var h struct {
+		Geositeurl, Geoipurl  string
+		DirectSites, DirectIp []string
+		GlobalProxy           string
+	}
+	if !ok || err != nil || json.Unmarshal(raw, &h) != nil || h.GlobalProxy != "true" || h.Geositeurl != rel.Site.URL || h.Geoipurl != rel.IP.URL || !slices.Equal(h.DirectSites, p.Domains) || !slices.Equal(h.DirectIp, p.IPs) {
+		t.Fatal(string(raw), err)
+	}
+	if len(p.Rules()) != 2 || len((Policy{Torrent: true}).Rules()) != 1 || len((Policy{}).Rules()) != 0 {
+		t.Fatal("extra rule")
+	}
+	for _, bad := range []string{"geoip:ru", "geosite:unknown", "example.org:43", "https://example.org", "192.0.2.1", "regexp:.*", "domain:", "*.example.org", "in valid"} {
+		if _, err := normalize(bad, true, rel); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	for _, bad := range []string{"geosite:private", "geoip:unknown", "0.0.0.0/0", "::/0", "192.0.2.1/24", "fe80::1%1", "domain:example.org"} {
+		if _, err := normalize(bad, false, rel); err == nil {
+			t.Fatal(bad)
+		}
+	}
+}
+func TestGeoSourceAndPermissions(t *testing.T) {
+	if _, err := Check(t.Context(), "../../other"); err == nil {
+		t.Fatal("unexpected external source")
+	}
+	for _, url := range []string{"http://github.com/x", "https://github.com.attacker.invalid", "https://user@github.com", "https://localhost"} {
+		req, _ := http.NewRequest("GET", url, nil)
+		if upstream.CheckRedirect(req, nil) == nil {
+			t.Fatal(url)
+		}
+	}
+	for _, method := range []string{"POST", "PUT", "GET"} {
+		w := httptest.NewRecorder()
+		Serve(w, httptest.NewRequest(method, "/", nil), nil, "p", "a", "direct", func(k string) bool { return method != "GET" && k == "geo_assets.view" })
+		if w.Code != 403 {
+			t.Fatal(method, w.Code)
+		}
+	}
+}

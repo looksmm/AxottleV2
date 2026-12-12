@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/flowtools"
+	"github.com/looksmm/axottle/internal/geoassets"
 	"github.com/looksmm/axottle/internal/staticui"
 	"github.com/looksmm/axottle/internal/statuspage"
 )
@@ -24,7 +25,8 @@ var (
 )
 
 type staticUIHandler struct {
-	root string
+	root      string
+	geoDirect bool
 
 	rscMu    sync.RWMutex
 	rscCache map[string][]byte
@@ -205,6 +207,9 @@ func (h *staticUIHandler) serveHTML(w http.ResponseWriter, r *http.Request, full
 		http.NotFound(w, r)
 		return
 	}
+	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") && r.URL.Query().Get("view") != "profiles" {
+		raw = geoassets.AdjustLegacy(raw)
+	}
 	if strings.HasSuffix(full, "/new/statuspage.html") {
 		raw = statuspage.AdjustLegacy(raw)
 	}
@@ -296,6 +301,9 @@ func (h *staticUIHandler) extractRSCFromHTML(full string) ([]byte, bool) {
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		return nil, false
+	}
+	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") {
+		raw = geoassets.AdjustLegacy(raw)
 	}
 	if strings.HasSuffix(full, "/new/statuspage.html") {
 		raw = statuspage.AdjustLegacy(raw)

@@ -1,0 +1,254 @@
+package geoassets
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+)
+
+type flowOption struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type result struct {
+	state
+	Manage      bool         `json:"manage"`
+	Assign      bool         `json:"assign"`
+	Available   []flowOption `json:"available"`
+	Recommended Policy       `json:"recommended"`
+	Rules       []any        `json:"rules"`
+	Happ        string       `json:"happ,omitempty"`
+}
+type change struct {
+	Version  int64    `json:"version"`
+	Policy   Policy   `json:"policy"`
+	Flows    []string `json:"flows"`
+	SiteHash string   `json:"site_hash"`
+	IPHash   string   `json:"ip_hash"`
+}
+
+func send(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func problem(w http.ResponseWriter, code int, message string) {
+	send(w, code, map[string]string{"error": message})
+}
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(new(any)) != io.EOF {
+		problem(w, 400, "Некорректное тело запроса.")
+		return false
+	}
+	return true
+}
+func unavailable(w http.ResponseWriter) {
+	problem(w, 503, "Не удалось получить настройки GeoAssets. Повторите запрос.")
+}
+func conflict(w http.ResponseWriter) {
+	problem(w, 409, "Настройки уже изменились. Обновите страницу перед повторным сохранением.")
+}
+func options(ctx context.Context, db *sql.DB, project string) ([]flowOption, error) {
+	out := []flowOption{}
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('connection_bundles') IS NOT NULL`).Scan(&exists); err != nil || !exists {
+		return out, err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id,coalesce(nullif(display_name,''),name) FROM connection_bundles WHERE project_id=$1 ORDER BY 2,1`, project)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var f flowOption
+		if err = rows.Scan(&f.ID, &f.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+var schemaLock sync.Mutex
+
+func ensure(ctx context.Context, db *sql.DB) error {
+	schemaLock.Lock()
+	defer schemaLock.Unlock()
+	_, err := db.ExecContext(ctx, schema)
+	return err
+}
+func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, action string, can func(string) bool) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	manage := can("geo_assets.manage")
+	assign := manage && can("connection_units.edit")
+	if !can("geo_assets.view") || r.Method != "GET" && !manage {
+		problem(w, 403, "Недостаточно прав GeoAssets.")
+		return
+	}
+	if action == "check" {
+		if r.Method != "POST" {
+			w.WriteHeader(405)
+			return
+		}
+		var input struct {
+			Tag string `json:"tag"`
+		}
+		if !decode(w, r, &input) {
+			return
+		}
+		rel, err := Check(r.Context(), strings.TrimSpace(input.Tag))
+		if err != nil {
+			problem(w, 422, err.Error())
+			return
+		}
+		send(w, 200, rel)
+		return
+	}
+	if action != "direct" && action != "preview" {
+		http.NotFound(w, r)
+		return
+	}
+	if action == "preview" && r.Method != "POST" || action == "direct" && r.Method != "GET" && r.Method != "PUT" {
+		w.WriteHeader(405)
+		return
+	}
+	ctx := r.Context()
+	if ensure(ctx, db) != nil {
+		unavailable(w)
+		return
+	}
+	saved, err := read(ctx, db, project)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	res := result{state: saved, Manage: manage, Assign: assign, Available: []flowOption{}, Recommended: Recommended()}
+	if can("connection_units.view") || can("connection_units.edit") {
+		res.Available, err = options(ctx, db, project)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+	} else {
+		res.Flows = []string{}
+	}
+	if len(saved.Flows) > 0 && !assign {
+		res.Manage = false
+	}
+	if r.Method == "GET" {
+		if saved.Release != nil {
+			res.Rules = saved.Policy.Rules()
+			res.Happ = saved.Policy.Happ(saved.Release)
+		}
+		send(w, 200, res)
+		return
+	}
+	var input change
+	if !decode(w, r, &input) {
+		return
+	}
+	if input.Version != saved.Version {
+		conflict(w)
+		return
+	}
+	if !assign && (len(saved.Flows) != 0 || len(input.Flows) != 0) {
+		problem(w, 403, "Для изменения Direct в Flow нужно право connection_units.edit.")
+		return
+	}
+	if len(input.Flows) > 512 {
+		problem(w, 400, "Слишком много конфигов.")
+		return
+	}
+	if input.Flows == nil {
+		input.Flows = []string{}
+	}
+	for i, id := range input.Flows {
+		if slices.Contains(input.Flows[:i], id) || !slices.ContainsFunc(res.Available, func(f flowOption) bool { return f.ID == id }) {
+			problem(w, 400, "Выберите конфиги текущего проекта без повторов.")
+			return
+		}
+	}
+	rel := saved.Release
+	if rel == nil || rel.Tag != input.Policy.Tag || !rel.matches(input) {
+		rel = cached(input.Policy.Tag)
+	}
+	if rel == nil || !rel.matches(input) {
+		problem(w, 409, "Проверьте оба файла выбранной версии ещё раз.")
+		return
+	}
+	if err = input.Policy.Normalize(rel); err != nil {
+		problem(w, 400, err.Error())
+		return
+	}
+	res.Release = rel
+	res.Policy = input.Policy
+	res.Flows = input.Flows
+	res.Rules = res.Policy.Rules()
+	res.Happ = res.Policy.Happ(rel)
+	if action == "preview" {
+		send(w, 200, res)
+		return
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	defer tx.Rollback()
+	raw, _ := json.Marshal(rel)
+	rules, _ := json.Marshal(input.Policy)
+	ids, _ := json.Marshal(input.Flows)
+	if saved.Version == 0 {
+		err = tx.QueryRowContext(ctx, `INSERT INTO core_geo_direct(project_id,version,release,policy,flows,edited_by) VALUES($1,1,$2,$3,$4,$5)
+ ON CONFLICT(project_id) DO NOTHING RETURNING version,updated_at`, project, string(raw), string(rules), string(ids), actor).Scan(&res.Version, &res.Updated)
+	} else {
+		err = tx.QueryRowContext(ctx, `UPDATE core_geo_direct SET version=version+1,release=$2,policy=$3,flows=$4,edited_by=$5,updated_at=now() WHERE project_id=$1 AND version=$6 RETURNING version,updated_at`, project, string(raw), string(rules), string(ids), actor, saved.Version).Scan(&res.Version, &res.Updated)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		conflict(w)
+		return
+	}
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	// Only changed bindings or rules invalidate the published client settings.
+	// Rechecking the same files leaves applied Flows alone.
+	affected := []string{}
+	for _, f := range res.Available {
+		before, after := slices.Contains(saved.Flows, f.ID), slices.Contains(input.Flows, f.ID)
+		if before != after || after && !saved.Policy.Equal(&input.Policy) {
+			affected = append(affected, f.ID)
+		}
+	}
+	if len(affected) > 0 {
+		changed, err := tx.ExecContext(ctx, `UPDATE connection_bundles SET
+ status=CASE WHEN status='applied' THEN 'ready_to_apply' ELSE status END,
+ work_state=CASE WHEN work_state='applied' THEN 'dirty' ELSE work_state END,
+ updated_at=now() WHERE project_id=$1 AND id=ANY($2::text[])`, project, affected)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		if n, err := changed.RowsAffected(); err != nil || n != int64(len(affected)) {
+			conflict(w)
+			return
+		}
+	}
+	if tx.Commit() != nil {
+		unavailable(w)
+		return
+	}
+	send(w, 200, res)
+}
+func (r *Release) matches(c change) bool {
+	return r.Site.SHA256 == c.SiteHash && r.IP.SHA256 == c.IPHash
+}

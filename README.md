@@ -49,7 +49,7 @@ Inspect node metrics, service health, TLS and route checks, and external probes.
 
 ### DNS and GeoAssets
 
-Manage Cloudflare AutoDNS and SelfSteal masking. The node agent can synchronize approved GeoIP and geosite files. See [GeoAssets in the native Core](docs/geo-assets.md) (Russian).
+Manage Cloudflare AutoDNS and SelfSteal masking. In GeoAssets, verify a Runet Freedom release, set client Direct rules for selected Flows and export a Happ routing header. The node agent can synchronize approved GeoIP and geosite files. See [GeoAssets in the native Core](docs/geo-assets.md) (Russian).
 
 ### Subscriptions and Happ
 

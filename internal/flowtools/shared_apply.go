@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"github.com/looksmm/axottle/internal/auth"
 	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/geoassets"
 	"io"
 	"log"
 	"net"
@@ -113,6 +114,7 @@ func flowAccess(r *http.Request, read Reader, flow, project string) int {
 }
 
 type compiledPlanDoc struct {
+	GeoDirect    *geoassets.Policy   `json:"geo_direct"`
 	Configurator flowconfig.Settings `json:"configurator"`
 	Compiler     string              `json:"compiler"`
 	Status       string              `json:"status"`
@@ -235,6 +237,7 @@ type bundleBalancerSettings struct {
 }
 
 type bundleMeta struct {
+	GeoDirect         *geoassets.Policy
 	ID                string
 	Name              string
 	DisplayName       string
@@ -476,6 +479,18 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		// A retry must reproduce the plan that initiated the remote changes.
 		cfg = plan.Configurator
 	}
+	// Even recovery replays the reviewed Direct rules, never new settings.
+	bundle.GeoDirect = plan.GeoDirect
+	if !recovering && plan.Compiler != "direct-go" {
+		geo, err := geoassets.Load(ctx, s.Database, project, flow)
+		if err != nil {
+			return true, err
+		}
+		if !geo.Equal(plan.GeoDirect) {
+			response(w, http.StatusConflict, map[string]string{"message": "Настройки GeoAssets изменились. Пересоберите план."})
+			return true, nil
+		}
+	}
 	if !recovering && plan.Compiler == "direct-go" {
 		current, found, err := loadDirectCompileInput(ctx, s.Database, project, flow)
 		if err != nil {
@@ -485,8 +500,8 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if err != nil {
 			return true, err
 		}
-		if !found || !supported || current.Configurator != cfg || stringVal(fresh["revision"]) != plan.Revision {
-			response(w, http.StatusConflict, map[string]string{"message": "После компиляции изменились граф, пул или настройки конфигуратора. Пересоберите план."})
+		if !found || !supported || current.Configurator != cfg || !current.GeoDirect.Equal(plan.GeoDirect) || stringVal(fresh["revision"]) != plan.Revision {
+			response(w, http.StatusConflict, map[string]string{"message": "После компиляции изменились граф, пул, настройки конфигуратора или GeoAssets. Пересоберите план."})
 			return true, nil
 		}
 	}

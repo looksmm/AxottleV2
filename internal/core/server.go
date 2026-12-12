@@ -25,6 +25,7 @@ import (
 	"github.com/looksmm/axottle/internal/authhttp"
 	"github.com/looksmm/axottle/internal/enginebridge"
 	"github.com/looksmm/axottle/internal/flowtools"
+	"github.com/looksmm/axottle/internal/geoassets"
 	"github.com/looksmm/axottle/internal/nativeengine"
 	"github.com/looksmm/axottle/internal/nodediag"
 	"github.com/looksmm/axottle/internal/pointjson"
@@ -143,6 +144,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.StaticUIDir != "" {
 		s.staticUI = newStaticUIHandler(cfg.StaticUIDir)
+		if s.staticUI != nil {
+			s.staticUI.geoDirect = s.engine == nil && s.apiPlane != nil
+		}
 	}
 	return s, nil
 }
@@ -388,7 +392,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine == nil && s.apiPlane != nil {
-		if statuspage.AdminAsset(w, request) {
+		if geoassets.AdminAsset(w, request) || statuspage.AdminAsset(w, request) {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/status/") {

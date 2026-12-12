@@ -51,7 +51,7 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 ### DNS и GeoAssets
 
-Управляйте Cloudflare AutoDNS и маскировкой SelfSteal. Агент умеет синхронизировать разрешённые базы GeoIP и geosite. [Как работают GeoAssets и что поддерживает текущий Core](docs/geo-assets.md).
+Управляйте Cloudflare AutoDNS и маскировкой SelfSteal. В GeoAssets проверяйте выпуски Runet Freedom, задавайте клиентские правила Direct для выбранных Flow и копируйте заголовок подписки Happ. Агент умеет синхронизировать разрешённые базы GeoIP и geosite. [Как работают GeoAssets и что поддерживает текущий Core](docs/geo-assets.md).
 
 ### Подписки и Happ
 

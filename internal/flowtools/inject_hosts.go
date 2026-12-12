@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/looksmm/axottle/internal/geoassets"
 	"net/http"
 	"net/url"
 	"slices"
@@ -407,6 +408,10 @@ func injectTagPrefix(flowID, suffix string) string {
 }
 
 func buildInjectHostsTemplate(flowID string, mode string, topo injectTopology, balCfg bundleBalancerSettings) map[string]any {
+	return buildInjectTemplate(flowID, mode, topo, balCfg, nil)
+}
+
+func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg bundleBalancerSettings, geo *geoassets.Policy) map[string]any {
 	prefix := injectHostPrefix(flowID)
 	hasDirect := mode == ConfiguratorModeInjectHosts && len(topo.PrimaryExits) > 0
 	hasRelays := len(topo.Relays) > 0
@@ -474,6 +479,11 @@ func buildInjectHostsTemplate(flowID string, mode string, topo injectTopology, b
 		},
 	}
 
+	if geo != nil {
+		// Xray now expects the resolver strategy in sockopt. Leave previously
+		// reviewed templates without managed Direct settings unchanged.
+		outbounds[0] = map[string]any{"tag": "direct", "protocol": "freedom", "streamSettings": map[string]any{"sockopt": map[string]any{"domainStrategy": "UseIPv4"}}}
+	}
 	var balancers []any
 	var rules []any
 
@@ -507,25 +517,35 @@ func buildInjectHostsTemplate(flowID string, mode string, topo injectTopology, b
 	addGroup("axo-ai", "axo-ai-reserve", tagAID, tagAIR, "axo-ai-to-reserve", "axo-ai-reserve-in", hasAIDirect, hasAIRelays, len(topo.AIExits))
 
 	ruDomains := clientRUDirectDomains()
-	rules = append(rules,
-		map[string]any{"type": "field", "inboundTag": []any{"yandex-dns", "local-dns"}, "outboundTag": "direct"},
-		map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
-		map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
-		map[string]any{"type": "field", "ip": []any{"geoip:private"}, "outboundTag": "direct"},
-		map[string]any{"type": "field", "domain": []any{"geosite:private"}, "outboundTag": "direct"},
-		map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
-		map[string]any{
-			"type": "field",
-			"domain": []any{
-				"domain:push.apple.com",
-				"domain:push-apple.com.akadns.net",
-				"domain:mtalk.google.com",
-				"domain:mtalk4.google.com",
-				`regexp:alt[0-9]+-mtalk\.google\.com$`,
+	if geo != nil {
+		if slices.Contains(geo.Domains, "geosite:private") {
+			rules = append(rules, map[string]any{"type": "field", "inboundTag": []any{"local-dns"}, "outboundTag": "direct"})
+		}
+		rules = append(rules,
+			map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
+			map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
+		)
+	} else {
+		rules = append(rules,
+			map[string]any{"type": "field", "inboundTag": []any{"yandex-dns", "local-dns"}, "outboundTag": "direct"},
+			map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
+			map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
+			map[string]any{"type": "field", "ip": []any{"geoip:private"}, "outboundTag": "direct"},
+			map[string]any{"type": "field", "domain": []any{"geosite:private"}, "outboundTag": "direct"},
+			map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
+			map[string]any{
+				"type": "field",
+				"domain": []any{
+					"domain:push.apple.com",
+					"domain:push-apple.com.akadns.net",
+					"domain:mtalk.google.com",
+					"domain:mtalk4.google.com",
+					`regexp:alt[0-9]+-mtalk\.google\.com$`,
+				},
+				"outboundTag": "direct",
 			},
-			"outboundTag": "direct",
-		},
-	)
+		)
+	}
 	if hasAI && len(topo.AIDomains) > 0 {
 		var aiDomAny []any
 		if hasGoogleOrGeminiDomain(topo.AIDomains) {
@@ -547,18 +567,39 @@ func buildInjectHostsTemplate(flowID string, mode string, topo injectTopology, b
 			"balancerTag": "axo-ai",
 		})
 	}
+	// Keep the Flow's AI and fallback selectors ahead of project-wide Direct rules.
+	if geo != nil {
+		rules = append(rules, geo.Rules()...)
+	} else {
+		rules = append(rules,
+			map[string]any{
+				"type":        "field",
+				"ruleTag":     "AXO-CLIENT-RU-DOMAINS",
+				"domain":      ruDomains,
+				"outboundTag": "direct",
+			},
+			map[string]any{"type": "field", "ip": []any{"geoip:ru"}, "outboundTag": "direct"},
+		)
+	}
 	rules = append(rules,
-		map[string]any{
-			"type":        "field",
-			"ruleTag":     "AXO-CLIENT-RU-DOMAINS",
-			"domain":      ruDomains,
-			"outboundTag": "direct",
-		},
-		map[string]any{"type": "field", "ip": []any{"geoip:ru"}, "outboundTag": "direct"},
 		map[string]any{"type": "field", "network": "tcp,udp", "port": "53", "outboundTag": "axo-dns-out"},
 		map[string]any{"type": "field", "network": "tcp,udp", "balancerTag": "axo-primary"},
 	)
 
+	servers := []any{
+		map[string]any{"tag": "cloudflare-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 1000},
+		map[string]any{"tag": "local-dns", "address": "localhost", "domains": []any{"geosite:private"}, "skipFallback": true},
+		map[string]any{"tag": "yandex-dns", "address": "https://common.dot.dns.yandex.net/dns-query", "domains": ruDomains, "skipFallback": true, "timeoutMs": 1000},
+		map[string]any{"tag": "google-dns", "address": "https://dns.google/dns-query", "timeoutMs": 1000},
+	}
+	if geo != nil {
+		// The old domestic resolver followed a fixed list of Russian domains.
+		// Custom rules must not send unrelated names to that resolver.
+		servers = slices.DeleteFunc(servers, func(raw any) bool {
+			tag := raw.(map[string]any)["tag"]
+			return tag == "yandex-dns" || tag == "local-dns" && !slices.Contains(geo.Domains, "geosite:private")
+		})
+	}
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"dns": map[string]any{
@@ -569,12 +610,7 @@ func buildInjectHostsTemplate(flowID string, mode string, topo injectTopology, b
 				"common.dot.dns.yandex.net": []any{"77.88.8.8", "77.88.8.1"},
 				"dns.google":                []any{"8.8.8.8", "8.8.4.4"},
 			},
-			"servers": []any{
-				map[string]any{"tag": "cloudflare-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 1000},
-				map[string]any{"tag": "local-dns", "address": "localhost", "domains": []any{"geosite:private"}, "skipFallback": true},
-				map[string]any{"tag": "yandex-dns", "address": "https://common.dot.dns.yandex.net/dns-query", "domains": ruDomains, "skipFallback": true, "timeoutMs": 1000},
-				map[string]any{"tag": "google-dns", "address": "https://dns.google/dns-query", "timeoutMs": 1000},
-			},
+			"servers": servers,
 		},
 		"inbounds": []any{
 			map[string]any{
@@ -640,8 +676,9 @@ func buildInjectHostsTemplate(flowID string, mode string, topo injectTopology, b
 	return doc
 }
 
-func buildServerBalancerTemplate() map[string]any {
-	return map[string]any{
+func buildServerBalancerTemplate() map[string]any { return buildServerTemplate(nil) }
+func buildServerTemplate(geo *geoassets.Policy) map[string]any {
+	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"dns": map[string]any{
 			"queryStrategy": "UseIP",
@@ -680,6 +717,11 @@ func buildServerBalancerTemplate() map[string]any {
 			},
 		},
 	}
+	if geo != nil {
+		routing := doc["routing"].(map[string]any)
+		routing["rules"] = append(geo.Rules(), map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"})
+	}
+	return doc
 }
 
 func clientRUDirectDomains() []any {
@@ -913,7 +955,7 @@ func reconcileConfiguratorClientDelivery(
 		}
 
 		tplName := clientTemplateName(flowID, mode)
-		tplDoc := buildInjectHostsTemplate(flowID, mode, topo, bundle.BalancerSettings)
+		tplDoc := buildInjectTemplate(flowID, mode, topo, bundle.BalancerSettings, bundle.GeoDirect)
 		templateUUID, err = rw.upsertTemplate(ctx, tplName, tplDoc)
 		if err != nil {
 			return "", 0, fmt.Errorf("upsert injectHosts template %s: %w", tplName, err)
@@ -921,7 +963,7 @@ func reconcileConfiguratorClientDelivery(
 	} else {
 		// Server-side RU-5 burstObservatory mode: clean single-outbound client template.
 		tplName := clientTemplateName(flowID, mode)
-		tplDoc := buildServerBalancerTemplate()
+		tplDoc := buildServerTemplate(bundle.GeoDirect)
 		templateUUID, err = rw.upsertTemplate(ctx, tplName, tplDoc)
 		if err != nil {
 			return "", 0, fmt.Errorf("upsert server-balancer template %s: %w", tplName, err)

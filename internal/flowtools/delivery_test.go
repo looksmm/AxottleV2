@@ -8,11 +8,23 @@ import (
 	"testing"
 
 	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/geoassets"
 	"github.com/looksmm/axottle/internal/nativeengine"
 )
 
 func TestClientTemplatePreviewAndApply(t *testing.T) {
+	testTemplateDelivery(t, nil)
+}
+
+func TestGeoTemplatePreviewAndApply(t *testing.T) {
+	p := geoassets.Recommended()
+	p.Tag = "202612121847"
+	testTemplateDelivery(t, &p)
+}
+
+func testTemplateDelivery(t *testing.T, geo *geoassets.Policy) {
 	in := balancedPoolInput()
+	in.GeoDirect = geo
 	in.Bundle.BalancerSettings["strategy"] = map[string]any{"type": "leastLoad", "settings": map[string]any{"expected": 2, "maxRTT": "2s", "tolerance": 0.4}}
 	for _, mode := range []string{ConfiguratorModeInjectHosts, ConfiguratorModeInjectHostsRelays, ConfiguratorModeServerBalancer} {
 		t.Run(mode, func(t *testing.T) {
@@ -33,7 +45,7 @@ func TestClientTemplatePreviewAndApply(t *testing.T) {
 			}
 			template := summary["body"].(map[string]any)
 			if mode == ConfiguratorModeServerBalancer {
-				if !reflect.DeepEqual(template, buildServerBalancerTemplate()) {
+				if !reflect.DeepEqual(template, buildServerTemplate(plan.GeoDirect)) {
 					t.Fatal("unexpected client balancer in server mode")
 				}
 				return
@@ -82,7 +94,7 @@ func TestClientTemplatePreviewAndApply(t *testing.T) {
 					t.Fatal("primary exit bound to WARP")
 				}
 			}
-			published := buildInjectHostsTemplate(in.Bundle.ID, mode, topo, settings)
+			published := buildInjectTemplate(in.Bundle.ID, mode, topo, settings, plan.GeoDirect)
 			if !reflect.DeepEqual(template, published) {
 				t.Fatal("client preview differs from Apply")
 			}

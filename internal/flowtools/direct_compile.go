@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"github.com/looksmm/axottle/internal/auth"
 	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/geoassets"
 	"log"
 	"net"
 	"net/http"
@@ -140,11 +141,16 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		return nil, false
 	}
 	var cached struct {
+		GeoDirect       *geoassets.Policy   `json:"geo_direct"`
 		DeliveryVersion int                 `json:"delivery_version"`
 		Compiler        string              `json:"compiler"`
 		Configurator    flowconfig.Settings `json:"configurator"`
 	}
 	if json.Unmarshal([]byte(raw), &cached) != nil {
+		return nil, false
+	}
+	geo, err := geoassets.Load(ctx, db, project, flow)
+	if err != nil || !geo.Equal(cached.GeoDirect) {
 		return nil, false
 	}
 	if cached.Compiler == "direct-go" {
@@ -233,6 +239,7 @@ type dcPoolMember struct {
 }
 
 type dcCompileInput struct {
+	GeoDirect    *geoassets.Policy
 	Configurator flowconfig.Settings
 	Bundle       dcBundle
 	GraphID      string
@@ -455,6 +462,10 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 	}
 	if in.Bundle.DraftVersionID == "" {
 		return in, false, nil
+	}
+	in.GeoDirect, err = geoassets.Load(ctx, db, project, flow)
+	if err != nil {
+		return in, true, fmt.Errorf("read GeoAssets Direct: %w", err)
 	}
 	in.Configurator, _, err = flowconfig.Load(ctx, db, flow)
 	if err != nil {
@@ -1098,7 +1109,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		rawRules = append(rawRules, cloneMap(rule))
 	}
 	preview := classifyInjectTargets(injectTopology{Relays: make([]injectRelayTarget, len(entryNodeIDs))}, previewExits, rawRules, resolvedBalancers)
-	clientTemplate := buildBalancerTemplateSummary(in.Bundle.ID, in.Configurator.Mode, preview, cfg)
+	clientTemplate := buildBalancerTemplateSummary(in.Bundle.ID, in.Configurator.Mode, preview, cfg, in.GeoDirect)
 	// Include delivery in the revision even for relay-only and single-entry plans.
 
 	revBytes, _ := json.Marshal(map[string]any{
@@ -1167,6 +1178,10 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		},
 	}
 
+	if in.GeoDirect != nil {
+		doc["geo_direct"] = in.GeoDirect
+		doc["client_template"] = clientTemplate
+	}
 	if in.Bundle.Mode == "balanced" {
 		doc["balancer_template"] = clientTemplate
 	}
@@ -1781,18 +1796,21 @@ func clientTemplateName(flow, mode string) string {
 	return "AXO-" + strings.ToUpper(shortIDPrefix(flow)) + suffix
 }
 
-func buildBalancerTemplateSummary(flow, mode string, topo injectTopology, cfg bundleBalancerSettings) map[string]any {
+func buildBalancerTemplateSummary(flow, mode string, topo injectTopology, cfg bundleBalancerSettings, geo *geoassets.Policy) map[string]any {
 	if mode == "" {
 		mode = ConfiguratorModeInjectHosts
 	}
 	summary := map[string]any{"name": clientTemplateName(flow, mode), "mode": mode}
+	if geo != nil {
+		summary["geo_release"] = geo.Tag
+	}
 	if mode == ConfiguratorModeServerBalancer {
-		summary["body"] = buildServerBalancerTemplate()
+		summary["body"] = buildServerTemplate(geo)
 		summary["tag"] = "proxy"
 		summary["strategy"] = firstNonEmpty(stringVal(cfg.Strategy["type"]), "leastPing")
 		return summary
 	}
-	body := buildInjectHostsTemplate(flow, mode, topo, cfg)
+	body := buildInjectTemplate(flow, mode, topo, cfg, geo)
 	summary["body"] = body
 	for _, raw := range sliceAny(body["routing"].(map[string]any)["balancers"]) {
 		bal := raw.(map[string]any)

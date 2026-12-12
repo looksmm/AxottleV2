@@ -140,3 +140,27 @@ func TestRetiredModulesDoesNotFallBackToUIOrEngine(t *testing.T) {
 		}
 	}
 }
+
+func TestGeoDirectLegacyRoute(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "new"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	const chunk = "static/chunks/app/new/geo-assets/page-0eb74e285370a57a.js"
+	data := "<html><head></head><body><script>self.__next_f.push([1,\"1:" + chunk + "\\n\"])</script></body></html>"
+	if err := os.WriteFile(filepath.Join(dir, "new", "geo-assets.html"), []byte(data), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, native := range []bool{false, true} {
+		h := newStaticUIHandler(dir)
+		h.geoDirect = native
+		for _, path := range []string{"/new/geo-assets", "/new/geo-assets?view=profiles", "/new/geo-assets.txt"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			want := native && !strings.Contains(path, "profiles")
+			if w.Code != 200 || strings.Contains(w.Body.String(), "page-axottle-direct.js") != want || strings.Contains(w.Body.String(), chunk) == want {
+				t.Fatalf("native=%v path=%s code=%v body=%s", native, path, w.Code, w.Body.String())
+			}
+		}
+	}
+}

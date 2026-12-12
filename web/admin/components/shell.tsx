@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity,
+  Globe2,
   FileClock,
   FolderOpen,
   Workflow,
@@ -57,6 +58,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
       label: text("Проекты", "Projects"),
       icon: FolderOpen,
     },
+    ...(session.can("geo_assets.view")
+      ? [{ href: "/new/geo-assets", label: "GeoAssets", icon: Globe2 }] : []),
     ...(session.can("statuspage.view")
       ? [{ href: "/new/statuspage", label: "Statuspage", icon: Activity }] : []),
     ...(presentation.node_agents === "enabled" && session.can("nodes.view")
