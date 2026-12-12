@@ -145,7 +145,12 @@ func TestProjectDeliveryPresets(t *testing.T) {
 		}
 		return data
 	}
-	saved := call("a", "project", `{"mode":"inject_hosts_relays","fingerprint":"safari"}`, 200)
+	saved := call("a", "project", `{"mode":"inject_hosts_relays","fingerprint":"safari","disable_xhttp_ping":true}`, 200)
+	if saved["disable_xhttp_ping"] != true || call("a", "project", `{"fingerprint":"safari"}`, 200)["disable_xhttp_ping"] != true {
+		t.Fatal("old selector lost the XHTTP preference")
+	}
+	call("a", "project", `{"disable_xhttp_ping":"false"}`, 400)
+	call("a", "project", `{"preset":{"action":"recommend"},"disable_xhttp_ping":false}`, 400)
 	create := `{"preset":{"action":"create","name":"Рабочий"}}`
 	apply := `{"preset":{"action":"apply","name":"Рабочий"}}`
 	call("a", "project", create, 200)
@@ -162,18 +167,18 @@ func TestProjectDeliveryPresets(t *testing.T) {
 	if err := db.QueryRow("SELECT status='ready_to_apply' AND work_state='dirty' FROM connection_bundles WHERE id='b'").Scan(&dirty); err != nil || !dirty {
 		t.Fatal("unpublished settings shown as applied", err)
 	}
-	for _, key := range []string{"mode", "fingerprint", "balancer_settings"} {
+	for _, key := range []string{"mode", "fingerprint", "balancer_settings", "disable_xhttp_ping"} {
 		if !reflect.DeepEqual(data[key], saved[key]) {
 			t.Fatalf("not restored: %s", key)
 		}
 	}
 	recommended := call("b", "project", `{"preset":{"action":"recommend"}}`, 200)
-	if recommended["mode"] != "inject_hosts" || recommended["fingerprint"] != "firefox" || !reflect.DeepEqual(recommended["balancer_settings"], recommended["recommended"].(map[string]any)["balancer_settings"]) {
+	if recommended["disable_xhttp_ping"] != false || recommended["mode"] != "inject_hosts" || recommended["fingerprint"] != "firefox" || !reflect.DeepEqual(recommended["balancer_settings"], recommended["recommended"].(map[string]any)["balancer_settings"]) {
 		t.Fatal("incomplete recommendation")
 	}
 	call("b", "project", `{"preset":{"action":"update","name":"Рабочий"}}`, 200)
 	data = call("a", "project", apply, 200)
-	if !reflect.DeepEqual(data["balancer_settings"], recommended["balancer_settings"]) {
+	if data["disable_xhttp_ping"] != false || !reflect.DeepEqual(data["balancer_settings"], recommended["balancer_settings"]) {
 		t.Fatal("update lost")
 	}
 	call("a", "project", `{"preset":{"action":"delete","name":"Рабочий"}}`, 200)

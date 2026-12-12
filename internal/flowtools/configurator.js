@@ -60,6 +60,7 @@ function cfgPresetSummary(preset) {
   return [
     cfgDefaults.find(m=>m.id===preset.mode)?.title||preset.mode,
     preset.fingerprint||'отпечаток блоков',st.type||'стратегия пула',
+    typeof preset.disable_xhttp_ping==='boolean' && (preset.disable_xhttp_ping?'XHTTP PING выключен':'XHTTP PING 60/30 с'),
     settings.expected!=null && 'выходов '+settings.expected,
     settings.maxRTT && 'RTT до '+settings.maxRTT,
     settings.tolerance!=null && 'допуск '+Math.round(settings.tolerance*100)+'%',
@@ -161,10 +162,31 @@ async function configuratorEditor(box, flow) {
   const hint = element('p', 'Выбранный TLS-профиль применяется к публичному хосту, скрытым хостам и транзитным подключениям этого Flow. Настройки блоков сохраняются.', 'xj-muted');
   field.hidden = true;
   hint.hidden = true;
+  const pingField = element('label', '', 'xj-field axo-cfg-xhttp');
+  const ping = element('select', '', 'xj-select');
+  for (const [value, text] of [['on','Включена · 60 с / 30 с (рекомендуется)'], ['off','Выключена']]) {
+    const option = element('option', text);
+    option.value = value;
+    ping.append(option);
+  }
+  pingField.append(element('span', 'Проверка соединений XHTTP'), ping);
+  const pingHint = element('p', 'После 60 секунд без входящих данных сервер отправляет HTTP/2 PING. Если ответа нет ещё 30 секунд, сервер закрывает соединение. На общем входе действует настройка последнего применённого Flow.', 'xj-muted');
+  pingField.hidden = pingHint.hidden = true;
+  let pingDisabled = false;
+  function readPing(data) {
+    if (typeof data.disable_xhttp_ping === 'boolean') {
+      pingDisabled = data.disable_xhttp_ping;
+      pingField.hidden = pingHint.hidden = false;
+    }
+  }
+  ping.addEventListener('change', () => {
+    const disabled = ping.value === 'off';
+    if (!busy && disabled !== pingDisabled) void save({disable_xhttp_ping: disabled});
+  });
   const presets=element('section','','axo-cfg-presets');
   presets.hidden=true;
   let presetUI;
-  box.append(top, grid, field, hint, presets, feedback);
+  box.append(top, grid, field, hint, pingField, pingHint, presets, feedback);
 
   let currentMode = 'inject_hosts', fingerprint = '', modes = cfgDefaults, busy = false;
   const labels = {chrome: 'Chrome', firefox: 'Firefox', safari: 'Safari', ios: 'iOS', edge: 'Edge', android: 'Android'};
@@ -179,6 +201,8 @@ async function configuratorEditor(box, flow) {
   function draw() {
     fp.value = fingerprint;
     fp.disabled = busy;
+    ping.value = pingDisabled ? 'off' : 'on';
+    ping.disabled = busy;
     presetUI?.lock(busy);
     grid.replaceChildren();
     const active = modes.find(m => m.id === currentMode) || modes[0];
@@ -209,10 +233,12 @@ async function configuratorEditor(box, flow) {
     try {
       const d = await cfgApi(flow, change);
       if (!live()) return;
-      if (('fingerprint' in change && d.fingerprint !== change.fingerprint) ||
+      if (('disable_xhttp_ping' in change && d.disable_xhttp_ping !== change.disable_xhttp_ping) ||
+          ('fingerprint' in change && d.fingerprint !== change.fingerprint) ||
           ('mode' in change && d.mode !== change.mode)) {
         throw Error('Панель не подтвердила изменение. Обновите страницу.');
       }
+      readPing(d);
       currentMode = d.mode;
       fingerprint = d.fingerprint || '';
       if (Array.isArray(d.modes) && d.modes.length) modes = d.modes;
@@ -236,6 +262,7 @@ async function configuratorEditor(box, flow) {
   try {
     const d = await cfgApi(flow);
     if (!live()) return;
+    readPing(d);
     currentMode = d.mode || 'inject_hosts';
     if(d.recommended && Array.isArray(d.presets)){
       presetUI=cfgPresetEditor(presets,save);

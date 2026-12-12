@@ -129,3 +129,38 @@ test('one click applies a whole preset, saving and deleting do not publish or re
   assert.equal(reloads,2);
   assert.deepEqual(requests,['create','apply','update','delete'].map(action=>({action,name:'Мой набор'})).concat({action:'recommend'}));
 });
+
+test('XHTTP PING defaults on and restores the previous selection when a save fails',async()=>{
+  const data={mode:'inject_hosts',fingerprint:'firefox',disable_xhttp_ping:false};
+  const writes=[];
+  function element(tag,text='',classes=''){
+    return {tag,textContent:text,classes,children:[],dataset:{},
+      append(...nodes){this.children.push(...nodes)},replaceChildren(){this.children=[]},
+      setAttribute(){},addEventListener(event,fn){this[event]=fn}};
+  }
+  const ui=vm.createContext({project:()=>'project',opsScope:()=>()=>true,element,
+    fetch:async(url,opt)=>{
+      if(opt.method==='PUT'){
+        const patch=JSON.parse(opt.body);
+        writes.push(patch);
+        if(writes.length!==2) Object.assign(data,patch);
+      }
+      return {ok:true,json:async()=>({...data})};
+    }});
+  vm.runInContext(readFileSync(join(__dirname,'configurator.js'),'utf8'),ui);
+  const box=element('section');
+  await ui.configuratorEditor(box,'flow');
+  const field=box.children.find(el=>el.classes.includes('axo-cfg-xhttp'));
+  assert.equal(field.hidden,false);
+  const select=field.children.find(el=>el.tag==='select');
+  const change=async value=>{select.value=value;select.change();await new Promise(r=>setImmediate(r));};
+  assert.equal(select.value,'on');
+  await change('off');
+  assert.equal(select.value,'off');
+  await change('on');
+  assert.equal(select.value,'off');
+  assert.equal(box.children.at(-1).dataset.error,'true');
+  await change('on');
+  assert.equal(select.value,'on');
+  assert.deepEqual(writes,[{disable_xhttp_ping:true},{disable_xhttp_ping:false},{disable_xhttp_ping:false}]);
+});

@@ -455,11 +455,13 @@ dialog.axo-transit > * + * {
 }
 
 /* === Flow Configurator Mode Selector === */
+.axo-cfg-xhttp,
 .axo-cfg-fingerprint {
   flex: none;
   width: min(100%, 360px);
   margin-top: 12px;
 }
+.axo-cfg-xhttp[hidden],
 .axo-cfg-fingerprint[hidden] {
   display: none;
 }

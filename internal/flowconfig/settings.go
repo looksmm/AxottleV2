@@ -58,6 +58,8 @@ func configuratorModeCatalog() []configuratorModeOption {
 type Settings struct {
 	Mode        string `json:"mode"`
 	Fingerprint string `json:"fingerprint"`
+	// The zero value enables the tested server policy for existing Flows and presets.
+	DisableXHTTPPing bool `json:"disable_xhttp_ping"`
 }
 
 var fingerprints = []string{"chrome", "firefox", "safari", "ios", "edge", "android"}
@@ -81,9 +83,11 @@ func Ensure(ctx context.Context, db *sql.DB) error {
  bundle_id text PRIMARY KEY, mode text NOT NULL DEFAULT 'inject_hosts',
  fingerprint text NOT NULL DEFAULT '', updated_at timestamptz NOT NULL DEFAULT now());
  ALTER TABLE axottle_flow_configurator ADD COLUMN IF NOT EXISTS fingerprint text NOT NULL DEFAULT '';
+ ALTER TABLE axottle_flow_configurator ADD COLUMN IF NOT EXISTS disable_xhttp_ping boolean NOT NULL DEFAULT false;
  CREATE TABLE IF NOT EXISTS axottle_flow_presets (
  project_id text NOT NULL, name text NOT NULL, mode text NOT NULL, fingerprint text NOT NULL,
- balancer_settings jsonb NOT NULL, PRIMARY KEY(project_id,name))`)
+ balancer_settings jsonb NOT NULL, PRIMARY KEY(project_id,name));
+ ALTER TABLE axottle_flow_presets ADD COLUMN IF NOT EXISTS disable_xhttp_ping boolean NOT NULL DEFAULT false`)
 	if err == nil {
 		schema.db = db
 	}
@@ -96,7 +100,7 @@ func Load(ctx context.Context, db *sql.DB, flow string) (Settings, time.Time, er
 	if err := Ensure(ctx, db); err != nil {
 		return cfg, at, err
 	}
-	err := db.QueryRowContext(ctx, `SELECT mode,fingerprint,updated_at FROM axottle_flow_configurator WHERE bundle_id=$1`, flow).Scan(&cfg.Mode, &cfg.Fingerprint, &at)
+	err := db.QueryRowContext(ctx, `SELECT mode,fingerprint,disable_xhttp_ping,updated_at FROM axottle_flow_configurator WHERE bundle_id=$1`, flow).Scan(&cfg.Mode, &cfg.Fingerprint, &cfg.DisableXHTTPPing, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
@@ -114,9 +118,13 @@ var errInvalid = errors.New("Проверьте режим конфигурат�
 // Omitted fields keep their current values, including for older mode-only clients.
 // Setting fingerprint to the empty string explicitly restores per-block defaults.
 func Save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *string) (Settings, time.Time, error) {
+	return save(ctx, db, project, flow, mode, fp, nil)
+}
+
+func save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *string, disabled *bool) (Settings, time.Time, error) {
 	var cfg Settings
 	var at time.Time
-	if mode == nil && fp == nil {
+	if mode == nil && fp == nil && disabled == nil {
 		return cfg, at, errInvalid
 	}
 	if mode != nil {
@@ -145,7 +153,7 @@ func Save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *strin
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM connection_bundles WHERE id=$1 AND project_id=$2 FOR UPDATE`, flow, project).Scan(&lockedID); err != nil {
 		return cfg, at, err
 	}
-	cfg, at, err = saveLocked(ctx, tx, flow, mode, fp, nil)
+	cfg, at, err = saveLocked(ctx, tx, flow, mode, fp, disabled, nil)
 	if err != nil {
 		return cfg, at, err
 	}
@@ -155,15 +163,18 @@ func Save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *strin
 // The caller holds the bundle row lock. Mark a previously applied Flow dirty
 // only when delivery settings actually change. A preset and a field edit use
 // the same write path, with no intermediate state visible to compilation.
-func saveLocked(ctx context.Context, tx *sql.Tx, flow string, mode, fp *string, balancer json.RawMessage) (Settings, time.Time, error) {
+func saveLocked(ctx context.Context, tx *sql.Tx, flow string, mode, fp *string, disabled *bool, balancer json.RawMessage) (Settings, time.Time, error) {
 	var before Settings
-	err := tx.QueryRowContext(ctx, `SELECT mode,fingerprint FROM axottle_flow_configurator WHERE bundle_id=$1`, flow).Scan(&before.Mode, &before.Fingerprint)
+	err := tx.QueryRowContext(ctx, `SELECT mode,fingerprint,disable_xhttp_ping FROM axottle_flow_configurator WHERE bundle_id=$1`, flow).Scan(&before.Mode, &before.Fingerprint, &before.DisableXHTTPPing)
 	if errors.Is(err, sql.ErrNoRows) {
 		before.Mode = ConfiguratorModeInjectHosts
 	} else if err != nil {
 		return Settings{}, time.Time{}, err
 	}
 	cfg := before
+	if disabled != nil {
+		cfg.DisableXHTTPPing = *disabled
+	}
 	if mode != nil {
 		cfg.Mode = *mode
 	}
@@ -171,9 +182,9 @@ func saveLocked(ctx context.Context, tx *sql.Tx, flow string, mode, fp *string, 
 		cfg.Fingerprint = *fp
 	}
 	var at time.Time
-	err = tx.QueryRowContext(ctx, `INSERT INTO axottle_flow_configurator(bundle_id,mode,fingerprint)
- VALUES($1,$2,$3) ON CONFLICT(bundle_id) DO UPDATE SET mode=excluded.mode,
- fingerprint=excluded.fingerprint,updated_at=now() RETURNING updated_at`, flow, cfg.Mode, cfg.Fingerprint).Scan(&at)
+	err = tx.QueryRowContext(ctx, `INSERT INTO axottle_flow_configurator(bundle_id,mode,fingerprint,disable_xhttp_ping)
+ VALUES($1,$2,$3,$4) ON CONFLICT(bundle_id) DO UPDATE SET mode=excluded.mode,
+ fingerprint=excluded.fingerprint,disable_xhttp_ping=excluded.disable_xhttp_ping,updated_at=now() RETURNING updated_at`, flow, cfg.Mode, cfg.Fingerprint, cfg.DisableXHTTPPing).Scan(&at)
 	if err != nil {
 		return cfg, at, err
 	}
@@ -196,9 +207,10 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 		cfg, at, err = Load(r.Context(), db, flow)
 	} else {
 		var body struct {
-			Mode        *string        `json:"mode"`
-			Fingerprint *string        `json:"fingerprint"`
-			Preset      *presetRequest `json:"preset"`
+			Mode             *string        `json:"mode"`
+			Fingerprint      *string        `json:"fingerprint"`
+			DisableXHTTPPing *bool          `json:"disable_xhttp_ping"`
+			Preset           *presetRequest `json:"preset"`
 		}
 		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
 		if readErr != nil || json.Unmarshal(raw, &body) != nil {
@@ -206,13 +218,13 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 		} else if body.Preset != nil {
 			if !canEdit {
 				err = errPresetDenied
-			} else if body.Mode != nil || body.Fingerprint != nil {
+			} else if body.Mode != nil || body.Fingerprint != nil || body.DisableXHTTPPing != nil {
 				err = errPresetInvalid
 			} else if err = changePreset(r.Context(), db, project, flow, *body.Preset); err == nil {
 				cfg, at, err = Load(r.Context(), db, flow)
 			}
 		} else {
-			cfg, at, err = Save(r.Context(), db, project, flow, body.Mode, body.Fingerprint)
+			cfg, at, err = save(r.Context(), db, project, flow, body.Mode, body.Fingerprint, body.DisableXHTTPPing)
 		}
 	}
 	var presets []preset
@@ -239,7 +251,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 		return
 	}
-	result := map[string]any{"flow_id": flow, "mode": cfg.Mode, "fingerprint": cfg.Fingerprint, "fingerprints": fingerprints, "modes": configuratorModeCatalog()}
+	result := map[string]any{"flow_id": flow, "mode": cfg.Mode, "fingerprint": cfg.Fingerprint, "disable_xhttp_ping": cfg.DisableXHTTPPing, "fingerprints": fingerprints, "modes": configuratorModeCatalog()}
 	if canEdit {
 		result["presets"] = presets
 		result["recommended"] = recommended

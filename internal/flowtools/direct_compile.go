@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 3
+const directDeliveryVersion = 4
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -694,6 +694,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		entryInboundBlockIDs[tag] = eb.ID
 
 		inb, fp := buildEntryInbound(tag, eb.Data, in.Nodes[activeNids[0]], in.Configurator.Fingerprint)
+		flowconfig.ConfigureXHTTPPing(inb, in.Configurator.DisableXHTTPPing)
 		entryInbounds = append(entryInbounds, inb)
 		if fp != "" {
 			entryFingerprints[tag] = fp
@@ -881,6 +882,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			selectorTags = append(selectorTags, memberOutTag)
 			entryObsSelectors = append(entryObsSelectors, memberOutTag)
 
+			flowconfig.ConfigureXHTTPPing(inbObj, in.Configurator.DisableXHTTPPing)
 			transitInbounds = append(transitInbounds, inbObj)
 			transitInboundNodeIDs[transitInTag] = []string{ex.nodeID}
 			transitInboundBlockIDs[transitInTag] = ex.compositeID

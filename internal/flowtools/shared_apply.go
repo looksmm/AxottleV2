@@ -156,11 +156,12 @@ type activeTransitInbound struct {
 }
 
 type clientTransportSpec struct {
-	Network       string
-	SettingsKey   string
-	SettingsValue map[string]any
-	Path          string
-	Fingerprint   string
+	DisableXHTTPPing bool
+	Network          string
+	SettingsKey      string
+	SettingsValue    map[string]any
+	Path             string
+	Fingerprint      string
 }
 
 func extractEntryClientTransport(entryProfile *compiledProfile) clientTransportSpec {
@@ -189,6 +190,12 @@ func extractEntryClientTransport(entryProfile *compiledProfile) clientTransportS
 			if sv, ok := ss[k].(map[string]any); ok && len(sv) > 0 {
 				spec.SettingsKey = k
 				spec.SettingsValue = cloneMap(sv)
+				if k == "xhttpSettings" || k == "splithttpSettings" {
+					delete(spec.SettingsValue, "h2Params")
+					if extra, ok := spec.SettingsValue["extra"].(map[string]any); ok {
+						delete(extra, "h2Params")
+					}
+				}
 				if p := stringVal(sv["path"]); p != "" {
 					spec.Path = p
 				}
@@ -547,6 +554,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	configMode := cfg.Mode
 	directClientAccess := configMode == ConfiguratorModeInjectHosts
 	clientTransport := extractEntryClientTransport(entryProfile)
+	clientTransport.DisableXHTTPPing = cfg.DisableXHTTPPing
 	if cfg.Fingerprint != "" {
 		clientTransport.Fingerprint = cfg.Fingerprint
 		// Plans supplied by the paired compiler also pass through this path.
@@ -722,6 +730,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		// already occupied by a non-Xray process (e.g. nginx SelfSteal on exit nodes like PO-1).
 		entryPort := intendedEntryPort(rawInbound, draftPorts[blockID])
 		rawInbound["port"] = entryPort
+		flowconfig.ConfigureXHTTPPing(rawInbound, cfg.DisableXHTTPPing)
 		inspectedPorts := inspectedByNode[entryNodeID]
 		if safePort, reason := resolveSafeEntryPort(entryPort, existingProfCfg, nm, inspectedPorts); safePort == 0 {
 			return true, fmt.Errorf("нода %s: нет доступного входного порта", nm.Name)
@@ -786,7 +795,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if reuseExistingEntry {
 			profileUUID = liveProf.UUID
 			profileName = liveProf.Name
-			merged, sharedTag, err := mergeSharedEntryConfig(liveProf.Config, nodeFragment, nm.Domain, tag, entryPort, routeIDStr)
+			merged, sharedTag, err := mergeEntryWithPing(liveProf.Config, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
 			if err != nil {
 				return true, fmt.Errorf("merge shared entry config on %s: %w", nm.Name, err)
 			}
@@ -826,7 +835,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			profileName = "axottle-entry-" + sanitizeProfileSuffix(nm.Name, entryNodeID)
 			existingUUID := liveProf.UUID
 			baseCfg := existingProfCfg
-			merged, sharedTag, err := mergeSharedEntryConfig(baseCfg, nodeFragment, nm.Domain, tag, entryPort, routeIDStr)
+			merged, sharedTag, err := mergeEntryWithPing(baseCfg, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
 			if err != nil {
 				return true, fmt.Errorf("build entry config on %s: %w", nm.Name, err)
 			}
@@ -1410,6 +1419,22 @@ func appendPerExitVlessRouteRules(rules []any, inboundTag string, outbounds []an
 	}
 	out = append(out, rules...)
 	return out
+}
+
+// A shared listener keeps its existing transport, credentials and tag. Apply
+// the two timeout fields to the selected live listener, not other Flows.
+func mergeEntryWithPing(existing, fragment map[string]any, domain, tag string, port int, route string, disabled bool) (map[string]any, string, error) {
+	merged, active, err := mergeSharedEntryConfig(existing, fragment, domain, tag, port, route)
+	if err == nil {
+		for _, item := range sliceAny(merged["inbounds"]) {
+			inbound, _ := item.(map[string]any)
+			if stringVal(inbound["tag"]) == active {
+				flowconfig.ConfigureXHTTPPing(inbound, disabled)
+				break
+			}
+		}
+	}
+	return merged, active, err
 }
 
 // mergeSharedEntryConfig builds or updates a RU-5-style combined entry profile
@@ -3771,6 +3796,28 @@ func exitChainPort(external, hop int) int {
 	return 10000 + external + hop - 1
 }
 
+// Keep the listener's HTTP/2 limits local to this node even when its client
+// transport (path, mode, etc.) is refreshed from the entry profile.
+func updateExitTransport(ss map[string]any, spec clientTransportSpec) {
+	if spec.SettingsKey == "" || len(spec.SettingsValue) == 0 {
+		return
+	}
+	next := cloneMap(spec.SettingsValue)
+	if spec.SettingsKey == "xhttpSettings" || spec.SettingsKey == "splithttpSettings" {
+		advanced := func(x map[string]any) map[string]any {
+			if extra, ok := x["extra"].(map[string]any); ok {
+				return extra
+			}
+			return x
+		}
+		old, _ := ss[spec.SettingsKey].(map[string]any)
+		if h2 := advanced(old)["h2Params"]; h2 != nil {
+			advanced(next)["h2Params"] = h2
+		}
+	}
+	ss[spec.SettingsKey] = next
+}
+
 // buildPerExitNodeConfig constructs a clean standalone Xray config for one exit
 // node (axottle-exit-<NAME>), merging with any existing live config on that
 // exit profile, preserving existing REALITY credentials, ensuring every port has
@@ -3884,6 +3931,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 	// (exit-<NODE>-<PORT>-<role>) so Remnawave never rejects it with HTTP 409 A113
 	// when a legacy axottle-cu-*-transit profile still exists in Remnawave.
 	addedTagMap := map[string]string{} // old plan tag -> new exit tag
+	selected := map[string]bool{}      // shared exits can also serve unrelated Flows
 	usedExitTags := map[string]bool{}
 	for _, ex := range finalInbounds {
 		if t := stringVal(ex["tag"]); t != "" {
@@ -3908,11 +3956,13 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		wantWarp := inboundUsesWarp(oldTag, planRules)
 		sids := inboundShortIDs(m)
 		if len(sids) > 0 {
-			if _, ok := existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])]; ok {
+			if prior, ok := existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])]; ok {
+				selected[stringVal(prior["tag"])] = true
 				continue
 			}
 		}
-		if _, ok := existingByPortWarp[fmt.Sprintf("%d|%v", port, wantWarp)]; ok {
+		if prior, ok := existingByPortWarp[fmt.Sprintf("%d|%v", port, wantWarp)]; ok {
+			selected[stringVal(prior["tag"])] = true
 			continue
 		}
 
@@ -3937,6 +3987,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 
 		finalInbounds = append(finalInbounds, m)
 		addedTagMap[oldTag] = newTag
+		selected[newTag] = true
 		if len(inboundShortIDs(m)) > 0 {
 			existingByPortShort[fmt.Sprintf("%d|%s", port, inboundShortIDs(m)[0])] = m
 		}
@@ -4031,13 +4082,15 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 				roleSlug = "warp"
 			}
 			cTag := fmt.Sprintf("exit-%s-%d-client-%s-%s", nodeSlug, extPort, wantClientNet, roleSlug)
+			if !selected[baseTag] {
+				continue
+			}
+			selected[cTag] = true
 			if existing, ok := clientExisting[cTag]; ok {
 				// Update transport settings in place while preserving live privateKey & shortIds.
 				if ss, ok := existing["streamSettings"].(map[string]any); ok {
 					ss["network"] = wantClientNet
-					if clientTransport.SettingsKey != "" && len(clientTransport.SettingsValue) > 0 {
-						ss[clientTransport.SettingsKey] = cloneMap(clientTransport.SettingsValue)
-					}
+					updateExitTransport(ss, clientTransport)
 				}
 				continue
 			}
@@ -4064,9 +4117,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 					"shortIds":    []any{genSID},
 				},
 			}
-			if clientTransport.SettingsKey != "" && len(clientTransport.SettingsValue) > 0 {
-				ss[clientTransport.SettingsKey] = cloneMap(clientTransport.SettingsValue)
-			}
+			updateExitTransport(ss, clientTransport)
 			cIn := map[string]any{
 				"tag":      cTag,
 				"listen":   "127.0.0.1",
@@ -4359,6 +4410,9 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		tag := stringVal(in["tag"])
 		if preservedEntryTagSet[tag] {
 			continue
+		}
+		if selected[tag] {
+			flowconfig.ConfigureXHTTPPing(in, clientTransport.DisableXHTTPPing)
 		}
 		inboundTags = append(inboundTags, tag)
 		ss, _ := in["streamSettings"].(map[string]any)
