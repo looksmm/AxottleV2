@@ -28,7 +28,7 @@ const art = () => {
  return `<img alt="" src="${landscape}" style="width:100%;height:100%;object-fit:cover;object-position:center 75%">`
 }
 const status = (x) =>
-  !x.Running
+  x.Deleting ? badge(x.Fault ? 'Удаление остановлено' : 'Удаление…') : !x.Running
     ? badge(x.Published ? 'Приостановлен' : 'Черновик')
     : x.Fault
       ? badge('Ошибка Telegram')
@@ -118,7 +118,7 @@ function plan() {
 }
 const tabs = ['Обзор', 'Бот', 'Подписки', 'Тарифы', 'Финансы', 'Аудитория', 'Управление'];
 const css = `
-axottle-franchises{--line:var(--axo-border);--mut:var(--axo-text-muted);--tone:var(--axo-accent);overflow-wrap:anywhere;padding:22px}
+axottle-franchises{scroll-margin-top:94px;--line:var(--axo-border);--mut:var(--axo-text-muted);--tone:var(--axo-accent);overflow-wrap:anywhere;padding:22px}
 axottle-franchises .fr-cols,axottle-franchises .fr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:15px}
 axottle-franchises .fr-grid{grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))}
 axottle-franchises .fr-grid section{overflow:hidden}
@@ -155,7 +155,7 @@ axottle-franchises [role=status]{color:var(--axo-status-ok)}
 axottle-franchises [role=status].bad{color:var(--axo-status-warn)}
 axottle-franchises input,axottle-franchises select,axottle-franchises textarea{width:100%}
 axottle-franchises .fr-check input{width:20px}
-@media(max-width:850px){axottle-franchises{padding:5px}axottle-franchises .fr-nums{grid-template-columns:1fr 1fr}axottle-franchises .fr-nums>div:nth-child(3){border:0;padding:0}}
+@media(max-width:850px){axottle-franchises{padding:5px;scroll-margin-top:132px}axottle-franchises .fr-nums{grid-template-columns:1fr 1fr}axottle-franchises .fr-nums>div:nth-child(3){border:0;padding:0}}
 `;
 class Franchises extends HTMLElement {
   connectedCallback() {
@@ -179,12 +179,15 @@ class Franchises extends HTMLElement {
       this.cancel = new AbortController();
       this.pid = workspace();
       this.list = null;
-      this.item = null;
+      this.item = this.removal = null;
       this.token = '';
       this.busy = false;
       this.view = 0;
       this.innerHTML = '<p>Загрузка…</p>';
       this.run('load');
+    } else if (this.item?.Deleting && !this.item.Fault && !this.busy && !this.removal && Date.now() >= (this.pollAt || 0)) {
+      this.pollAt = Date.now() + 2200;
+      this.run('purge-status');
     }
   }
   async api(action = '', body) {
@@ -226,6 +229,7 @@ class Franchises extends HTMLElement {
   }
   async open(x) {
     this.item = x;
+    this.removal = null;
     this.cfg = structuredClone(x.Draft);
     this.cfg.Icons ??= {};
     this.cfg.Screens = { ...defaults().Screens, ...this.cfg.Screens };
@@ -238,6 +242,7 @@ class Franchises extends HTMLElement {
     this.metric = 'Stars';
     this.dirty = false;
     this.report = null;
+    if (x.Deleting) return;
     if (x.ID) this.report = (await this.api('report?id=' + x.ID)).report;
     await this.catalog();
   }
@@ -272,6 +277,37 @@ class Franchises extends HTMLElement {
         if (this.dirty && !confirm('Заменить изменения сохранённой версией?')) return;
         await this.refresh();
         if (this.item) await this.open(this.item);
+      } else if (action === 'purge-preview') {
+        if (this.dirty) throw Error('Сохраните изменения или загрузите сохранённую версию.');
+        const { ID, Revision } = this.item;
+        this.notice('Проверяем состав франшизы и привязки…');
+        this.removal = (await this.api('delete-preview', { ID, Revision })).preview;
+        scroll = true;
+      } else if (action === 'purge-cancel') {
+        this.removal = null;
+        scroll = true;
+      } else if (action === 'purge-confirm') {
+        const { ID, Revision } = this.item;
+        const Name = this.querySelector('[data-k="purge-name"]').value;
+        const Disconnect = !!this.querySelector('[data-k="purge-access"]')?.checked;
+        if (Name !== this.removal.Name || (this.removal.Access && !Disconnect)) return;
+        const { Digest } = this.removal;
+        const result = await this.api('delete', { ID, Revision, Name, Digest, Disconnect });
+        if (!result.accepted) throw Error('Обновите список франшиз и повторите проверку.');
+        this.removal = this.report = null;
+        this.token = '';
+        this.item.Deleting = true;
+        this.item.Fault = '';
+        this.item.Running = false;
+        this.pollAt = Date.now() + 1200;
+        scroll = true;
+      } else if (action === 'purge-status') {
+        await this.refresh();
+        if (!this.item) {
+          this.cfg = this.cat = this.report = null;
+          msg = 'Франшиза удалена. Все этапы очистки завершены.';
+          scroll = true;
+        }
       } else if (action === 'tab') {
         this.tab = i;
         this.confirm = '';
@@ -352,6 +388,12 @@ class Franchises extends HTMLElement {
   input(el) {
     const k = el.dataset.k;
     if (!k || this.busy) return;
+    if (k === 'purge-name' || k === 'purge-access') {
+      const match = this.querySelector('[data-k="purge-name"]').value === this.removal.Name;
+      this.querySelector('[data-do="purge-confirm"]').disabled =
+        !match || (!!this.removal.Access && !this.querySelector('[data-k="purge-access"]').checked);
+      return;
+    }
     if (k === 'screen') {
       this.run('screen:' + el.value);
       return;
@@ -483,6 +525,7 @@ class Franchises extends HTMLElement {
   detail() {
     const x = this.item,
       c = this.cfg;
+    if (this.removal || x.Deleting) return this.removalView(x);
     const head = `<header><div><h1>${esc(x.ID ? x.Draft.Name : 'Новая франшиза')}</h1><p>${x.Username ? '@' + esc(x.Username) + ' · ' : ''}${x.ID ? 'Черновик №' + x.Revision + (x.Published ? (x.Running ? ' · В работе №' : ' · Приостановлена №') + x.Published : '') : 'Создайте сервис по образцу HideNetrobot'}</p></div><div>${x.ID ? btn('Обновить', 'reload', 'outline', 'md') : ''}${btn('Сохранить черновик', 'save', 'primary', 'md')}</div></header>`;
     const bar = `<div class="fr-tabs">${map(tabs, (t, i) => btn(t, 'tab:' + i, 'ghost', 'md').replace('<button', '<button class="' + (this.tab === i ? 'current' : '') + '"'))}</div>`;
     const warning = this.confirm
@@ -753,6 +796,34 @@ class Franchises extends HTMLElement {
         ) + this.chart()
       : card(heading('Клиенты', 'Сохраните бота, чтобы открыть отчёт.'));
   }
+  removalView(x) {
+    const p = this.removal;
+    const notice = '<div role="status" aria-live="polite"></div>';
+    if (!p) return notice + card(
+      heading(x.Fault ? 'Удаление приостановлено' : 'Удаляем франшизу', x.Draft.Name),
+      x.Fault ? `<p>${esc(x.Fault)}</p>` : '<p>Бот остановлен. Можно закрыть эту страницу. Очистка продолжится на сервере.</p>',
+      x.Fault ? '<p>Часть данных уже могла быть удалена. После устранения причины повторите проверку. Панель продолжит с сохранённого шага.</p>' : '',
+      group(btn('Все франшизы', 'back'), x.Fault ? btn('Продолжить удаление', 'purge-preview') : btn('Проверить статус', 'purge-status')),
+    );
+    const hosts = (p.Hosts || []).join(', ');
+    const dns = (p.DNS || []).join(', ');
+    return notice + card(
+      heading(x.Deleting ? 'Продолжить удаление' : 'Удаление франшизы', p.Name + (p.Username ? ' · @' + p.Username : '')),
+      `<div class="fr-alert">${x.Deleting ? 'Показан исходный список. Часть данных уже могла быть удалена.' : p.Running ? 'Бот остановится сразу после подтверждения.' : 'Франшиза будет удалена.'} Восстановить данные через панель будет нельзя.</div>`,
+      heading('В панели', 'Настройки, токен, меню, история, статистика, заказы, очередь ответов и кэш фотографий.'),
+      this.stats([['Клиенты', p.Clients], ['Заказы', p.Orders], ['Версии', p.History], ['Фото в кэше', p.Photos]]),
+      heading('В Remnawave', 'Будут удалены только перечисленные ресурсы этой франшизы.'),
+      this.stats([['Подписки', p.Access], ['Из них активны', p.Active], ['Внешние сквады', p.Squads], ['Страницы', p.Pages]]),
+      p.Resources?.length ? heading('Сквады и страницы для удаления', p.Resources.join(', ')) : '',
+      hosts ? heading('Освободятся домены', hosts) : '',
+      dns ? heading('Будут удалены записи DNS', dns) : '',
+      heading('Что сохранится', 'Сам бот в BotFather, сообщения в Telegram, исходные файлы по внешним ссылкам, ноды, общие настройки и добавленные вручную записи DNS.'),
+      map(p.Preserved, text => `<p>${esc(text)}</p>`),
+      p.Access ? check('Подтверждаю удаление подписок этой франшизы. Доступ клиентов прекратится.', 'purge-access', false) : '',
+      field('Для подтверждения введите «' + p.Name + '»', 'purge-name', ''),
+      group(btn('Отмена', 'purge-cancel'), btn('Удалить навсегда', 'purge-confirm', 'danger', 'md', true)),
+    );
+  }
   manage() {
     const x = this.item;
     return (
@@ -776,6 +847,10 @@ class Franchises extends HTMLElement {
           ),
         ),
       ) +
+      (x.ID ? card(
+        heading('Удаление франшизы', 'Перед подтверждением вы увидите список данных и ресурсов, которые будут удалены.'),
+        group(btn('Удалить франшизу', 'purge-preview', 'danger', 'md')),
+      ) : '') +
       card(
         heading(
           'История изменений',

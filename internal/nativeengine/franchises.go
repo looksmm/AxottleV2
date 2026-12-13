@@ -105,6 +105,32 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 			fail(404, "Неизвестный раздел.")
 			return
 		}
+	} else if r.Method == "POST" && (path == "delete-preview" || path == "delete") {
+		var in franchise.DeleteInput
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.Project != pid || in.ID == "" || in.Revision <= 0 {
+			fail(400, "Проверьте выбранную франшизу и проект.")
+			return
+		}
+		confirm := path == "delete"
+		preview, e := s.Delete(ctx, pid, in, confirm)
+		if e != nil {
+			code := 422
+			if errors.Is(e, franchise.ErrConflict) {
+				code = 409
+			} else if errors.Is(e, franchise.ErrAccess) {
+				code = 403
+			}
+			fail(code, e.Error())
+			return
+		}
+		if confirm {
+			a.recordAudit(ctx, op, "franchise.delete", "franchise", in.ID, preview.Name, "Подтверждено удаление франшизы", true)
+			result["accepted"] = true
+		} else {
+			result["preview"] = preview
+		}
 	} else if r.Method == "POST" && (path == "save" || path == "publish" || path == "pause" || path == "provision" || path == "bind" || path == "restore") {
 		var input franchise.Change
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 192<<10))

@@ -46,6 +46,9 @@ func (r remote) call(ctx context.Context, method, path string, body, out any) er
 		return errRemote
 	}
 	defer res.Body.Close()
+	if method == "DELETE" && res.StatusCode == http.StatusNoContent {
+		return nil
+	}
 	var env struct {
 		Response  json.RawMessage
 		ErrorCode string
@@ -53,10 +56,10 @@ func (r remote) call(ctx context.Context, method, path string, body, out any) er
 	if json.NewDecoder(io.LimitReader(res.Body, 12<<20)).Decode(&env) != nil {
 		return errRemote
 	}
-	if res.StatusCode == 404 && env.ErrorCode == "A063" {
+	if res.StatusCode == 404 && (env.ErrorCode == "A063" || env.ErrorCode == "A025" && strings.HasPrefix(path, "/users/")) {
 		return errMissing
 	}
-	if res.StatusCode < 200 || res.StatusCode >= 300 || len(env.Response) == 0 || string(env.Response) == "null" || json.Unmarshal(env.Response, out) != nil {
+	if res.StatusCode < 200 || res.StatusCode >= 300 || len(env.Response) == 0 || string(env.Response) == "null" || out != nil && json.Unmarshal(env.Response, out) != nil {
 		return errRemote
 	}
 	return nil

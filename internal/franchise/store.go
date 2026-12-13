@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const columns = `id,project_id,revision,coalesce(published,0),draft,username,bot_id is not null,running,seen,fault,
+const columns = `id,project_id,revision,coalesce(published,0),draft,username,bot_id is not null,running,seen,fault,deletion IS NOT NULL,
 exists(select 1 from franchise_claims h join franchise_claims x on x.service=h.service
  where h.service=franchise_services.id and h.resource='host:'||(draft->>'Domain')
  and x.resource='external:'||(draft->>'External'))`
@@ -19,7 +19,7 @@ type scanner interface{ Scan(...any) error }
 func read(row scanner) (Record, error) {
 	var v Record
 	var raw []byte
-	if e := row.Scan(&v.ID, &v.Project, &v.Revision, &v.Published, &raw, &v.Username, &v.HasToken, &v.Running, &v.Last, &v.Fault, &v.Bound); e != nil {
+	if e := row.Scan(&v.ID, &v.Project, &v.Revision, &v.Published, &raw, &v.Username, &v.HasToken, &v.Running, &v.Last, &v.Fault, &v.Deleting, &v.Bound); e != nil {
 		return v, e
 	}
 	return v, json.Unmarshal(raw, &v.Draft)
@@ -67,7 +67,7 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 			return v, ErrAccess
 		}
 		v, e = read(s.DB.QueryRowContext(ctx, "SELECT "+columns+" FROM franchise_services WHERE id=$1 AND project_id=$2 AND live IS NOT DISTINCT FROM $3::jsonb", in.ID, pid, live))
-		if e != nil || in.Revision != v.Revision {
+		if e != nil || in.Revision != v.Revision || v.Deleting {
 			return v, ErrConflict
 		}
 	} else {
@@ -182,7 +182,7 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	}
 	var current int64
 	var bound sql.NullInt64
-	if tx.QueryRowContext(ctx, `SELECT revision,bot_id FROM franchise_services WHERE project_id=$1 AND id=$2 FOR NO KEY UPDATE`, pid, v.ID).Scan(&current, &bound) != nil || current != in.Revision {
+	if tx.QueryRowContext(ctx, `SELECT revision,bot_id FROM franchise_services WHERE project_id=$1 AND id=$2 AND deletion IS NULL FOR NO KEY UPDATE`, pid, v.ID).Scan(&current, &bound) != nil || current != in.Revision {
 		return v, ErrConflict
 	}
 	if (action == "publish" || action == "bind") && v.Published == 0 {

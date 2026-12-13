@@ -196,6 +196,7 @@ func saveRoutes(path string, list routes) error {
 }
 
 type record struct {
+	ID      string `json:"id,omitempty"`
 	Name    string `json:"name"`
 	Type    string `json:"type"`
 	Content string `json:"content"`
@@ -205,10 +206,16 @@ type record struct {
 }
 
 func (m *manager) cf(ctx context.Context, token, host string, create *record) ([]record, error) {
+	return m.recordRequest(ctx, token, host, create, "")
+}
+func (m *manager) recordRequest(ctx context.Context, token, host string, create *record, remove string) ([]record, error) {
 	endpoint := "https://api.cloudflare.com/client/v4/zones/" + m.ZoneID + "/dns_records"
 	method := "GET"
 	var body io.Reader
-	if create == nil {
+	if remove != "" {
+		method = "DELETE"
+		endpoint += "/" + remove
+	} else if create == nil {
 		endpoint += "?name=" + url.QueryEscape(host) + "&per_page=100"
 	} else {
 		method = "POST"
@@ -232,7 +239,7 @@ func (m *manager) cf(ctx context.Context, token, host string, create *record) ([
 	if res.StatusCode < 200 || res.StatusCode >= 300 || json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&env) != nil || !env.Success {
 		return nil, errDNS
 	}
-	if create != nil {
+	if create != nil || remove != "" {
 		return nil, nil
 	}
 	var items []record
@@ -242,7 +249,7 @@ func (m *manager) cf(ctx context.Context, token, host string, create *record) ([
 	return items, nil
 }
 
-// Never replace or delete a DNS record. Recovery after an ambiguous create
+// Binding never replaces or deletes a DNS record. Recovery after an ambiguous create
 // requires the exact ownership comment or an explicitly preapproved name.
 func (m *manager) dns(ctx context.Context, v binding) error {
 	token, e := readSecret(m.TokenFile)
@@ -286,6 +293,10 @@ func (m *manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b, e := io.ReadAll(http.MaxBytesReader(w, r.Body, 2048))
+	if r.Header.Get("X-Axottle-Cleanup") != "" {
+		m.cleanup(w, r, b, e)
+		return
+	}
 	var v binding
 	now := time.Now().Unix()
 	if e != nil || !hmac.Equal([]byte(r.Header.Get("X-Axottle-Binding")), []byte(sign(m.key, b))) || json.Unmarshal(b, &v) != nil || v.Issued < now-60 || v.Issued > now+60 {

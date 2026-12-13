@@ -146,7 +146,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
  WHERE s.running AND o.retry<=now() AND (o.status IN ('verify','paid','refund_check') OR (o.status='delivered' AND o.notice IS NULL AND o.attempt<10 AND coalesce(s.send_after,'-infinity')<=now()))
  AND NOT EXISTS(SELECT FROM franchise_orders older WHERE older.service=o.service AND older.chat=o.chat AND older.status='paid'
  AND (older.paid,older.id)<(o.paid,o.id) AND o.status='paid')
- ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target)
+ ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED FOR KEY SHARE OF s SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target)
 	if e == sql.ErrNoRows {
 		return false, nil
 	}
@@ -175,6 +175,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
 }
 func (s Service) Run(ctx context.Context) {
 	go s.drain(ctx)
+	go s.purgeLoop(ctx)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {

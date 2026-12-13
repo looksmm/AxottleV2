@@ -48,8 +48,18 @@ func setupDomains(t *testing.T, pid, cid string) (*manager, map[string][]record)
 				if json.NewDecoder(r.Body).Decode(&item) != nil || len(records[item.Name]) != 0 || item.Proxied || item.Content != m.IP || item.Comment == "" {
 					t.Fatal("unexpected DNS write")
 				}
+				item.ID = uid()
 				records[item.Name] = []record{item}
 				w.WriteHeader(503) // Lost response: require readback, not duplicate creation.
+			case "DELETE":
+				for h, items := range records {
+					if len(items) == 1 && items[0].ID != "" && strings.HasSuffix(r.URL.Path, "/"+items[0].ID) {
+						delete(records, h)
+						w.WriteHeader(503) // successful delete, lost response
+						return
+					}
+				}
+				t.Error("unexpected DNS removal")
 			default:
 				t.Fatal("unsafe DNS request")
 			}
@@ -163,5 +173,70 @@ func TestSubscriptionPagePrefix(t *testing.T) {
 		if want == "" && res.StatusCode != 404 || want != "" && string(body) != want {
 			t.Errorf("%s: %d %q", path, res.StatusCode, body)
 		}
+	}
+}
+
+func TestManagedRelease(t *testing.T) {
+	m, dns := setupDomains(t, "project", "conn")
+	ctx := t.Context()
+	s := Service{}
+	const host = "a.example.org"
+	const prior = "existing.example.org"
+	cfg := Config{Connection: "conn", External: external, Domain: host}
+	if e := s.bindDomain(ctx, "project", "owner", cfg); e != nil {
+		t.Fatal(e)
+	}
+	dns[prior] = []record{{Name: prior, Type: "A", Content: m.IP}}
+	cfg.Domain = prior
+	if e := s.bindDomain(ctx, "project", "owner", cfg); e != nil {
+		t.Fatal(e)
+	}
+	zs, e := zonesFor("project", []string{host})
+	if e != nil || len(zs) != 1 {
+		t.Fatal(zs, e)
+	}
+	z := zs[0]
+	plans, e := z.cleanup(ctx, "owner", routePlan{})
+	if e != nil || len(plans) != 2 || !plans[0].DNS || plans[1].DNS {
+		t.Fatal(plans, e)
+	}
+	if _, e = z.cleanup(ctx, "other", plans[0]); e == nil {
+		t.Fatal("cross owner cleanup")
+	}
+	changed := plans[0]
+	changed.Stamp = hash("stale")
+	if _, e = z.cleanup(ctx, "owner", changed); e == nil {
+		t.Fatal("stale cleanup")
+	}
+	if len(dns) != 2 {
+		t.Fatal("modified before confirmation")
+	}
+	for _, p := range plans {
+		for i := 0; i < 2; i++ {
+			if _, e = z.cleanup(ctx, "owner", p); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	if entries, e := readRoutes(m.Registry); e != nil || len(entries) != 0 || len(dns) != 1 || len(dns[prior]) != 1 {
+		t.Fatal("route or DNS ownership")
+	}
+	cfg.Domain = host
+	if e = s.bindDomain(ctx, "project", "owner", cfg); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = z.cleanup(ctx, "owner", plans[0]); e == nil {
+		t.Fatal("replayed after rebind")
+	}
+	dns[host][0].Comment = "manual"
+	if _, e = z.cleanup(ctx, "owner", plans[0]); e == nil {
+		t.Fatal("stale proof accepted")
+	}
+	newPlan, e := z.cleanup(ctx, "owner", routePlan{})
+	if e != nil || len(newPlan) != 1 || newPlan[0].DNS {
+		t.Fatal(newPlan, e)
+	}
+	if _, e = z.cleanup(ctx, "owner", newPlan[0]); e != nil || len(dns[host]) != 1 {
+		t.Fatal("manual DNS modified", e)
 	}
 }

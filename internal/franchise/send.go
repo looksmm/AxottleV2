@@ -137,7 +137,7 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 	lane.mu.Lock()
 	defer lane.mu.Unlock()
 	var wait sql.NullTime
-	if err := s.DB.QueryRowContext(ctx, "SELECT send_after FROM franchise_services WHERE id=$1", id).Scan(&wait); err != nil {
+	if err := s.DB.QueryRowContext(ctx, "SELECT send_after FROM franchise_services WHERE id=$1 AND running AND deletion IS NULL", id).Scan(&wait); err != nil {
 		return err
 	}
 	if wait.Valid && wait.Time.After(time.Now()) {

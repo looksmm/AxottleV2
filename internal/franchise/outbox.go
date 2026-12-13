@@ -69,7 +69,7 @@ func (s Service) flush(parent context.Context, service string) bool {
 		return true
 	}
 	if err != nil {
-		_, _ = s.DB.ExecContext(finish, `UPDATE franchise_services SET fault='Telegram не принял ответ бота.' WHERE id=$1 AND published=$2`, id, epoch)
+		_, _ = s.DB.ExecContext(finish, `UPDATE franchise_services SET fault='Telegram не принял ответ бота.' WHERE id=$1 AND published=$2 AND deletion IS NULL`, id, epoch)
 	}
 	_, _ = s.DB.ExecContext(finish, "DELETE FROM franchise_replies WHERE service=$1 AND update_id=$2", id, updateID)
 	return true

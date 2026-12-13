@@ -67,12 +67,12 @@ type Config struct {
 	Icons                                                   map[string]string
 }
 type Record struct {
-	ID, Project, Username    string
-	Revision, Published      int64
-	Draft                    Config
-	Running, HasToken, Bound bool
-	Last                     *time.Time
-	Fault                    string
+	ID, Project, Username              string
+	Revision, Published                int64
+	Draft                              Config
+	Running, HasToken, Bound, Deleting bool
+	Last                               *time.Time
+	Fault                              string
 }
 type Change struct {
 	ID, Project, Token string

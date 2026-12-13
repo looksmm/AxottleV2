@@ -56,3 +56,4 @@ CREATE TABLE IF NOT EXISTS franchise_replies(
  PRIMARY KEY(service,update_id)
 );
 CREATE INDEX IF NOT EXISTS franchise_reply_due ON franchise_replies(due);
+ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS deletion jsonb;
