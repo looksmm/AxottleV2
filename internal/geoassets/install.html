@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Правила маршрутизации · Direct</title>
+<style>
+:root {color-scheme:light dark;--bg:light-dark(#f8f6f6,#0e0a0b);--card:light-dark(#fff,#1a1114);--line:light-dark(#eadcde,#39282e);--ink:light-dark(#23181b,#f5edef);--muted:light-dark(#716469,#b6a8ac)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.53 system-ui,sans-serif}
+main{width:min(650px,100%);margin:0 auto;padding:clamp(24px,6vw,64px) 18px}
+h1{font-size:clamp(24px,5vw,36px);line-height:1.15;letter-spacing:-.03em;margin:12px 0}
+p,small{color:var(--muted)}small{font-size:13px}details{margin-top:12px;border:1px solid var(--line);border-radius:18px;background:var(--card);padding:16px 18px}
+summary{cursor:pointer;font-size:18px;font-weight:600}details[open] summary{border-bottom:1px solid var(--line);padding-bottom:12px}
+a{display:inline-block;padding:8px 14px;border:1px solid var(--line);border-radius:14px;color:inherit;text-decoration:none;margin:4px 4px 4px 0;font-size:14px;font-weight:500}
+a.primary{background:#c91f39;color:white;border-color:transparent}a:hover{filter:brightness(.91)}footer{margin-top:24px}
+</style></head><body><main>
+<small>DIRECT · {{.Tag}}</small>
+<h1>Правила маршрутизации</h1>
+<p>Выбранные сайты и IP-адреса будут открываться напрямую с устройства, через вашего интернет-провайдера.</p>
+<p>{{if .Auto}}Сначала обновите подписку в приложении. Ниже доступны инструкции и файлы для ручной настройки.{{else}}Выберите приложение. Файлы дополняют существующую конфигурацию и не содержат серверов для подключения.{{end}}</p>
+{{range .Apps}}<details><summary>{{.Label}}</summary>
+<p>{{.Help}}</p>
+{{if .Import}}<a class="primary" href="{{.Import}}">Добавить в {{.Label}}</a>{{end}}
+{{if .File}}<a href="{{.File}}" download>Скачать {{.File}}</a><a href="{{.File}}">Открыть ссылку</a>{{end}}
+{{if .Off}}<a href="{{.Off}}">Отключить встроенную маршрутизацию</a>{{end}}
+</details>{{end}}
+{{if .Geo}}<footer><small>Базы Runet Freedom · {{if .Dates}}ежедневная проверка версий{{else}}закреплённая версия{{end}}</small><br>
+<a href="geosite.dat">geosite.dat</a><a href="geoip.dat">geoip.dat</a></footer>{{end}}
+</main></body></html>

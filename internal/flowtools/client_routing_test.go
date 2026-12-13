@@ -1,0 +1,190 @@
+package flowtools
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/looksmm/axottle/internal/geoassets"
+	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/axottle/internal/secretstore"
+)
+
+func TestClientsProject(t *testing.T) {
+	type obj = map[string]any
+	var mu sync.Mutex
+	var reads, writes int
+	var drop, fail bool
+	rules := obj{"version": "1", "rules": []any{obj{"name": "fallback", "responseType": "XRAY_BASE64", "conditions": []any{}, "enabled": true, "description": "unrelated-private-field"}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/api/subscription-settings" || r.Header.Get("Authorization") != "Bearer mock" {
+			t.Error("wrong endpoint or credential")
+			w.WriteHeader(401)
+			return
+		}
+		switch r.Method {
+		case "GET":
+			reads++
+			if fail {
+				fail = false
+				w.WriteHeader(502)
+				return
+			}
+		case "PATCH":
+			var patch obj
+			if json.NewDecoder(r.Body).Decode(&patch) != nil || len(patch) != 2 || patch["uuid"] != "settings" {
+				t.Error("wrong patch")
+				w.WriteHeader(422)
+				return
+			}
+			rules = patch["responseRules"].(obj)
+			writes++
+			if drop {
+				drop = false
+				fail = true
+				w.WriteHeader(503)
+				return
+			}
+		default:
+			t.Error("unsupported request")
+		}
+		json.NewEncoder(w).Encode(obj{"response": obj{"uuid": "settings", "responseRules": rules}})
+	}))
+	defer server.Close()
+	db := engineFixture(t, "connection_bundles remnawave_connections secrets")
+	fixtureSQL(t, db, `INSERT INTO remnawave_connections(id,project_id,name,api_url,api_token_encrypted) VALUES ('remote','project','Demo',$1,'mock')`, server.URL)
+	api := nativeengine.NewAPIPlane(db, nil)
+	var err error
+	api.Secrets, err = secretstore.New(db, "test-geoassets-routing-master-local-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, path string, body obj, want int) obj {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := fixtureRequest(method, "geo-assets/direct"+path, string(raw))
+		w := httptest.NewRecorder()
+		if !api.Handle(w, req) || w.Code != want {
+			t.Fatalf("%s %v got %d: %.200s", path, body["action"], w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "unrelated-private-field") {
+			t.Fatal("exposed remote settings")
+		}
+		var out obj
+		if e := json.Unmarshal(w.Body.Bytes(), &out); e != nil {
+			t.Fatal(e)
+		}
+		return out
+	}
+	call("GET", "", nil, 200)
+	fixtureSQL(t, db, `INSERT INTO core_geo_direct(project_id,version,release,policy,flows,edited_by) VALUES ('project',1,'{"tag":"202610071030","site":{"sha256":"site"},"ip":{"sha256":"ip"}}','{"tag":"202610071030","domains":["domain:test.example"],"ips":["192.0.2.0/24"]}','[]','operator')`)
+	options := obj{"connection": "remote", "origin": "https://panel.test", "clients": []string{"happ", "incy", "xray"}, "auto": true, "detect": true}
+	version, link, revision := 1, "", ""
+	post := func(action string, code int) obj {
+		t.Helper()
+		return call("POST", "/clients", obj{"action": action, "options": options, "version": version, "link": link, "revision": revision}, code)
+	}
+	public := func(file string, status int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		geoassets.Public(w, httptest.NewRequest("GET", "https://panel.test/routing/"+link+"/"+file, nil), db)
+		if w.Code != status {
+			t.Fatalf("public %s: %d", file, w.Code)
+		}
+		if strings.Contains(w.Body.String(), "remote") || strings.Contains(w.Body.String(), "mock") {
+			t.Fatal("published private fields")
+		}
+		return w.Body.String()
+	}
+	limited := func(on bool) {
+		rights := `["global.admin"]`
+		if on {
+			rights = `["geo_assets.view","geo_assets.manage","remnawave.manage"]`
+		}
+		fixtureSQL(t, db, "UPDATE admins SET permissions=$1 WHERE id='operator'", rights)
+	}
+	limited(true)
+	post("preview", 403)
+	limited(false)
+	post("apply", 409)
+	revision = post("preview", 200)["revision"].(string)
+	mu.Lock()
+	if writes != 0 {
+		t.Error("preview wrote settings")
+	}
+	rules["settings"] = obj{"other": true}
+	mu.Unlock()
+	post("apply", 409)
+	revision = post("preview", 200)["revision"].(string)
+	active := post("apply", 200)["active"].(obj)
+	link = active["link"].(string)
+	if !strings.Contains(public("", 200), "incy://autorouting/onadd/") || !strings.Contains(public("profile.json", 200), "domain:test.example") || !strings.Contains(public("xray.json", 200), "AXO-GEO-") {
+		t.Fatal("missing artifacts")
+	}
+	public("rules.yaml", 404)
+	public("settings.json", 404)
+	post("apply", 409)
+	limited(true)
+	save := obj{"version": 1, "policy": obj{"tag": "202610071030", "domains": []string{"next.example"}}, "flows": []string{}, "site_hash": "site", "ip_hash": "ip"}
+	call("PUT", "", save, 403)
+	if call("GET", "", nil, 200)["clients"] != nil {
+		t.Fatal("shared management token")
+	}
+	limited(false)
+	result := call("PUT", "", save, 200)
+	version++
+	if result["clients"].(obj)["version"] != float64(version) || !strings.Contains(public("profile.json", 200), "domain:next.example") {
+		t.Fatal("profile not synchronized")
+	}
+	mu.Lock()
+	list := rules["rules"].([]any)
+	if len(list) != 4 || writes != 2 {
+		t.Error("missing new rules or unexpected writes")
+	}
+	list[0].(obj)["description"] = "external"
+	mu.Unlock()
+	post("rollback", 409)
+	mu.Lock()
+	delete(rules["rules"].([]any)[0].(obj), "description")
+	mu.Unlock()
+	post("rollback", 200)
+	public("", 404)
+	mu.Lock()
+	if len(rules["rules"].([]any)) != 1 || writes != 3 {
+		t.Error("rollback didn't preserve unrelated rules")
+	}
+	drop = true
+	mu.Unlock()
+	link = ""
+	revision = post("preview", 200)["revision"].(string)
+	post("apply", 409)
+	pending := post("status", 200)["active"].(obj)
+	if pending["pending"] != true {
+		t.Fatal("lost partial publication")
+	}
+	link = pending["link"].(string)
+	post("rollback", 200)
+	public("", 404)
+	mu.Lock()
+	count := reads + writes
+	mu.Unlock()
+	options["detect"] = false
+	options["clients"] = []string{"clash", "mihomo", "singbox"}
+	revision = post("preview", 200)["revision"].(string)
+	link = post("apply", 200)["active"].(obj)["link"].(string)
+	if !strings.Contains(public("rules.yaml", 200), "DOMAIN-SUFFIX,next.example") || !strings.Contains(public("rules.json", 200), "domain_suffix") {
+		t.Fatal("missing native lists")
+	}
+	public("profile.json", 404)
+	post("rollback", 200)
+	mu.Lock()
+	if reads+writes != count {
+		t.Error("manual mode contacted Remnawave")
+	}
+	mu.Unlock()
+}

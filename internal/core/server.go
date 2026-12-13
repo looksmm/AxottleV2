@@ -127,6 +127,7 @@ func New(cfg Config) (*Server, error) {
 		s.apiPlane.HasEngine = s.engine != nil
 		if s.engine == nil {
 			s.apiPlane.StatusPages.Start(mCtx)
+			geoassets.StartClientUpdates(mCtx, s.database)
 		}
 		s.apiPlane.RolloutPolicy = &s.agentPolicies
 		s.agentPolicies.Rollout = s.apiPlane.PollRollout
@@ -393,6 +394,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.engine == nil && s.apiPlane != nil {
 		if geoassets.AdminAsset(w, request) || statuspage.AdminAsset(w, request) {
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/routing/") {
+			geoassets.Public(w, request, s.database)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/status/") {

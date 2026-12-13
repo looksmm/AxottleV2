@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -113,6 +115,47 @@ func TestRoutingProbe(t *testing.T) {
 			if strings.Contains(string(raw), token) {
 				t.Fatal("leaked private data")
 			}
+		}
+	}
+}
+
+func TestClientsProbe(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer mock" || r.URL.Path != "/api/users/by-username/test" {
+			t.Error("wrong api lookup")
+		}
+		fmt.Fprint(w, `{"response":{"subscriptionUrl":"https://subscription.example/sub/private"}}`)
+	}))
+	defer server.Close()
+	b := &publication{Key: strings.Repeat("a", 32), Options: clientOptions{Origin: "https://demo.com"}}
+	p := remotePanel{base: server.URL, token: "mock"}
+	for _, f := range formats {
+		c := &http.Client{Transport: probeTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("Authorization") != "" || r.Header.Get("X-Hwid") != "" {
+				t.Fatal("exposed credentials")
+			}
+			if !regexp.MustCompile("(?i)" + f.Pattern).MatchString(r.UserAgent()) {
+				t.Fatal("probe does not match its own response rule", f.Key)
+			}
+			h := http.Header{}
+			body := "mock-private-content "
+			switch f.Key {
+			case "happ":
+				h.Set("routing", b.happ())
+			case "incy":
+				h.Set("autorouting", "incy://autorouting/onadd/"+b.link()+"profile.json")
+			case "xray":
+				body += "AXO-GEO-DOMAINS"
+			case "clash", "mihomo":
+				body += providerTag + " " + b.link() + "rules.yaml"
+			case "singbox":
+				body += providerTag + " " + b.link() + "rules.json"
+			}
+			return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		result, err := p.probeClient(t.Context(), "test", "android", f.Key, b, c)
+		if err != nil || !result.Matched || strings.Contains(result.Detail, "private") {
+			t.Fatal(f.Key, result, err)
 		}
 	}
 }

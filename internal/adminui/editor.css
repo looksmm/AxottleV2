@@ -304,3 +304,14 @@ axottle-geo-assets #output {
 axottle-geo-assets #srr {
   overflow-wrap: anywhere;
 }
+
+axottle-geo-assets #clients {
+  overflow-wrap: anywhere;
+}
+axottle-geo-assets #clients .source > label {
+  align-items: flex-start;
+  min-width: 0;
+}
+axottle-geo-assets #clients .source input {
+  flex-shrink: 0;
+}

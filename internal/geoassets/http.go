@@ -17,7 +17,9 @@ type flowOption struct {
 	Name string `json:"name"`
 }
 type result struct {
-	Routing *routingInfo `json:"routing,omitempty"`
+	Clients    object       `json:"clients,omitempty"`
+	ClientAuto bool         `json:"client_auto,omitempty"`
+	Routing    *routingInfo `json:"routing,omitempty"`
 	state
 	Manage      bool         `json:"manage"`
 	Assign      bool         `json:"assign"`
@@ -83,7 +85,7 @@ var schemaLock sync.Mutex
 func ensure(ctx context.Context, db *sql.DB) error {
 	schemaLock.Lock()
 	defer schemaLock.Unlock()
-	_, err := db.ExecContext(ctx, schema)
+	_, err := db.ExecContext(ctx, schema+";"+clientSchema)
 	return err
 }
 func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, action string, can func(string) bool, routing *Routing) {
@@ -92,6 +94,10 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	assign := manage && can("connection_units.edit")
 	if !can("geo_assets.view") || r.Method != "GET" && !manage {
 		problem(w, 403, "Недостаточно прав GeoAssets.")
+		return
+	}
+	if action == "clients" {
+		routing.serveClients(w, r, db, project, can)
 		return
 	}
 	if action == "routing" {
@@ -153,6 +159,17 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			res.Rules = saved.Policy.Rules()
 			res.Happ = saved.Policy.Happ(saved.Release)
 			res.Routing = routing.info(ctx, db, project, res.Happ, can)
+			pub, err := getPublication(ctx, db, project)
+			if err != nil {
+				unavailable(w)
+				return
+			}
+			if pub != nil {
+				res.ClientAuto = pub.Options.Auto
+				if canPublish(can) {
+					res.Clients = pub.info()
+				}
+			}
 		}
 		send(w, 200, res)
 		return
@@ -249,6 +266,22 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			return
 		}
 	}
+	pub, err := getPublication(ctx, tx, project)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	clientSync := pub != nil && pub.Options.Auto && !saved.Policy.Equal(&res.Policy)
+	if clientSync {
+		if !canPublish(can) || routing == nil || routing.Secrets == nil {
+			problem(w, 403, errDenied.Error())
+			return
+		}
+		if pub.Pending {
+			problem(w, 409, "Сначала завершите откат публикации.")
+			return
+		}
+	}
 	syncNow := false
 	if saved.Release != nil && routing != nil && routing.Secrets != nil && saved.Policy.Happ(saved.Release) != res.Happ {
 		j, e := loadJournal(ctx, routing.Secrets.WithTx(tx), project)
@@ -274,10 +307,29 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	if syncNow {
 		_, syncErr = routing.execute(ctx, db, project, actor, subscriptionRequest{Version: res.Version}, true)
 	}
+	if clientSync {
+		_, e := routing.clientAction(ctx, db, project, r.Host, clientRequest{Action: "sync", Version: res.Version, Link: pub.Key})
+		if e != nil {
+			syncErr = errors.Join(syncErr, e)
+		}
+	}
 	res.Routing = routing.info(ctx, db, project, res.Happ, can)
+	if pub != nil {
+		latest, e := getPublication(ctx, db, project)
+		if e != nil {
+			syncErr = errors.Join(syncErr, e)
+		} else if latest != nil {
+			res.ClientAuto = latest.Options.Auto
+			if canPublish(can) {
+				res.Clients = latest.info()
+			}
+		}
+	}
 	if syncErr != nil {
 		res.Routing.Failed = true
 		res.Routing.Message = "Direct сохранён. Выдача не подтверждена. " + syncErr.Error()
+	} else if clientSync && !res.Routing.Failed {
+		res.Routing.Message = "Direct сохранён. Профиль клиентов обновлён. Шаблоны Flow применяются отдельно."
 	} else if syncNow && !res.Routing.Failed && res.Routing.Current {
 		res.Routing.Message = "Remnawave подтвердил запись routing. Обновите тестовую подписку для проверки."
 	}

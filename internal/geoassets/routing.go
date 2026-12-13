@@ -248,21 +248,19 @@ func (r *Routing) execute(ctx context.Context, db *sql.DB, project, actor string
 	}
 	// Serialize SRR replacements, including different projects pointing at
 	// the same panel. A row lock also excludes a concurrent Direct save.
-	tx, err := db.BeginTx(ctx, nil)
+	tx, err := clientLock(ctx, db, project, in.Version)
 	if err != nil {
-		return result, errStorage
+		return result, err
 	}
 	defer tx.Rollback()
-	var locked bool
-	if err = tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtext('axottle.geo.happ.srr'))").Scan(&locked); err != nil {
-		return result, errStorage
-	}
-	if !locked {
-		return result, errors.New("Идёт другая операция выдачи. Повторите через несколько секунд.")
-	}
-	var version int64
-	if tx.QueryRowContext(ctx, "SELECT version FROM core_geo_direct WHERE project_id=$1 FOR UPDATE", project).Scan(&version) != nil || version != in.Version {
-		return result, errChanged
+	if in.Action == "apply" || automatic {
+		pub, e := getPublication(ctx, tx, project)
+		if e != nil {
+			return result, e
+		}
+		if pub != nil && pub.Options.Detect && pub.Options.has("happ") {
+			return result, errors.New("Happ уже выдаётся в общей публикации клиентов.")
+		}
 	}
 	saved, err := read(ctx, tx, project)
 	if err != nil || saved.Release == nil {

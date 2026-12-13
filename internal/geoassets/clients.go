@@ -1,0 +1,353 @@
+package geoassets
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Publication state stores identifiers and content hashes, never access keys,
+// customer subscription URLs, original templates, or other response headers.
+const clientSchema = `CREATE TABLE IF NOT EXISTS core_geo_clients (
+ project_id text PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+ token text NOT NULL UNIQUE, meta jsonb NOT NULL,
+ sing bytea, clash bytea, checked_at timestamptz NOT NULL DEFAULT now())`
+
+type clientOptions struct {
+	Connection string            `json:"connection"`
+	Origin     string            `json:"origin"`
+	Clients    []string          `json:"clients"`
+	Sources    map[string]string `json:"sources"`
+	Page       string            `json:"page"`
+	Detect     bool              `json:"detect"`
+	Auto       bool              `json:"auto"`
+	Updates    bool              `json:"updates"`
+}
+type clientRequest struct {
+	App      string        `json:"app"`
+	Username string        `json:"username"`
+	OS       string        `json:"os"`
+	Action   string        `json:"action"`
+	Version  int64         `json:"version"`
+	Options  clientOptions `json:"options"`
+	Revision string        `json:"revision"`
+	Link     string        `json:"link"`
+}
+type templateRef struct{ ID, Hash, Intended string }
+type publication struct {
+	Key, Backend, PageHash string
+	Options                clientOptions
+	Copies                 map[string]templateRef
+	Rules                  map[string]string
+	// NextHapp permits recovery after losing the response to a header refresh.
+	NextHapp string
+	Policy   Policy
+	Tag      string
+	Version  int64
+	Pending  bool
+	Updated  time.Time
+	Note     string
+}
+
+func (b publication) link() string { return b.Options.Origin + "/routing/" + b.Key + "/" }
+func (b publication) templateName(f clientFormat) string {
+	return "Axottle_" + b.Key[:12] + "_" + f.Key
+}
+func (o clientOptions) has(key string) bool { return slices.Contains(o.Clients, key) }
+func (o clientOptions) remote() bool        { return o.Detect || o.Page != "" }
+func (o clientOptions) native() bool        { return o.has("singbox") || o.has("mihomo") || o.has("clash") }
+func (b publication) release() *Release {
+	prefix := "https://github.com/" + repo + "/releases/download/" + b.Tag + "/"
+	if b.Options.Updates {
+		prefix = b.link()
+	}
+	return &Release{Tag: b.Tag, Site: File{URL: prefix + "geosite.dat"}, IP: File{URL: prefix + "geoip.dat"}}
+}
+func (b publication) happ() string {
+	return b.Policy.Happ(b.release())
+}
+func (b publication) info() object {
+	return object{"link": b.Key, "url": b.link(), "options": b.Options, "version": b.Version, "tag": b.Tag, "updated": b.Updated, "pending": b.Pending, "note": b.Note}
+}
+func getPublication(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, project string) (*publication, error) {
+	var raw []byte
+	err := q.QueryRowContext(ctx, "SELECT meta FROM core_geo_clients WHERE project_id=$1", project).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	var b publication
+	if err != nil || json.Unmarshal(raw, &b) != nil || len(b.Key) != 32 {
+		return nil, errStorage
+	}
+	return &b, nil
+}
+func (b *publication) store(ctx context.Context, db *sql.DB, project string, files *providers, create bool) error {
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return errStorage
+	}
+	var res sql.Result
+	if create {
+		res, err = db.ExecContext(ctx, "INSERT INTO core_geo_clients(project_id,token,meta,sing,clash) VALUES($1,$2,$3,$4,$5)", project, b.Key, string(raw), files.Sing, files.Clash)
+	} else if files != nil {
+		res, err = db.ExecContext(ctx, "UPDATE core_geo_clients SET meta=$3,sing=$4,clash=$5,checked_at=now() WHERE project_id=$1 AND token=$2", project, b.Key, string(raw), files.Sing, files.Clash)
+	} else {
+		res, err = db.ExecContext(ctx, "UPDATE core_geo_clients SET meta=$3 WHERE project_id=$1 AND token=$2", project, b.Key, string(raw))
+	}
+	if err != nil {
+		return errStorage
+	}
+	if n, err := res.RowsAffected(); n != 1 || err != nil {
+		return errChanged
+	}
+	return nil
+}
+func (o clientOptions) validate(host string) error {
+	u, err := url.Parse(o.Origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || o.Origin != "https://"+u.Host || !strings.EqualFold(host, u.Host) {
+		return errors.New("Откройте панель по её публичному HTTPS-адресу для публикации профиля.")
+	}
+	if len(o.Clients) == 0 {
+		return errors.New("Выберите хотя бы одно приложение.")
+	}
+	n := 0
+	for _, f := range formats {
+		if o.has(f.Key) {
+			n++
+		}
+	}
+	if n != len(o.Clients) || len(o.Sources) > 3 {
+		return errors.New("Проверьте список приложений.")
+	}
+	if o.remote() && o.Connection == "" {
+		return errors.New("Выберите подключение Remnawave.")
+	}
+	return nil
+}
+func (o clientOptions) compile(ctx context.Context, s state) (providers, error) {
+	if !o.native() {
+		return providers{}, nil
+	}
+	pr, e := compileProviders(ctx, s)
+	if e != nil {
+		return providers{}, e
+	}
+	if (o.has("mihomo") || o.has("clash")) && pr.ClashIssue != "" {
+		return providers{}, errors.New(pr.ClashIssue)
+	}
+	if o.has("clash") && pr.LegacyIssue != "" {
+		return providers{}, errors.New(pr.LegacyIssue)
+	}
+	return pr, nil
+}
+
+func clientLockForUpdates(ctx context.Context, db *sql.DB) (*sql.Tx, error) {
+	tx, e := db.BeginTx(ctx, nil)
+	if e != nil {
+		return nil, errStorage
+	}
+	var ok bool
+	if tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtext('axottle.geo.happ.srr'))").Scan(&ok) != nil || !ok {
+		tx.Rollback()
+		return nil, errors.New("Уже идёт операция выдачи. Повторите через несколько секунд.")
+	}
+	return tx, nil
+}
+func clientLock(ctx context.Context, db *sql.DB, project string, version int64) (*sql.Tx, error) {
+	tx, err := clientLockForUpdates(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	var current int64
+	if tx.QueryRowContext(ctx, "SELECT version FROM core_geo_direct WHERE project_id=$1 FOR UPDATE", project).Scan(&current) != nil || version != current {
+		tx.Rollback()
+		return nil, errChanged
+	}
+	return tx, nil
+}
+
+var resourceID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host string, in clientRequest) (object, error) {
+	current, err := read(ctx, db, project)
+	if err != nil || current.Release == nil || current.Version != in.Version {
+		return nil, errors.New("Сохраните настройки Direct и обновите страницу.")
+	}
+	b, err := getPublication(ctx, db, project)
+	if err != nil {
+		return nil, err
+	}
+	out := object{"project_id": project}
+	if b != nil {
+		out["active"] = b.info()
+	}
+	if in.Action == "status" {
+		return out, nil
+	}
+	if in.Action == "verify" {
+		if b == nil || b.Key != in.Link || b.Pending || !b.Options.Detect || !b.Options.has(in.App) {
+			return nil, errChanged
+		}
+		panel, e := r.remote(ctx, project, b.Options.Connection)
+		if e != nil {
+			return nil, e
+		}
+		probe, e := panel.probeClient(ctx, in.Username, in.OS, in.App, b, subscriptionHTTP)
+		if e != nil {
+			return nil, e
+		}
+		out["probe"] = probe
+		return out, nil
+	}
+	if in.Action == "catalog" {
+		p, e := r.remote(ctx, project, in.Options.Connection)
+		if e != nil {
+			return nil, e
+		}
+		return out, clientCatalog(ctx, p, out)
+	}
+	var files providers
+	switch in.Action {
+	case "preview", "apply":
+		if b != nil {
+			return nil, errors.New("Сначала откатите предыдущую публикацию.")
+		}
+		if err = in.Options.validate(host); err != nil {
+			return nil, err
+		}
+		files, err = in.Options.compile(ctx, current)
+	case "sync", "pause", "rollback":
+		if b == nil || b.Key != in.Link {
+			return nil, errChanged
+		}
+		if in.Action == "sync" {
+			files, err = b.Options.compile(ctx, current)
+		}
+	default:
+		return nil, errors.New("Неизвестная операция публикации.")
+	}
+	if err != nil {
+		return nil, err
+	}
+	tx, err := clientLock(ctx, db, project, current.Version)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	latest, err := getPublication(ctx, tx, project)
+	if err != nil || digest(latest) != digest(b) {
+		return nil, errChanged
+	}
+	if b != nil {
+		var p remotePanel
+		if in.Action == "pause" {
+			b.Options.Auto = false
+			b.Options.Updates = false
+			// Stable file URLs already in clients keep resolving to the last checked tag.
+			err = b.store(ctx, db, project, nil, false)
+		} else {
+			if b.Options.remote() {
+				p, err = r.remote(ctx, project, b.Options.Connection)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if in.Action == "rollback" {
+				err = b.rollback(ctx, db, project, p)
+				if err == nil {
+					delete(out, "active")
+					return out, nil
+				}
+			} else {
+				err = b.refresh(ctx, db, project, p, current, files)
+			}
+		}
+		out["active"] = b.info()
+		return out, err
+	}
+	if in.Options.has("happ") && in.Options.Detect {
+		j, e := loadJournal(ctx, r.Secrets, project)
+		if e != nil {
+			return nil, e
+		}
+		if j.target() != nil {
+			return nil, errors.New("У Happ уже есть привязка. Откатите её или снимите отметку Happ в новой публикации.")
+		}
+	}
+	key := make([]byte, 16)
+	if _, err = rand.Read(key); err != nil {
+		return nil, err
+	}
+	b = &publication{Key: hex.EncodeToString(key), Options: in.Options, Version: current.Version, Tag: current.Release.Tag, Policy: current.Policy, Updated: time.Now().UTC(), Pending: true, Rules: map[string]string{}, Copies: map[string]templateRef{}}
+	plan := &publishPlan{}
+	if b.Options.remote() {
+		p, e := r.remote(ctx, project, b.Options.Connection)
+		if e != nil {
+			return nil, e
+		}
+		plan, err = b.plan(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out["revision"] = digest([]any{project, current.Version, in.Options, plan.Revision})
+	out["steps"] = plan.Steps
+	out["count"] = files.Count
+	out["buttons"] = plan.Buttons
+	out["tag"] = current.Release.Tag
+	if in.Action == "preview" {
+		return out, nil
+	}
+	if in.Revision != out["revision"] {
+		return nil, errChanged
+	}
+	if err = b.store(ctx, db, project, &files, true); err != nil {
+		return nil, err
+	}
+	if err = b.publish(ctx, db, project, plan); err != nil {
+		return nil, errors.New("Публикация не завершена. Выполните откат перед повтором. " + err.Error())
+	}
+	b.Pending = false
+	if err = b.store(ctx, db, project, nil, false); err != nil {
+		return nil, err
+	}
+	out["active"] = b.info()
+	return out, nil
+}
+func (r *Routing) serveClients(w http.ResponseWriter, req *http.Request, db *sql.DB, project string, can func(string) bool) {
+	if req.Method != "POST" {
+		w.WriteHeader(405)
+		return
+	}
+	if !canPublish(can) {
+		problem(w, 403, errDenied.Error())
+		return
+	}
+	if r == nil || r.Secrets == nil || r.Resolve == nil || ensure(req.Context(), db) != nil {
+		unavailable(w)
+		return
+	}
+	var in clientRequest
+	if !decode(w, req, &in) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), 110*time.Second)
+	defer cancel()
+	result, e := r.clientAction(ctx, db, project, req.Host, in)
+	if e != nil {
+		problem(w, 409, e.Error())
+		return
+	}
+	send(w, 200, result)
+}

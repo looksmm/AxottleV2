@@ -26,13 +26,18 @@ var settingsHTTP = &http.Client{Timeout: 9 * time.Second, CheckRedirect: noRedir
 
 func (p remotePanel) request(ctx context.Context, path string, patch object) (object, error) {
 	method := "GET"
+	if patch != nil {
+		method = "PATCH"
+	}
+	return p.send(ctx, method, path, patch)
+}
+func (p remotePanel) send(ctx context.Context, method, path string, patch object) (object, error) {
 	var body io.Reader
 	if patch != nil {
 		raw, err := json.Marshal(patch)
 		if err != nil {
 			return nil, errInvalidRules
 		}
-		method = "PATCH"
 		body = bytes.NewReader(raw)
 	}
 	base := strings.TrimSuffix(strings.TrimRight(p.base, "/"), "/api")
@@ -53,7 +58,7 @@ func (p remotePanel) request(ctx context.Context, path string, patch object) (ob
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("Remnawave вернул HTTP %d. Проверьте права API и настройки.", res.StatusCode)
 	}
-	if patch != nil {
+	if method == "PATCH" || method == "DELETE" {
 		return nil, nil
 	} // Always read back via GET, even on a timeout.
 	var wrapper struct {
@@ -112,13 +117,36 @@ type probeResult struct {
 }
 
 func (p remotePanel) probe(ctx context.Context, username, os, want string, client *http.Client) (*probeResult, error) {
+	return p.probeWith(ctx, username, os, "Happ", "routing", want, client)
+}
+func (p remotePanel) probeClient(ctx context.Context, user, os, app string, b *publication, client *http.Client) (*probeResult, error) {
+	agent := map[string]string{"happ": "Happ", "incy": "INCY", "mihomo": "mihomo", "clash": "clash", "singbox": "sing-box", "xray": "v2rayNG"}[app]
+	if agent == "" {
+		return nil, errChanged
+	}
+	header, expected := "", ""
+	switch app {
+	case "happ":
+		header, expected = "routing", b.happ()
+	case "incy":
+		header, expected = "autorouting", "incy://autorouting/onadd/"+b.link()+"profile.json"
+	case "mihomo", "clash":
+		expected = b.link() + "rules.yaml"
+	case "singbox":
+		expected = b.link() + "rules.json"
+	case "xray":
+		expected = "AXO-GEO-"
+	}
+	return p.probeWith(ctx, user, os, agent, header, expected, client)
+}
+func (p remotePanel) probeWith(ctx context.Context, username, os, agent, header, want string, client *http.Client) (*probeResult, error) {
 	if !subscriberName.MatchString(username) || username == "." || username == ".." {
 		return nil, errors.New("Введите логин тестового пользователя Remnawave.")
 	}
 	switch os {
 	case "android", "ios", "windows", "macos":
 	default:
-		return nil, errors.New("Выберите платформу Happ.")
+		return nil, errors.New("Выберите платформу.")
 	}
 	user, err := p.request(ctx, "users/by-username/"+url.PathEscape(username), nil)
 	if err != nil {
@@ -133,7 +161,7 @@ func (p remotePanel) probe(ctx context.Context, username, os, want string, clien
 	if err != nil {
 		return nil, errors.New("Некорректная ссылка подписки.")
 	}
-	req.Header.Set("User-Agent", "Happ/1.0/"+os)
+	req.Header.Set("User-Agent", agent+"/1.0/"+os)
 	req.Header.Set("X-Device-OS", os)
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Cache-Control", "no-cache")
@@ -141,21 +169,30 @@ func (p remotePanel) probe(ctx context.Context, username, os, want string, clien
 	if err != nil {
 		return nil, errors.New("Не удалось получить публичную подписку по HTTPS с сервера панели.")
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
 	out := &probeResult{HTTP: resp.StatusCode}
-	values := resp.Header.Values("routing")
+	if header == "" && resp.StatusCode == 200 {
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		out.Matched = err == nil && bytes.Contains(data, []byte(want)) && (want == "AXO-GEO-" || bytes.Contains(data, []byte(providerTag)))
+		out.Detail = "В ответе нет признаков правил Direct. Проверьте формат подписки, приоритет правил и применение Flow."
+		if out.Matched {
+			out.Detail = "В ответе найден маркер Direct. Загрузку правил проверьте на устройстве."
+		}
+		return out, nil
+	}
+	values := resp.Header.Values(header)
 	switch {
 	case resp.StatusCode != 200:
 		out.Detail = "Подписка недоступна. Проверьте тестового пользователя, домен и ограничения доступа."
 	case len(values) == 0:
-		out.Detail = "Заголовок routing отсутствует. Проверьте порядок правил, прокси и ограничения HWID."
+		out.Detail = "Заголовок " + header + " отсутствует. Проверьте порядок правил, прокси и ограничения HWID."
 	case len(values) > 1:
-		out.Detail = "Получено несколько заголовков routing. Проверьте другие источники заголовков."
+		out.Detail = "Получено несколько заголовков " + header + ". Проверьте другие источники заголовков."
 	case values[0] != want:
 		out.Detail = "Заголовок отличается от сохранённого в GeoAssets. Проверьте порядок правил и заголовки сквада."
 	default:
 		out.Matched = true
-		out.Detail = "Сервер подписки вернул один routing, он совпадает с сохранённым профилем."
+		out.Detail = "Сервер подписки вернул один " + header + ", он совпадает с сохранённым профилем."
 	}
 	return out, nil
 }
