@@ -66,12 +66,12 @@ type Config struct {
 	Screens                                                 map[string]Screen
 }
 type Record struct {
-	ID, Project, Username string
-	Revision, Published   int64
-	Draft                 Config
-	Running, HasToken     bool
-	Last                  *time.Time
-	Fault                 string
+	ID, Project, Username    string
+	Revision, Published      int64
+	Draft                    Config
+	Running, HasToken, Bound bool
+	Last                     *time.Time
+	Fault                    string
 }
 type Change struct {
 	ID, Project, Token string

@@ -46,11 +46,17 @@ func run() error {
 		return nil
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h" || os.Args[1] == "help") {
-		fmt.Println("Usage: axottle serve | version | telegram-import | franchise-gate | flow-probe [--dry-run] | migrate | status | doctor | tui | logs | admin")
+		fmt.Println("Usage: axottle serve | version | telegram-import | franchise-gate | franchise-manager | franchise-bind DOMAIN REVISION | flow-probe [--dry-run] | migrate | status | doctor | tui | logs | admin")
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) == 2 && os.Args[1] == "franchise-manager" {
+		return franchise.RunManager(ctx)
+	}
+	if len(os.Args) == 4 && os.Args[1] == "franchise-bind" {
+		return bindFranchise(ctx, os.Args[2], os.Args[3])
+	}
 	if len(os.Args) == 2 && os.Args[1] == "franchise-gate" {
 		return franchise.RunGate(ctx)
 	}

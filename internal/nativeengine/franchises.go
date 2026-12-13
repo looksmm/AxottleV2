@@ -85,6 +85,7 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 				fail(503, "Не удалось получить все ноды.")
 				return
 			}
+			result["zones"] = franchise.ManagedZones(pid)
 			result["items"], result["connections"], result["nodes"] = services, connections, nodes
 		case "catalog":
 			data, e := s.Catalog(ctx, pid, r.URL.Query().Get("connection"))
@@ -104,7 +105,7 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 			fail(404, "Неизвестный раздел.")
 			return
 		}
-	} else if r.Method == "POST" && (path == "save" || path == "publish" || path == "pause" || path == "provision" || path == "restore") {
+	} else if r.Method == "POST" && (path == "save" || path == "publish" || path == "pause" || path == "provision" || path == "bind" || path == "restore") {
 		var input franchise.Change
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 192<<10))
 		decoder.DisallowUnknownFields()
@@ -181,4 +182,15 @@ func (a *APIPlane) HandleFranchiseAgent(w http.ResponseWriter, r *http.Request) 
 	default:
 		deny()
 	}
+}
+
+// BindFranchiseDomain performs the same operation as the panel for a
+// specific, unchanged draft. It cannot publish a bot or edit Remnawave.
+func (a *APIPlane) BindFranchiseDomain(ctx context.Context, domain string, rev int64) error {
+	var pid, id string
+	if e := a.db.QueryRowContext(ctx, `SELECT min(project_id),min(id) FROM franchise_services WHERE draft->>'Domain'=$1 HAVING count(*)=1`, domain).Scan(&pid, &id); e != nil {
+		return franchise.ErrConflict
+	}
+	_, e := a.franchises().Change(ctx, pid, "local-admin", "bind", franchise.Change{ID: id, Project: pid, Revision: rev})
+	return e
 }

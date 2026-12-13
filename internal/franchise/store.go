@@ -9,14 +9,17 @@ import (
 	"time"
 )
 
-const columns = `id,project_id,revision,coalesce(published,0),draft,username,bot_id is not null,running,seen,fault`
+const columns = `id,project_id,revision,coalesce(published,0),draft,username,bot_id is not null,running,seen,fault,
+exists(select 1 from franchise_claims h join franchise_claims x on x.service=h.service
+ where h.service=franchise_services.id and h.resource='host:'||(draft->>'Domain')
+ and x.resource='external:'||(draft->>'External'))`
 
 type scanner interface{ Scan(...any) error }
 
 func read(row scanner) (Record, error) {
 	var v Record
 	var raw []byte
-	if e := row.Scan(&v.ID, &v.Project, &v.Revision, &v.Published, &raw, &v.Username, &v.HasToken, &v.Running, &v.Last, &v.Fault); e != nil {
+	if e := row.Scan(&v.ID, &v.Project, &v.Revision, &v.Published, &raw, &v.Username, &v.HasToken, &v.Running, &v.Last, &v.Fault, &v.Bound); e != nil {
 		return v, e
 	}
 	return v, json.Unmarshal(raw, &v.Draft)
@@ -82,6 +85,7 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	switch action {
 	case "save":
 		c = in.Draft
+		c.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(c.Domain)), ".")
 	case "restore":
 		var raw []byte
 		if s.DB.QueryRowContext(ctx, "SELECT config FROM franchise_history WHERE service=$1 AND revision=$2", v.ID, in.Restore).Scan(&raw) != nil || json.Unmarshal(raw, &c) != nil {
@@ -90,6 +94,10 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	case "provision":
 		if c.Connection == "" || c.External != "" || v.Published != 0 {
 			return v, errors.New("Нужен сохранённый черновик с подключением, без внешнего сквада и публикаций.")
+		}
+	case "bind":
+		if c.Domain == "" || c.Connection == "" || c.External == "" {
+			return v, errors.New("Укажите подключение, домен и внешний сквад и сохраните черновик.")
 		}
 	case "publish":
 	case "pause":
@@ -134,8 +142,8 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		botID = me.ID
 		v.Username = me.Username
 	}
-	if action == "publish" {
-		if !s.eligible(ctx, pid, c.Node) {
+	if action == "publish" || action == "bind" {
+		if action == "publish" && !s.eligible(ctx, pid, c.Node) {
 			return v, errors.New("Нужен активный агент с поддержкой ботов.")
 		}
 		if live != nil && (c.Connection != previous.Connection || c.External != previous.External) {
@@ -149,14 +157,16 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		if e != nil {
 			return v, e
 		}
-		if e = c.checkAccess(data); e != nil {
+		check := c
+		if action == "bind" {
+			check.Plans = nil
+			check.Trial = nil
+		}
+		if e = check.checkAccess(data); e != nil {
 			return v, e
 		}
 		claims = append(claims, "external:"+c.External)
 		if c.Domain != "" {
-			if e = verifyGateway(ctx, c); e != nil {
-				return v, e
-			}
 			claims = append(claims, "host:"+c.Domain)
 		}
 	}
@@ -174,6 +184,15 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	var bound sql.NullInt64
 	if tx.QueryRowContext(ctx, `SELECT revision,bot_id FROM franchise_services WHERE project_id=$1 AND id=$2 FOR NO KEY UPDATE`, pid, v.ID).Scan(&current, &bound) != nil || current != in.Revision {
 		return v, ErrConflict
+	}
+	if (action == "publish" || action == "bind") && v.Published == 0 {
+		var different bool
+		if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_claims WHERE service=$1 AND resource LIKE 'external:%' AND resource<>$2)`, v.ID, "external:"+c.External).Scan(&different) != nil {
+			return v, ErrUnavailable
+		}
+		if different {
+			return v, errors.New("За франшизой уже закреплён другой сквад. Верните его в настройках подписки.")
+		}
 	}
 	if action == "provision" {
 		r, err := s.remna(ctx, pid, c.Connection)
@@ -196,6 +215,18 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		if n, _ := result.RowsAffected(); n != 1 {
 			return v, errors.New("Домен или внешний сквад уже закреплён за другим сервисом.")
 		}
+	}
+	if (action == "publish" || action == "bind") && c.Domain != "" {
+		if e = s.bindDomain(ctx, pid, v.ID, c); e != nil {
+			return v, e
+		}
+		v.Bound = true
+	}
+	if action == "bind" {
+		if tx.Commit() != nil {
+			return v, ErrUnavailable
+		}
+		return v, nil
 	}
 	if secret != "" {
 		if e = s.Vault.WithTx(tx).Put(ctx, botKey(v.ID), "franchise_telegram", []byte(secret), nil); e != nil {

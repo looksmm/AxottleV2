@@ -258,7 +258,7 @@ class Franchises extends HTMLElement {
       else if (action === 'metric') this.metric = v;
       else if (action === 'screen') this.screen = v;
       else if (action === 'catalog') await this.catalog();
-      else if (action === 'save' || action === 'publish' || action === 'pause' || action === 'provision' || action === 'restore') {
+      else if (action === 'save' || action === 'publish' || action === 'pause' || action === 'bind' || action === 'provision' || action === 'restore') {
         const x = this.item;
         if (action !== 'save' && this.dirty) throw Error('Сначала сохраните черновик.');
         if (action !== 'save' && this.confirm !== cmd) {
@@ -285,6 +285,7 @@ class Franchises extends HTMLElement {
         msg = {
           save: 'Черновик сохранён. Публикация выполняется отдельно.',
           publish: 'Опубликовано. Обновите статус после первого опроса агента.',
+          bind: 'Домен и HTTPS проверены. Выдача привязана к скваду. Запуск бота выполняется отдельно.',
           provision: 'Сквад и страница готовы. Оформление доступно в разделе «Страница подписок».',
           restore: 'Версия восстановлена в черновик.',
           pause: 'Приём событий остановлен.',
@@ -340,6 +341,9 @@ class Franchises extends HTMLElement {
     this.confirm = '';
     this.querySelector('.fr-alert')?.remove();
     this.notice('Есть несохранённые изменения.');
+    const bindButton = this.querySelector('[data-do="bind"]');
+    if (bindButton) bindButton.disabled = true;
+    if (['Domain', 'External', 'Connection'].includes(k)) this.querySelector('.fr-binding')?.replaceChildren();
     if (k === 'Connection') {
       this.cfg.External = '';
       for (const p of [...this.cfg.Plans, this.cfg.Trial].filter(Boolean)) {
@@ -442,7 +446,7 @@ class Franchises extends HTMLElement {
     const head = `<header><div><h1>${esc(x.ID ? x.Draft.Name : 'Новая франшиза')}</h1><p>${x.Username ? '@' + esc(x.Username) + ' · ' : ''}${x.ID ? 'Черновик №' + x.Revision + (x.Published ? (x.Running ? ' · В работе №' : ' · Приостановлена №') + x.Published : '') : 'Создайте сервис по образцу HideNetrobot'}</p></div><div>${x.ID ? btn('Обновить', 'reload', 'outline', 'md') : ''}${btn('Сохранить черновик', 'save', 'primary', 'md')}</div></header>`;
     const bar = `<div class="fr-tabs">${map(tabs, (t, i) => btn(t, 'tab:' + i, 'ghost', 'md').replace('<button', '<button class="' + (this.tab === i ? 'current' : '') + '"'))}</div>`;
     const warning = this.confirm
-      ? `<div class="fr-alert stack">${this.confirm === 'provision' ? 'Создать в Remnawave отдельную страницу и внешний сквад? Свяжем их с черновиком. Действующие сквады и страница Default сохранятся.' : this.confirm === 'publish' ? 'Запустить сохранённую версию на выбранной ноде? Убедитесь, что прежний процесс Telegram остановлен. Нода получит токен этого бота.' : this.confirm === 'pause' ? 'Приостановить обработку сообщений и выдачу новых заказов? Существующие подписки останутся в Remnawave.' : 'Заменить черновик выбранной версией? Бот продолжит работать с опубликованными настройками.'}${group(btn('Отмена', 'cancel'), btn('Подтвердить', this.confirm, 'primary'))}</div>`
+      ? `<div class="fr-alert stack">${this.confirm === 'bind' ? 'Проверить и закрепить домен за выбранным сквадом? В управляемой зоне для свободного имени будет создана запись DNS. Бот не запустится.' : this.confirm === 'provision' ? 'Создать в Remnawave отдельную страницу и внешний сквад? Свяжем их с черновиком. Действующие сквады и страница Default сохранятся.' : this.confirm === 'publish' ? 'Запустить сохранённую версию на выбранной ноде? Для свободного домена в управляемой зоне будет создана запись DNS. Убедитесь, что прежний процесс Telegram остановлен. Нода получит токен этого бота.' : this.confirm === 'pause' ? 'Приостановить обработку сообщений и выдачу новых заказов? Существующие подписки останутся в Remnawave.' : 'Заменить черновик выбранной версией? Бот продолжит работать с опубликованными настройками.'}${group(btn('Отмена', 'cancel'), btn('Подтвердить', this.confirm, 'primary'))}</div>`
       : '';
     const body = [
       () => this.overview(),
@@ -589,6 +593,9 @@ class Franchises extends HTMLElement {
   }
   access() {
     const c = this.cfg;
+    const zones = this.list.zones?.[c.Connection] || [];
+    const linked = this.item.Bound && c.Domain === this.item.Draft.Domain && c.External === this.item.Draft.External;
+    const ready = this.item.ID && c.Domain && c.External && c.Connection && !this.dirty;
     return (
       card(
         heading(
@@ -617,8 +624,13 @@ class Franchises extends HTMLElement {
       card(
         heading('Адрес выдачи', 'Оставьте поле пустым для штатной ссылки из Remnawave.'),
         field('Собственный домен без https://', 'Domain', c.Domain),
-        '<p>Собственный адрес требует службы franchise-gate на доверенном сервере выдачи. Публикация проверит HTTPS и соответствие внешнему скваду. После смены адреса сохраните старый домен и сертификат для действующих клиентов.</p>',
-        `<details><summary>Настройка домена</summary><p>Направьте DNS на сервер страницы, настройте HTTPS и обратный прокси до franchise-gate. Для адреса укажите UUID внешнего сквада. Настройка выполняется отдельно от переноса бота.</p><div class="fr-config">${esc(c.Domain || 'sub.example.org')} → ${esc(c.External || 'UUID внешнего сквада')}</div></details>`,
+        zones.length
+          ? heading('Автоматическая привязка · ' + zones.join(', '), 'Укажите свободное имя, например vpn.' + zones[0] + '. При публикации панель создаст запись DNS, проверит HTTPS и закрепит адрес за сквадом. Существующие записи не заменяются.')
+          : '',
+        `<div class="fr-binding">${linked ? badge('Домен привязан', true) : ''}</div>`,
+        group(btn(linked ? 'Проверить привязку' : 'Привязать домен', 'bind', 'outline', 'sm', !ready)),
+        '<p>Для привязки без запуска бота сохраните черновик с подключением, сквадом и доменом. После привязки сквад закрепляется за сервисом. Старые адреса продолжают работать.</p>',
+        `<details><summary>Домен вне управляемой зоны</summary><p>Настройте DNS, HTTPS и franchise-gate на сервере подписок. Затем проверьте привязку к внешнему скваду.</p><div class="fr-config">${esc(c.Domain || 'sub.example.org')} → ${esc(c.External || 'UUID внешнего сквада')}</div></details>`,
         group(btn('К тарифам →', 'tab:3'), btn('Сохранить черновик', 'save', 'primary')),
       )
     );

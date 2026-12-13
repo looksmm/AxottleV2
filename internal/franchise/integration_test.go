@@ -162,6 +162,9 @@ func TestStoreAndWorker(t *testing.T) {
 	isolated.External = ""
 	test, err := s.Change(ctx, pid, "admin", "save", Change{Project: pid, Draft: isolated})
 	must(err)
+	if _, e = s.Change(ctx, pid, "admin", "bind", Change{ID: test.ID, Project: pid, Revision: test.Revision}); e == nil {
+		t.Fatal("empty domain accepted")
+	}
 	provision := Change{ID: test.ID, Project: pid, Revision: test.Revision}
 	if _, err = s.Change(ctx, pid, "admin", "provision", provision); err == nil {
 		t.Fatal("unconfirmed binding")
@@ -188,6 +191,23 @@ func TestStoreAndWorker(t *testing.T) {
 	if _, e = s.Report(ctx, "unrelated", x.ID); e == nil {
 		t.Fatal("cross-project report")
 	}
+	cfg.Domain = "TEAM.Example.Org."
+	x, e = s.Change(ctx, pid, "admin", "save", Change{ID: x.ID, Project: pid, Revision: x.Revision, Draft: cfg})
+	must(e)
+	setupDomains(t, pid, "rw")
+	request := Change{ID: x.ID, Project: pid, Revision: x.Revision}
+	x, e = s.Change(ctx, pid, "admin", "bind", request)
+	must(e)
+	if x.Running || x.Published != 0 || !x.Bound || x.Draft.Domain != "team.example.org" || x.Revision != request.Revision {
+		t.Fatal("bind changed bot state")
+	}
+	boundList, err := s.List(ctx, pid)
+	must(err)
+	if len(boundList) != 1 || !boundList[0].Bound {
+		t.Fatal("binding not persisted")
+	}
+	x, e = s.Change(ctx, pid, "admin", "bind", request)
+	must(e)
 	x, e = s.Change(ctx, pid, "admin", "publish", Change{ID: x.ID, Project: pid, Revision: x.Revision})
 	must(e)
 	l, e := s.Lease(ctx, pid, node, "owner")
@@ -278,7 +298,7 @@ func TestGateway(t *testing.T) {
 		json.NewEncoder(w).Encode(obj{"response": account{ShortUUID: "abc", ExternalSquadUUID: external}})
 	}))
 	defer h.Close()
-	g := gate{remote{h.URL, "token"}, map[string]string{"a.example": external, "b.example": primary}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })}
+	g := gate{api: remote{h.URL, "token"}, domains: map[string]string{"a.example": external, "b.example": primary}, page: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })}
 	for path, want := range map[string]int{"a.example/abc": 204, "a.example/abc/xray": 204, "a.example/" + strings.TrimPrefix(challenge, "/"): 200, "b.example/abc": 404, "a.example/wrong": 404, "other.example/abc": 404, "a.example/assets/../abc": 404} {
 		r := httptest.NewRequest("GET", "https://"+path, nil)
 		w := httptest.NewRecorder()

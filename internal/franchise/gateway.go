@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,42 +21,98 @@ import (
 const challenge = "/.well-known/axottle-franchise"
 
 func marker(host, squad string) string { return hash("axottle-v1\n" + host + "\n" + squad) }
-func verifyGateway(ctx context.Context, c Config) error {
-	client := http.Client{Timeout: 9 * time.Second, CheckRedirect: remoteClient.CheckRedirect, Transport: &http.Transport{DialContext: geoassets.DialSubscription, DisableKeepAlives: true, MaxResponseHeaderBytes: 16384}}
+
+var domainClient = func() *http.Client {
+	return &http.Client{Timeout: 9 * time.Second, CheckRedirect: remoteClient.CheckRedirect, Transport: &http.Transport{DialContext: geoassets.DialSubscription, DisableKeepAlives: true, MaxResponseHeaderBytes: 16384}}
+}
+
+func verifyGateway(ctx context.Context, c Config, proof string) error {
+	client := domainClient()
 	r, e := http.NewRequestWithContext(ctx, "GET", "https://"+c.Domain+challenge, nil)
 	if e != nil {
 		return errRemote
 	}
+	want := marker(c.Domain, c.External)
+	if proof != "" {
+		nonce := uid()
+		r.Header.Set("X-Axottle-Nonce", nonce)
+		want = sign(proof, []byte(nonce+"/"+want))
+	}
 	resp, e := client.Do(r)
-	if e == nil {
-		defer resp.Body.Close()
-		b, err := io.ReadAll(io.LimitReader(resp.Body, 128))
-		if err == nil && resp.StatusCode == 200 && string(b) == marker(c.Domain, c.External) {
-			return nil
+	if e != nil {
+		switch {
+		case strings.Contains(e.Error(), "unresolved subscription"):
+			return errors.New("DNS пока не возвращает адрес домена.")
+		case strings.Contains(e.Error(), "non-public"):
+			return errors.New("Домен должен указывать на публичный адрес.")
+		case strings.Contains(e.Error(), "certificate"):
+			return errors.New("Сертификат HTTPS не прошёл проверку.")
+		default:
+			return errors.New("Не удалось открыть домен по HTTPS с сервера панели.")
 		}
 	}
-	return errors.New("Домен не подтвердил привязку к скваду. Проверьте DNS, HTTPS и настройку franchise-gate.")
+	defer resp.Body.Close()
+	if resp.StatusCode == 204 {
+		return errors.New("Домен отвечает пустой страницей HTTP 204. Сервер ещё не направляет запросы в службу выдачи.")
+	}
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("Служба выдачи вернула HTTP %d при проверке домена.", resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 128))
+	if err != nil || string(b) != want {
+		return errProof
+	}
+	return nil
 }
 
 // The gateway runs on a trusted subscription host. It relies on Remnawave,
 // never on Axottle's database, Telegram, or the availability of Core.
 type gate struct {
-	api     remote
-	domains map[string]string
-	page    http.Handler
+	api        remote
+	domains    map[string]string
+	page       http.Handler
+	registry   string
+	prefix     string
+	byUsername bool
 }
 
 func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	host := strings.ToLower(strings.TrimSuffix(r.Host, ":443"))
 	squad, ok := g.domains[host]
+	var proof string
+	if !ok && g.registry != "" {
+		table, e := readRoutes(g.registry)
+		if e != nil {
+			w.WriteHeader(503)
+			return
+		}
+		v, exists := table[host]
+		if !exists {
+			w.WriteHeader(204)
+			return
+		}
+		if len(v.Proof) != 64 || !uuidRE.MatchString(v.External) {
+			w.WriteHeader(503)
+			return
+		}
+		squad, proof, ok = v.External, v.Proof, true
+	}
 	if !ok || r.Method != "GET" && r.Method != "HEAD" || r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, `\%`) || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "//") {
 		http.NotFound(w, r)
 		return
 	}
 	if r.URL.Path == challenge {
 		w.Header().Set("Content-Type", "text/plain")
-		io.WriteString(w, marker(host, squad))
+		result := marker(host, squad)
+		if nonce := r.Header.Get("X-Axottle-Nonce"); nonce != "" && proof != "" {
+			if len(nonce) != 32 || !idRE.MatchString(nonce) {
+				w.WriteHeader(400)
+				return
+			}
+			result = sign(proof, []byte(nonce+"/"+result))
+		}
+		io.WriteString(w, result)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/assets/") || r.URL.Path == "/favicon.ico" {
@@ -66,21 +124,71 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var v account
-	if g.api.call(r.Context(), "GET", "/users/by-short-uuid/"+parts[0], nil, &v) != nil || v.ShortUUID != parts[0] || v.ExternalSquadUUID != squad {
+	v, e := g.identity(r.Context(), parts[0])
+	if e != nil || v.ShortUUID != parts[0] || v.ExternalSquadUUID != squad {
 		http.NotFound(w, r)
 		return
 	}
+	if g.prefix != "" {
+		r = r.Clone(r.Context())
+		r.URL.Path = "/" + g.prefix + r.URL.Path
+	}
 	g.page.ServeHTTP(w, r)
 }
+
+// Subscription Page tokens may read users by username, but cannot call
+// users/by-short-uuid. Check both the current short ID and squad on the
+// authoritative account before forwarding a browser or client request.
+func (g gate) identity(ctx context.Context, short string) (account, error) {
+	var v account
+	path := "/users/by-short-uuid/" + short
+	if g.byUsername {
+		var info struct {
+			IsFound bool
+			User    struct{ Username, ShortUUID string }
+		}
+		if g.api.pageLookup(ctx, "/sub/"+short+"/info", false, &info) != nil || !info.IsFound || info.User.ShortUUID != short || !idRE.MatchString(info.User.Username) {
+			return v, errMissing
+		}
+		if g.api.pageLookup(ctx, "/users/by-username/"+info.User.Username, true, &v) != nil || v.Username != info.User.Username {
+			return account{}, errMissing
+		}
+		return v, nil
+	}
+	e := g.api.call(ctx, "GET", path, nil, &v)
+	return v, e
+}
+func (a remote) pageLookup(ctx context.Context, path string, auth bool, dst any) error {
+	req, e := http.NewRequestWithContext(ctx, "GET", a.base+path, nil)
+	if e != nil {
+		return errRemote
+	}
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-For", "127.0.0.1")
+	if auth {
+		req.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	res, e := remoteClient.Do(req)
+	if e != nil {
+		return errRemote
+	}
+	defer res.Body.Close()
+	var data struct{ Response json.RawMessage }
+	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&data) != nil || json.Unmarshal(data.Response, dst) != nil {
+		return errRemote
+	}
+	return nil
+}
+
 func RunGate(ctx context.Context) error {
 	var cfg struct {
-		Listen, Backend, Page, TokenFile string
-		Domains                          map[string]string
+		Listen, Backend, Page, TokenFile, Registry, Prefix string
+		SubscriptionPageToken, Container                   bool
+		Domains                                            map[string]string
 	}
 	invalid := errors.New("проверьте конфигурацию AXOTTLE_FRANCHISE_GATE")
 	raw, e := os.ReadFile(os.Getenv("AXOTTLE_FRANCHISE_GATE"))
-	if e != nil || json.Unmarshal(raw, &cfg) != nil || len(cfg.Domains) == 0 {
+	if e != nil || json.Unmarshal(raw, &cfg) != nil || (len(cfg.Domains) == 0 && cfg.Registry == "") {
 		return invalid
 	}
 	for d, id := range cfg.Domains {
@@ -88,13 +196,22 @@ func RunGate(ctx context.Context) error {
 			return invalid
 		}
 	}
+	if cfg.Registry != "" {
+		if _, e = readRoutes(cfg.Registry); e != nil {
+			return invalid
+		}
+	}
+	cfg.Prefix = strings.Trim(cfg.Prefix, "/")
+	if cfg.Prefix != "" && !regexp.MustCompile(`^[a-zA-Z0-9._~-]+(/[a-zA-Z0-9._~-]+)*$`).MatchString(cfg.Prefix) {
+		return invalid
+	}
 	host, _, e := net.SplitHostPort(cfg.Listen)
-	if e != nil || !net.ParseIP(host).IsLoopback() {
+	if e != nil || (!cfg.Container && !net.ParseIP(host).IsLoopback()) {
 		return invalid
 	}
 	parse := func(src string) *url.URL {
 		u, e := url.Parse(src)
-		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
+		if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Scheme != "https" && !(u.Scheme == "http" && (net.ParseIP(u.Hostname()).IsLoopback() || cfg.Container && labelRE.MatchString(u.Hostname()))) {
 			return nil
 		}
 		return u
@@ -103,18 +220,19 @@ func RunGate(ctx context.Context) error {
 	if page == nil || parse(cfg.Backend) == nil {
 		return invalid
 	}
-	stat, e := os.Stat(cfg.TokenFile)
-	if e != nil || !stat.Mode().IsRegular() || stat.Mode().Perm()&0077 != 0 {
-		return invalid
-	}
-	key, e := os.ReadFile(cfg.TokenFile)
-	if e != nil || len(strings.TrimSpace(string(key))) == 0 {
+	key, e := readSecret(cfg.TokenFile)
+	if e != nil {
 		return invalid
 	}
 	proxy := &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(page)
 		p.Out.Host = p.In.Host
 		p.SetXForwarded()
+		if cfg.Container {
+			if ip := net.ParseIP(p.In.Header.Get("X-Real-IP")); ip != nil {
+				p.Out.Header.Set("X-Forwarded-For", ip.String())
+			}
+		}
 		p.Out.Header.Set("X-Forwarded-Proto", "https")
 		for _, k := range []string{"Authorization", "X-Original-URL", "X-Rewrite-URL", "X-Real-IP"} {
 			p.Out.Header.Del(k)
@@ -122,7 +240,11 @@ func RunGate(ctx context.Context) error {
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		http.Error(w, "Subscription service unavailable", 502)
 	}}
-	srv := http.Server{Addr: cfg.Listen, Handler: gate{remote{strings.TrimSuffix(strings.TrimRight(cfg.Backend, "/"), "/api") + "/api", strings.TrimSpace(string(key))}, cfg.Domains, proxy}, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}
+	api := remote{strings.TrimSuffix(strings.TrimRight(cfg.Backend, "/"), "/api") + "/api", key}
+	return serveGate(ctx, cfg.Listen, gate{api: api, domains: cfg.Domains, page: proxy, registry: cfg.Registry, prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken})
+}
+func serveGate(ctx context.Context, listen string, h http.Handler) error {
+	srv := http.Server{Addr: listen, Handler: h, ReadTimeout: 20 * time.Second, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	if e := srv.ListenAndServe(); e != http.ErrServerClosed {
 		return e
