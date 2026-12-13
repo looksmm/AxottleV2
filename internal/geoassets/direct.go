@@ -17,17 +17,30 @@ import (
 // Policy is the small immutable snapshot embedded in a reviewed Flow plan.
 // The catalog and transport metadata never become arbitrary Xray fields.
 type Policy struct {
-	Tag     string   `json:"tag"`
-	Domains []string `json:"domains"`
-	IPs     []string `json:"ips"`
-	Torrent bool     `json:"torrent"`
+	Default      bool     `json:"default,omitempty"`
+	Strategy     string   `json:"strategy,omitempty"`
+	DirectDNS    string   `json:"direct_dns,omitempty"`
+	ProxyDNS     string   `json:"proxy_dns,omitempty"`
+	FallbackDNS  string   `json:"fallback_dns,omitempty"`
+	ProxyDomains []string `json:"proxy_domains,omitempty"`
+	ProxyIPs     []string `json:"proxy_ips,omitempty"`
+	BlockDomains []string `json:"block_domains,omitempty"`
+	BlockIPs     []string `json:"block_ips,omitempty"`
+	Tag          string   `json:"tag"`
+	Domains      []string `json:"domains"`
+	IPs          []string `json:"ips"`
+	Torrent      bool     `json:"torrent"`
 }
 
 func (p *Policy) Equal(q *Policy) bool {
 	if p == nil || q == nil {
 		return p == q
 	}
-	return p.Tag == q.Tag && p.Torrent == q.Torrent && slices.Equal(p.Domains, q.Domains) && slices.Equal(p.IPs, q.IPs)
+	return p.Default == q.Default && p.Strategy == q.Strategy && p.DirectDNS == q.DirectDNS &&
+		p.ProxyDNS == q.ProxyDNS && p.FallbackDNS == q.FallbackDNS &&
+		slices.Equal(p.ProxyDomains, q.ProxyDomains) && slices.Equal(p.ProxyIPs, q.ProxyIPs) &&
+		slices.Equal(p.BlockDomains, q.BlockDomains) && slices.Equal(p.BlockIPs, q.BlockIPs) &&
+		p.Tag == q.Tag && p.Torrent == q.Torrent && slices.Equal(p.Domains, q.Domains) && slices.Equal(p.IPs, q.IPs)
 }
 
 // Recommended is region-neutral. Only a project's explicit policy may
@@ -86,10 +99,17 @@ func (p *Policy) Normalize(rel *Release) error {
 	if rel == nil || rel.Tag != p.Tag || !versionPattern.MatchString(p.Tag) {
 		return errors.New("сначала проверьте выбранную версию баз")
 	}
-	if len(p.Domains)+len(p.IPs) > 192 {
+	if p.Default {
+		if err := p.validateDNS(); err != nil {
+			return err
+		}
+	} else if p.Strategy != "" || p.DirectDNS != "" || p.ProxyDNS != "" || p.FallbackDNS != "" || len(p.ProxyDomains)+len(p.ProxyIPs)+len(p.BlockDomains)+len(p.BlockIPs) > 0 {
+		return errors.New("Для дополнительных правил выберите профиль Default.")
+	}
+	if len(p.Domains)+len(p.IPs)+len(p.ProxyDomains)+len(p.ProxyIPs)+len(p.BlockDomains)+len(p.BlockIPs) > 192 {
 		return errors.New("максимум 192 условия")
 	}
-	for i, list := range []*[]string{&p.Domains, &p.IPs} {
+	for i, list := range []*[]string{&p.Domains, &p.IPs, &p.ProxyDomains, &p.ProxyIPs, &p.BlockDomains, &p.BlockIPs} {
 		out := []string{}
 		for _, v := range *list {
 			if strings.TrimSpace(v) == "" {
@@ -98,7 +118,7 @@ func (p *Policy) Normalize(rel *Release) error {
 			if len(v) > 270 {
 				return errors.New("слишком длинная строка правила")
 			}
-			n, err := normalize(v, i == 0, rel)
+			n, err := normalize(v, i%2 == 0, rel)
 			if err != nil {
 				return err
 			}
@@ -136,11 +156,29 @@ func (p Policy) Rules() []any {
 // Happ reads geofile URLs from the subscription's routing header, not the
 // XRAY_JSON document. Never modify a shared Remnawave response rule here.
 func (p Policy) header(rel *Release, profile clientProfile) string {
+	return p.subscriptionHeader(rel, profile, 0)
+}
+func (p Policy) subscriptionHeader(rel *Release, profile clientProfile, updated int64) string {
 	// Happ routes unmatched destinations directly if GlobalProxy is disabled.
-	payload, _ := json.Marshal(map[string]any{
+	data := object{
 		"Name": profile.Name, "GlobalProxy": "true", "Geoipurl": rel.IP.URL, "Geositeurl": rel.Site.URL,
 		"DirectSites": p.Domains, "DirectIp": p.IPs, "DomainStrategy": profile.Strategy,
-	})
+	}
+	if p.Default {
+		// Full JSON owns routing. Keep the per-app geofile transport.
+		delete(data, "DirectSites")
+		delete(data, "DirectIp")
+		if updated > 0 {
+			data["LastUpdated"] = fmt.Sprint(updated)
+		}
+		for prefix, name := range map[string]string{"Domestic": p.DirectDNS, "Remote": p.ProxyDNS} {
+			server := resolvers[name]
+			data[prefix+"DNSType"] = "DoH"
+			data[prefix+"DNSDomain"] = server.url()
+			data[prefix+"DNSIP"] = server.ip
+		}
+	}
+	payload, _ := json.Marshal(data)
 	return "happ://routing/onadd/" + base64.StdEncoding.EncodeToString(payload)
 }
 

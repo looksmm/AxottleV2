@@ -9,6 +9,8 @@
     );
   const stamp = (t) => new Date(t).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
   const unique = (list) => [...new Set(list.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+  const matchers = ['domains', 'ips', 'proxy_domains', 'proxy_ips', 'block_domains', 'block_ips'];
+  const dnsDefaults = { direct_dns: 'yandex', proxy_dns: 'cloudflare', fallback_dns: 'google' };
   class Editor extends HTMLElement {
     q(s) {
       return this.querySelector(s);
@@ -45,7 +47,7 @@
       this.abort?.abort();
       this.abort = new AbortController();
       this.busy = false;
-      this.innerHTML = `<style>${panelStyle}</style><h1>GeoAssets</h1><p>${this.project ? 'Загружаем настройки…' : 'Выберите проект в панели.'}</p>`;
+      this.innerHTML = `<style>${panelStyle}</style><h1>Маршрутизация</h1><p>${this.project ? 'Загружаем настройки…' : 'Выберите проект в панели.'}</p>`;
       decoratePanel(this);
       if (!this.project) return;
       try {
@@ -76,7 +78,8 @@
       this.q('#state').textContent = 'Есть изменения';
     }
     fill(policy) {
-      for (const key of ['domains', 'ips']) this.q('#' + key).value = policy[key].join('\n');
+      for (const key of matchers) this.q('#' + key).value = (policy[key] || []).join('\n');
+      for (const [key, value] of Object.entries(dnsDefaults)) this.q('#' + key).value = policy[key] || value;
       if (this.q('#torrent')) this.q('#torrent').checked = policy.torrent;
     }
     asset(f, name) {
@@ -117,7 +120,8 @@
         return;
       }
       if (action === 'clear') {
-        this.fill({ domains: [], ips: [], torrent: false });
+        for (const key of matchers) this.q('#' + key).value = '';
+        this.q('#torrent').checked = false;
         this.change();
         return;
       }
@@ -181,15 +185,16 @@
             name: this.q('#profile-name').value.trim(),
             domain_strategy: this.q('#domain-strategy').value,
           },
-          ...this.bindingOptions(),
+          all_flows: true,
           save_only: publishing,
           delivery,
           site_hash: this.release.site.sha256,
           ip_hash: this.release.ip.sha256,
           policy: {
             tag: this.release.tag,
-            domains: this.entries('domains'),
-            ips: this.entries('ips'),
+            default: true,
+            ...Object.fromEntries(matchers.map((key) => [key, this.entries(key)])),
+            ...Object.fromEntries(Object.keys(dnsDefaults).map((key) => [key, this.q('#' + key).value])),
             torrent: this.q('#torrent')?.checked ?? this.data.policy.torrent,
           },
         };
@@ -197,9 +202,9 @@
         if (signal.aborted) return;
         this.data = v;
         let message =
-          v.routing?.message || (delivery ? 'Direct и настройки выдачи сохранены.' : 'Direct сохранён.');
+          v.routing?.message || (delivery ? 'Настройки выдачи сохранены.' : 'Default сохранён.');
         let failed = !!v.routing?.failed;
-        if (publishing) {
+        if (publishing && !failed) {
           this.notify('Настройки сохранены. Обновляем выдачу…');
           try {
             const result = await this.call('POST', '/clients', { action: 'publish', version: v.version });
@@ -240,79 +245,78 @@
         IPOnDemand: 'Клиент запрашивает IP через DNS при первом правиле по IP. Это может увеличить задержку.',
       }[this.q('#domain-strategy').value];
     }
-    bindingOptions() {
-      const mode = this.q('#xray-mode')?.value;
-      if (!mode || mode === 'keep' || (mode === 'all' && this.data.all_flows)) return { keep_flows: true };
-      return { all_flows: mode === 'all', flows: [] };
-    }
     render() {
       const d = this.data;
       this.directDirty = false;
       this.release = d.release;
       const publish = d.manage && !d.clients && d.routing?.allowed && d.routing.connections.length > 0;
-      const templateMode = d.all_flows ? 'all' : d.flows.length ? 'keep' : 'none';
+      const editable = d.manage && d.assign && d.routing?.allowed;
+      const dnsSelect = (key, name) => `<label>${name}<select id="${key}">
+ <option value="yandex">Яндекс DNS</option><option value="cloudflare">Cloudflare</option><option value="google">Google</option>
+ </select></label>`;
       const groups = (key, name, hint) => `<div class="stack compact">
  <label>${name}<textarea rows="6" spellcheck="false" id="${key}"></textarea></label>
- <div class="inline-row"><input type="text" list="list-${key}" id="search-${key}" placeholder="Найти группу или ввести значение" aria-label="Добавить в ${name}"><datalist id="list-${key}"></datalist><button data-icon="plus" data-add="${key}">Добавить</button></div>
+ <div class="inline-row"><input type="text" list="list-${key.endsWith('ips') ? 'ips' : 'domains'}"  id="search-${key}" placeholder="Найти группу или ввести значение" aria-label="Добавить в ${name}"><button data-icon="plus" data-add="${key}">Добавить</button></div>
  <small>${hint}</small></div>`;
       this.innerHTML = `<style>${panelStyle}</style>
- <header><div><h1>GeoAssets</h1><p>Правила прямого подключения на устройстве клиента</p></div><div>
+ <header><div><h1>Маршрутизация</h1><p>Default · Все текущие и новые конфигурации Xray проекта</p></div><div>
  <span class="badge" id="state">${d.updated ? 'Сохранено ' + stamp(d.updated) : 'Ещё не сохранено'}</span></div></header>
  <div class="notice" role="status"></div>
- ${d.manage ? '' : '<p class="hint">Только просмотр. Для редактирования требуется geo_assets.manage, для настроек привязанных Flow также connection_units.edit.</p>'}
+ ${editable ? '' : '<p class="hint">Только просмотр. Для сохранения нужны права изменения Flow, управления геобазами и Remnawave, публикации подписок.</p>'}
  <div class="stack"><fieldset class="stack" id="direct-settings">
- <section class="stack"><div class="line"><div><h2>Runet Freedom</h2><p id="version"></p></div>
- <div class="actions"><details><summary>Указать версию</summary><div class="inline-row"><input type="text" inputmode="numeric" id="tag" placeholder="202610071030" maxlength="12" aria-label="Номер версии"><button data-act="check">Проверить</button></div></details><button data-variant="primary" data-icon="refresh" data-act="latest">Проверить обновления</button></div></div>
- <div id="files" class="source"></div><small id="checked"></small></section>
- <div class="panel-grid">
+ <datalist id="list-domains"></datalist><datalist id="list-ips"></datalist>
+ <div class="panel-grid"><div class="stack">
  <section class="stack">
- <div class="line"><h2>Правила Direct</h2><div class="actions"><button data-size="sm" data-act="recommended">Рекомендуемые</button><button data-variant="ghost" data-size="sm" data-act="clear">Очистить</button></div></div>
+ <div class="line"><h2>Direct</h2><div class="actions"><button data-size="sm" data-act="recommended">Рекомендуемые</button><button data-variant="ghost" data-size="sm" data-act="clear">Очистить правила</button></div></div>
  <p>Выбранные сайты и IP-адреса будут открываться напрямую, минуя VPN.</p>
  ${groups('domains', 'Домены и GeoSite', 'По одному условию на строку. Примеры — example.org, full:example.org, geosite:private.')}
  ${groups('ips', 'Адреса и GeoIP', 'Укажите IP, подсеть в CIDR или группу, например geoip:private.')}
- ${
-   d.assign
-     ? `<div class="stack compact">
- <label class="check"><input type="checkbox" id="torrent">BitTorrent напрямую в шаблонах Xray</label>
- <small>При включении BitTorrent идёт в обход VPN. Настройка действует после применения привязанных Flow.</small></div>`
-     : ''
- }
- <div class="hint">Списки ru-blocked содержат заблокированные в России адреса. При добавлении в Direct они пойдут через вашего провайдера.</div>
+ <label class="check"><input type="checkbox" id="torrent">BitTorrent напрямую</label>
+ <small>«Рекомендуемые» сбросит все списки, DNS и стратегию. Останутся локальная сеть и BitTorrent.</small>
  </section>
+ ${[['proxy', 'Proxy', 'Всегда через VPN, даже при совпадении с Direct. Для AI сохраняется выход из Flow.'],
+    ['block', 'Block', 'Запретить соединение. Эти правила имеют приоритет над Proxy и Direct.']].map(([key,title,description]) => `<section class="stack">
+ <details ${d.policy[key + '_domains']?.length || d.policy[key + '_ips']?.length ? 'open' : ''}><summary>${title}</summary><div class="stack">
+ <p>${description}</p>
+ ${groups(key + '_domains', 'Домены и GeoSite', 'Домены, точные имена или группы GeoSite.')}
+ ${groups(key + '_ips', 'Адреса и GeoIP', 'IP, подсети или группы GeoIP.')}
+ </div></details></section>`).join('')}
+ </div>
  <div class="stack">
- <section class="stack"><h2>Профиль клиентов</h2>
+ <section class="stack"><h2>Default</h2>
+ <p>Сохранение обновляет клиентские JSON в Remnawave. Применять Flow не нужно.</p>
+ ${d.templates ? (d.templates.current ? `<small>При последнем сохранении проверено шаблонов — ${d.templates.total}, изменено — ${d.templates.changed}.</small>` : '<p class="hint">Обновление шаблонов не подтверждено. Повторите сохранение для сверки.</p>') : '<small>При первом сохранении правила будут применены ко всем управляемым шаблонам проекта.</small>'}
  <label>Название в Happ и INCY<input type="text" id="profile-name" maxlength="64" required autocomplete="off"></label>
  <label>Стратегия доменов<select id="domain-strategy">
  <option value="IPIfNonMatch">IPIfNonMatch · Рекомендуется</option><option value="AsIs">AsIs</option><option value="IPOnDemand">IPOnDemand</option>
  </select></label>
  <small id="strategy-help"></small>
- <fieldset id="clients" class="stack"></fieldset>
- ${
-   d.assign
-     ? `<details><summary>Шаблоны Xray</summary><div class="stack">
- <label>Встраивать Direct в клиентский JSON<select id="xray-mode">
- ${templateMode === 'keep' ? '<option value="keep">Сохранить текущие привязки</option>' : ''}
- <option value="none">Не встраивать</option><option value="all">Для всех Flow проекта</option>
- </select></label>
- <small>Правила попадут в JSON после применения Flow. Профиль подписки обновляется отдельно.</small></div></details>`
-     : ''
- }
- <div class="actions">${publish ? '<button data-variant="primary" data-icon="save" data-act="publish">Сохранить и раздать</button>' : ''}
- <button data-variant="${publish ? 'outline' : 'primary'}" ${publish ? '' : 'data-icon="save"'} data-act="save">${d.clients?.options.auto ? 'Сохранить и обновить' : 'Сохранить'}</button>
+ <div class="actions">${publish ? '<button data-variant="primary" data-icon="save" data-act="publish">Сохранить и подключить подписки</button>' : ''}
+ <button data-variant="${publish ? 'outline' : 'primary'}" data-icon="save" data-act="save">Сохранить и обновить</button>
  <button data-variant="ghost" data-act="reset">Отменить</button></div></section>
- </div></div></fieldset></div>`;
+ <section class="stack"><h2>DNS</h2><p>DNS через HTTPS для клиентских конфигураций Xray</p>
+ ${dnsSelect('direct_dns', 'Домены Direct · напрямую')}
+ ${dnsSelect('proxy_dns', 'Остальные домены · через VPN')}
+ ${dnsSelect('fallback_dns', 'Резервный DNS · через VPN')}
+ <small>Для geosite:private в Direct используется системный DNS.</small>
+ </section>
+ <section class="stack"><fieldset id="clients" class="stack"></fieldset></section>
+ </div></div>
+  <section class="stack"><div class="line"><div><h2>Геобазы · Runet Freedom</h2><p id="version"></p></div>
+ <div class="actions"><details><summary>Указать версию</summary><div class="inline-row"><input type="text" inputmode="numeric" id="tag" placeholder="202610071030" maxlength="12" aria-label="Номер версии"><button data-act="check">Проверить</button></div></details><button data-icon="refresh" data-act="latest">Проверить обновления</button></div></div>
+ <div id="files" class="source"></div><small id="checked"></small></section>
+ </fieldset></div>`;
       this.q('#profile-name').value = d.profile.name;
       this.q('#domain-strategy').value = d.profile.domain_strategy;
       this.q('#domain-strategy').onchange = () => this.describeStrategy();
       this.describeStrategy();
-      if (d.assign) this.q('#xray-mode').value = templateMode;
       this.source();
       this.fill(d.policy);
       mountClients(this, d, escape);
       decoratePanel(this);
-      if (!d.manage) this.q('#direct-settings').disabled = true;
+      if (!editable) this.q('#direct-settings').disabled = true;
       this.q('#direct-settings').oninput = (e) => {
-        if (!e.target.matches('#tag,#search-domains,#search-ips')) this.change();
+        if (!e.target.matches('#tag,[id^="search-"]')) this.change();
       };
       this.q(':scope > .stack').onclick = async (e) => {
         const button = e.target.closest('button');

@@ -59,7 +59,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       icon: FolderOpen,
     },
     ...(session.can("geo_assets.view")
-      ? [{ href: "/new/geo-assets", label: "GeoAssets", icon: Globe2 }] : []),
+      ? [{ href: "/new/geo-assets", label: "Маршрутизация", icon: Globe2 }] : []),
     ...(session.can("statuspage.view")
       ? [{ href: "/new/statuspage", label: "Statuspage", icon: Activity }] : []),
     ...(presentation.node_agents === "enabled" && session.can("nodes.view")

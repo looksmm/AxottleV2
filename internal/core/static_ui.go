@@ -63,6 +63,11 @@ func (h *staticUIHandler) resolvePath(rel string) (string, os.FileInfo, bool) {
 	return full, info, true
 }
 
+// This exported shell is served from immutable cache. Version its URL in
+// both HTML and Flight when replacing the navigation label.
+const geoLayout = "static/chunks/app/new/layout-dd0ddcaae7d1f6d9.js"
+const routingLayout = "static/chunks/app/new/layout-axottle-routing.js"
+
 func (h *staticUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -74,6 +79,17 @@ func (h *staticUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if h.geoDirect && reqPath == "/_next/"+routingLayout {
+		if full, _, ok := h.resolvePath("/_next/" + geoLayout); ok {
+			if src, e := os.ReadFile(full); e == nil {
+				src = bytes.ReplaceAll(src, []byte("'label':'GeoAssets'"), []byte("'label':'Маршрутизация'"))
+				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+				http.ServeContent(w, r, path.Base(full), time.Time{}, bytes.NewReader(src))
+				return
+			}
+		}
+	}
 	// 1. Direct exact file match (JS chunks, CSS, images, fonts, RSC .txt, /install/axottle-agent.sh).
 	// Next.js static export emits dynamic chunk directories with percent-encoded brackets
 	// (e.g. %5Bid%5D, %5Bsection%5D) while Go's r.URL.Path auto-decodes them to [id], [section].
@@ -207,6 +223,9 @@ func (h *staticUIHandler) serveHTML(w http.ResponseWriter, r *http.Request, full
 		http.NotFound(w, r)
 		return
 	}
+	if h.geoDirect {
+		raw = bytes.ReplaceAll(raw, []byte(geoLayout), []byte(routingLayout))
+	}
 	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") {
 		raw = geoassets.AdjustLegacy(raw)
 	}
@@ -301,6 +320,9 @@ func (h *staticUIHandler) extractRSCFromHTML(full string) ([]byte, bool) {
 	raw, err := os.ReadFile(full)
 	if err != nil {
 		return nil, false
+	}
+	if h.geoDirect {
+		raw = bytes.ReplaceAll(raw, []byte(geoLayout), []byte(routingLayout))
 	}
 	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") {
 		raw = geoassets.AdjustLegacy(raw)

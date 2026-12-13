@@ -62,14 +62,22 @@ func (p remotePanel) send(ctx context.Context, method, path string, patch object
 		return nil, nil
 	} // Always read back via GET, even on a timeout.
 	var wrapper struct {
-		Response object `json:"response"`
+		Response any `json:"response"`
 	}
 	dec := json.NewDecoder(io.LimitReader(res.Body, 4<<20))
 	dec.UseNumber()
 	if dec.Decode(&wrapper) != nil || wrapper.Response == nil {
 		return nil, errInvalidRules
 	}
-	return wrapper.Response, nil
+	if path == "hosts" {
+		if list, ok := wrapper.Response.([]any); ok {
+			return object{"hosts": list}, nil
+		}
+	}
+	if out, ok := wrapper.Response.(object); ok {
+		return out, nil
+	}
+	return nil, errInvalidRules
 }
 func (p remotePanel) read(ctx context.Context) (*ruleset, error) {
 	settings, err := p.request(ctx, "subscription-settings", nil)

@@ -58,6 +58,9 @@ func (b publication) install() []installOption {
 			item.Help = "Обновите подписку. Для ручной настройки добавьте ссылку как удалённый rule-set формата source и направьте совпадения в direct. Для отключения удалите это правило."
 			item.File = "rules.json"
 		}
+		if b.Policy.Default && (f.Key == "happ" || f.Key == "incy") {
+			item.Help = "Обновите подписку. Профиль передаёт адреса геобаз и настройки DNS. Правила Default встроены в полные конфигурации Xray."
+		}
 		items = append(items, item)
 	}
 	return items

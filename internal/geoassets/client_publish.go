@@ -308,16 +308,22 @@ func (b *publication) rollback(ctx context.Context, db *sql.DB, project string, 
 	_, e := db.ExecContext(ctx, "DELETE FROM core_geo_clients WHERE project_id=$1 AND token=$2", project, b.Key)
 	return e
 }
-func (b *publication) refresh(ctx context.Context, db *sql.DB, project string, p remotePanel, s state, files *providers) error {
+func (b *publication) refresh(ctx context.Context, db *sql.DB, project string, p remotePanel, s state, files *providers, action string) error {
 	if b.Pending {
 		return errors.New("Завершите откат перед синхронизацией.")
 	}
 	next := *b
+	if action == "daily" || action == "pin" {
+		next.Options.Updates = action == "daily"
+	}
 	next.Version = s.Version
 	next.Profile = s.Profile
-	if files != nil {
+	if files != nil || !b.sameRules(s) {
 		next.Policy = s.Policy
 		next.Tag = s.Release.Tag
+	}
+	if next.Policy.Default && next.happ() != b.happ() {
+		next.HeaderUpdated = max(b.HeaderUpdated+1, time.Now().Unix())
 	}
 	if b.Options.Detect {
 		rules, err := b.check(ctx, p, false)

@@ -49,9 +49,9 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 Следите за метриками нод, состоянием служб, проверками TLS и маршрутов, результатами внешних проб. Получайте уведомления в Telegram. В [Statuspage](docs/statuspage.md) настройте страницу состояния проекта, сообщения об инцидентах и работах. Просмотр, редактирование и публикация доступны по отдельным правам.
 
-### DNS и GeoAssets
+### DNS и маршрутизация
 
-Управляйте Cloudflare AutoDNS и маскировкой SelfSteal. В GeoAssets проверяйте выпуски Runet Freedom, настраивайте профиль подписки и [публикуйте правила Direct для Happ, INCY, Xray JSON, Mihomo, Stash, Clash и sing-box](docs/geo-assets.md) с возможностью отката. Агент умеет синхронизировать разрешённые базы GeoIP и geosite. [Как работают GeoAssets и что поддерживает текущий Core](docs/geo-assets.md).
+В разделе [Маршрутизация](docs/geo-assets.md) профиль Default задаёт Direct, Proxy, Block и DNS для управляемых клиентских JSON Xray. Сохранение обновляет шаблоны Remnawave без применения Flow. Для Happ и INCY доступны геобазы Runet Freedom, для Mihomo, Stash, Clash и sing-box — списки Direct.
 
 ### Подписки и Happ
 

@@ -47,9 +47,9 @@ Connect several Remnawave panels to one Axottle installation. Organize work by p
 
 Inspect node metrics, service health, TLS and route checks, and external probes. Receive Telegram notifications. Manage a [public Horizon status page](docs/statuspage.md) per project, with private previews and separate edit and publish permissions.
 
-### DNS and GeoAssets
+### DNS and routing
 
-Manage Cloudflare AutoDNS and SelfSteal masking. In GeoAssets, verify a Runet Freedom release, configure the subscription profile and [publish Direct rules for Happ, INCY, Xray JSON, Mihomo, Stash, Clash and sing-box](docs/geo-assets.md) with rollback. The node agent can synchronize approved GeoIP and geosite files. See [GeoAssets in the native Core](docs/geo-assets.md) (Russian).
+Configure Direct, Proxy, Block and split DNS in [Routing](docs/geo-assets.md). Saving Default updates managed Xray JSON templates in Remnawave without applying Flows. The panel distributes Runet Freedom geofile links to Happ and INCY and Direct lists to Mihomo, Stash, Clash and sing-box.
 
 ### Subscriptions and Happ
 

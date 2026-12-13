@@ -36,7 +36,7 @@ function mountClients(editor, data, escape) {
     const pending = active.pending;
     root.innerHTML = `<div class="line"><h3>Подписки</h3><span class="state ${active.current && settings.detect ? 'live' : ''}">${pending ? 'Не завершено' : !active.current ? 'Есть изменения' : settings.detect ? 'Подключены' : 'Вручную'}</span></div>
     <p>${escape(names(settings.clients))}</p>
-    <small>${pending ? 'Откатите незавершённое подключение перед повтором.' : settings.auto ? 'После сохранения клиенты получат новые правила для всех точек при обновлении подписки.' : 'Автообновление выключено. Для отправки сохранённых правил нажмите «Обновить подписки».'}</small>
+    <small>${pending ? 'Откатите незавершённое подключение перед повтором.' : settings.auto ? 'Happ и INCY получают ссылки на геобазы вместе с подпиской. Правила Default встроены в полные JSON Axottle. Для других форматов публикуются списки Direct.' : 'Автообновление выключено. Для отправки сохранённых правил нажмите «Обновить подписки».'}</small>
     ${!pending && !active.current ? '<p class="hint">В подписке остались предыдущие настройки. Сохраните изменения или повторите обновление.</p>' : ''}
     ${active.note ? '<p class="hint">' + escape(active.note) + '</p>' : ''}
     ${!pending && (!settings.auto || !active.current) ? '<div class="actions"><button data-client="sync" data-icon="refresh">Обновить подписки</button></div>' : ''}
@@ -44,9 +44,10 @@ function mountClients(editor, data, escape) {
     <small>${settings.updates ? 'Базы обновляются ежедневно.' : 'Клиенты используют выбранную версию баз.'}</small>
     ${(active.skipped || []).map((t) => '<small>' + escape(t) + '</small>').join('')}
     <div class="actions">
-    ${!pending && settings.auto ? '<button data-client="pause" data-size="sm">Остановить обновления</button>' : ''}
+    ${!pending && settings.auto && active.current && data.policy.default ? `<button data-client="${settings.updates ? 'pin' : 'daily'}" data-size="sm">${settings.updates ? 'Закрепить выбранную версию' : 'Обновлять базы ежедневно'}</button>` : ''}
+    ${!pending && settings.auto ? '<button data-client="pause" data-size="sm">Остановить обновление подписок</button>' : ''}
     ${!pending && !settings.auto ? '<button data-client="resume" data-size="sm">Обновлять при сохранении</button>' : ''}
-    <button data-client="rollback" data-size="sm">${pending ? 'Откатить подключение' : 'Отключить правила'}</button>
+    <button data-client="rollback" data-size="sm">${pending ? 'Откатить подключение' : 'Отключить выдачу профиля'}</button>
     </div></div></details>`;
   } else {
     const all = prefs.all ?? true;
@@ -91,7 +92,9 @@ function mountClients(editor, data, escape) {
       rollback:
         'Отключить добавленные правила и удалить их копии шаблонов? Прежние правила Remnawave сохранятся.',
       resume: 'Включить обновление подписок при следующем сохранении?',
-      pause: 'Остановить обновления правил и баз? Клиенты продолжат получать текущую версию.',
+      daily: 'Каждый день проверять обновления Runet Freedom и выдавать проверенную пару баз?',
+      pin: 'Закрепить для клиентов версию баз, выбранную в панели?',
+      pause: 'Остановить обновление подписок правил и баз? Клиенты продолжат получать текущую версию.',
       legacy: 'Убрать отдельную привязку Happ и восстановить исходное правило Remnawave?',
       sync: 'Отправить сохранённые правила во все подходящие подписки?',
     };

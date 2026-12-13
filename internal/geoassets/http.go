@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 type flowOption struct {
@@ -17,10 +19,11 @@ type flowOption struct {
 	Name string `json:"name"`
 }
 type result struct {
-	Delivery   *clientOptions `json:"delivery,omitempty"`
-	Clients    object         `json:"clients,omitempty"`
-	ClientAuto bool           `json:"client_auto,omitempty"`
-	Routing    *routingInfo   `json:"routing,omitempty"`
+	Templates  *templateSummary `json:"templates,omitempty"`
+	Delivery   *clientOptions   `json:"delivery,omitempty"`
+	Clients    object           `json:"clients,omitempty"`
+	ClientAuto bool             `json:"client_auto,omitempty"`
+	Routing    *routingInfo     `json:"routing,omitempty"`
 	state
 	Manage      bool         `json:"manage"`
 	Assign      bool         `json:"assign"`
@@ -91,7 +94,7 @@ var schemaLock sync.Mutex
 func ensure(ctx context.Context, db *sql.DB) error {
 	schemaLock.Lock()
 	defer schemaLock.Unlock()
-	_, err := db.ExecContext(ctx, schema+";"+clientSchema+";"+deliverySchema)
+	_, err := db.ExecContext(ctx, schema+";"+clientSchema+";"+deliverySchema+";"+templateSchema)
 	return err
 }
 func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, action string, can func(string) bool, routing *Routing) {
@@ -173,7 +176,21 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	if (saved.AllFlows || len(saved.Flows) > 0) && !assign {
 		res.Manage = false
 	}
+	canDefault := assign && canPublish(can) && routing != nil && routing.Resolve != nil
+	if saved.Policy.Default && !canDefault {
+		res.Manage = false
+	}
 	if r.Method == "GET" {
+		if saved.Policy.Default && assign {
+			summary := &templateSummary{}
+			e := db.QueryRowContext(ctx, "SELECT total,changed FROM core_geo_template_sync WHERE project_id=$1 AND version=$2", project, saved.Version).Scan(&summary.Total, &summary.Changed)
+			if e != nil && !errors.Is(e, sql.ErrNoRows) {
+				unavailable(w)
+				return
+			}
+			summary.Current = e == nil
+			res.Templates = summary
+		}
 		if saved.Release == nil {
 			res.Routing = routing.info(ctx, db, project, "", can)
 		}
@@ -210,6 +227,21 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			return
 		}
 		res.Profile = *input.Profile
+	}
+	if saved.Policy.Default && !input.Policy.Default {
+		problem(w, 409, "В проекте используется Default. Обновите страницу для редактирования.")
+		return
+	}
+	if input.Policy.Default {
+		if !canDefault {
+			problem(w, 403, "Нужны права изменения Flow и публикации подписок.")
+			return
+		}
+		if !input.AllFlows || input.KeepFlows || len(input.Flows) != 0 {
+			problem(w, 400, "Default применяется ко всем Flow проекта.")
+			return
+		}
+		input.Policy.Strategy = res.Profile.Strategy
 	}
 	if input.KeepFlows {
 		if input.AllFlows || input.Flows != nil {
@@ -271,6 +303,30 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	res.Flows = input.Flows
 	res.Rules = res.Policy.Rules()
 	res.Happ = res.happ()
+	var plan []templateUpdate
+	if input.Policy.Default {
+		// Use the same project lock as Flow Apply, including during read-back.
+		bounded, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		defer cancel()
+		ctx = bounded
+		lock, e := templateLock(ctx, db, project)
+		if e != nil {
+			problem(w, 409, e.Error())
+			return
+		}
+		defer lock.Rollback()
+		plan, e = routing.templatePlan(ctx, lock, res.state)
+		if e != nil {
+			problem(w, 409, e.Error())
+			return
+		}
+		res.Templates = &templateSummary{Total: len(plan)}
+		for _, u := range plan {
+			if digest(u.before) != digest(u.after) {
+				res.Templates.Changed++
+			}
+		}
+	}
 	if action == "preview" {
 		send(w, 200, res)
 		return
@@ -310,7 +366,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			affected = append(affected, f.ID)
 		}
 	}
-	if len(affected) > 0 {
+	if !input.Policy.Default && len(affected) > 0 {
 		changed, err := tx.ExecContext(ctx, `UPDATE connection_bundles SET
  status=CASE WHEN status='applied' THEN 'ready_to_apply' ELSE status END,
  work_state=CASE WHEN work_state='applied' THEN 'dirty' ELSE work_state END,
@@ -379,6 +435,18 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			syncErr = errors.Join(syncErr, e)
 		}
 	}
+	if res.Templates != nil && syncErr == nil {
+		syncErr = applyTemplates(ctx, plan)
+		if syncErr == nil {
+			_, err = db.ExecContext(ctx, `INSERT INTO core_geo_template_sync(project_id,version,total,changed) VALUES($1,$2,$3,$4)
+   ON CONFLICT(project_id) DO UPDATE SET version=excluded.version,total=excluded.total,changed=excluded.changed`, project, res.Version, res.Templates.Total, res.Templates.Changed)
+			if err != nil {
+				syncErr = errStorage
+			} else {
+				res.Templates.Current = true
+			}
+		}
+	}
 	res.Routing = routing.info(ctx, db, project, res.Happ, can)
 	if pub != nil {
 		latest, e := getPublication(ctx, db, project)
@@ -393,7 +461,9 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	}
 	if syncErr != nil {
 		res.Routing.Failed = true
-		res.Routing.Message = "Direct сохранён. Выдача не подтверждена. " + syncErr.Error()
+		res.Routing.Message = "Настройки сохранены. Выдача не подтверждена. " + syncErr.Error() + " Повторите сохранение для сверки."
+	} else if res.Templates != nil && !res.Routing.Failed {
+		res.Routing.Message = fmt.Sprintf("Default сохранён. Проверено шаблонов Xray — %d, обновлено — %d.", res.Templates.Total, res.Templates.Changed)
 	} else if clientSync && !res.Routing.Failed {
 		res.Routing.Message = "Direct сохранён. Профиль клиентов обновлён. Шаблоны Flow применяются отдельно."
 	} else if syncNow && !res.Routing.Failed && res.Routing.Current {

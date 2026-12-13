@@ -46,6 +46,7 @@ type clientRequest struct {
 }
 type templateRef struct{ ID, Hash, Intended string }
 type publication struct {
+	HeaderUpdated          int64
 	Profile                clientProfile
 	Key, Backend, PageHash string
 	Options                clientOptions
@@ -80,7 +81,7 @@ func (b publication) release() *Release {
 	return &Release{Tag: b.Tag, Site: File{URL: prefix + "geosite.dat"}, IP: File{URL: prefix + "geoip.dat"}}
 }
 func (b publication) happ() string {
-	return b.Policy.header(b.release(), b.clientProfile())
+	return b.Policy.subscriptionHeader(b.release(), b.clientProfile(), b.HeaderUpdated)
 }
 func (b publication) info(s state) object {
 	return object{"current": b.current(s), "link": b.Key, "url": b.link(), "options": b.Options, "version": b.Version, "tag": b.Tag, "updated": b.Updated, "pending": b.Pending, "note": b.Note, "skipped": b.Skipped}
@@ -243,11 +244,14 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		var compiled providers
 		compiled, skipped, err = in.Options.prepare(ctx, current, p)
 		files = &compiled
-	case "sync", "pause", "resume", "rollback":
+	case "sync", "pause", "resume", "rollback", "daily", "pin":
 		if b == nil || b.Key != in.Link {
 			return nil, errChanged
 		}
-		if in.Action == "sync" && !b.sameRules(current) {
+		if (in.Action == "pin" || in.Action == "daily") && (!b.Options.Auto || !current.Policy.Default || !b.current(current)) {
+			return nil, errChanged
+		}
+		if (in.Action == "sync" && !b.sameRules(current) || in.Action == "pin") && (b.Tag != current.Policy.Tag || !slices.Equal(b.Policy.Domains, current.Policy.Domains) || !slices.Equal(b.Policy.IPs, current.Policy.IPs)) {
 			var compiled providers
 			compiled, err = b.Options.compile(ctx, current)
 			files = &compiled
@@ -293,7 +297,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 					return out, nil
 				}
 			} else {
-				err = b.refresh(ctx, db, project, p, current, files)
+				err = b.refresh(ctx, db, project, p, current, files, in.Action)
 			}
 		}
 		out["active"] = b.info(current)
@@ -316,6 +320,9 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		return nil, err
 	}
 	b = &publication{Profile: current.Profile, Skipped: skipped, Key: hex.EncodeToString(key), Options: in.Options, Version: current.Version, Tag: current.Release.Tag, Policy: current.Policy, Updated: time.Now().UTC(), Pending: true, Rules: map[string]string{}, Copies: map[string]templateRef{}}
+	if current.Policy.Default {
+		b.HeaderUpdated = b.Updated.Unix()
+	}
 	plan := &publishPlan{}
 	if b.Options.remote() {
 		p, e := r.remote(ctx, project, b.Options.Connection)

@@ -624,6 +624,9 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 			"subjectSelector":   obsSelectors,
 		}
 	}
+	if geo != nil && geo.Default {
+		geo.ConfigureXray(doc, true)
+	}
 	return doc
 }
 
@@ -670,6 +673,9 @@ func buildServerTemplate(geo *geoassets.Policy) map[string]any {
 			"domainStrategy": "IPIfNonMatch",
 			"rules":          rules,
 		},
+	}
+	if geo != nil && geo.Default {
+		geo.ConfigureXray(doc, false)
 	}
 	return doc
 }
