@@ -12,13 +12,10 @@ import (
 //go:embed admin.js
 var editorSource []byte
 
-//go:embed routing.js
-var routingEditor []byte
-
 //go:embed clients.js
 var clientEditor []byte
 
-var editor = adminui.Editor(bytes.Join([][]byte{routingEditor, clientEditor, editorSource}, []byte("\n")))
+var editor = adminui.Editor(bytes.Join([][]byte{clientEditor, editorSource}, []byte("\n")))
 
 //go:embed legacy.js
 var adapter []byte

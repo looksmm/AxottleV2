@@ -207,7 +207,7 @@ func (h *staticUIHandler) serveHTML(w http.ResponseWriter, r *http.Request, full
 		http.NotFound(w, r)
 		return
 	}
-	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") && r.URL.Query().Get("view") != "profiles" {
+	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") {
 		raw = geoassets.AdjustLegacy(raw)
 	}
 	if strings.HasSuffix(full, "/new/statuspage.html") {

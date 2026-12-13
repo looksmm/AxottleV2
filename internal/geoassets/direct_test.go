@@ -56,7 +56,7 @@ func TestGeoRulesAndHeader(t *testing.T) {
 	if len(p.Domains) != 8 || p.Domains[6] != "domain:example.org" || p.IPs[3] != "2001:db8::1" {
 		t.Fatal(p)
 	}
-	payload, ok := strings.CutPrefix(p.Happ(rel), "happ://routing/onadd/")
+	payload, ok := strings.CutPrefix(p.header(rel, defaultProfile()), "happ://routing/onadd/")
 	raw, err := base64.StdEncoding.DecodeString(payload)
 	var h struct {
 		Geositeurl, Geoipurl  string
@@ -95,6 +95,54 @@ func TestGeoSourceAndPermissions(t *testing.T) {
 		Serve(w, httptest.NewRequest(method, "/", nil), nil, "p", "a", "direct", func(k string) bool { return method != "GET" && k == "geo_assets.view" }, nil)
 		if w.Code != 403 {
 			t.Fatal(method, w.Code)
+		}
+	}
+}
+
+func TestGeoProfileIndependentOfFlowAndRevision(t *testing.T) {
+	policy := Policy{Tag: "202610071030", IPs: []string{"geoip:private"}}
+	saved := state{Version: 6, Profile: legacyProfile(), Policy: policy}
+	// A flow-119 publication predates the Profile field.
+	published := publication{Version: 5, Tag: policy.Tag, Policy: policy, Options: clientOptions{Clients: []string{"happ", "incy"}}}
+	if !published.current(saved) || published.happ() != policy.header(published.release(), legacyProfile()) {
+		t.Fatal("legacy profile changed on upgrade")
+	}
+	saved.Profile = defaultProfile()
+	if published.current(saved) || saved.Profile.Strategy != "IPIfNonMatch" || saved.Profile.Name != "Direct" {
+		t.Fatal("new profile was ignored")
+	}
+	published.Profile = saved.Profile
+	if !published.current(saved) {
+		t.Fatal("stale after successful sync")
+	}
+	published.Policy.Tag = "202612121847"
+	if published.current(saved) {
+		t.Fatal("different pinned release ignored")
+	}
+	published.Options.Updates = true
+	if !published.current(saved) {
+		t.Fatal("automatic file update reported as draft")
+	}
+	published.NextIncy = "unconfirmed"
+	if published.current(saved) {
+		t.Fatal("unconfirmed update shown as synced")
+	}
+	raw, _ := json.Marshal(directDocument{Policy: policy, Profile: saved.Profile})
+	var flow Policy
+	if json.Unmarshal(raw, &flow) != nil || !policy.Equal(&flow) {
+		t.Fatal("client preferences changed Flow snapshots")
+	}
+}
+
+func TestGeoClientEditor(t *testing.T) {
+	for _, s := range []string{"Профили нод", "Управление выдачей", "Страница установки", "Заголовок Happ для ручной настройки", "Правила Xray · Direct", "Проверить выдачу клиенту", "name=\"flow\"", "active.version !== data.version"} {
+		if bytes.Contains(editor, []byte(s)) {
+			t.Error("removed control still shipped", s)
+		}
+	}
+	for _, s := range []string{"profile-name", "domain-strategy", "IPIfNonMatch", "Сохранить и обновить"} {
+		if !bytes.Contains(editor, []byte(s)) {
+			t.Error("client profile control missing", s)
 		}
 	}
 }

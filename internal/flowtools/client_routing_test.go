@@ -1,6 +1,7 @@
 package flowtools
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -248,6 +249,62 @@ func TestClientsProject(t *testing.T) {
 	if match(2) == prev {
 		t.Fatal("stale routing")
 	}
+	// Re-saving identical routes increments the project version but should
+	// neither report stale delivery nor send another remote write.
+	save["version"] = version
+	unchanged := call("PUT", "", save, 200)["clients"].(obj)
+	version++
+	if unchanged["current"] != true || unchanged["version"] == float64(version) || post("status", 200)["active"].(obj)["current"] != true {
+		t.Fatal("false warning for identical delivery")
+	}
+	match(2)
+	fixtureSQL(t, db, `INSERT INTO connection_bundles(id,project_id,name,status,work_state) VALUES('bound','project','One','applied','applied')`)
+	save["version"], save["keep_flows"] = version, true
+	delete(save, "flows")
+	delete(save, "all_flows")
+	for _, p := range []obj{{"name": " \n", "domain_strategy": "AsIs"}, {"name": "Demo", "domain_strategy": "invalid"}, {"name": strings.Repeat("X", 65), "domain_strategy": "AsIs"}} {
+		save["profile"] = p
+		call("PUT", "", save, 400)
+	}
+	save["profile"] = obj{"name": " Demo Net ", "domain_strategy": "IPIfNonMatch"}
+	limited(true)
+	call("PUT", "", save, 403)
+	limited(false)
+	call("PUT", "", save, 200)
+	version++
+	raw, e := base64.StdEncoding.DecodeString(match(3))
+	var updated obj
+	if e != nil || json.Unmarshal(raw, &updated) != nil || updated["Name"] != "Demo Net" || updated["DomainStrategy"] != "IPIfNonMatch" || string(raw) != public("profile.json", 200) {
+		t.Fatal("profile was not updated consistently")
+	}
+	view := call("GET", "", nil, 200)
+	if view["profile"].(obj)["name"] != "Demo Net" || view["clients"].(obj)["current"] != true || view["all_flows"] != true {
+		t.Fatal("profile or assignment lost")
+	}
+	var intact bool
+	if e = db.QueryRow(`select status='applied' and work_state='applied' from connection_bundles where id='bound'`).Scan(&intact); e != nil || !intact {
+		t.Fatal("metadata invalidated the Flow", e)
+	}
+	// Simulate failure after a profile update. The saved selection survives
+	// and a no-op save must retry the unsynchronized header.
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	save["version"] = version
+	save["profile"] = obj{"name": "Demo Net", "domain_strategy": "IPOnDemand"}
+	failed := call("PUT", "", save, 200)
+	version++
+	if failed["clients"].(obj)["current"] != false || failed["routing"].(obj)["failed"] != true {
+		t.Fatal("lost failed sync")
+	}
+	match(3)
+	save["version"] = version
+	if call("PUT", "", save, 200)["clients"].(obj)["current"] != true {
+		t.Fatal("retry failed")
+	}
+	version++
+	match(4)
+
 	post("rollback", 200)
 	public("", 404)
 

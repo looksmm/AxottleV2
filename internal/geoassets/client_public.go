@@ -94,7 +94,7 @@ func Public(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		_ = installPage.Execute(w, object{"Tag": b.Tag, "Apps": b.install(), "Auto": o.Detect, "Dates": o.Updates, "Geo": o.has("xray") || o.has("happ") || o.has("incy")})
 		return
 	case file == "profile.json" && o.has("incy"):
-		data, _ = base64.StdEncoding.DecodeString(strings.TrimPrefix(b.Policy.Happ(b.release()), "happ://routing/onadd/"))
+		data, _ = base64.StdEncoding.DecodeString(strings.TrimPrefix(b.happ(), "happ://routing/onadd/"))
 	case file == "xray.json" && o.has("xray"):
 		data, _ = json.MarshalIndent(object{"routing": object{"rules": b.Policy.Rules()}}, "", "  ")
 	case file == "rules.json" && o.has("singbox"), file == "classic.yaml" && o.has("clash"), file == "rules.yaml" && (o.has("clash") || o.has("mihomo") || o.has("stash")):

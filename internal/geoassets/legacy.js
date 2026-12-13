@@ -7,7 +7,7 @@
       require.r(exports);
       require.d(exports, { default: () => Page });
       function Page() {
-        return require(0x173b3).jsx('axottle-geo-assets', { legacy: '1' });
+        return require(0x173b3).jsx('axottle-geo-assets', {});
       }
     },
     35533(module, exports, require) {

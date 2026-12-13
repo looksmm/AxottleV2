@@ -51,7 +51,7 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 ### DNS и GeoAssets
 
-Управляйте Cloudflare AutoDNS и маскировкой SelfSteal. В GeoAssets проверяйте выпуски Runet Freedom, задавайте клиентские правила Direct для выбранных Flow и [публикуйте маршруты для Happ, INCY, Xray JSON, Mihomo, Stash, Clash и sing-box](docs/geo-assets.md) с проверкой и откатом. Агент умеет синхронизировать разрешённые базы GeoIP и geosite. [Как работают GeoAssets и что поддерживает текущий Core](docs/geo-assets.md).
+Управляйте Cloudflare AutoDNS и маскировкой SelfSteal. В GeoAssets проверяйте выпуски Runet Freedom, настраивайте профиль подписки и [публикуйте правила Direct для Happ, INCY, Xray JSON, Mihomo, Stash, Clash и sing-box](docs/geo-assets.md) с возможностью отката. Агент умеет синхронизировать разрешённые базы GeoIP и geosite. [Как работают GeoAssets и что поддерживает текущий Core](docs/geo-assets.md).
 
 ### Подписки и Happ
 

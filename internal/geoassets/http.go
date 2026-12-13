@@ -30,14 +30,16 @@ type result struct {
 	Happ        string       `json:"happ,omitempty"`
 }
 type change struct {
-	Delivery *clientOptions `json:"delivery,omitempty"`
-	AllFlows bool           `json:"all_flows"`
-	SaveOnly bool           `json:"save_only"`
-	Version  int64          `json:"version"`
-	Policy   Policy         `json:"policy"`
-	Flows    []string       `json:"flows"`
-	SiteHash string         `json:"site_hash"`
-	IPHash   string         `json:"ip_hash"`
+	Profile   *clientProfile `json:"profile"`
+	KeepFlows bool           `json:"keep_flows"`
+	Delivery  *clientOptions `json:"delivery,omitempty"`
+	AllFlows  bool           `json:"all_flows"`
+	SaveOnly  bool           `json:"save_only"`
+	Version   int64          `json:"version"`
+	Policy    Policy         `json:"policy"`
+	Flows     []string       `json:"flows"`
+	SiteHash  string         `json:"site_hash"`
+	IPHash    string         `json:"ip_hash"`
 }
 
 func send(w http.ResponseWriter, code int, v any) {
@@ -177,7 +179,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		}
 		if saved.Release != nil {
 			res.Rules = saved.Policy.Rules()
-			res.Happ = saved.Policy.Happ(saved.Release)
+			res.Happ = saved.happ()
 			res.Routing = routing.info(ctx, db, project, res.Happ, can)
 			pub, err := getPublication(ctx, db, project)
 			if err != nil {
@@ -187,7 +189,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			if pub != nil {
 				res.ClientAuto = pub.Options.Auto
 				if canPublish(can) {
-					res.Clients = pub.info()
+					res.Clients = pub.info(saved)
 				}
 			}
 		}
@@ -201,6 +203,21 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	if input.Version != saved.Version {
 		conflict(w)
 		return
+	}
+	if input.Profile != nil {
+		if e := input.Profile.normalize(); e != nil {
+			problem(w, 400, e.Error())
+			return
+		}
+		res.Profile = *input.Profile
+	}
+	if input.KeepFlows {
+		if input.AllFlows || input.Flows != nil {
+			problem(w, 400, "Некорректный выбор шаблонов.")
+			return
+		}
+		input.AllFlows = saved.AllFlows
+		input.Flows = slices.Clone(saved.Flows)
 	}
 	if input.Delivery != nil {
 		if !canPublish(can) || routing == nil || routing.Secrets == nil {
@@ -253,7 +270,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	res.Policy = input.Policy
 	res.Flows = input.Flows
 	res.Rules = res.Policy.Rules()
-	res.Happ = res.Policy.Happ(rel)
+	res.Happ = res.happ()
 	if action == "preview" {
 		send(w, 200, res)
 		return
@@ -265,7 +282,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	}
 	defer tx.Rollback()
 	raw, _ := json.Marshal(rel)
-	rules, _ := json.Marshal(input.Policy)
+	rules, _ := json.Marshal(directDocument{Policy: input.Policy, Profile: res.Profile})
 	ids, _ := json.Marshal(input.Flows)
 	if input.AllFlows {
 		ids, _ = json.Marshal(append(slices.Clone(input.Flows), "*"))
@@ -319,7 +336,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		unavailable(w)
 		return
 	}
-	clientSync := pub != nil && pub.Options.Auto && !pub.Policy.Equal(&res.Policy)
+	clientSync := pub != nil && pub.Options.Auto && !pub.current(res.state)
 	if clientSync {
 		if !canPublish(can) || routing == nil || routing.Secrets == nil {
 			problem(w, 403, errDenied.Error())
@@ -332,7 +349,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	}
 	syncNow := false
 	sharedHapp := pub != nil && pub.Options.Detect && pub.Options.has("happ")
-	if !input.SaveOnly && !sharedHapp && saved.Release != nil && routing != nil && routing.Secrets != nil && saved.Policy.Happ(saved.Release) != res.Happ {
+	if !input.SaveOnly && !sharedHapp && saved.Release != nil && routing != nil && routing.Secrets != nil && saved.happ() != res.Happ {
 		j, e := loadJournal(ctx, routing.Secrets.WithTx(tx), project)
 		if e != nil {
 			unavailable(w)
@@ -370,7 +387,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		} else if latest != nil {
 			res.ClientAuto = latest.Options.Auto
 			if canPublish(can) {
-				res.Clients = latest.info()
+				res.Clients = latest.info(res.state)
 			}
 		}
 	}

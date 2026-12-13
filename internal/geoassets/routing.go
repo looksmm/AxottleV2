@@ -243,7 +243,7 @@ func (r *Routing) execute(ctx context.Context, db *sql.DB, project, actor string
 		if err != nil {
 			return result, err
 		}
-		result.Probe, err = p.probe(ctx, in.Username, in.OS, saved.Policy.Happ(saved.Release), subscriptionHTTP)
+		result.Probe, err = p.probe(ctx, in.Username, in.OS, saved.happ(), subscriptionHTTP)
 		return result, err
 	}
 	// Serialize SRR replacements, including different projects pointing at
@@ -266,7 +266,7 @@ func (r *Routing) execute(ctx context.Context, db *sql.DB, project, actor string
 	if err != nil || saved.Release == nil {
 		return result, errors.New("Сохраните GeoAssets перед настройкой выдачи.")
 	}
-	value := saved.Policy.Happ(saved.Release)
+	value := saved.happ()
 	j, err := loadJournal(ctx, r.Secrets, project)
 	if err != nil {
 		return result, err
@@ -440,6 +440,6 @@ func (r *Routing) serve(w http.ResponseWriter, req *http.Request, db *sql.DB, pr
 		unavailable(w)
 		return
 	}
-	res.Info = r.info(req.Context(), db, project, saved.Policy.Happ(saved.Release), can)
+	res.Info = r.info(req.Context(), db, project, saved.happ(), can)
 	send(w, 200, res)
 }

@@ -46,6 +46,7 @@ type clientRequest struct {
 }
 type templateRef struct{ ID, Hash, Intended string }
 type publication struct {
+	Profile                clientProfile
 	Key, Backend, PageHash string
 	Options                clientOptions
 	Copies                 map[string]templateRef
@@ -79,10 +80,10 @@ func (b publication) release() *Release {
 	return &Release{Tag: b.Tag, Site: File{URL: prefix + "geosite.dat"}, IP: File{URL: prefix + "geoip.dat"}}
 }
 func (b publication) happ() string {
-	return b.Policy.Happ(b.release())
+	return b.Policy.header(b.release(), b.clientProfile())
 }
-func (b publication) info() object {
-	return object{"link": b.Key, "url": b.link(), "options": b.Options, "version": b.Version, "tag": b.Tag, "updated": b.Updated, "pending": b.Pending, "note": b.Note, "skipped": b.Skipped}
+func (b publication) info(s state) object {
+	return object{"current": b.current(s), "link": b.Key, "url": b.link(), "options": b.Options, "version": b.Version, "tag": b.Tag, "updated": b.Updated, "pending": b.Pending, "note": b.Note, "skipped": b.Skipped}
 }
 func getPublication(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -187,7 +188,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 	}
 	out := object{"project_id": project}
 	if b != nil {
-		out["active"] = b.info()
+		out["active"] = b.info(current)
 	}
 	if in.Action == "status" {
 		return out, nil
@@ -214,7 +215,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		}
 		return out, clientCatalog(ctx, p, out)
 	}
-	var files providers
+	var files *providers
 	var skipped []string
 	if in.Action == "publish" {
 		saved, e := readDelivery(ctx, db, project)
@@ -239,13 +240,17 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 				return nil, err
 			}
 		}
-		files, skipped, err = in.Options.prepare(ctx, current, p)
-	case "sync", "pause", "rollback":
+		var compiled providers
+		compiled, skipped, err = in.Options.prepare(ctx, current, p)
+		files = &compiled
+	case "sync", "pause", "resume", "rollback":
 		if b == nil || b.Key != in.Link {
 			return nil, errChanged
 		}
-		if in.Action == "sync" {
-			files, err = b.Options.compile(ctx, current)
+		if in.Action == "sync" && !b.sameRules(current) {
+			var compiled providers
+			compiled, err = b.Options.compile(ctx, current)
+			files = &compiled
 		}
 	default:
 		return nil, errors.New("Неизвестная операция публикации.")
@@ -264,9 +269,14 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 	}
 	if b != nil {
 		var p remotePanel
-		if in.Action == "pause" {
-			b.Options.Auto = false
-			b.Options.Updates = false
+		if in.Action == "pause" || in.Action == "resume" {
+			if b.Pending {
+				return nil, errChanged
+			}
+			b.Options.Auto = in.Action == "resume"
+			if !b.Options.Auto {
+				b.Options.Updates = false
+			}
 			// Stable file URLs already in clients keep resolving to the last checked tag.
 			err = b.store(ctx, db, project, nil, false)
 		} else {
@@ -286,7 +296,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 				err = b.refresh(ctx, db, project, p, current, files)
 			}
 		}
-		out["active"] = b.info()
+		out["active"] = b.info(current)
 		return out, err
 	}
 	if in.Options.has("happ") && in.Options.Detect {
@@ -305,7 +315,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 	if _, err = rand.Read(key); err != nil {
 		return nil, err
 	}
-	b = &publication{Skipped: skipped, Key: hex.EncodeToString(key), Options: in.Options, Version: current.Version, Tag: current.Release.Tag, Policy: current.Policy, Updated: time.Now().UTC(), Pending: true, Rules: map[string]string{}, Copies: map[string]templateRef{}}
+	b = &publication{Profile: current.Profile, Skipped: skipped, Key: hex.EncodeToString(key), Options: in.Options, Version: current.Version, Tag: current.Release.Tag, Policy: current.Policy, Updated: time.Now().UTC(), Pending: true, Rules: map[string]string{}, Copies: map[string]templateRef{}}
 	plan := &publishPlan{}
 	if b.Options.remote() {
 		p, e := r.remote(ctx, project, b.Options.Connection)
@@ -329,7 +339,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 	if in.Action != "publish" && in.Revision != out["revision"] {
 		return nil, errChanged
 	}
-	if err = b.store(ctx, db, project, &files, true); err != nil {
+	if err = b.store(ctx, db, project, files, true); err != nil {
 		return nil, err
 	}
 	if err = b.publish(ctx, db, project, plan); err != nil {
@@ -339,7 +349,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 	if err = b.store(ctx, db, project, nil, false); err != nil {
 		return nil, err
 	}
-	out["active"] = b.info()
+	out["active"] = b.info(current)
 	return out, nil
 }
 func (r *Routing) serveClients(w http.ResponseWriter, req *http.Request, db *sql.DB, project string, can func(string) bool) {

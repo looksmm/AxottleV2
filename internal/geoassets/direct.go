@@ -132,11 +132,11 @@ func (p Policy) Rules() []any {
 
 // Happ reads geofile URLs from the subscription's routing header, not the
 // XRAY_JSON document. Never modify a shared Remnawave response rule here.
-func (p Policy) Happ(rel *Release) string {
+func (p Policy) header(rel *Release, profile clientProfile) string {
 	// Happ routes unmatched destinations directly if GlobalProxy is disabled.
 	payload, _ := json.Marshal(map[string]any{
-		"Name": "Axottle Direct", "GlobalProxy": "true", "Geoipurl": rel.IP.URL, "Geositeurl": rel.Site.URL,
-		"DirectSites": p.Domains, "DirectIp": p.IPs, "DomainStrategy": "AsIs",
+		"Name": profile.Name, "GlobalProxy": "true", "Geoipurl": rel.IP.URL, "Geositeurl": rel.Site.URL,
+		"DirectSites": p.Domains, "DirectIp": p.IPs, "DomainStrategy": profile.Strategy,
 	})
 	return "happ://routing/onadd/" + base64.StdEncoding.EncodeToString(payload)
 }
@@ -147,19 +147,20 @@ const schema = `CREATE TABLE IF NOT EXISTS core_geo_direct (
  flows jsonb NOT NULL, edited_by text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`
 
 type state struct {
-	AllFlows bool       `json:"all_flows"`
-	Project  string     `json:"project_id"`
-	Version  int64      `json:"version"`
-	Release  *Release   `json:"release"`
-	Policy   Policy     `json:"policy"`
-	Flows    []string   `json:"flows"`
-	Updated  *time.Time `json:"updated"`
+	Profile  clientProfile `json:"profile"`
+	AllFlows bool          `json:"all_flows"`
+	Project  string        `json:"project_id"`
+	Version  int64         `json:"version"`
+	Release  *Release      `json:"release"`
+	Policy   Policy        `json:"policy"`
+	Flows    []string      `json:"flows"`
+	Updated  *time.Time    `json:"updated"`
 }
 
 func read(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, project string) (state, error) {
-	out := state{Project: project, Policy: Recommended(), Flows: []string{}}
+	out := state{Profile: defaultProfile(), Project: project, Policy: Recommended(), Flows: []string{}}
 	var rel, p, f []byte
 	err := db.QueryRowContext(ctx, `SELECT version,release,policy,flows,updated_at FROM core_geo_direct WHERE project_id=$1`, project).Scan(&out.Version, &rel, &p, &f, &out.Updated)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -168,9 +169,11 @@ func read(ctx context.Context, db interface {
 	if err != nil {
 		return out, err
 	}
-	if json.Unmarshal(rel, &out.Release) != nil || json.Unmarshal(p, &out.Policy) != nil || json.Unmarshal(f, &out.Flows) != nil || out.Release == nil {
+	doc := directDocument{Profile: legacyProfile()}
+	if json.Unmarshal(rel, &out.Release) != nil || json.Unmarshal(p, &doc) != nil || json.Unmarshal(f, &out.Flows) != nil || out.Release == nil {
 		return out, errors.New("invalid policy")
 	}
+	out.Profile, out.Policy = doc.Profile, doc.Policy
 	out.AllFlows = slices.Contains(out.Flows, "*")
 	if out.AllFlows {
 		out.Flows = slices.DeleteFunc(out.Flows, func(f string) bool { return f == "*" })

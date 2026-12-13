@@ -157,7 +157,7 @@ func TestGeoDirectLegacyRoute(t *testing.T) {
 		for _, path := range []string{"/new/geo-assets", "/new/geo-assets?view=profiles", "/new/geo-assets.txt"} {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-			want := native && !strings.Contains(path, "profiles")
+			want := native
 			if w.Code != 200 || strings.Contains(w.Body.String(), "page-axottle-direct.js") != want || strings.Contains(w.Body.String(), chunk) == want {
 				t.Fatalf("native=%v path=%s code=%v body=%s", native, path, w.Code, w.Body.String())
 			}
