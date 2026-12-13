@@ -383,7 +383,7 @@ func (a *APIPlane) handleProjectInventory(w http.ResponseWriter, r *http.Request
 		writeInventory(w, a.db.QueryRowContext(r.Context(), `SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY name,id),'[]') FROM geo_asset_profiles p WHERE project_id=$1`, pid), "profiles")
 		return
 	}
-	if !op.Can("abuse.view") {
+	if !op.Can("abuse.view") && !op.Can("abuse.manage") {
 		writeJSON(w, 403, map[string]string{"error": "permission required"})
 		return
 	}

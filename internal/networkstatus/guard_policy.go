@@ -91,6 +91,29 @@ func decodeGuard(raw json.RawMessage) (GuardPolicy, error) {
 	return p, nil
 }
 
+// GuardReference accepts only a node-bound policy with a reproducible digest.
+// A previous request is a comparison baseline, never authority to apply it.
+func GuardReference(node string, raw json.RawMessage) (GuardPolicy, bool) {
+	p, err := decodeGuard(raw)
+	if err != nil || p.Node != node || guardDigest(p.Rules) != p.Hash {
+		return GuardPolicy{}, false
+	}
+	return p, true
+}
+
+// Matches verifies the observed rules independently of the reported status.
+func (p GuardPolicy) Matches(r GuardReport) bool {
+	if r.Backend != "nft" || r.Status != "applied" || r.DesiredHash != p.Hash || r.AppliedHash != p.Hash || len(p.Rules) == 0 {
+		return false
+	}
+	for _, rule := range r.AppliedRules {
+		if rule.Enabled == nil || !*rule.Enabled {
+			return false
+		}
+	}
+	return guardEqual(sortedGuardRules(p.Rules), sortedGuardRules(r.AppliedRules))
+}
+
 type guardSnapshot struct {
 	present bool
 	rules   []GuardRule

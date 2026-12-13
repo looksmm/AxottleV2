@@ -784,6 +784,10 @@ func (a *APIPlane) handleListNodeAgentQueue(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	if !op.Can("nodes.view") {
+		writeJSON(w, 403, map[string]string{"error": "permission required"})
+		return
+	}
 	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
@@ -798,7 +802,7 @@ func (a *APIPlane) handleListNodeAgentQueue(w http.ResponseWriter, r *http.Reque
 	list := make([]map[string]any, 0)
 	if err == nil {
 		for rows.Next() {
-			if item, err := scanTaskRow(rows, nodeID); err == nil {
+			if item, err := scanTaskRow(rows, nodeID); err == nil && (canSeeSecurity(op) || !securityTask(item)) {
 				list = append(list, item)
 			}
 		}
@@ -809,66 +813,36 @@ func (a *APIPlane) handleListNodeAgentQueue(w http.ResponseWriter, r *http.Reque
 }
 
 func (a *APIPlane) handleGetNodeSecurityCompliance(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	_, pid, ok := a.securityProject(w, r, false)
 	if !ok {
 		return
 	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
-		writeJSON(w, code, map[string]string{"error": "node unavailable"})
+	cfg, err := readSchedule(r.Context(), a.db, pid)
+	if err != nil {
+		storageFailure(w)
 		return
 	}
-	var overall, reportRaw, checkSt, checkErr string
-	var checkedAt sql.NullTime
-	_ = a.db.QueryRowContext(r.Context(), `
-		SELECT coalesce(last_security_services_overall,'unknown'),
-		       coalesce(last_security_services_report_json::text,'{}'),
-		       coalesce(last_security_check_status,''),
-		       coalesce(last_security_check_error,''),
-		       last_security_services_checked_at
-		FROM nodes WHERE id = $1`, nodeID,
-	).Scan(&overall, &reportRaw, &checkSt, &checkErr, &checkedAt)
+	list, err := readSecurity(r.Context(), a.db, pid, nodeID, cfg.Minutes)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if len(list) == 0 {
+		writeJSON(w, 404, map[string]string{"error": "managed node not found"})
+		return
+	}
+	n := list[0]
+	overall := "unknown"
+	if n.Check == "review" || n.Egress == "drift" {
+		overall = "warning"
+	} else if n.Check == "ok" && n.Egress == "applied" {
+		overall = "compliant"
+	}
 	rep := map[string]any{}
-	_ = json.Unmarshal([]byte(reportRaw), &rep)
-
-	protections := make([]map[string]any, 0)
-	if rows, err := a.db.QueryContext(r.Context(), `
-		SELECT protection, capability, configured, live, coalesce(status,'unknown'), coalesce(reason,''), coalesce(details_json::text,'{}'), checked_at
-		FROM security_apply_state WHERE node_id = $1 ORDER BY protection ASC`, nodeID); err == nil {
-		for rows.Next() {
-			var prot, st, reason, detRaw string
-			var capOK, cfgOK, liveOK bool
-			var ts sql.NullTime
-			if rows.Scan(&prot, &capOK, &cfgOK, &liveOK, &st, &reason, &detRaw, &ts) == nil {
-				det := map[string]any{}
-				_ = json.Unmarshal([]byte(detRaw), &det)
-				item := map[string]any{
-					"protection": prot, "capability": capOK, "configured": cfgOK, "live": liveOK,
-					"status": st, "reason": reason, "details": det,
-				}
-				if ts.Valid {
-					item["checked_at"] = ts.Time
-				}
-				protections = append(protections, item)
-			}
-		}
-		_ = rows.Close()
+	if n.Check == "ok" || n.Check == "review" {
+		_ = json.Unmarshal(n.check.result, &rep)
 	}
-
-	out := map[string]any{
-		"node_id":      nodeID,
-		"overall":      overall,
-		"status":       overall,
-		"check_status": checkSt,
-		"check_error":  checkErr,
-		"report":       rep,
-		"protections":  protections,
-		"issues":       []any{},
-	}
-	if checkedAt.Valid {
-		out["checked_at"] = checkedAt.Time
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, 200, map[string]any{"node_id": n.ID, "overall": overall, "status": overall, "check_status": n.Check, "report": rep, "issues": n.Issues, "checked_at": n.Checked, "protections": []any{n.guardStatus()}})
 }
 
 func (a *APIPlane) handleRunNodeSecurityCheck(w http.ResponseWriter, r *http.Request, nodeID string) {
@@ -876,7 +850,7 @@ func (a *APIPlane) handleRunNodeSecurityCheck(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	if !op.Can("nodes.operate") {
+	if !canCheckSecurity(op) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
@@ -885,19 +859,11 @@ func (a *APIPlane) handleRunNodeSecurityCheck(w http.ResponseWriter, r *http.Req
 		return
 	}
 	taskID, res, errMsg, err := a.runAgentTaskSync(r.Context(), nodeID, "security.check", map[string]any{}, op.Username, 45*time.Second)
-	if err == nil && errMsg == "" && res != nil {
-		resJSON, _ := json.Marshal(res)
-		_, _ = a.db.ExecContext(r.Context(), `
-			UPDATE nodes
-			SET last_security_check_status = 'ok', last_security_check_finished_at = now(),
-			    last_security_check_result_json = $2::jsonb, last_security_check_error = '',
-			    last_security_services_checked_at = now(), last_security_services_report_json = $2::jsonb
-			WHERE id = $1`, nodeID, string(resJSON))
+	if err != nil || errMsg != "" || len(res) == 0 {
+		writeJSON(w, 502, map[string]any{"ok": false, "task_id": taskID, "error": "security check failed"})
+		return
 	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": err == nil && errMsg == "", "task_id": taskID, "result": res, "error": errMsg,
-	})
+	writeJSON(w, 200, map[string]any{"ok": true, "task_id": taskID, "result": res})
 }
 
 func (a *APIPlane) handleNodeScannerGuardAction(w http.ResponseWriter, r *http.Request, nodeID string) {
@@ -905,7 +871,7 @@ func (a *APIPlane) handleNodeScannerGuardAction(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	if !op.Can("nodes.operate") {
+	if !canCheckSecurity(op) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}

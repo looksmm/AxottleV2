@@ -141,54 +141,59 @@ func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request
 }
 
 func (a *APIPlane) handleListSecurityProfiles(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, pid, ok := a.securityProject(w, r, false)
 	if !ok {
 		return
 	}
-	pid, allowed := a.requestProjectID(r.Context(), op, r)
-	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
-		return
-	}
+
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT id, name, coalesce(description,''), is_default, coalesce(builtin_key,''), coalesce(modules_json::text,'{}'), created_at, updated_at
 		FROM security_profiles
-		WHERE ($1 = '' OR project_id IS NULL OR project_id = '' OR project_id = $1)
-		ORDER BY is_default DESC, name ASC`, pid)
+		WHERE project_id=$1 OR builtin_key IS NOT NULL OR (project_id IS NULL AND $2)
+		ORDER BY is_default DESC, name ASC`, pid, op.IsAdmin)
 	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var id, name, desc, bkey, modRaw string
-			var isDef bool
-			var cr, up time.Time
-			if rows.Scan(&id, &name, &desc, &isDef, &bkey, &modRaw, &cr, &up) == nil {
-				mods := map[string]any{}
-				_ = json.Unmarshal([]byte(modRaw), &mods)
-				list = append(list, map[string]any{
-					"id": id, "name": name, "description": desc, "is_default": isDef,
-					"builtin_key": bkey, "modules": mods, "created_at": cr, "updated_at": up,
-				})
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, desc, bkey, modRaw string
+		var isDef bool
+		var cr, up time.Time
+		if rows.Scan(&id, &name, &desc, &isDef, &bkey, &modRaw, &cr, &up) == nil {
+			mods := map[string]any{}
+			if json.Unmarshal([]byte(modRaw), &mods) != nil {
+				storageFailure(w)
+				return
 			}
+			list = append(list, map[string]any{
+				"id": id, "name": name, "description": desc, "is_default": isDef,
+				"builtin_key": bkey, "modules": mods, "created_at": cr, "updated_at": up,
+			})
+		} else {
+			storageFailure(w)
+			return
 		}
-		_ = rows.Close()
+	}
+	if rows.Err() != nil {
+		storageFailure(w)
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"profiles": list, "items": list, "count": len(list)})
 }
 
 func (a *APIPlane) handleCreateSecurityProfile(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, pid, ok := a.securityProject(w, r, false)
 	if !ok {
 		return
 	}
-	if !op.Can("settings.manage") {
+	if !op.Can("security.manage") {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	pid, allowed := a.requireProject(w, r, op)
-	if !allowed {
-		return
-	}
+
 	var req struct {
 		Name        string         `json:"name"`
 		Description string         `json:"description"`
@@ -216,11 +221,11 @@ func (a *APIPlane) handleCreateSecurityProfile(w http.ResponseWriter, r *http.Re
 }
 
 func (a *APIPlane) handleUpdateSecurityProfile(w http.ResponseWriter, r *http.Request, id string) {
-	op, ok := a.requireOperator(w, r)
+	op, pid, ok := a.securityProject(w, r, false)
 	if !ok {
 		return
 	}
-	if !op.Can("settings.manage") {
+	if !op.Can("security.manage") {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
@@ -240,7 +245,7 @@ func (a *APIPlane) handleUpdateSecurityProfile(w http.ResponseWriter, r *http.Re
 		    description = CASE WHEN $3 THEN $4 ELSE description END,
 		    modules_json = CASE WHEN $5 <> '' THEN $5::jsonb ELSE modules_json END,
 		    updated_at = now()
-		WHERE id = $1`, id, strField(body, "name"), hasKey(body, "description"), strField(body, "description"), modRaw)
+		WHERE id = $1 AND builtin_key IS NULL AND NOT is_default AND (project_id=$6 OR (project_id IS NULL AND $7))`, id, strField(body, "name"), hasKey(body, "description"), strField(body, "description"), modRaw, pid, op.IsAdmin)
 	if !changedRow(w, result, err) {
 		return
 	}
@@ -249,18 +254,18 @@ func (a *APIPlane) handleUpdateSecurityProfile(w http.ResponseWriter, r *http.Re
 }
 
 func (a *APIPlane) handleDeleteSecurityProfile(w http.ResponseWriter, r *http.Request, id string) {
-	op, ok := a.requireOperator(w, r)
+	op, pid, ok := a.securityProject(w, r, false)
 	if !ok {
 		return
 	}
-	if !op.Can("settings.manage") {
+	if !op.Can("security.manage") {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
 	var protected bool
-	err := a.db.QueryRowContext(r.Context(), `WITH target AS (SELECT is_default AS protected FROM security_profiles WHERE id=$1 FOR UPDATE),
+	err := a.db.QueryRowContext(r.Context(), `WITH target AS (SELECT (is_default OR builtin_key IS NOT NULL) AS protected FROM security_profiles WHERE id=$1 AND (project_id=$2 OR (project_id IS NULL AND $3)) FOR UPDATE),
  removed AS (DELETE FROM security_profiles WHERE id=$1 AND NOT (SELECT protected FROM target) RETURNING 1)
- SELECT protected FROM target WHERE protected OR EXISTS(SELECT 1 FROM removed)`, id).Scan(&protected)
+ SELECT protected FROM target WHERE protected OR EXISTS(SELECT 1 FROM removed)`, id, pid, op.IsAdmin).Scan(&protected)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(w, 404, map[string]string{"error": "resource not found"})
 		return
@@ -278,7 +283,8 @@ func (a *APIPlane) handleDeleteSecurityProfile(w http.ResponseWriter, r *http.Re
 }
 
 func (a *APIPlane) handleListSecurityDetectors(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
+	_, pid, ok := a.securityProject(w, r, false)
+	if !ok {
 		return
 	}
 	nodeID := strings.TrimSpace(r.URL.Query().Get("node_id"))
@@ -287,76 +293,76 @@ func (a *APIPlane) handleListSecurityDetectors(w http.ResponseWriter, r *http.Re
 		       coalesce(d.required_capabilities::text,'[]'), coalesce(d.present_capabilities::text,'[]'),
 		       d.last_sample_at, coalesce(d.last_error,''), d.updated_at
 		FROM security_detector_status d
-		LEFT JOIN nodes n ON n.id = d.node_id
+		JOIN nodes n ON n.id = d.node_id AND n.project_id=$2 AND n.status<>'removed'
 		WHERE ($1 = '' OR d.node_id = $1)
-		ORDER BY n.name ASC, d.detector_id ASC LIMIT 300`, nodeID)
+		ORDER BY n.name ASC, d.detector_id ASC LIMIT 300`, nodeID, pid)
 	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var nid, nname, detID, st, reason, reqRaw, presRaw, lastErr string
-			var sampleAt sql.NullTime
-			var up time.Time
-			if rows.Scan(&nid, &nname, &detID, &st, &reason, &reqRaw, &presRaw, &sampleAt, &lastErr, &up) == nil {
-				reqC := []any{}
-				presC := []any{}
-				_ = json.Unmarshal([]byte(reqRaw), &reqC)
-				_ = json.Unmarshal([]byte(presRaw), &presC)
-				item := map[string]any{
-					"node_id": nid, "node_name": nname, "detector_id": detID, "status": st,
-					"reason": reason, "required_capabilities": reqC, "present_capabilities": presC,
-					"last_error": lastErr, "updated_at": up,
-				}
-				if sampleAt.Valid {
-					item["last_sample_at"] = sampleAt.Time
-				}
-				list = append(list, item)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nid, nname, detID, st, reason, reqRaw, presRaw, lastErr string
+		var sampleAt sql.NullTime
+		var up time.Time
+		if rows.Scan(&nid, &nname, &detID, &st, &reason, &reqRaw, &presRaw, &sampleAt, &lastErr, &up) == nil {
+			reqC := []any{}
+			presC := []any{}
+			_ = json.Unmarshal([]byte(reqRaw), &reqC)
+			_ = json.Unmarshal([]byte(presRaw), &presC)
+			item := map[string]any{
+				"node_id": nid, "node_name": nname, "detector_id": detID, "status": st,
+				"reason": reason, "required_capabilities": reqC, "present_capabilities": presC,
+				"last_error": lastErr, "updated_at": up,
 			}
+			if sampleAt.Valid {
+				item["last_sample_at"] = sampleAt.Time
+			}
+			if !sampleAt.Valid || time.Since(sampleAt.Time) > 5*time.Minute || time.Until(sampleAt.Time) > time.Minute {
+				item["status"] = "stale"
+			}
+			list = append(list, item)
+		} else {
+			storageFailure(w)
+			return
 		}
-		_ = rows.Close()
+	}
+	if rows.Err() != nil {
+		storageFailure(w)
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"detectors": list, "items": list, "count": len(list)})
 }
 
 func (a *APIPlane) handleListSecurityEgressStatus(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
+	_, pid, ok := a.securityProject(w, r, false)
+	if !ok {
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT s.node_id, coalesce(n.name,''), s.protection, s.capability, s.configured, s.live,
-		       coalesce(s.status,'unknown'), coalesce(s.reason,''), coalesce(s.details_json::text,'{}'), s.checked_at
-		FROM security_apply_state s
-		LEFT JOIN nodes n ON n.id = s.node_id
-		WHERE s.protection = 'egress_guard'
-		ORDER BY n.name ASC`)
-	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var nid, nname, prot, st, reason, detRaw string
-			var capOK, cfgOK, liveOK bool
-			var ts sql.NullTime
-			if rows.Scan(&nid, &nname, &prot, &capOK, &cfgOK, &liveOK, &st, &reason, &detRaw, &ts) == nil {
-				det := map[string]any{}
-				_ = json.Unmarshal([]byte(detRaw), &det)
-				item := map[string]any{
-					"node_id": nid, "node_name": nname, "protection": prot,
-					"capability": capOK, "configured": cfgOK, "live": liveOK,
-					"status": st, "reason": reason, "details": det,
-				}
-				if ts.Valid {
-					item["checked_at"] = ts.Time
-				}
-				list = append(list, item)
-			}
-		}
-		_ = rows.Close()
+	cfg, err := readSchedule(r.Context(), a.db, pid)
+	if err != nil {
+		storageFailure(w)
+		return
 	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"nodes": list, "items": list, "status": "ok"})
+	rows, err := readSecurity(r.Context(), a.db, pid, r.URL.Query().Get("node_id"), cfg.Minutes)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	list := make([]map[string]any, 0, len(rows))
+	for _, n := range rows {
+		list = append(list, n.guardStatus())
+	}
+	writeJSON(w, 200, map[string]any{"items": list, "nodes": list, "count": len(list)})
+}
+func (n securityNode) guardStatus() map[string]any {
+	return map[string]any{"node_id": n.ID, "node_name": n.Name, "protection": "egress_guard", "capability": n.firewall, "configured": len(n.Rules) > 0, "live": n.Egress == "applied", "status": n.Egress, "checked_at": n.EgressAt, "details": map[string]any{"expected_rules": n.Rules}}
 }
 
 func (a *APIPlane) handleDangerousPortsCatalog(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
+	if _, _, ok := a.securityProject(w, r, false); !ok {
 		return
 	}
 	ports := []map[string]any{

@@ -228,7 +228,7 @@ func (a *APIPlane) handleAbuseSummary(w http.ResponseWriter, r *http.Request) {
  count(*) FILTER(WHERE status='false_positive' AND resolved_at>now()-interval '24 hours'),
  (SELECT count(*) FROM abuse_signals i WHERE `+abuseScope+`),
  (SELECT count(*) FROM abuse_signals i WHERE `+abuseScope+` AND detected_at>now()-interval '24 hours'),
- (SELECT count(*) FROM abuse_qos_overrides q JOIN nodes n ON n.id=q.node_id WHERE n.project_id=$1 AND q.state='active' AND q.revoked_at IS NULL AND q.expires_at>now()),
+ (SELECT count(*) FROM abuse_qos_overrides q JOIN nodes n ON n.id=q.node_id WHERE n.project_id=$1 AND q.state='active' AND q.revoked_at IS NULL AND (q.expires_at IS NULL OR q.expires_at>now())),
  (SELECT count(*) FROM abuse_qos_overrides q JOIN nodes n ON n.id=q.node_id WHERE n.project_id=$1 AND q.created_at>now()-interval '24 hours')
  FROM abuse_incidents i WHERE `+abuseScope, pid, op.GlobalProjects || op.IsBootstrapSuperuser).Scan(&topSignal, &opened, &total, &critical, &resolved, &fp, &signals, &daily, &active, &applied)
 	if err != nil {

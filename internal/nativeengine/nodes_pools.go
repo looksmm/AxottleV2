@@ -215,6 +215,7 @@ func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	list := make([]map[string]any, 0)
 	for rows.Next() {
 		if item, err := a.scanNodeSummaryRow(rows); err == nil {
+			redactSecurity(op, item)
 			list = append(list, item)
 		}
 	}
@@ -243,6 +244,7 @@ func (a *APIPlane) handleGetNode(w http.ResponseWriter, r *http.Request, nodeID 
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	redactSecurity(op, item)
 	writeJSON(w, http.StatusOK, item)
 }
 

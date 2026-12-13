@@ -2,7 +2,7 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Всё сложное — проще." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.0.0</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.0.1</strong></a></p>
 <p align="center"><strong>Всё сложное — проще.</strong></p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/source-runtime.md">Сборка из исходников</a></p>
 
@@ -49,6 +49,8 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 ### Мониторинг и статус сервисов
 
 Следите за метриками нод, состоянием служб, проверками TLS и маршрутов, результатами внешних проб. Получайте уведомления в Telegram. В [Statuspage](docs/statuspage.md) настройте страницу состояния проекта, сообщения об инцидентах и работах. Просмотр, редактирование и публикация доступны по отдельным правам.
+
+В разделе [Безопасность](docs/security.ru.md) настройте расписание проверок SSH и служб защиты, сверьте исходящие правила nftables и разберите инциденты Anti-abuse.
 
 ### DNS и маршрутизация
 

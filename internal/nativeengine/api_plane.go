@@ -176,6 +176,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		a.telegramSettings(w, r)
 		return true
 	}
+	if !a.HasEngine && (p == "/api/v1/security/overview" || p == "/api/v1/security/check" || p == "/api/v1/security/schedule") {
+		a.securityPanel(w, r)
+		return true
+	}
 	if p == "/api/v1/health/external-providers" && !a.HasEngine {
 		a.externalProbes(w, r)
 		return true
@@ -698,7 +702,7 @@ func (a *APIPlane) handleListNodeTasks(w http.ResponseWriter, r *http.Request, n
 	tasks := make([]map[string]any, 0)
 	for rows.Next() {
 		item, err := scanTaskRow(rows, nodeID)
-		if err == nil {
+		if err == nil && (canSeeSecurity(op) || !securityTask(item)) {
 			tasks = append(tasks, item)
 		}
 	}
@@ -726,6 +730,10 @@ func (a *APIPlane) handleGetNodeTask(w http.ResponseWriter, r *http.Request, nod
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "task lookup failed"})
+		return
+	}
+	if securityTask(item) && !canSeeSecurity(op) {
+		writeJSON(w, 403, map[string]string{"error": "security permission required"})
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -756,6 +764,10 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	kind := strings.TrimSpace(req.Kind)
+	if securityKind(kind) && !canCheckSecurity(op) {
+		writeJSON(w, 403, map[string]string{"error": "security permission required"})
+		return
+	}
 	if kind == "" || len(kind) > 128 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "task kind is required"})
 		return
