@@ -66,8 +66,12 @@ func TestGeoRulesAndHeader(t *testing.T) {
 	if !ok || err != nil || json.Unmarshal(raw, &h) != nil || h.GlobalProxy != "true" || h.Geositeurl != rel.Site.URL || h.Geoipurl != rel.IP.URL || !slices.Equal(h.DirectSites, p.Domains) || !slices.Equal(h.DirectIp, p.IPs) {
 		t.Fatal(string(raw), err)
 	}
-	if len(p.Rules()) != 2 || len((Policy{Torrent: true}).Rules()) != 1 || len((Policy{}).Rules()) != 0 {
+	if !p.Torrent || len(p.Rules()) != 3 || len((Policy{Torrent: true}).Rules()) != 1 || len((Policy{}).Rules()) != 0 {
 		t.Fatal("extra rule")
+	}
+	p.Torrent = false
+	if len(p.Rules()) != 2 || p.header(rel, defaultProfile()) != "happ://routing/onadd/"+payload {
+		t.Fatal("BitTorrent should affect only the Xray protocol rule")
 	}
 	for _, bad := range []string{"geoip:ru", "geosite:unknown", "example.org:43", "https://example.org", "192.0.2.1", "regexp:.*", "domain:", "*.example.org", "in valid"} {
 		if _, err := normalize(bad, true, rel); err == nil {

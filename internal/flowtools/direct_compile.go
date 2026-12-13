@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 5
+const directDeliveryVersion = 6
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres

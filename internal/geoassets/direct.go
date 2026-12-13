@@ -33,7 +33,7 @@ func (p *Policy) Equal(q *Policy) bool {
 // Recommended is region-neutral. Only a project's explicit policy may
 // bypass the tunnel for public domains or countries.
 func Recommended() Policy {
-	return Policy{Domains: []string{"geosite:private"}, IPs: []string{"geoip:private"}}
+	return Policy{Domains: []string{"geosite:private"}, IPs: []string{"geoip:private"}, Torrent: true}
 }
 
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)

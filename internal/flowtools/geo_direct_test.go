@@ -106,7 +106,7 @@ func TestGeoProjectSave(t *testing.T) {
 	fixtureSQL(t, db, `UPDATE admins SET permissions='["global.admin"]' WHERE id='operator'`)
 	call("PUT", "", body, 200)
 	call("PUT", "", body, 409)
-	if got := load("project", "f"); got == nil || got.Domains[1] != "domain:example.org" || load("other", "f") != nil || load("project", "g") != nil {
+	if got := load("project", "f"); got == nil || got.Torrent || got.Domains[1] != "domain:example.org" || load("other", "f") != nil || load("project", "g") != nil {
 		t.Fatal("bindings", got)
 	}
 	var dirty string
@@ -125,10 +125,11 @@ func TestGeoClientRoutesNoImplicitRegions(t *testing.T) {
 	cases := []struct {
 		name           string
 		policy         *geoassets.Policy
-		local, service bool
+		local, torrent bool
 	}{
 		{"unassigned", nil, true, true},
-		{"recommended", &recommended, true, false},
+		{"recommended", &recommended, true, true},
+		{"local only", &geoassets.Policy{Tag: recommended.Tag, Domains: recommended.Domains, IPs: recommended.IPs}, true, false},
 		{"empty", &geoassets.Policy{Tag: recommended.Tag}, false, false},
 		{"custom", &geoassets.Policy{Tag: recommended.Tag, Domains: []string{"domain:example.org"}, IPs: []string{"192.0.2.0/24"}}, false, false},
 	}
@@ -155,17 +156,29 @@ func TestGeoClientRoutesNoImplicitRegions(t *testing.T) {
 				routing := tpl["routing"].(map[string]any)
 				rules := routing["rules"].([]any)
 				last := rules[len(rules)-1].(map[string]any)
-				if strings.Contains(string(raw), "geoip:private") != c.local || strings.Contains(string(raw), "bittorrent") != c.service {
-					t.Fatal("local or service routes changed")
+				for _, push := range []string{"push.apple.com", "push-apple.com.akadns.net", "mtalk"} {
+					if strings.Contains(string(raw), push) {
+						t.Fatalf("unexpected push override %s", push)
+					}
+				}
+				torrents := 0
+				for _, item := range rules {
+					rule := item.(map[string]any)
+					if reflect.DeepEqual(rule["protocol"], []any{"bittorrent"}) {
+						if rule["outboundTag"] != "direct" {
+							t.Fatal("wrong BitTorrent outbound")
+						}
+						torrents++
+					}
+				}
+				if strings.Contains(string(raw), "geoip:private") != c.local || torrents > 1 || (torrents == 1) != c.torrent {
+					t.Fatal("local or BitTorrent routes changed")
 				}
 				if mode == ConfiguratorModeServerBalancer {
 					if last["outboundTag"] != "proxy" || last["network"] != "tcp,udp" {
 						t.Fatal("missing proxy fallback")
 					}
 					return
-				}
-				if strings.Contains(string(raw), "push.apple.com") != c.service {
-					t.Fatal("push rule mismatch")
 				}
 				if strings.Count(string(raw), "local-dns") != map[bool]int{true: 2, false: 0}[c.local] {
 					t.Fatal("local DNS server and route must be paired")

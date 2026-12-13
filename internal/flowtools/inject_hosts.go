@@ -521,24 +521,13 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 		map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
 		map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
 	)
-	// Retain the existing non-regional service routes ahead of AI selectors.
-	// An explicit GeoAssets policy replaces these defaults in full.
+	// Without a project policy, only private destinations and BitTorrent
+	// bypass the proxy. Push traffic follows the ordinary pool selectors.
 	if geo == nil {
 		rules = append(rules,
 			map[string]any{"type": "field", "ip": []any{"geoip:private"}, "outboundTag": "direct"},
 			map[string]any{"type": "field", "domain": []any{"geosite:private"}, "outboundTag": "direct"},
 			map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
-			map[string]any{
-				"type": "field",
-				"domain": []any{
-					"domain:push.apple.com",
-					"domain:push-apple.com.akadns.net",
-					"domain:mtalk.google.com",
-					"domain:mtalk4.google.com",
-					`regexp:alt[0-9]+-mtalk\.google\.com$`,
-				},
-				"outboundTag": "direct",
-			},
 		)
 	}
 	if hasAI && len(topo.AIDomains) > 0 {

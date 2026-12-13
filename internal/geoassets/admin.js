@@ -270,6 +270,13 @@
  <p>Выбранные сайты и IP-адреса будут открываться напрямую, минуя VPN.</p>
  ${groups('domains', 'Домены и GeoSite', 'По одному условию на строку. Примеры — example.org, full:example.org, geosite:private.')}
  ${groups('ips', 'Адреса и GeoIP', 'Укажите IP, подсеть в CIDR или группу, например geoip:private.')}
+ ${
+   d.assign
+     ? `<div class="stack compact">
+ <label class="check"><input type="checkbox" id="torrent">BitTorrent напрямую в шаблонах Xray</label>
+ <small>При включении BitTorrent идёт в обход VPN. Настройка действует после применения привязанных Flow.</small></div>`
+     : ''
+ }
  <div class="hint">Списки ru-blocked содержат заблокированные в России адреса. При добавлении в Direct они пойдут через вашего провайдера.</div>
  </section>
  <div class="stack">
@@ -287,8 +294,7 @@
  ${templateMode === 'keep' ? '<option value="keep">Сохранить текущие привязки</option>' : ''}
  <option value="none">Не встраивать</option><option value="all">Для всех Flow проекта</option>
  </select></label>
- <label class="check"><input type="checkbox" id="torrent">BitTorrent напрямую в шаблонах Xray</label>
- <small>Эти настройки вступят в силу при отдельном применении Flow. На выдачу профиля в подписках они не влияют.</small></div></details>`
+ <small>Правила попадут в JSON после применения Flow. Профиль подписки обновляется отдельно.</small></div></details>`
      : ''
  }
  <div class="actions">${publish ? '<button data-variant="primary" data-icon="save" data-act="publish">Сохранить и раздать</button>' : ''}
