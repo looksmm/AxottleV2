@@ -209,6 +209,9 @@ func runEnrolledNative(ctx context.Context, args []string) error {
 	if e = awaitNativeHeartbeat(ctx, func(ctx context.Context) error { return nativeHeartbeat(ctx, c, origin, s.Token, p.nativePolicy) }, time.Second); e != nil {
 		return e
 	}
+	if p.nodeServices {
+		workers.Go(func() { runFranchises(ctx, c, origin, s.Token) })
+	}
 	if ready := os.Getenv("AXOTTLE_NATIVE_READY"); ready != "" {
 		if !filepath.IsAbs(ready) {
 			return errors.New("invalid agent readiness file")

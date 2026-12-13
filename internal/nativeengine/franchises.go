@@ -1,0 +1,184 @@
+package nativeengine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/looksmm/axottle/internal/botpoll"
+	"github.com/looksmm/axottle/internal/franchise"
+)
+
+func (a *APIPlane) franchises() franchise.Service {
+	return franchise.Service{DB: a.db, Vault: a.Secrets, Resolve: a.resolveRemnawaveConn}
+}
+func (a *APIPlane) StartFranchises(ctx context.Context) {
+	s := a.franchises()
+	if s.Vault == nil {
+		return
+	}
+	init, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	if s.Init(init) != nil {
+		log.Print("franchises: schema unavailable")
+		return
+	}
+	go s.Run(ctx)
+}
+func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path string) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	op, ok := a.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
+	pid := r.Header.Get("X-Axottle-Project")
+	if pid == "" || !op.allowsResource(r, pid) || !op.Can("remnawave.manage") || !op.Can("subscribers.manage") || !op.Can("nodes.operate") || !op.Can("settings.manage") {
+		fail(403, "Нужны права управления настройками, подписчиками, Remnawave и нодами проекта.")
+		return
+	}
+	s := a.franchises()
+	ctx := r.Context()
+	if s.Vault == nil {
+		fail(503, "Хранилище секретов недоступно.")
+		return
+	}
+	result := map[string]any{"project": pid}
+	if r.Method == "GET" {
+		switch path {
+		case "":
+			services, e := s.List(ctx, pid)
+			if e != nil {
+				fail(503, "Не удалось получить франшизы.")
+				return
+			}
+			connections, e := a.pageConnections(ctx, pid)
+			if e != nil {
+				fail(503, "Не удалось получить подключения.")
+				return
+			}
+			rows, e := a.db.QueryContext(ctx, `SELECT n.id,n.name,EXISTS(SELECT FROM agents a WHERE a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true') FROM nodes n WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' ORDER BY n.name`, pid)
+			if e != nil {
+				fail(503, "Не удалось получить ноды.")
+				return
+			}
+			defer rows.Close()
+			type node struct {
+				ID, Name string
+				Ready    bool
+			}
+			nodes := []node{}
+			for rows.Next() {
+				var v node
+				if rows.Scan(&v.ID, &v.Name, &v.Ready) != nil {
+					fail(503, "Ошибка чтения ноды.")
+					return
+				}
+				nodes = append(nodes, v)
+			}
+			if rows.Err() != nil {
+				fail(503, "Не удалось получить все ноды.")
+				return
+			}
+			result["items"], result["connections"], result["nodes"] = services, connections, nodes
+		case "catalog":
+			data, e := s.Catalog(ctx, pid, r.URL.Query().Get("connection"))
+			if e != nil {
+				fail(502, e.Error())
+				return
+			}
+			result["catalog"] = data
+		case "report":
+			data, e := s.Report(ctx, pid, r.URL.Query().Get("id"))
+			if e != nil {
+				fail(404, "Не удалось получить отчёт.")
+				return
+			}
+			result["report"] = data
+		default:
+			fail(404, "Неизвестный раздел.")
+			return
+		}
+	} else if r.Method == "POST" && (path == "save" || path == "publish" || path == "pause" || path == "provision" || path == "restore") {
+		var input franchise.Change
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 192<<10))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.Project != pid {
+			fail(400, "Проверьте настройки и выбранный проект.")
+			return
+		}
+		v, e := s.Change(ctx, pid, op.ID, path, input)
+		if e != nil {
+			code := 422
+			if errors.Is(e, franchise.ErrConflict) {
+				code = 409
+			} else if errors.Is(e, franchise.ErrAccess) {
+				code = 403
+			}
+			fail(code, e.Error())
+			return
+		}
+		a.recordAudit(ctx, op, "franchise."+path, "franchise", v.ID, v.Draft.Name, "Изменение франшизы", true)
+		result["item"] = v
+	} else {
+		fail(405, "Неверный метод.")
+		return
+	}
+	writeJSON(w, 200, result)
+}
+
+func (a *APIPlane) HandleFranchiseAgent(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	deny := func() { writeJSON(w, 403, map[string]string{"error": "forbidden"}) }
+	if a.agents == nil || a.Secrets == nil || r.Method != "POST" {
+		deny()
+		return
+	}
+	ident, ok := a.agents.authenticate(r)
+	if !ok || ident.Role != "node" || ident.NodeID == "" {
+		deny()
+		return
+	}
+	var v botpoll.Request
+	if decodeJSONLimit(r, &v, 128<<10) != nil || len(v.Session) != 40 || !agentIDPattern.MatchString(v.Session) {
+		deny()
+		return
+	}
+	// authenticate may have cached a previous credential. Recheck the
+	// current enrollment before granting access to a bot or accepting events.
+	key := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if len(key) < 12 {
+		deny()
+		return
+	}
+	var pid string
+	ctx := r.Context()
+	if a.db.QueryRowContext(ctx, `SELECT n.project_id FROM nodes n JOIN agents a ON a.node_id=n.id WHERE n.id=$1 AND a.id=$2 AND a.auth_token_prefix=$3 AND n.status='active' AND n.management_mode='axottle_managed' AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true'`, ident.NodeID, ident.ID, key[:12]).Scan(&pid) != nil {
+		deny()
+		return
+	}
+	s := a.franchises()
+	owner := ident.ID + ":" + v.Session
+	switch strings.TrimPrefix(r.URL.Path, "/agent/v1/franchises/") {
+	case "lease":
+		res, e := s.Lease(ctx, pid, ident.NodeID, owner)
+		if e != nil {
+			deny()
+			return
+		}
+		writeJSON(w, 200, res)
+	case "event":
+		if s.Event(ctx, pid, ident.NodeID, owner, v) != nil {
+			deny()
+			return
+		}
+		writeJSON(w, 200, struct{}{})
+	default:
+		deny()
+	}
+}

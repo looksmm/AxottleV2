@@ -18,7 +18,7 @@ func nativeCapabilities(p nativePolicy) map[string]bool {
 	release := p.Remnawave != nil && p.Remnawave.ReleaseCompose != ""
 	return map[string]bool{
 		"can_manage_ufw": p.nodeServices, "can_manage_fail2ban": p.nodeServices, "can_manage_crowdsec": p.nodeServices,
-		"can_restore_performance_runtime": p.nodeServices, "can_security_check": true, "can_apply_qos": p.nodeServices,
+		"can_restore_performance_runtime": p.nodeServices, "can_security_check": true, "can_franchise_bot": p.nodeServices, "can_apply_qos": p.nodeServices,
 		"can_read_conntrack_table": hasConntrack(), "can_manage_systemd": len(p.SystemdActions) > 0,
 		"can_sync_geo_assets": p.Geo != nil && len(p.Geo.Sources) > 0,
 		"can_manage_haproxy":  p.nodeServices, "can_inspect_haproxy_runtime": false,

@@ -1,0 +1,196 @@
+// Package franchise manages independent subscriber bots backed by Remnawave.
+package franchise
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/looksmm/axottle/internal/secretstore"
+)
+
+//go:embed schema.sql
+var schema string
+
+type Service struct {
+	DB      *sql.DB
+	Vault   *secretstore.Service
+	Resolve func(context.Context, string, string) (string, string, string, error)
+}
+
+func (s Service) Init(ctx context.Context) error {
+	tx, e := s.DB.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(8441214141)"); e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, schema); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+type Plan struct {
+	Name                     string
+	Days, Devices, GB, Stars int
+	Squads                   []string
+	Extra                    []string
+	ExtraGB                  int
+}
+type Screen struct {
+	Text, Image string
+	Buttons     []Button
+}
+type Button struct {
+	Label, Action string
+	Pair          bool
+}
+type Config struct {
+	Name, Node, Connection, Domain, External, Support, Logo string
+	Trial                                                   *Plan
+	Plans                                                   []Plan
+	Screens                                                 map[string]Screen
+}
+type Record struct {
+	ID, Project, Username string
+	Revision, Published   int64
+	Draft                 Config
+	Running, HasToken     bool
+	Last                  *time.Time
+	Fault                 string
+}
+type Change struct {
+	ID, Project, Token string
+	Revision, Restore  int64
+	Draft              Config
+}
+type Option struct {
+	ID   string `json:"uuid"`
+	Name string `json:"name"`
+	Page string `json:"subpageConfigUuid,omitempty"`
+}
+type Catalog struct{ Internal, External []Option }
+
+var (
+	idRE           = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
+	tokenRE        = regexp.MustCompile(`^[0-9]{5,16}:[A-Za-z0-9_-]{30,80}$`)
+	domainRE       = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
+	uuidRE         = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+	ErrConflict    = errors.New("Данные изменились. Обновите список франшиз.")
+	ErrUnavailable = errors.New("Хранилище франшиз недоступно.")
+	ErrAccess      = errors.New("Нет доступа к этой франшизе.")
+)
+
+func uid() string          { var b [16]byte; rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func hash(k string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(k))) }
+func Encode(v any) []byte  { b, _ := json.Marshal(v); return b }
+func goodURL(v string) bool {
+	u, e := url.Parse(v)
+	return e == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && len(v) <= 800
+}
+func reserved(n string) bool {
+	n = strings.ToLower(strings.TrimSpace(n))
+	return n == "system" || n == "axottle-health" || strings.HasPrefix(n, "axottle-cu-") || strings.HasPrefix(n, "hn-route-") || strings.HasPrefix(n, "hn-fleet-")
+}
+func (c Config) validate(publish bool) error {
+	if strings.TrimSpace(c.Name) == "" || utf8.RuneCountInString(c.Name) > 48 {
+		return errors.New("Введите название до 48 символов.")
+	}
+	if c.Domain != "" && (!domainRE.MatchString(c.Domain) || len(c.Domain) > 253) {
+		return errors.New("Укажите домен без протокола и пути.")
+	}
+	if c.Logo != "" && !goodURL(c.Logo) || c.Support != "" && !goodURL(c.Support) {
+		return errors.New("Для логотипа и поддержки нужен адрес HTTPS.")
+	}
+	if publish && (c.Connection == "" || c.Node == "" || c.External == "" || c.Support == "") {
+		return errors.New("Для запуска выберите ноду, подключение, внешний сквад и укажите поддержку.")
+	}
+	if len(c.Plans) > 25 || publish && len(c.Plans) == 0 && c.Trial == nil {
+		return errors.New("Укажите доступный тариф или пробный период.")
+	}
+	plans := append([]Plan{}, c.Plans...)
+	if c.Trial != nil {
+		plans = append(plans, *c.Trial)
+	}
+	for i, p := range plans {
+		if len(p.Squads) > 48 || len(p.Extra) > 48 || utf8.RuneCountInString(p.Name) > 32 || p.Days < 1 || p.Days > 3660 || p.GB < 0 || p.GB > 100000 || p.ExtraGB < 0 || p.ExtraGB > 100000 || p.Devices < 1 || p.Devices > 100 || p.Stars < 0 || p.Stars > 10000 {
+			return errors.New("Проверьте срок, цену, трафик и число устройств в тарифах.")
+		}
+		if publish && (len(p.Squads) == 0 || strings.TrimSpace(p.Name) == "" || i < len(c.Plans) && p.Stars == 0) {
+			return errors.New("Каждому тарифу нужны название и сквад, платному также нужна цена в Stars.")
+		}
+		seen := map[string]bool{}
+		for _, v := range append(append([]string{}, p.Squads...), p.Extra...) {
+			if !uuidRE.MatchString(v) || seen[v] {
+				return errors.New("Один сквад нельзя одновременно выдать в двух ключах.")
+			}
+			seen[v] = true
+		}
+	}
+	if len(c.Screens) > 30 {
+		return errors.New("Слишком много экранов.")
+	}
+	for k, v := range c.Screens {
+		if !idRE.MatchString(k) || len(v.Buttons) > 18 || utf8.RuneCountInString(v.Text) > 640 || v.Image != "" && !goodURL(v.Image) {
+			return errors.New("Проверьте текст, кнопки и HTTPS-баннер экрана.")
+		}
+		for _, b := range v.Buttons {
+			if strings.TrimSpace(b.Label) == "" || utf8.RuneCountInString(b.Label) > 44 {
+				return errors.New("Введите подпись кнопки до 44 символов.")
+			}
+			switch b.Action {
+			case "home", "trial", "buy", "account", "support", "invite":
+			default:
+				if _, ok := c.Screens[b.Action]; !ok {
+					return errors.New("Кнопка ведёт на отсутствующий экран.")
+				}
+			}
+		}
+	}
+	return nil
+}
+func (c Config) checkAccess(items Catalog) error {
+	ok := false
+	for _, e := range items.External {
+		if e.ID == c.External {
+			ok = true
+		}
+	}
+	if !ok {
+		return errors.New("Выберите доступный внешний сквад сервиса.")
+	}
+	valid := map[string]bool{}
+	for _, i := range items.Internal {
+		if !reserved(i.Name) {
+			valid[i.ID] = true
+		}
+	}
+	plans := append([]Plan{}, c.Plans...)
+	if c.Trial != nil {
+		plans = append(plans, *c.Trial)
+	}
+	for _, p := range plans {
+		for _, g := range [][]string{p.Squads, p.Extra} {
+			for _, id := range g {
+				if !valid[id] {
+					return errors.New("Сквад недоступен или зарезервирован для служебных задач.")
+				}
+			}
+		}
+	}
+	return nil
+}

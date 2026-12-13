@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/franchise"
 	"github.com/looksmm/axottle/internal/regionprobe"
 	"github.com/looksmm/axottle/internal/secretstore"
 	"io"
@@ -128,6 +129,7 @@ func New(cfg Config) (*Server, error) {
 		s.apiPlane.Secrets = cfg.Secrets
 		s.apiPlane.HasEngine = s.engine != nil
 		if s.engine == nil {
+			s.apiPlane.StartFranchises(mCtx)
 			s.apiPlane.StatusPages.Start(mCtx)
 			geoassets.StartClientUpdates(mCtx, s.database)
 			regionprobe.Service{DB: s.database, Vault: cfg.Secrets}.Start(mCtx)
@@ -402,7 +404,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine == nil && s.apiPlane != nil {
-		if geoassets.AdminAsset(w, request) || statuspage.AdminAsset(w, request) || subpage.Asset(w, request) {
+		if strings.HasPrefix(r.URL.Path, "/agent/v1/franchises/") {
+			s.apiPlane.HandleFranchiseAgent(w, request)
+			return
+		}
+		if franchise.Asset(w, request) || geoassets.AdminAsset(w, request) || statuspage.AdminAsset(w, request) || subpage.Asset(w, request) {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/routing/") {

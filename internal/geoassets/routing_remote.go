@@ -91,7 +91,7 @@ func (p remotePanel) read(ctx context.Context) (*ruleset, error) {
 // credential, device identifier, proxy settings or redirect to this request.
 var subscriberName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-func dialSubscription(ctx context.Context, network, address string) (net.Conn, error) {
+func DialSubscription(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil || port != "443" {
 		return nil, errors.New("invalid subscription host")
@@ -116,7 +116,7 @@ func dialSubscription(ctx context.Context, network, address string) (net.Conn, e
 }
 
 var subscriptionHTTP = &http.Client{Timeout: 12 * time.Second, CheckRedirect: noRedirect,
-	Transport: &http.Transport{DialContext: dialSubscription, DisableKeepAlives: true, MaxResponseHeaderBytes: 128 << 10, TLSHandshakeTimeout: 5 * time.Second}}
+	Transport: &http.Transport{DialContext: DialSubscription, DisableKeepAlives: true, MaxResponseHeaderBytes: 128 << 10, TLSHandshakeTimeout: 5 * time.Second}}
 
 type probeResult struct {
 	HTTP    int    `json:"http"`

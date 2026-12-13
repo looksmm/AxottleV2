@@ -6,6 +6,7 @@ import {
   Activity,
   Globe2,
   QrCode,
+  Store,
   FileClock,
   FolderOpen,
   Workflow,
@@ -63,6 +64,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
       ? [{ href: "/new/geo-assets", label: "Маршрутизация", icon: Globe2 }] : []),
     ...(session.can("subscription_page.view")
       ? [{ href: "/new/subscription-page", label: text("Страница подписок", "Subscription page"), icon: QrCode }] : []),
+    ...(["settings.manage","nodes.operate","subscribers.manage","remnawave.manage"].every((p)=>session.can(p))
+      ? [{ href: "/new/franchises", label: text("Франшизы", "Franchises"), icon: Store }] : []),
     ...(session.can("statuspage.view")
       ? [{ href: "/new/statuspage", label: "Statuspage", icon: Activity }] : []),
     ...(presentation.node_agents === "enabled" && session.can("nodes.view")

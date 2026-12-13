@@ -84,7 +84,7 @@ func TestRoutingProbe(t *testing.T) {
 	defer server.Close()
 	p := remotePanel{base: server.URL + "/api/", token: "mock"}
 	for _, host := range []string{"127.0.0.1:443", "[::1]:443", "10.0.0.1:443", "169.254.169.254:443", "example.org:8080"} {
-		if _, err := dialSubscription(context.Background(), "tcp", host); err == nil {
+		if _, err := DialSubscription(context.Background(), "tcp", host); err == nil {
 			t.Fatal(host)
 		}
 	}

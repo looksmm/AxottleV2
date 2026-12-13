@@ -2,7 +2,7 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Making the complex simple." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.0.1</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.0</strong></a></p>
 <p align="center"><strong>Making the complex simple.</strong></p>
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/source-runtime.md">Build the independent runtime</a></p>
 
@@ -55,6 +55,10 @@ Configure Direct, Proxy, Block and split DNS in [Routing](docs/geo-assets.md). S
 ### Subscriptions and Happ
 
 Publish customer subscription pages connected to Remnawave. Configure Happ themes, personalize presentation, send announcements to users or groups and use the subscription API for integrations.
+
+### Franchises
+
+[Configure independent Telegram bots](docs/franchises.ru.md) with their own menus, Telegram Stars plans and Remnawave subscription pages. Choose an agent node for polling separately from the squads that provide subscriber access.
 
 ### Security and access controls
 
