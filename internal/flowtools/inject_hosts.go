@@ -465,9 +465,9 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 
 	outbounds := []any{
 		map[string]any{
-			"tag":      "direct",
-			"protocol": "freedom",
-			"settings": map[string]any{"domainStrategy": "UseIPv4"},
+			"tag":            "direct",
+			"protocol":       "freedom",
+			"streamSettings": map[string]any{"sockopt": map[string]any{"domainStrategy": "UseIPv4"}},
 		},
 		map[string]any{
 			"tag":      "axo-block",
@@ -479,11 +479,6 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 		},
 	}
 
-	if geo != nil {
-		// Xray now expects the resolver strategy in sockopt. Leave previously
-		// reviewed templates without managed Direct settings unchanged.
-		outbounds[0] = map[string]any{"tag": "direct", "protocol": "freedom", "streamSettings": map[string]any{"sockopt": map[string]any{"domainStrategy": "UseIPv4"}}}
-	}
 	var balancers []any
 	var rules []any
 
@@ -516,20 +511,20 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 	addGroup("axo-primary", "axo-reserve", tagD, tagR, "axo-to-reserve", "axo-reserve-in", hasDirect, hasRelays, len(topo.PrimaryExits))
 	addGroup("axo-ai", "axo-ai-reserve", tagAID, tagAIR, "axo-ai-to-reserve", "axo-ai-reserve-in", hasAIDirect, hasAIRelays, len(topo.AIExits))
 
-	ruDomains := clientRUDirectDomains()
-	if geo != nil {
-		if slices.Contains(geo.Domains, "geosite:private") {
-			rules = append(rules, map[string]any{"type": "field", "inboundTag": []any{"local-dns"}, "outboundTag": "direct"})
-		}
+	// Pair each local resolver with its route. No domestic DNS override
+	// should survive after a project removes a Direct rule.
+	localDNS := geo == nil || slices.Contains(geo.Domains, "geosite:private")
+	if localDNS {
+		rules = append(rules, map[string]any{"type": "field", "inboundTag": []any{"local-dns"}, "outboundTag": "direct"})
+	}
+	rules = append(rules,
+		map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
+		map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
+	)
+	// Retain the existing non-regional service routes ahead of AI selectors.
+	// An explicit GeoAssets policy replaces these defaults in full.
+	if geo == nil {
 		rules = append(rules,
-			map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
-			map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
-		)
-	} else {
-		rules = append(rules,
-			map[string]any{"type": "field", "inboundTag": []any{"yandex-dns", "local-dns"}, "outboundTag": "direct"},
-			map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
-			map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
 			map[string]any{"type": "field", "ip": []any{"geoip:private"}, "outboundTag": "direct"},
 			map[string]any{"type": "field", "domain": []any{"geosite:private"}, "outboundTag": "direct"},
 			map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
@@ -570,45 +565,25 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 	// Keep the Flow's AI and fallback selectors ahead of project-wide Direct rules.
 	if geo != nil {
 		rules = append(rules, geo.Rules()...)
-	} else {
-		rules = append(rules,
-			map[string]any{
-				"type":        "field",
-				"ruleTag":     "AXO-CLIENT-RU-DOMAINS",
-				"domain":      ruDomains,
-				"outboundTag": "direct",
-			},
-			map[string]any{"type": "field", "ip": []any{"geoip:ru"}, "outboundTag": "direct"},
-		)
 	}
 	rules = append(rules,
 		map[string]any{"type": "field", "network": "tcp,udp", "port": "53", "outboundTag": "axo-dns-out"},
 		map[string]any{"type": "field", "network": "tcp,udp", "balancerTag": "axo-primary"},
 	)
 
-	servers := []any{
-		map[string]any{"tag": "cloudflare-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 1000},
-		map[string]any{"tag": "local-dns", "address": "localhost", "domains": []any{"geosite:private"}, "skipFallback": true},
-		map[string]any{"tag": "yandex-dns", "address": "https://common.dot.dns.yandex.net/dns-query", "domains": ruDomains, "skipFallback": true, "timeoutMs": 1000},
-		map[string]any{"tag": "google-dns", "address": "https://dns.google/dns-query", "timeoutMs": 1000},
+	servers := []any{map[string]any{"tag": "cloudflare-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 1000}}
+	if localDNS {
+		servers = append(servers, map[string]any{"tag": "local-dns", "address": "localhost", "domains": []any{"geosite:private"}, "skipFallback": true})
 	}
-	if geo != nil {
-		// The old domestic resolver followed a fixed list of Russian domains.
-		// Custom rules must not send unrelated names to that resolver.
-		servers = slices.DeleteFunc(servers, func(raw any) bool {
-			tag := raw.(map[string]any)["tag"]
-			return tag == "yandex-dns" || tag == "local-dns" && !slices.Contains(geo.Domains, "geosite:private")
-		})
-	}
+	servers = append(servers, map[string]any{"tag": "google-dns", "address": "https://dns.google/dns-query", "timeoutMs": 1000})
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"dns": map[string]any{
 			"tag":           "axo-dns",
 			"queryStrategy": "UseIPv4",
 			"hosts": map[string]any{
-				"cloudflare-dns.com":        []any{"1.1.1.1", "1.0.0.1"},
-				"common.dot.dns.yandex.net": []any{"77.88.8.8", "77.88.8.1"},
-				"dns.google":                []any{"8.8.8.8", "8.8.4.4"},
+				"cloudflare-dns.com": []any{"1.1.1.1", "1.0.0.1"},
+				"dns.google":         []any{"8.8.8.8", "8.8.4.4"},
 			},
 			"servers": servers,
 		},
@@ -678,6 +653,14 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 
 func buildServerBalancerTemplate() map[string]any { return buildServerTemplate(nil) }
 func buildServerTemplate(geo *geoassets.Policy) map[string]any {
+	rules := []any{
+		map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
+		map[string]any{"type": "field", "ip": []any{"geoip:private"}, "outboundTag": "direct"},
+	}
+	if geo != nil {
+		rules = geo.Rules()
+	}
+	rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"})
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"dns": map[string]any{
@@ -709,63 +692,10 @@ func buildServerTemplate(geo *geoassets.Policy) map[string]any {
 		"routing": map[string]any{
 			"domainMatcher":  "hybrid",
 			"domainStrategy": "IPIfNonMatch",
-			"rules": []any{
-				map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
-				map[string]any{"type": "field", "domain": []any{"geosite:category-ru", "domain:ru", "domain:su", "domain:xn--p1ai", "domain:sub.hidenet.xyz"}, "outboundTag": "direct"},
-				map[string]any{"type": "field", "ip": []any{"geoip:ru", "geoip:private"}, "outboundTag": "direct"},
-				map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"},
-			},
+			"rules":          rules,
 		},
 	}
-	if geo != nil {
-		routing := doc["routing"].(map[string]any)
-		routing["rules"] = append(geo.Rules(), map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"})
-	}
 	return doc
-}
-
-func clientRUDirectDomains() []any {
-	return []any{
-		"geosite:category-ru",
-		"domain:ru",
-		"domain:su",
-		"domain:xn--p1ai",
-		`regexp:\.ru$`,
-		`regexp:\.su$`,
-		`regexp:\.xn--p1ai$`,
-		"domain:sub.hidenet.xyz",
-		"domain:vk.com",
-		"domain:vk.me",
-		"domain:vk.cc",
-		"domain:vkontakte.com",
-		"domain:vkusercdn.ru",
-		"domain:userapi.com",
-		"domain:yandex.com",
-		"domain:yandex.net",
-		"domain:yastatic.net",
-		"domain:ozon.com",
-		"domain:ozonusercontent.com",
-		"domain:wildberries.com",
-		"domain:wbstatic.net",
-		"domain:avito.st",
-		"domain:sberbank.com",
-		"domain:tinkoff.com",
-		"domain:alfa-bank.com",
-		"domain:alfabank.com",
-		"domain:vtb.com",
-		"domain:2gis.com",
-		"domain:kaspersky.com",
-		"domain:drweb.com",
-		"domain:gosuslugi.org",
-		"domain:my.games",
-		"domain:lenta.com",
-		"domain:magnit.com",
-		"domain:dodopizza.com",
-		"domain:cdek.shopping",
-		"domain:timeweb.com",
-		"domain:timeweb.cloud",
-		"domain:donationalerts.com",
-	}
 }
 
 // reconcileConfiguratorClientDelivery creates/updates the hidden Remnawave

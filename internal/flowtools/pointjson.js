@@ -14,13 +14,6 @@ function xjInsert(doc,rules) {
     Object.keys(r).every(k=>['type','network','outboundTag','balancerTag','ruleTag'].includes(k)));
   list.splice(catchAll<0?list.length:catchAll,0,...rules);
 }
-function xjRussian(doc) {
-  const tag=xjDirect(doc),rules=xjRoute(doc).rules??=[];
-  for(const [key,items] of [['domain',['domain:ru','domain:su','domain:xn--p1ai']],['ip',['geoip:ru']]]){
-    const missing=items.filter(v=>!rules.some(r=>r.outboundTag===tag&&Array.isArray(r[key])&&r[key].includes(v)&&Object.keys(r).every(k=>['type','outboundTag','ruleTag',key].includes(k))));
-    if(missing.length)xjInsert(doc,[{type:'field',[key]:missing,outboundTag:tag}]);
-  }
-}
 function xjTargets(doc) {
   const out=[['direct','DIRECT · с устройства']];
   const direct=(doc.outbounds||[]).find(o=>o.protocol==='freedom'&&o.tag)?.tag;
@@ -208,7 +201,6 @@ async function pointEditor(box,flow){
       const rule={type:'field',[kind.value]:v,...(t.startsWith('transit:')?xjTransit(d,groups.find(g=>g.id===tag),point):{[field]:tag})};
       if(old){if(old.ruleTag)rule.ruleTag=old.ruleTag;d.routing.rules[editing]=rule;editing=-1;}else xjInsert(d,[rule]);}));
     if(old)xjButton(form,'Отмена',()=>{editing=-1;draw();},'ghost');
-    xjButton(panel,'Российские домены и IP → DIRECT',()=>draftChange(xjRussian),'ghost');
   }
   function drawPools(){
     const pools=doc.routing?.balancers||[];

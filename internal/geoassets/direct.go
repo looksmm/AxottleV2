@@ -29,8 +29,11 @@ func (p *Policy) Equal(q *Policy) bool {
 	}
 	return p.Tag == q.Tag && p.Torrent == q.Torrent && slices.Equal(p.Domains, q.Domains) && slices.Equal(p.IPs, q.IPs)
 }
+
+// Recommended is region-neutral. Only a project's explicit policy may
+// bypass the tunnel for public domains or countries.
 func Recommended() Policy {
-	return Policy{Domains: []string{"geosite:private", "geosite:category-ru", "geosite:ru-available-only-inside", "domain:ru", "domain:su", "domain:xn--p1ai"}, IPs: []string{"geoip:private", "geoip:ru"}}
+	return Policy{Domains: []string{"geosite:private"}, IPs: []string{"geoip:private"}}
 }
 
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -181,8 +184,7 @@ func read(ctx context.Context, db interface {
 	return out, nil
 }
 
-// Load reads only the selected project's policy. A never-configured panel
-// must generate exactly the existing templates and plan revisions.
+// Load reads only a policy explicitly assigned to this project's Flow.
 func Load(ctx context.Context, db *sql.DB, project, flow string) (*Policy, error) {
 	var installed bool
 	if err := db.QueryRowContext(ctx, `SELECT to_regclass('core_geo_direct') IS NOT NULL`).Scan(&installed); err != nil || !installed {

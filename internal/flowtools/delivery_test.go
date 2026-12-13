@@ -228,6 +228,10 @@ func TestDeliveryCacheRequiresCurrentBalancer(t *testing.T) {
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
 		t.Fatal("returned a cached plan from before transit account verification")
 	}
+	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}','4'::jsonb) WHERE id='id'`)
+	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
+		t.Fatal("reused a plan containing implicit regional Direct routes")
+	}
 	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}',to_jsonb($1::int)) WHERE id='id'`, directDeliveryVersion)
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); !ok {
 		t.Fatal("valid plan not returned")

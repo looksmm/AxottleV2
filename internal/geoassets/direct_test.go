@@ -53,7 +53,7 @@ func TestGeoRulesAndHeader(t *testing.T) {
 	if err := p.Normalize(rel); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Domains) != 8 || p.Domains[6] != "domain:example.org" || p.IPs[3] != "2001:db8::1" {
+	if !slices.Equal(p.Domains, []string{"geosite:private", "domain:example.org", "domain:xn--p1ai", "full:cdn.example.org"}) || !slices.Equal(p.IPs, []string{"geoip:private", "192.0.2.0/24", "2001:db8::1"}) {
 		t.Fatal(p)
 	}
 	payload, ok := strings.CutPrefix(p.header(rel, defaultProfile()), "happ://routing/onadd/")
@@ -144,5 +144,19 @@ func TestGeoClientEditor(t *testing.T) {
 		if !bytes.Contains(editor, []byte(s)) {
 			t.Error("client profile control missing", s)
 		}
+	}
+}
+
+func TestGeoRegionalRulesAreOptIn(t *testing.T) {
+	p := Recommended()
+	if !slices.Equal(p.Domains, []string{"geosite:private"}) || !slices.Equal(p.IPs, []string{"geoip:private"}) {
+		t.Fatal("unexpected public Direct destinations", p)
+	}
+	rel := &Release{Tag: "202612121847", Site: File{Codes: []string{"private", "category-ru"}}, IP: File{Codes: []string{"private", "ru"}}}
+	p.Tag = rel.Tag
+	p.Domains = append(p.Domains, "geosite:category-ru", "domain:ru")
+	p.IPs = append(p.IPs, "geoip:ru")
+	if err := p.Normalize(rel); err != nil || len(p.Domains) != 3 || len(p.IPs) != 2 {
+		t.Fatal("explicit project policy rejected", p, err)
 	}
 }

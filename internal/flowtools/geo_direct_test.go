@@ -118,3 +118,62 @@ func TestGeoProjectSave(t *testing.T) {
 		t.Fatal("detach failed")
 	}
 }
+
+func TestGeoClientRoutesNoImplicitRegions(t *testing.T) {
+	recommended := geoassets.Recommended()
+	recommended.Tag = "202612121847"
+	cases := []struct {
+		name           string
+		policy         *geoassets.Policy
+		local, service bool
+	}{
+		{"unassigned", nil, true, true},
+		{"recommended", &recommended, true, false},
+		{"empty", &geoassets.Policy{Tag: recommended.Tag}, false, false},
+		{"custom", &geoassets.Policy{Tag: recommended.Tag, Domains: []string{"domain:example.org"}, IPs: []string{"192.0.2.0/24"}}, false, false},
+	}
+	for _, mode := range []string{ConfiguratorModeInjectHosts, ConfiguratorModeInjectHostsRelays, ConfiguratorModeServerBalancer} {
+		for _, c := range cases {
+			t.Run(mode+"/"+c.name, func(t *testing.T) {
+				in := balancedPoolInput()
+				in.Configurator.Mode = mode
+				in.GeoDirect = c.policy
+				doc, ok, err := buildDirectCompilePlan(in)
+				if err != nil || !ok || doc["status"] != "compiled" {
+					t.Fatal("compile", err)
+				}
+				tpl := doc["balancer_template"].(map[string]any)["body"].(map[string]any)
+				raw, err := json.Marshal(tpl)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, bad := range []string{"AXO-CLIENT-RU", "geosite:category-ru", "geosite:ru-available-only-inside", "geoip:ru", "domain:ru", "domain:su", "domain:xn--p1ai", "hidenet.xyz", "domain:vk.com", "yandex-dns", "dns.yandex.net", "77.88.8.8"} {
+					if strings.Contains(string(raw), bad) {
+						t.Fatalf("unexpected regional override %s", bad)
+					}
+				}
+				routing := tpl["routing"].(map[string]any)
+				rules := routing["rules"].([]any)
+				last := rules[len(rules)-1].(map[string]any)
+				if strings.Contains(string(raw), "geoip:private") != c.local || strings.Contains(string(raw), "bittorrent") != c.service {
+					t.Fatal("local or service routes changed")
+				}
+				if mode == ConfiguratorModeServerBalancer {
+					if last["outboundTag"] != "proxy" || last["network"] != "tcp,udp" {
+						t.Fatal("missing proxy fallback")
+					}
+					return
+				}
+				if strings.Contains(string(raw), "push.apple.com") != c.service {
+					t.Fatal("push rule mismatch")
+				}
+				if strings.Count(string(raw), "local-dns") != map[bool]int{true: 2, false: 0}[c.local] {
+					t.Fatal("local DNS server and route must be paired")
+				}
+				if last["balancerTag"] != "axo-primary" || rules[len(rules)-2].(map[string]any)["outboundTag"] != "axo-dns-out" {
+					t.Fatal("DNS or default pool changed")
+				}
+			})
+		}
+	}
+}

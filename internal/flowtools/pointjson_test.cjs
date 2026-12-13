@@ -5,12 +5,15 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 const ui=vm.createContext({});
 vm.runInContext(readFileSync(join(__dirname,'pointjson.js'),'utf8'),ui);
-test('Russian DIRECT keeps explicit blocks ahead of the preset and the default route last',()=>{
+test('Manual Direct edits keep specific blocks first without injecting a regional preset',()=>{
   const first={type:'field',ip:['geoip:private'],outboundTag:'block'};
   const last={type:'field',network:'tcp,udp',outboundTag:'proxy'};
   const cfg={dns:{queryStrategy:'UseIPv4'},routing:{rules:[first,last]},outbounds:[{tag:'DIRECT',protocol:'freedom'}]};
-  ui.xjRussian(cfg);ui.xjRussian(cfg);
-  assert.equal(cfg.routing.rules.length,4);assert.equal(cfg.routing.rules[0],first);assert.equal(cfg.routing.rules.at(-1),last);
+  const direct=ui.xjDirect(cfg);
+  ui.xjInsert(cfg,[{type:'field',domain:['domain:example.org'],outboundTag:direct}]);
+  assert.equal(ui.xjRussian,undefined);
+  assert.deepEqual(cfg.routing.rules[1].domain,['domain:example.org']);
+  assert.equal(cfg.routing.rules.length,3);assert.equal(cfg.routing.rules[0],first);assert.equal(cfg.routing.rules.at(-1),last);
   assert.equal(cfg.routing.rules[1].outboundTag,'DIRECT');assert.deepEqual(cfg.dns,{queryStrategy:'UseIPv4'});
 });
 test('a transit pool uses reachable entry hosts and preserves the existing gateway',()=>{
