@@ -257,6 +257,9 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 		result["recommended"] = recommended
 		result["balancer_settings"] = bal
 	}
+	if service := systemStatus(r.Context(), db, project, flow); service != nil {
+		result["transit_service"] = service
+	}
 	if !at.IsZero() {
 		result["updated_at"] = at.UTC().Format(time.RFC3339Nano)
 	}

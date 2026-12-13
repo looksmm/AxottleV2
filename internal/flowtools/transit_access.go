@@ -17,6 +17,7 @@ import (
 // clients at runtime from squad membership. A cached profile's clients array
 // (including a non-empty one) cannot establish that an identity has access.
 type transitAccess struct {
+	system             *systemAccess
 	name, squad, vless string
 	selected           map[string]transitBinding
 }
@@ -63,7 +64,7 @@ func (a *transitAccess) readSquad(ctx context.Context, rw *remnawaveClient, memb
 
 // Preflight is read-only. Never borrow a different Flow's service account.
 func inspectTransitAccess(ctx context.Context, rw *remnawaveClient, flow string, refs []remnaSquadRef) (transitAccess, error) {
-	a := transitAccess{name: "axottle-cu-" + shortIDPrefix(flow) + "-transit"}
+	a := transitAccess{name: serviceName(flow)}
 	for _, sq := range refs {
 		if sq.Name != a.name {
 			continue
@@ -101,6 +102,9 @@ func inspectTransitAccess(ctx context.Context, rw *remnawaveClient, flow string,
 func (a *transitAccess) provision(ctx context.Context, rw *remnawaveClient) error {
 	if a.name == "" || a.vless != "" {
 		return nil
+	}
+	if a.system != nil {
+		return a.provisionSystem(ctx, rw)
 	}
 	if a.squad == "" {
 		var created remnaSquadRef
@@ -165,6 +169,9 @@ func (a *transitAccess) attach(ctx context.Context, rw *remnawaveClient, nodes m
 		if !slices.Contains(required, id) {
 			required = append(required, id)
 		}
+	}
+	if a.system != nil {
+		return a.syncSystem(ctx, rw, required, false)
 	}
 	ids, err := a.readSquad(ctx, rw, 1)
 	if err != nil {

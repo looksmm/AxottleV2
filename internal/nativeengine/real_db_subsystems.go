@@ -763,14 +763,20 @@ func (a *APIPlane) handleListAbuseSignals(w http.ResponseWriter, r *http.Request
 }
 
 func (a *APIPlane) handleListServiceIdentities(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
+	op, ok := a.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	pid, allowed := a.requestProjectID(r.Context(), op, r)
+	if !allowed {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT id, coalesce(user_uuid,''), coalesce(username,''), coalesce(identity_class,''),
 		       coalesce(service_role,''), coalesce(internal_squad_name,''), protected_from_auto_actions,
 		       coalesce(status,'active'), created_at
-		FROM service_identities ORDER BY created_at DESC LIMIT 100`)
+		FROM service_identities WHERE connection_id IN (SELECT id FROM remnawave_connections WHERE project_id=$1) ORDER BY created_at DESC LIMIT 100`, pid)
 	list := make([]map[string]any, 0)
 	if err == nil {
 		for rows.Next() {

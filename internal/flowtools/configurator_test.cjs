@@ -31,7 +31,8 @@ test('configurator script exposes 3 modes and calls native configurator API on G
 
 test('fingerprint saves independently, restores on failure and can be reset',async()=>{
   const writes=[];
-  const data={mode:'inject_hosts',fingerprint:'chrome',fingerprints:['chrome','firefox','ios']};
+  const data={mode:'inject_hosts',fingerprint:'chrome',fingerprints:['chrome','firefox','ios'],
+    transit_service:{squad:'System',username:'axottle-cu-11111111-transit',inbounds:2,checked_at:'2026-01-01T10:00:00Z'}};
   function element(tag,text='',classes=''){
     return {tag,textContent:text,classes,children:[],dataset:{},
       append(...nodes){this.children.push(...nodes)},
@@ -57,6 +58,7 @@ test('fingerprint saves independently, restores on failure and can be reset',asy
   await ui.configuratorEditor(box,'flow');
   const select=box.children.find(el=>el.tag==='label').children.find(el=>el.tag==='select');
   const feedback=box.children.at(-1);
+  assert.ok(box.children.some(e=>!e.hidden&&e.children.some(x=>x.textContent===data.transit_service.username)));
   assert.equal(select.value,'chrome');
   const change=async(value)=>{
     select.value=value;

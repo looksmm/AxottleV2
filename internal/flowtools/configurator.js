@@ -186,7 +186,9 @@ async function configuratorEditor(box, flow) {
   const presets=element('section','','axo-cfg-presets');
   presets.hidden=true;
   let presetUI;
-  box.append(top, grid, field, hint, pingField, pingHint, presets, feedback);
+  const service = element('section', '', 'axo-cfg-presets');
+  service.hidden = true;
+  box.append(top, grid, field, hint, pingField, pingHint, service, presets, feedback);
 
   let currentMode = 'inject_hosts', fingerprint = '', modes = cfgDefaults, busy = false;
   const labels = {chrome: 'Chrome', firefox: 'Firefox', safari: 'Safari', ios: 'iOS', edge: 'Edge', android: 'Android'};
@@ -263,6 +265,17 @@ async function configuratorEditor(box, flow) {
     const d = await cfgApi(flow);
     if (!live()) return;
     readPing(d);
+    const account = d.transit_service;
+    if (account && account.squad === 'System') {
+      service.append(
+        element('strong', 'Служебный доступ · System'),
+        element('span', account.username, 'xj-muted'),
+        element('p', 'Транзитных входов в этом Flow — ' + account.inbounds +
+          '. Сквад общий для транзитных аккаунтов проекта. Клиентский сквад задаётся отдельно.', 'xj-muted'),
+        element('small', 'Последняя сверка · ' + new Date(account.checked_at).toLocaleString('ru-RU'), 'xj-muted')
+      );
+      service.hidden = false;
+    }
     currentMode = d.mode || 'inject_hosts';
     if(d.recommended && Array.isArray(d.presets)){
       presetUI=cfgPresetEditor(presets,save);

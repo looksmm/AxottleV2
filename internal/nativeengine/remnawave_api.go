@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/secretstore"
 	"io"
 	"net/http"
@@ -171,6 +172,9 @@ func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.
 					}
 					uuid := strField(m, "uuid")
 					name := strField(m, "name")
+					if flowconfig.ReservedSquad(name) {
+						continue
+					}
 					inboundsCount := 0
 					if inbs, ok := m["inbounds"].([]any); ok {
 						inboundsCount = len(inbs)

@@ -529,7 +529,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	rw := &remnawaveClient{
 		base:  strings.TrimRight(apiURL, "/"),
 		token: apiToken,
-		http:  &http.Client{Timeout: 20 * time.Second},
+		http:  &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 
 	// Validate the assigned squad before changing any remote resources.
@@ -540,6 +540,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	squadFound := bundle.InternalSquadID == ""
 	for _, sq := range squadRefs {
 		if sq.UUID == bundle.InternalSquadID {
+			if flowconfig.ReservedSquad(sq.Name) {
+				return true, errors.New("выберите клиентский сквад, служебные сквады недоступны для подписок")
+			}
 			squadFound = true
 		}
 	}
@@ -554,7 +557,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	}
 	var access transitAccess
 	if len(entryProfile.OutboundNodeIDs) > 0 || (transitProfile != nil && len(transitProfile.NodeIDs) > 0) {
-		access, err = inspectTransitAccess(ctx, rw, flow, squadRefs)
+		access, err = inspectProjectTransit(ctx, rw, s.Database, project, connID, flow, squadRefs)
 		if err != nil {
 			return true, fmt.Errorf("проверка транзитного доступа: %w", err)
 		}
@@ -1008,6 +1011,11 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		return true, fmt.Errorf("remnawave restore host order: %w", err)
 	}
 
+	if access.system != nil {
+		if err := access.syncSystem(ctx, rw, access.system.required, true); err != nil {
+			return true, fmt.Errorf("проверка System: %w", err)
+		}
+	}
 	// 3. Commit applied state in PostgreSQL so Axottle UI shows "applied" and
 	//    Xray JSON (pointjson) sees the published host points immediately.
 	newVersionID, newVersionNum, err := commitSharedTransitApply(ctx, s.Database, commitParams{
