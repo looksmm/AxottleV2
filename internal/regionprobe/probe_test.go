@@ -240,6 +240,26 @@ func TestStorageAndSchedule(t *testing.T) {
 		t.Fatal("missing lease", e)
 	}
 	tick(false)
+	tx, e := db.BeginTx(ctx, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = SetNotification(ctx, tx, "a", Lab, true); e != nil || tx.Commit() != nil {
+		t.Fatal("notify", e)
+	}
+	if svc.current(ctx, j) != "" || svc.finish(ctx, j, issue("closed")) != nil {
+		t.Fatal("notification invalidated measurement")
+	}
+	before := p.Revision
+	p, e = load(ctx, db, "a", Lab, false)
+	if e != nil || p.Revision == before || !p.Policy.Telegram || p.Readings["n:443"].Status != "closed" {
+		t.Fatal("lost measurement")
+	}
+	due()
+	j, e = svc.claim(ctx, Lab)
+	if e != nil || j == nil {
+		t.Fatal("missing lease after switch", e)
+	}
 	u.Revision = p.Revision
 	u.Key = ""
 	u.Policy.Enabled = false

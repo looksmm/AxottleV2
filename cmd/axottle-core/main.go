@@ -45,11 +45,14 @@ func run() error {
 		return nil
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h" || os.Args[1] == "help") {
-		fmt.Println("Usage: axottle serve | version | flow-probe [--dry-run] | migrate | status | doctor | tui | logs | admin")
+		fmt.Println("Usage: axottle serve | version | telegram-import | flow-probe [--dry-run] | migrate | status | doctor | tui | logs | admin")
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) == 2 && os.Args[1] == "telegram-import" {
+		return importTelegram(ctx)
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "flow-probe" {
 		return probeFlows(ctx, os.Args[2:])
 	}

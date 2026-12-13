@@ -106,6 +106,7 @@ func (s Service) claim(ctx context.Context, kind string) (*job, error) {
 	if e != nil || !h.Scheduler {
 		return nil, e
 	}
+	pick.LeaseRevision = ""
 	pick.Lease = rand.Text()
 	pick.Until = now + 100
 	if e = pick.save(ctx, tx); e != nil {
@@ -118,7 +119,7 @@ func (s Service) current(ctx context.Context, j *job) string {
 	var address string
 	var paused bool
 	err := s.DB.QueryRowContext(ctx, `SELECT ip, EXISTS (SELECT FROM node_suppressions WHERE node_id=$1 AND suppress_health AND state='active' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()))
- FROM nodes WHERE id=$1 AND project_id=$2 AND `+eligible+` AND EXISTS(SELECT FROM external_probe_providers WHERE id=$3 AND status='enabled' AND metadata_json->>'lease'=$4 AND metadata_json->>'revision'=$5)`, j.Node, j.Project, j.id(), j.Lease, j.Revision).Scan(&address, &paused)
+ FROM nodes WHERE id=$1 AND project_id=$2 AND `+eligible+` AND EXISTS(SELECT FROM external_probe_providers WHERE id=$3 AND status='enabled' AND metadata_json->>'lease'=$4 AND (metadata_json->>'revision'=$5 OR metadata_json->>'lease_revision'=$5))`, j.Node, j.Project, j.id(), j.Lease, j.Revision).Scan(&address, &paused)
 	if err != nil || address != j.Address || !validHost(address) {
 		return "node_changed"
 	}
@@ -229,7 +230,9 @@ func (s Service) finish(ctx context.Context, j *job, result Result) error {
 	}
 	p.Lease = ""
 	p.Until = 0
-	if p.Revision == j.Revision {
+	leaseRevision := p.LeaseRevision
+	p.LeaseRevision = ""
+	if p.Revision == j.Revision || leaseRevision == j.Revision {
 		now := time.Now().UTC()
 		at := now.Unix()
 		r := p.Readings[j.key()].update(at, p.Policy.Interval, result)

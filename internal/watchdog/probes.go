@@ -34,7 +34,7 @@ func (s *State) probeNotices(ctx context.Context, db *sql.DB) ([]notice, bool) {
 			continue
 		}
 		label := fmt.Sprintf("%s · %s · TCP %s", short(node), provider, port)
-		if status == "ok" && p.Delivered {
+		if status == "ok" && p.notified() {
 			notices = append(notices, notice{p, "✅ " + label + "\nДоступ восстановлен", true})
 		} else if alert && !p.Delivered {
 			why := map[string]string{"closed": "Порт закрыт", "unreachable": "Нет доступа", "partial": "Частичная доступность"}[status]

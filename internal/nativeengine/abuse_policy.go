@@ -149,6 +149,14 @@ func saveAbuse(ctx context.Context, db *sql.DB, actor, revision string, fields m
 	if !valid {
 		return c, abuseInvalid
 	}
+	saved, e := writeAbusePolicy(ctx, tx, actor, c, p)
+	if e != nil {
+		return c, e
+	}
+	return saved, tx.Commit()
+}
+func writeAbusePolicy(ctx context.Context, tx *sql.Tx, actor string, c abuseConfig, p abusePolicy) (abuseConfig, error) {
+	var e error
 	before, _ := json.Marshal(c.Policy)
 	after, _ := json.Marshal(p)
 	var at time.Time
@@ -164,7 +172,7 @@ func saveAbuse(ctx context.Context, db *sql.DB, actor, revision string, fields m
 	if e != nil {
 		return c, e
 	}
-	return abuseConfig{p, at.UTC().Format(time.RFC3339Nano)}, tx.Commit()
+	return abuseConfig{p, at.UTC().Format(time.RFC3339Nano)}, nil
 }
 func (a *APIPlane) handleUpdateAbusePolicy(w http.ResponseWriter, r *http.Request) {
 	op, ok := a.abuseReader(w, r, true)

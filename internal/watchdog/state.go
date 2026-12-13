@@ -10,7 +10,13 @@ import (
 )
 
 // Persist only transitions and short diagnostic labels. Never keep raw output.
+type retry struct {
+	At    time.Time
+	Count int
+}
 type State struct {
+	Backoff            map[string]retry    `json:",omitempty"`
+	TelegramRevision   string              `json:",omitempty"`
 	Probes             map[string]*problem `json:",omitempty"`
 	probeReady         bool
 	Abuse              map[string]*problem `json:",omitempty"`
@@ -25,10 +31,14 @@ type State struct {
 	Announced          bool
 }
 type problem struct {
+	Reached map[string]bool `json:",omitempty"`
 	Incident
 	Sample, Change, ChangeSample string
 	Confirmed, Delivered         bool
 }
+
+func (p *problem) notified() bool { return p.Delivered || len(p.Reached) > 0 }
+
 type notice struct {
 	p        *problem
 	text     string
@@ -89,7 +99,7 @@ func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (
 		muted := n.Muted || slices.Contains(n.Mutes, c.Key)
 		if !c.Failed {
 			healthy[c.Key] = true
-			if p != nil && p.Delivered && !muted {
+			if p != nil && p.notified() && !muted {
 				notices = append(notices, notice{p, "✅ " + short(n.Name) + " · проверка снова проходит\nПрежняя проблема — " + p.Title, true})
 			} else {
 				delete(entries, c.Key)
@@ -114,6 +124,7 @@ func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (
 				continue
 			}
 			p.Delivered = false
+			p.Reached = nil
 		}
 		p.Change, p.ChangeSample = "", ""
 		p.Title = c.Title

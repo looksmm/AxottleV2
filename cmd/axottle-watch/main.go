@@ -13,6 +13,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/looksmm/axottle/internal/telegram"
 	"github.com/looksmm/axottle/internal/watchdog"
 )
 
@@ -47,8 +48,13 @@ func main() {
 	}
 	monitor := watchdog.Monitor{DB: db, StateFile: filepath.Join(dir, "state.json"), Announce: *announce}
 	if !*dry {
-		monitor.Token = credential("bot-token")
-		monitor.Chat = credential("chat-id")
+		if _, err := os.Stat(filepath.Join(os.Getenv("CREDENTIALS_DIRECTORY"), "telegram-key")); !os.IsNotExist(err) {
+			monitor.Managed = true
+			monitor.Key = telegram.Key()
+		} else {
+			monitor.Token = credential("bot-token")
+			monitor.Chat = credential("chat-id")
+		}
 		f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil || syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 			log.Fatal("cannot lock watchdog state")

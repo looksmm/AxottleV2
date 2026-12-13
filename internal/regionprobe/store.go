@@ -73,11 +73,12 @@ type State struct {
 }
 type record struct {
 	State
-	Project string `json:"project"`
-	Kind    string `json:"kind"`
-	Hash    string `json:"key_hash,omitempty"`
-	Lease   string `json:"lease,omitempty"`
-	Until   int64  `json:"until,omitempty"`
+	LeaseRevision string `json:"lease_revision,omitempty"`
+	Project       string `json:"project"`
+	Kind          string `json:"kind"`
+	Hash          string `json:"key_hash,omitempty"`
+	Lease         string `json:"lease,omitempty"`
+	Until         int64  `json:"until,omitempty"`
 }
 
 func (p record) id() string     { return "probe-v1-" + p.Kind + "-" + hash(p.Project) }
@@ -320,6 +321,7 @@ func (s Service) Update(ctx context.Context, pid, actor string, in Update) error
 			}
 		}
 	}
+	p.LeaseRevision = ""
 	p.Revision = rand.Text()
 	p.Policy = *v
 	p.Readings = readings

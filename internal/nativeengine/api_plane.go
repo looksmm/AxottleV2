@@ -172,6 +172,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if !a.HasEngine && (p == "/api/v1/notifications/telegram" || p == "/api/v1/notifications/telegram/test" || p == "/api/v1/notifications/telegram/verify") {
+		a.telegramSettings(w, r)
+		return true
+	}
 	if p == "/api/v1/health/external-providers" && !a.HasEngine {
 		a.externalProbes(w, r)
 		return true

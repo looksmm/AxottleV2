@@ -58,6 +58,12 @@ node scripts/open-core/flow-dashboard.cjs /path/to/ui-133 /path/to/ui-134
 
 Core игнорирует сохранённые `support.access`, `cdn.view` и `cdn.manage`. Новые назначения этих прав отклоняются. Исторические таблицы и учётные записи в базе сохраняются. Миграция не удаляет внешние ресурсы, службы нод или существующие графы Flow.
 
+## Telegram в flow-138
+
+Для внешнего интерфейса flow-137 выполните `node scripts/open-core/telegram.cjs /path/to/flow-137 /path/to/new-ui`. Миграция проверяет контрольную сумму исходного файла и обновляет ссылки статического экспорта. Установите новый Core и каталог интерфейса вместе. Подготовьте [службу Watch и ключ Telegram](agent-monitoring.ru.md#подключение-telegram-с-flow-138) до переключения. Переносите старое подключение только один раз.
+
+Раздел `/new/settings?tab=telegram` объединяет подключение бота и доставку событий Health, Anti-abuse, LatencyLab и IWTSY. Изменения по `PATCH /api/v1/notifications/telegram` требуют версию из GET и обновляют те же политики, которые читают службы. При конфликте API возвращает 409. Вход операторов и внешние клиентские боты остаются отдельными.
+
 ## Probe-провайдеры в flow-137
 
 Для внешнего интерфейса flow-136 выполните `node scripts/open-core/probe-providers.cjs /path/to/flow-136 /path/to/new-ui`. Установите новый Core и каталог интерфейса вместе. Для Telegram обновите [Watch](agent-monitoring.ru.md). Используются существующие таблицы Engine `external_probe_providers`, `external_probe_results`, `system_settings` и `secrets`.
