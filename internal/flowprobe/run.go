@@ -1,0 +1,181 @@
+package flowprobe
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/looksmm/axottle/internal/secretstore"
+)
+
+type flow struct {
+	id, version, node, host, profile, inbound, address          string
+	port                                                        int
+	connection, base, stored, squad, squadName, username, short string
+}
+
+const scope = ` FROM connection_bundles b
+ JOIN flow_generated_resources r ON r.bundle_id=b.id AND r.version_id=b.active_version_id
+ AND r.resource_type='remnawave_host' AND r.ownership='managed_by_flow_builder' AND r.metadata_json->>'role'='standard'
+ JOIN remnawave_connections c ON c.project_id=b.project_id AND c.id=r.metadata_json->>'connection_id'
+ JOIN health_service_users u ON u.connection_id=c.id AND u.probe_enabled AND u.provision_status='ok'
+ JOIN node_config_contributions n ON n.bundle_id=b.id AND n.version_id=b.active_version_id AND n.status='active'
+ AND n.profile_role='entry' AND n.node_id=r.metadata_json->>'node_id'
+ WHERE b.project_id=$1 AND b.status NOT IN ('applying','archived') AND b.work_state NOT IN ('applying','archived')
+ AND NOT EXISTS (SELECT FROM core_flow_apply_operations o WHERE o.project_id=b.project_id AND o.flow_id=b.id AND o.status='reconciliation_required')`
+
+func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT b.id,b.active_version_id,n.node_id,r.resource_id,r.metadata_json->>'profile_uuid',r.metadata_json->>'inbound_uuid',
+ r.metadata_json->>'address',r.metadata_json->>'port',c.id,c.api_url,c.api_token_encrypted,u.squad_uuid,u.squad_name,u.user_username,u.subscription_uuid`+scope+` ORDER BY b.id,r.resource_id`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var flows []flow
+	for rows.Next() {
+		var f flow
+		if err := rows.Scan(&f.id, &f.version, &f.node, &f.host, &f.profile, &f.inbound, &f.address, &f.port, &f.connection, &f.base, &f.stored, &f.squad, &f.squadName, &f.username, &f.short); err != nil {
+			return nil, err
+		}
+		flows = append(flows, f)
+	}
+	return flows, rows.Err()
+}
+
+func Run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, binary string, dry bool) error {
+	if !filepath.IsAbs(binary) || project == "" {
+		return errors.New("invalid probe configuration")
+	}
+	flows, err := inventory(ctx, db, project)
+	if err != nil {
+		return errors.New("cannot read probe scope")
+	}
+	fmt.Printf("flows=%d dry_run=%t\n", len(flows), dry)
+	catalogs := map[string]*catalog{}
+	problems := map[string]string{}
+	var incomplete bool
+	for index, f := range flows {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		started := time.Now()
+		c, seen := catalogs[f.connection]
+		if !seen {
+			token, err := vault.RemnawaveToken(ctx, f.connection, f.stored)
+			if err != nil {
+				return errors.New("cannot load probe connection")
+			}
+			c, problems[f.connection] = openCatalog(ctx, f, token)
+			catalogs[f.connection] = c
+		}
+		var p plan
+		if c == nil {
+			p.routes = []route{{name: "entry", problem: problems[f.connection]}}
+		} else {
+			p = c.selectRoutes(ctx, f)
+		}
+		results := make([]result, len(p.routes))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 3)
+		for i, r := range p.routes {
+			sem <- struct{}{}
+			wg.Go(func() { defer func() { <-sem }(); results[i] = check(ctx, binary, r) })
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if dry {
+			for i, r := range results {
+				fmt.Printf("flow=%d path=%d status=%s code=%s elapsed_ms=%d\n", index+1, i+1, r.Status, r.Code, r.Latency)
+			}
+		}
+		overall, counts := summarize(results)
+		fmt.Printf("flow=%d checked=%d ok=%d failed=%d unknown=%d direct_excluded=%d\n", index+1, len(results), counts["healthy"], counts["critical"], counts["unknown"], p.direct)
+		incomplete = incomplete || counts["unknown"] > 0
+		if !dry {
+			if err := record(ctx, db, project, f, started, results, p.direct, overall, counts); err != nil {
+				return errors.New("cannot store probe results")
+			}
+		}
+	}
+	if !dry {
+		_, err = db.ExecContext(ctx, `DELETE FROM synthetic_probes p USING connection_bundles b WHERE p.connection_unit_id=b.id AND b.project_id=$1 AND p.probe_type='connection_path' AND p.details_json->>'source'='axottle_xray' AND p.checked_at<now()-interval '7 days'`, project)
+		if err != nil {
+			return errors.New("cannot expire probe history")
+		}
+	}
+	if incomplete {
+		return errors.New("one or more tunnel checks could not run")
+	}
+	return nil
+}
+
+func summarize(results []result) (string, map[string]int) {
+	counts := map[string]int{"total": len(results), "critical": 0, "healthy": 0, "unknown": 0}
+	for _, r := range results {
+		switch r.Status {
+		case "ok":
+			counts["healthy"]++
+		case "failed":
+			counts["critical"]++
+		default:
+			counts["unknown"]++
+		}
+	}
+	switch {
+	case counts["critical"] > 0 && counts["healthy"] == 0:
+		return "critical", counts
+	case counts["critical"] > 0:
+		return "degraded", counts
+	case counts["unknown"] > 0 || len(results) == 0:
+		return "unknown", counts
+	default:
+		return "healthy", counts
+	}
+}
+
+func record(ctx context.Context, db *sql.DB, project string, f flow, started time.Time, results []result, direct int, overall string, counts map[string]int) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Discard a run that raced an apply, account change or a new observation.
+	var valid bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+scope+` AND b.id=$2 AND b.active_version_id=$3 AND r.resource_id=$4 AND u.subscription_uuid=$5
+ AND n.node_id=$6 AND NOT EXISTS(SELECT FROM node_config_contributions nc WHERE nc.bundle_id=b.id AND nc.status='active' AND nc.applied_at>$7)
+ FOR SHARE OF b,u)`, project, f.id, f.version, f.host, f.short, f.node, started).Scan(&valid)
+	if err != nil || !valid {
+		return err
+	}
+	for _, res := range results {
+		detail, _ := json.Marshal(map[string]string{"source": "axottle_xray", "active_revision": f.version, "path": res.Name})
+		_, err = tx.ExecContext(ctx, `INSERT INTO synthetic_probes(connection_unit_id,node_id,probe_level,probe_type,target,status,latency_ms,error_code,details_json,checked_at)
+ VALUES($1,$2,'level_4_route_synthetic_probe','connection_path',$3,$4,nullif($5::int,0),$6,$7,$8)`, f.id, f.node, target, res.Status, res.Latency, res.Code, detail, started)
+		if err != nil {
+			return err
+		}
+	}
+	payload, _ := json.Marshal(map[string]any{"source": "axottle_xray", "active_revision": f.version, "routes": counts, "entry_checks": results, "direct_excluded": direct})
+	cause, message := "", ""
+	if counts["critical"] > 0 {
+		cause, message = "tunnel_https", "Проверка HTTPS через Xray не прошла."
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO health_unit_status AS h(connection_unit_id,overall_status,last_checked_at,components_json,last_failure_cause,last_failure_message,failure_streak,updated_at)
+ VALUES($1,$2,$3,$4,$5,$6,$7,now())
+ ON CONFLICT(connection_unit_id) DO UPDATE SET overall_status=excluded.overall_status,last_checked_at=excluded.last_checked_at,
+ components_json=excluded.components_json,last_failure_cause=excluded.last_failure_cause,last_failure_message=excluded.last_failure_message,
+ failure_streak=CASE WHEN excluded.failure_streak=0 THEN 0 ELSE h.failure_streak+1 END,updated_at=now()
+ WHERE h.last_checked_at IS NULL OR h.last_checked_at < excluded.last_checked_at AND
+ (h.components_json->>'source'='axottle_xray' OR h.last_checked_at < now()-interval '15 minutes')`, f.id, overall, started, payload, cause, message, min(1, counts["critical"]))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

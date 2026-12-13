@@ -1,0 +1,28 @@
+[Unit]
+Description=Axottle Flow entry HTTPS checks via Xray
+After=network-online.target axottle.service
+Wants=network-online.target
+ConditionPathExists=/etc/axottle/flow-probe.env
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+User=axo-flow-monitor
+EnvironmentFile=/etc/axottle/axottle.env
+EnvironmentFile=/etc/axottle/flow-probe.env
+ExecStart=/var/lib/axottle-fork/current flow-probe
+TimeoutStartSec=4min
+KillMode=control-group
+MemoryMax=384M
+TasksMax=96
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+NoNewPrivileges=yes

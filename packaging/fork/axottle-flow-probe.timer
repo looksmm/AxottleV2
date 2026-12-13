@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Axottle Flow entry tunnels every five minutes
+
+[Timer]
+OnActiveSec=15s
+OnUnitActiveSec=5min
+AccuracySec=1s
+Unit=axottle-flow-probe.service
+
+[Install]
+WantedBy=timers.target

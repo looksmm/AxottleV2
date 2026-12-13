@@ -70,6 +70,13 @@ func TestFlowOverview(t *testing.T) {
 	if err := json.Unmarshal([]byte(call("GET", "health/connection-units/analytics", 200, `"p95_latency_ms":87`, `"code":"capacity_warning"`, `"code":"pool_ok"`, `"healthy_runtime_members":1`)), &summary); err != nil || len(summary.Flows) != 2 {
 		t.Fatal("draft in deployed table", err)
 	}
+	fixtureSQL(t, db, `UPDATE connection_bundle_versions SET status='applied' WHERE id='v2';
+ UPDATE health_unit_status SET last_checked_at=now(), overall_status='critical', components_json='{"source":"axottle_xray","active_revision":"v1","entry_checks":[{"name":"entry","status":"failed","code":"timeout"}]}' WHERE connection_unit_id='first'`)
+	call("GET", "health/connection-units/analytics", 200, `"draft_pending":true`, `"code":"deployment_applied"`, `"code":"regional_not_configured"`)
+	latest := call("GET", "health/connection-units/analytics?flow_id=first", 200, `"code":"tunnel_failed"`)
+	if strings.Contains(latest, "p95_latency_ms") || strings.Contains(latest, "never-serialize") {
+		t.Fatal("previous success or sensitive field in failed tunnel")
+	}
 	call("GET", "health/destination-failures?limit=1", 200, `"failures":5`, `"max_confirmed_session_floor":1`, `"visible_domains":1`, `"primary_failure_class":"dns"`, `"top_domains":[`)
 	path := "connection-units/verification"
 	call("GET", path, 200, `"queued":0`)

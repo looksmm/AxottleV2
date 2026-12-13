@@ -1,0 +1,250 @@
+// Package flowprobe checks the managed VLESS entry of applied flows, without
+// importing executable routing, DNS, or arbitrary outbounds from a subscription.
+package flowprobe
+
+import (
+	"context"
+	"crypto/ecdh"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/looksmm/axottle/internal/pointjson"
+)
+
+type getFunc func(context.Context, string, any) error
+
+type host struct {
+	UUID, Remark, Address, Host, SNI, Path, Fingerprint, SecurityLayer, XrayJSONTemplateUUID string
+	IsHidden, IsDisabled, OverrideSniFromAddress, KeepSniBlank                               bool
+	Port, VlessRouteID                                                                       int
+	Inbound                                                                                  struct{ ConfigProfileUUID, ConfigProfileInboundUUID string }
+}
+type ref struct{ UUID, Tag string }
+type stream struct {
+	Security, Network string
+	RealitySettings   struct {
+		PrivateKey            string
+		ServerNames, ShortIDs []string
+	}
+	XHTTPSettings struct{ Mode, Path, Host string }
+}
+type profile struct {
+	UUID     string
+	Inbounds []ref
+	Config   struct {
+		Inbounds []struct {
+			Tag, Protocol  string
+			StreamSettings stream
+			Settings       struct{ Decryption string }
+		}
+	}
+}
+type catalog struct {
+	get      getFunc
+	user     string
+	hosts    []host
+	allowed  map[string]bool
+	profiles map[string]profile
+}
+type route struct {
+	name     string
+	outbound map[string]any
+	address  string
+	problem  string
+}
+type plan struct {
+	routes []route
+	direct int
+}
+
+var uuid = regexp.MustCompile("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+var suffix = regexp.MustCompile("^[a-zA-Z0-9_-]{1,60}$")
+
+func openCatalog(ctx context.Context, f flow, token string) (*catalog, string) {
+	c := &catalog{get: pointjson.ReadOnly(f.base, token), allowed: map[string]bool{}, profiles: map[string]profile{}}
+	var user struct {
+		Username, ShortUUID, VlessUUID, Status string
+		ExpireAt                               time.Time
+		ActiveInternalSquads                   []ref
+	}
+	if !uuid.MatchString(f.squad) || !suffix.MatchString(f.username) || f.short == "" || c.get(ctx, "/users/by-username/"+url.PathEscape(f.username), &user) != nil {
+		return nil, "user_lookup"
+	}
+	if user.Username != f.username || user.ShortUUID != f.short || !uuid.MatchString(user.VlessUUID) || user.Status != "ACTIVE" || !user.ExpireAt.After(time.Now()) || !slices.ContainsFunc(user.ActiveInternalSquads, func(r ref) bool { return r.UUID == f.squad }) {
+		return nil, "service_account"
+	}
+	var sq struct {
+		UUID, Name string
+		Inbounds   []ref
+	}
+	if c.get(ctx, "/internal-squads/"+f.squad, &sq) != nil || sq.UUID != f.squad || sq.Name != f.squadName {
+		return nil, "squad_lookup"
+	}
+	for _, in := range sq.Inbounds {
+		if uuid.MatchString(in.UUID) {
+			c.allowed[in.UUID] = true
+		}
+	}
+	if c.get(ctx, "/hosts", &c.hosts) != nil {
+		return nil, "hosts_lookup"
+	}
+	c.user = user.VlessUUID
+	return c, ""
+}
+
+// Remnawave's setVlessRouteForUuid replaces the third UUID group (16 bits).
+func routeUser(id string, n int) string {
+	if !uuid.MatchString(id) || n < 0 || n > 65535 {
+		return ""
+	}
+	if n == 0 {
+		return id
+	}
+	return id[:14] + fmt.Sprintf("%04x", n) + id[18:]
+}
+
+func first(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func (c *catalog) dial(ctx context.Context, h host, name string) route {
+	skip := func(reason string) route { return route{name: name, problem: reason} }
+	if h.IsDisabled {
+		return skip("disabled")
+	}
+	pid, iid := h.Inbound.ConfigProfileUUID, h.Inbound.ConfigProfileInboundUUID
+	if !c.allowed[iid] || !uuid.MatchString(pid) {
+		return skip("no_access")
+	}
+	if _, ok := c.profiles[pid]; !ok {
+		var p profile
+		if c.get(ctx, "/config-profiles/"+pid, &p) != nil || p.UUID != pid {
+			return skip("profile_lookup")
+		}
+		c.profiles[pid] = p
+	}
+	p := c.profiles[pid]
+	var tag string
+	for _, in := range p.Inbounds {
+		if in.UUID == iid {
+			tag = in.Tag
+		}
+	}
+	for _, in := range p.Config.Inbounds {
+		if tag == "" || in.Tag != tag {
+			continue
+		}
+		s := in.StreamSettings
+		r, x := s.RealitySettings, s.XHTTPSettings
+		id := routeUser(c.user, h.VlessRouteID)
+		if id == "" || h.Port < 1 || h.Port > 65535 || in.Protocol != "vless" || s.Security != "reality" || s.Network != "xhttp" || in.Settings.Decryption != "none" || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress {
+			return skip("unsupported")
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(r.PrivateKey)
+		if err != nil {
+			return skip("reality")
+		}
+		key, err := ecdh.X25519().NewPrivateKey(raw)
+		if err != nil || len(r.ShortIDs) == 0 || len(r.ServerNames) == 0 {
+			return skip("reality")
+		}
+		sid := r.ShortIDs[0]
+		if b, err := hex.DecodeString(sid); err != nil || len(b) > 8 {
+			return skip("reality")
+		}
+		public := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+		// Whitelist transport fields. In particular do not inherit sockopt,
+		// downloadSettings, DNS, local listeners or proxy chaining.
+		return route{name: name, address: h.Address, outbound: map[string]any{
+			"protocol": "vless",
+			"settings": map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
+			"streamSettings": map[string]any{"network": "xhttp", "security": "reality",
+				"realitySettings": map[string]string{"serverName": first(h.SNI, r.ServerNames[0]), "fingerprint": first(h.Fingerprint, "chrome"), "publicKey": public, "shortId": sid},
+				"xhttpSettings":   map[string]string{"mode": first(x.Mode, "auto"), "host": first(h.Host, x.Host), "path": first(h.Path, x.Path)}},
+		}}
+	}
+	return skip("inbound_missing")
+}
+
+// Follow only builder-owned selectors of this flow's bound template. Direct
+// branches use different inbounds and are outside the entry probe's scope.
+func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
+	bad := func(reason string) plan { return plan{routes: []route{{name: "entry", problem: reason}}} }
+	var main host
+	for _, h := range c.hosts {
+		if h.UUID == f.host && !h.IsHidden {
+			main = h
+		}
+	}
+	if main.UUID == "" || main.Inbound.ConfigProfileInboundUUID != f.inbound || main.Inbound.ConfigProfileUUID != f.profile || main.Address != f.address || main.Port != f.port {
+		return bad("entry_changed")
+	}
+	result := plan{routes: []route{c.dial(ctx, main, "entry")}}
+	if result.routes[0].problem != "" || main.XrayJSONTemplateUUID == "" {
+		return result
+	}
+	var doc struct {
+		UUID, TemplateType string
+		TemplateJSON       struct {
+			Remnawave struct {
+				InjectHosts []struct {
+					Selector struct{ Type, Pattern string }
+				}
+			}
+		}
+	}
+	t := main.XrayJSONTemplateUUID
+	if !uuid.MatchString(t) || c.get(ctx, "/subscription-templates/"+t, &doc) != nil || doc.UUID != t || doc.TemplateType != "XRAY_JSON" {
+		result.routes = append(result.routes, route{name: "template", problem: "template_lookup"})
+		return result
+	}
+	prefix := "axo_" + strings.ToLower(f.id[:min(len(f.id), 8)]) + "_"
+	selected := map[string]bool{}
+	for _, i := range doc.TemplateJSON.Remnawave.InjectHosts {
+		if i.Selector.Type == "remarkRegex" {
+			selected[i.Selector.Pattern] = true
+		}
+	}
+	for _, part := range []string{"r_", "ai_r_", "d_", "ai_d_"} {
+		pattern := prefix + part
+		if !selected["^"+pattern] {
+			continue
+		}
+		count := 0
+		for _, h := range c.hosts {
+			tail, match := strings.CutPrefix(h.Remark, pattern)
+			if !match || !h.IsHidden || !suffix.MatchString(tail) {
+				continue
+			}
+			if strings.HasSuffix(part, "d_") {
+				result.direct++
+				continue
+			}
+			count++
+			name := part + tail
+			if h.Address != main.Address || h.Port != main.Port || h.Inbound != main.Inbound || h.VlessRouteID == 0 {
+				result.routes = append(result.routes, route{name: name, problem: "entry_changed"})
+				continue
+			}
+			result.routes = append(result.routes, c.dial(ctx, h, name))
+			if len(result.routes) > 32 {
+				return bad("too_many")
+			}
+		}
+		if count == 0 && strings.HasSuffix(part, "r_") {
+			result.routes = append(result.routes, route{name: part, problem: "route_missing"})
+		}
+	}
+	return result
+}

@@ -49,6 +49,14 @@ func updateRejected(err error) bool {
 
 type upstream struct{ base, token string }
 
+// ReadOnly returns the same bounded, no-redirect reader used by the template editor.
+func ReadOnly(base, token string) func(context.Context, string, any) error {
+	a := upstream{base, token}
+	return func(ctx context.Context, path string, out any) error {
+		return a.call(ctx, http.MethodGet, path, nil, out)
+	}
+}
+
 // The response is decoded before its bounded input buffer goes out of scope.
 type responseField []byte
 

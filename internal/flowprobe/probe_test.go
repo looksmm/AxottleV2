@@ -1,0 +1,99 @@
+package flowprobe
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/netip"
+	"strings"
+	"testing"
+)
+
+func TestRouteIdentity(t *testing.T) {
+	id := "12345678-4321-1234-abcd-0123456789ab"
+	for n, want := range map[int]string{0: id, 1: "12345678-4321-0001-abcd-0123456789ab", 65535: "12345678-4321-ffff-abcd-0123456789ab", 65536: "", -1: ""} {
+		if got := routeUser(id, n); got != want {
+			t.Errorf("%d: %s", n, got)
+		}
+	}
+	if routeUser("invalid", 12) != "" {
+		t.Fatal("invalid id")
+	}
+}
+
+func TestManagedEntryScope(t *testing.T) {
+	const id = "12345678-4321-1234-abcd-0123456789ab"
+	const user = "12345678-4321-5678-abcd-0123456789ab"
+	f := flow{id: "abcd1234-flow", host: id, inbound: id, profile: id, address: "example.org", port: 443}
+	h := host{UUID: id, Address: f.address, Port: f.port, VlessRouteID: 9, SecurityLayer: "DEFAULT", XrayJSONTemplateUUID: id}
+	h.Inbound.ConfigProfileUUID, h.Inbound.ConfigProfileInboundUUID = id, id
+	other := h
+	other.UUID = "other"
+	other.Remark = "axo_abcd1234_r_entry_exit"
+	other.VlessRouteID = 255
+	other.IsHidden = true
+	direct := other
+	direct.Remark = "axo_abcd1234_d_exit"
+	outside := other
+	outside.Remark = "axo_deadbeef_r_entry_exit"
+	extra := other
+	extra.Remark = "axo_abcd1234_ai_r_entry_exit"
+	private := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	c := catalog{user: user, hosts: []host{h, other, direct, outside, extra}, profiles: map[string]profile{}, allowed: map[string]bool{id: true}}
+	c.get = func(ctx context.Context, path string, out any) error {
+		var body string
+		switch path {
+		case "/config-profiles/" + id:
+			body = `{"uuid":"` + id + `","inbounds":[{"uuid":"` + id + `","tag":"in"}],"config":{"inbounds":[{"tag":"in","protocol":"vless","settings":{"decryption":"none"},"streamSettings":{"security":"reality","network":"xhttp","realitySettings":{"privateKey":"` + private + `","serverNames":["example.org"],"shortIds":["76"]},"xhttpSettings":{"path":"/test","extra":{"downloadSettings":{"address":"dont-follow"}}}}}]}}`
+		case "/subscription-templates/" + id:
+			body = `{"uuid":"` + id + `","templateType":"XRAY_JSON","templateJson":{"remnawave":{"injectHosts":[{"selector":{"type":"remarkRegex","pattern":"^axo_abcd1234_r_"}},{"selector":{"type":"remarkRegex","pattern":"^axo_abcd1234_d_"}}]},"outbounds":[{"protocol":"freedom"}]}}`
+		default:
+			t.Fatalf("unexpected lookup %s", path)
+		}
+		return json.Unmarshal([]byte(body), out)
+	}
+	p := c.selectRoutes(context.Background(), f)
+	if len(p.routes) != 2 || p.direct != 1 || p.routes[1].problem != "" {
+		t.Fatal("wrong routes")
+	}
+	b, err := xrayConfig(p.routes[1], "203.0.113.1", 1080, "random")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"privateKey", private, user, "dont-follow", "freedom"} {
+		if strings.Contains(string(b), bad) {
+			t.Fatalf("unwanted value %s", bad)
+		}
+	}
+	if !strings.Contains(string(b), routeUser(user, 255)) || !strings.Contains(string(b), "127.0.0.1") {
+		t.Fatal("incorrect route")
+	}
+	c.allowed[id] = false
+	if got := c.selectRoutes(context.Background(), f); len(got.routes) != 1 || got.routes[0].problem != "no_access" {
+		t.Fatal("missing account access")
+	}
+	f.port = 8443
+	if got := c.selectRoutes(context.Background(), f); got.routes[0].problem != "entry_changed" {
+		t.Fatal("stale binding")
+	}
+}
+
+func TestProbeDoesNotReportUnknownAsHealthy(t *testing.T) {
+	for _, tc := range []struct {
+		statuses []string
+		want     string
+	}{{nil, "unknown"}, {[]string{"ok", "unknown"}, "unknown"}, {[]string{"ok", "failed"}, "degraded"}, {[]string{"failed"}, "critical"}, {[]string{"ok", "ok"}, "healthy"}} {
+		var r []result
+		for _, s := range tc.statuses {
+			r = append(r, result{Status: s})
+		}
+		if got, _ := summarize(r); got != tc.want {
+			t.Error(tc.statuses, got)
+		}
+	}
+	for _, raw := range []string{"::1", "10.0.0.1", "100.64.0.1", "127.0.0.1", "::ffff:192.168.0.1", "fe80::1", "169.254.169.254"} {
+		if publicIP(netip.MustParseAddr(raw)) {
+			t.Fatal(raw)
+		}
+	}
+}

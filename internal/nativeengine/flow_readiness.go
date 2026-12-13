@@ -114,7 +114,14 @@ type readinessSnapshot struct {
 
 // Older contributions have a base64-encoded JSON string. Decode only the
 // inbound inventory and never pass through configuration or agent output.
-func contributionPorts(raw, tags []byte, role string) []flowPort {
+type flowInbound struct {
+	Tag            string
+	Port           uint16
+	Protocol       string
+	StreamSettings struct{ Network, Security string }
+}
+
+func contributionInbounds(raw, tags []byte, role string) []flowInbound {
 	if len(raw) > 0 && raw[0] == '"' {
 		var encoded string
 		if json.Unmarshal(raw, &encoded) != nil {
@@ -129,25 +136,27 @@ func contributionPorts(raw, tags []byte, role string) []flowPort {
 			raw = decoded
 		}
 	}
-	var fragment struct {
-		Inbounds []struct {
-			Tag            string
-			Port           uint16
-			Protocol       string
-			StreamSettings struct{ Network string }
-		}
-	}
+	var fragment struct{ Inbounds []flowInbound }
 	var owned []string
 	if json.Unmarshal(raw, &fragment) != nil || json.Unmarshal(tags, &owned) != nil {
 		return nil
 	}
-	var result []flowPort
+	var result []flowInbound
 	for _, in := range fragment.Inbounds {
 		// Entry tags may be rewritten when binding the public inbound. A shared
 		// transit profile can include other flows and must always match by tag.
 		if !slices.Contains(owned, in.Tag) && !(role == "entry" && len(fragment.Inbounds) == 1 && len(owned) == 1) {
 			continue
 		}
+		result = append(result, in)
+	}
+
+	return result
+}
+
+func contributionPorts(raw, tags []byte, role string) []flowPort {
+	var result []flowPort
+	for _, in := range contributionInbounds(raw, tags, role) {
 		if in.Port == 0 || in.Protocol != "vless" {
 			continue
 		}

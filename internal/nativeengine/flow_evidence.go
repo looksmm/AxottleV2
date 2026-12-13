@@ -1,0 +1,153 @@
+package nativeengine
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// Only expose the node label, counters and security mode. Contributions can
+// include server keys, and are never forwarded to the browser.
+type flowEvidence struct {
+	members             []flowCell
+	certExpected, certs int
+	certAt              sql.NullTime
+	days                sql.NullInt64
+}
+
+func (a *APIPlane) flowEvidence(ctx context.Context, pid, filter string) (map[string]*flowEvidence, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT b.id,n.name,c.profile_role,c.body_fragment_json,c.inbound_tags_json,
+ n.cert_days_left,n.cert_checked_at,s.cpu_percent,s.mem_percent,s.disk_percent,
+ coalesce(a.last_metrics_at,s.updated_at) BETWEEN now()-interval '15 minutes' AND now()+interval '1 minute'
+ AND coalesce(a.last_metrics_at,s.updated_at)>=coalesce(c.applied_at,'-infinity') AS recent
+ FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.status='active'
+ AND c.version_id=b.active_version_id JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id AND n.status<>'removed'
+ LEFT JOIN node_current_status s ON s.node_id=n.id LEFT JOIN agents a ON a.node_id=n.id
+ WHERE b.project_id=$1 AND ($2='' OR b.id=$2) ORDER BY b.id,c.profile_role,n.name`, pid, filter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := map[string]*flowEvidence{}
+	for rows.Next() {
+		var id, name, role string
+		var raw, tags []byte
+		var days sql.NullInt64
+		var at sql.NullTime
+		var cpu, mem, disk sql.NullFloat64
+		var recent sql.NullBool
+		if err := rows.Scan(&id, &name, &role, &raw, &tags, &days, &at, &cpu, &mem, &disk, &recent); err != nil {
+			return nil, err
+		}
+		if all[id] == nil {
+			all[id] = &flowEvidence{}
+		}
+		e := all[id]
+		m := flowCell{"name": name, "role": role}
+		if recent.Bool {
+			for k, v := range map[string]sql.NullFloat64{"cpu": cpu, "memory": mem, "disk": disk} {
+				if v.Valid {
+					m[k] = v.Float64
+				}
+			}
+		}
+		if realityOnly(raw, tags, role) {
+			m["security"] = "reality"
+		} else {
+			e.certExpected++
+			if at.Valid && at.Time.After(e.certAt.Time) {
+				e.certAt = at
+			}
+			if at.Valid && days.Valid && time.Since(at.Time) <= 24*time.Hour && time.Until(at.Time) <= time.Minute {
+				e.certs++
+				if !e.days.Valid || days.Int64 < e.days.Int64 {
+					e.days = days
+				}
+				m["cert_days_left"] = days.Int64
+			}
+		}
+		e.members = append(e.members, m)
+	}
+	return all, rows.Err()
+}
+
+func realityOnly(raw, tags []byte, role string) bool {
+	var owned []string
+	in := contributionInbounds(raw, tags, role)
+	if len(in) == 0 || json.Unmarshal(tags, &owned) != nil || len(in) != len(owned) {
+		return false
+	}
+	for _, i := range in {
+		if !strings.EqualFold(i.StreamSettings.Security, "reality") {
+			return false
+		}
+	}
+	return true
+}
+
+func (e flowEvidence) certificateCell(applied int) flowCell {
+	expected := e.certExpected + max(0, applied-len(e.members))
+	if applied > 0 && expected == 0 {
+		return cell("not_applicable", "certificate_reality", sql.NullTime{}, 0, 0)
+	}
+	c := cell("unknown", "certificate_metadata_partial", e.certAt, e.certs, expected)
+	if e.days.Valid {
+		c["days_left"] = e.days.Int64
+	}
+	switch {
+	case e.days.Valid && e.days.Int64 <= 0:
+		c["status"], c["code"] = "critical", "certificate_expired"
+	case e.days.Valid && e.days.Int64 <= 14:
+		c["status"], c["code"] = "warning", "certificate_expiring"
+	case e.days.Valid && e.certs == expected:
+		c["status"], c["code"] = "ok", "certificate_ok"
+	case e.certs == 0 && e.certAt.Valid:
+		c["code"] = "certificate_metadata_stale"
+	}
+	return c
+}
+
+type entryCheck struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Code    string `json:"code,omitempty"`
+	Latency int    `json:"latency_ms,omitempty"`
+}
+
+func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending bool) flowCell {
+	var snapshot struct {
+		Source   string
+		Version  string       `json:"active_revision"`
+		Checks   []entryCheck `json:"entry_checks"`
+		Excluded int          `json:"direct_excluded"`
+	}
+	if json.Unmarshal(raw, &snapshot) != nil || snapshot.Source != "axottle_xray" || active == "" || snapshot.Version != active || pending || !at.Valid || at.Time.Before(since.Time) || time.Until(at.Time) > time.Minute || len(snapshot.Checks) == 0 {
+		return nil
+	}
+	if time.Since(at.Time) > 15*time.Minute {
+		return cell("unknown", "tunnel_stale", at, 0, len(snapshot.Checks))
+	}
+	success, failed := 0, 0
+	for _, c := range snapshot.Checks {
+		if c.Status == "ok" && c.Latency > 0 {
+			success++
+		}
+		if c.Status == "failed" {
+			failed++
+		}
+	}
+	state, code := "ok", "tunnel_ok"
+	switch {
+	case failed > 0 && success == 0:
+		state, code = "critical", "tunnel_failed"
+	case failed > 0:
+		state, code = "warning", "tunnel_partial"
+	case success < len(snapshot.Checks):
+		state, code = "unknown", "tunnel_incomplete"
+	}
+	c := cell(state, code, at, success+failed, len(snapshot.Checks))
+	c["checks"], c["successful"], c["failed"], c["direct_excluded"] = snapshot.Checks, success, failed, snapshot.Excluded
+	return c
+}
