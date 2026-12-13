@@ -117,6 +117,9 @@ func TestRetiredModulesDoesNotFallBackToUIOrEngine(t *testing.T) {
 		"/new/cdn", "/new/cdn.html", "/new/cdn.txt", "/new/%63dn", "/_next/static/chunks/app/new/cdn/page-test.js",
 		"/api/v1/cdn/operations/id", "/api/v1/cdn-providers", "/api/v1/cdn-provider", "/api/v1/cdn-provider-accounts?include_archived=1",
 		"/api/v1/cdn-provider-accounts/x/check", "/api/v1/telegram-proxies", "/api/v1/telegram-proxies/1/deploy",
+		"/new/telepurte", "/new/telepurte/", "/new/telepurte.html", "/new/telepurte.txt", "/new/telepurte.segments/_tree.segment.rsc",
+		"/new/%74elepurte", "/telepurte/sso", "/_next/static/chunks/app/new/telepurte/page-old.js",
+		"/api/v1/telepurte", "/api/v1/telepurte/setup", "/api/v1/telepurte/installation", "/api/v1/telepurte/inventory/status", "/api/v1/telepurte/users/status",
 	} {
 		r := httptest.NewRequest("GET", p, nil)
 		for _, method := range []string{"GET", "HEAD", "PATCH", "PUT", "POST", "DELETE"} {
@@ -133,7 +136,7 @@ func TestRetiredModulesDoesNotFallBackToUIOrEngine(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/new/nodes/support", "/new/supporting", "/api/v1/supporting", "/api/v1/projects/support", "/new/connection-units/test",
-		"/new/connection-units/cdn", "/new/providers", "/api/v1/providers/accounts", "/api/v1/notifications/telegram", "/api/v1/auth/telegram", "/api/v1/integrations/cloudflare", "/api/v1/geo-assets/profiles", "/api/v1/statuspage/instances",
+		"/new/nodes/telepurte", "/api/v1/projects/telepurte", "/new/telepurte-project", "/statuspage/sso", "/new/connection-units/cdn", "/new/providers", "/api/v1/providers/accounts", "/api/v1/notifications/telegram", "/api/v1/auth/telegram", "/api/v1/integrations/cloudflare", "/api/v1/geo-assets/profiles", "/api/v1/statuspage/instances",
 	} {
 		if !publicPathAllowed(httptest.NewRequest("GET", p, nil).URL) {
 			t.Errorf("unrelated page blocked: %s", p)

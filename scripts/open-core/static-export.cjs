@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 
 const digest = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
-// Shared by the two migrations. Each migration verifies its own inputs and
+// Shared by the UI migrations. Each migration verifies its own inputs and
 // passes only syntax changes for that version of the external UI.
 function prepareExport(root, dest, { required, removed, inputs, transform, forbidden }) {
   const excluded = (p) => removed.some((root) => p === root || p.startsWith(root + '/'));

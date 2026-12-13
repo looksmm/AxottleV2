@@ -13,7 +13,7 @@ import (
 // handleRealDBSubsystems serves real Postgres-backed data and mutations for
 // security profiles, detectors, egress guard, Cloudflare & Telegram integrations,
 // anti-abuse policy/incidents/signals/identities, provider bundles, agent update
-// rollouts, persisted health settings, and telepurte state.
+// rollouts and persisted health settings.
 func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 	switch {
@@ -135,11 +135,6 @@ func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request
 			a.handleGetAgentRollout(w, r, rid)
 			return true
 		}
-
-	// --- Telepurte settings from Postgres ---
-	case r.Method == http.MethodGet && (p == "/api/v1/telepurte/installation" || p == "/api/v1/telepurte/setup"):
-		a.handleGetTelepurteState(w, r)
-		return true
 	}
 	return false
 }
@@ -999,38 +994,5 @@ func (a *APIPlane) handleGetAgentRollout(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": rid, "requested_version": reqV, "target_version": tgtV, "status": st,
 		"error_message": errMsg, "created_by": by, "created_at": cr, "updated_at": up, "nodes": nodes,
-	})
-}
-
-func (a *APIPlane) handleGetTelepurteState(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	var opID, st, phase, errStr, ver string
-	_ = a.db.QueryRowContext(r.Context(), `
-		SELECT coalesce(operation_id,''), coalesce(status,'idle'), coalesce(phase,''), coalesce(error,''), coalesce(version,'')
-		FROM telepurte_installation LIMIT 1`).Scan(&opID, &st, &phase, &errStr, &ver)
-	if st == "" {
-		st = "idle"
-	}
-	// Include real Cloudflare zones so Telepurte setup sees them.
-	zones := make([]map[string]any, 0)
-	if rows, err := a.db.QueryContext(r.Context(), `SELECT id, name, coalesce(root_domain,''), coalesce(zone_id,'') FROM integrations WHERE type = 'cloudflare'`); err == nil {
-		for rows.Next() {
-			var id, name, rdom, zid string
-			if rows.Scan(&id, &name, &rdom, &zid) == nil {
-				zones = append(zones, map[string]any{"id": id, "name": name, "root_domain": rdom, "zone_id": zid})
-			}
-		}
-		_ = rows.Close()
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":          ver != "",
-		"installed":        ver != "",
-		"status":           st,
-		"installation":     map[string]any{"operation_id": opID, "status": st, "phase": phase, "error": errStr, "version": ver},
-		"nodes":            []any{},
-		"cloudflare_zones": zones,
 	})
 }

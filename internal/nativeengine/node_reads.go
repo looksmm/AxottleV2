@@ -26,7 +26,7 @@ func (a *APIPlane) handleExtraReads(w http.ResponseWriter, r *http.Request) bool
 		}
 		a.handleProjectInventory(w, r, p == "/api/v1/geo-assets/profiles")
 		return true
-	case p == "/api/v1/telepurte/inventory/status" || p == "/api/v1/auth/telegram-channel-invite/claim":
+	case p == "/api/v1/auth/telegram-channel-invite/claim":
 		return a.engineOnly(w, r)
 	}
 

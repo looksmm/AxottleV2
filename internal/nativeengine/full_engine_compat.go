@@ -167,7 +167,7 @@ func (a *APIPlane) handleFullEngineCompat(w http.ResponseWriter, r *http.Request
 	for _, root := range []string{
 		"health/recovery/actions/catalog", "health/connection-units", "health/external-providers",
 		"agent/update-rollouts", "agent/cloud-init-campaign", "agent/fleet-enrollment", "onboarding",
-		"security", "abuse", "telepurte", "performance-profiles", "openflux", "censor-check",
+		"security", "abuse", "performance-profiles", "openflux", "censor-check",
 		"decoy", "geo-assets", "integrations/cloudflare", "settings", "security-profiles", "transit-pool-policies",
 		"internal-tokens", "mcp", "notifications/telegram", "providers", "statuspage",
 		"subscription-page", "subscription-presentation",

@@ -214,7 +214,11 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		{http.MethodPost, "/api/v1/node-groups/pool1/members", true},
 		{http.MethodGet, "/api/v1/geo-assets/profiles/default", true},
 		{http.MethodGet, "/api/v1/support/tickets", false},
-		{http.MethodGet, "/api/v1/telepurte/setup", true},
+		{http.MethodGet, "/api/v1/telepurte/setup", false},
+		{http.MethodGet, "/api/v1/telepurte/installation", false},
+		{http.MethodGet, "/api/v1/telepurte/inventory/status", false},
+		{http.MethodGet, "/api/v1/telepurte/users/status", false},
+		{http.MethodPost, "/api/v1/telepurte/setup/dns/check", false},
 		{http.MethodGet, "/api/v1/onboarding/subscription", true},
 		// flow-92 real DB / agent / Remnawave operational routes
 		{http.MethodGet, "/api/v1/projects/proj_1/nodes", true},

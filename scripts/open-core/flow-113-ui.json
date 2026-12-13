@@ -1,0 +1,112 @@
+{
+  "layout": {
+    "file": "_next/static/chunks/app/new/layout-dd0ddcaae7d1f6d9.js",
+    "sha256": "dd0ddcaae7d1f6d92599cc147fb6413b9ad5fae385d511cf99df703c970b9023"
+  },
+  "nodes": {
+    "file": "_next/static/chunks/app/new/nodes/page-ba1ff578903a3c84.js",
+    "sha256": "ba1ff578903a3c844430e2fddc849781e85ff94e01f074245663986b22dddd39",
+    "orphanProperties": [
+      [
+        51415,
+        51440
+      ],
+      [
+        51864,
+        51889
+      ],
+      [
+        55599,
+        55717
+      ],
+      [
+        55805,
+        55855
+      ],
+      [
+        195139,
+        195288
+      ],
+      [
+        195860,
+        195982
+      ]
+    ]
+  },
+  "node": {
+    "file": "_next/static/chunks/app/new/nodes/%5Bid%5D/page-cd98304caf07d1f1.js",
+    "sha256": "cd98304caf07d1f1b82381b0c67ae9cbdbfd529f31a1f4066e392f180c4451da",
+    "orphanProperties": [
+      [
+        330610,
+        330717
+      ],
+      [
+        331506,
+        331575
+      ],
+      [
+        332269,
+        332344
+      ],
+      [
+        333958,
+        334010
+      ],
+      [
+        335013,
+        335139
+      ],
+      [
+        828363,
+        828702
+      ],
+      [
+        829490,
+        829612
+      ]
+    ]
+  },
+  "settings": {
+    "file": "_next/static/chunks/app/new/settings/page-9b5c9c7a64149156.js",
+    "sha256": "9b5c9c7a64149156c6e8b3fe4ef17342ed04652bb6932ab871c4617ec1657fed",
+    "orphanProperties": [
+      [
+        103994,
+        104019
+      ],
+      [
+        109114,
+        109286
+      ],
+      [
+        109374,
+        109399
+      ],
+      [
+        136547,
+        137250
+      ]
+    ]
+  },
+  "login": {
+    "file": "_next/static/chunks/app/login/page-e9b0dcfbbfaf66dc.js",
+    "sha256": "e9b0dcfbbfaf66dcf53b55d40862ae7bf88a0ea5e67d2a79589dabcc5efd8003"
+  },
+  "orders": {
+    "file": "_next/static/chunks/app/new/providers/orders/page-c63658b3c2c9d092.js",
+    "sha256": "c63658b3c2c9d092221ea2be061ee71ab3c9285ebd1d42296df8fee1f5d03fd5"
+  },
+  "auth": {
+    "file": "_next/static/chunks/1701-81f4609aa1096f13.js",
+    "sha256": "81f4609aa1096f13f5de9aa48d05b5621b3071fe36c36498b5d79f8dabb9c8c9"
+  },
+  "redirect": {
+    "file": "_next/static/chunks/5391-86230fa60686e9fb.js",
+    "sha256": "12783ddb6619f82120b3aeceb22b54e7d3643bd604e054910a92bc11a9fabf18"
+  },
+  "translations": {
+    "file": "_next/static/chunks/999-624f6b3e7a13df3d.js",
+    "sha256": "624f6b3e7a13df3d264e967dee0f3f22de80038292dcfc246da03c8836567169"
+  }
+}

@@ -63,10 +63,6 @@ Investigate abuse signals, configure QoS and node protection profiles, and manag
 
 Schedule backups for Axottle and Remnawave, configure retention and store archives locally or in S3-compatible storage, including R2 and MinIO. Encrypt archives, verify their integrity and restore data through the available recovery tools.
 
-### Telepurte — server access
-
-Use Web SSH and an SSH bastion, grant temporary access through a link and review session recordings. Run permitted commands across selected server groups and schedule operational tasks. Telepurte can run independently and connect to Axottle for sign-in and node synchronization.
-
 ### API and MCP
 
 Connect external clients and automate operations through scoped permissions. The searchable MCP catalog loads only the operation schemas needed for the task.
