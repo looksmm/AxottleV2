@@ -6,6 +6,12 @@ const esc = (value) =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
   );
 const styles = `
+axottle-subpage .preview{margin:auto;padding:16px;border:1px solid var(--axo-border);border-radius:20px;background:var(--axo-card,var(--axo-bg,#fafafa));color:var(--axo-text);width:min(1150px,96vw);max-height:96dvh}
+axottle-subpage .preview::backdrop{background:#12141d82;backdrop-filter:blur(4px)}
+axottle-subpage .preview .tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between;margin-bottom:12px}
+axottle-subpage .preview iframe{display:block;margin:auto;border:1px solid var(--axo-border);border-radius:14px;width:100%;height:min(78dvh,820px);background:#f4f8fc}
+axottle-subpage .preview.mobile iframe{max-width:390px}
+
 axottle-subpage .split{display:grid;grid-template-columns:minmax(265px, .8fr) minmax(0,1.35fr);gap:20px;align-items:start}
 axottle-subpage .field{display:grid;gap:6px;min-width:0}
 axottle-subpage input:not([type=checkbox]),axottle-subpage select,axottle-subpage textarea{width:100%}
@@ -85,7 +91,8 @@ class Editor extends HTMLElement {
   }
   shell(body) {
     this.innerHTML = `<style>${panelStyle}${styles}</style><div class="stack">
-   <header><div><h1>Страница подписок</h1><p>Настройки конструктора Remnawave</p></div><div class="actions">
+   <header><div><h1>Страница подписок</h1><p>Настройки Remnawave и предпросмотр «Горизонта»</p></div><div class="actions">
+   ${this.data ? '<button type="button" data-preview>Предпросмотр</button>' : ''}
    <button type="button" data-refresh data-icon="refresh">Обновить</button>
    ${this.data?.deploy ? '<button type="button" data-save data-icon="save" data-variant="primary" disabled>Сохранить в Remnawave</button>' : ''}
    </div></header>
@@ -118,6 +125,7 @@ class Editor extends HTMLElement {
       if (this.leave()) this.load(this.cid, this.pid);
     };
     this.querySelector('[data-save]')?.addEventListener('click', () => this.save());
+    this.querySelector('[data-preview]')?.addEventListener('click', () => this.preview());
     for (const key of ['connection', 'page']) {
       const pick = this.querySelector('[name="' + key + '"]');
       if (pick)
@@ -128,6 +136,46 @@ class Editor extends HTMLElement {
           }
           this.load(key === 'connection' ? pick.value : this.cid, key === 'connection' ? '' : pick.value);
         };
+    }
+  }
+  async preview() {
+    const data = this.data;
+    const template = this.querySelector('[data-preview]');
+    template.disabled = true;
+    try {
+      const res = await fetch('/axottle-assets/subscription-preview.txt', {
+        cache: 'no-store',
+        signal: this.cancel.signal,
+      });
+      const doc = await res.text();
+      if (!res.ok || !doc.includes('@@SAMPLE@@')) throw Error();
+      if (data !== this.data || !this.isConnected) return;
+      const dialog = document.createElement('dialog');
+      dialog.className = 'preview';
+      dialog.setAttribute('aria-label', 'Предпросмотр «Горизонта»');
+      dialog.innerHTML = `<div class="tools"><div><h2>Горизонт</h2><p>Демонстрационные данные · ${esc(data.name)}</p></div><div class="actions">
+        <button type="button" data-width>Телефон</button><button type="button" data-close>Закрыть</button></div></div>
+        <iframe title="Предпросмотр страницы подписки" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>`;
+      const mobile = dialog.querySelector('[data-width]');
+      mobile.onclick = () => {
+        mobile.textContent = dialog.classList.toggle('mobile') ? 'На всю ширину' : 'Телефон';
+      };
+      dialog.querySelector('[data-close]').onclick = () => dialog.close();
+      dialog.onclose = () => dialog.remove();
+      decoratePanel(dialog);
+      // Data stays in a sandboxed preview. Never interpolate untrusted strings into executable code.
+      const sample = JSON.stringify({ settings: this.settings, platform: this.os || '' }).replaceAll(
+        '<',
+        '\\u003c',
+      );
+      dialog.querySelector('iframe').srcdoc = doc.replace('@@SAMPLE@@', () => sample);
+      this.append(dialog);
+      dialog.showModal();
+    } catch {
+      if (this.isConnected && this.data === data)
+        this.show('Не удалось открыть предпросмотр. Обновите страницу и повторите попытку.', true);
+    } finally {
+      template.disabled = false;
     }
   }
   leave() {

@@ -43,6 +43,9 @@ tools=subprocess.check_output(['go','run','./cmd/axottle-agent-package','node-to
 (args.output/'looksmm-node-tools.sh').write_bytes(tools)
 native['tools']=hashlib.sha256(tools).hexdigest()
 manifest['native_agent']=native
+frontend=subprocess.check_output(["go","run","./cmd/axottle-subscription-page"])
+(args.output/"subscription-page-horizon.tar.gz").write_bytes(frontend)
+manifest["subscription_page_sha256"]=hashlib.sha256(frontend).hexdigest()
 archive=args.output/"fork-bootstrap.tar.gz"
 with tarfile.open(archive, "w:gz") as target:
     for name in ("install.sh", "channel.py", "start.sh", "upgrade.sh"):

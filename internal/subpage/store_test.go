@@ -112,7 +112,7 @@ func TestRejectInvalidEdits(t *testing.T) {
 }
 
 func TestPanelEditorAssets(t *testing.T) {
-	for _, p := range []string{oldChunk, newChunk, path + "page-axottle-horizon.js", "/axottle-assets/subscription-page.js"} {
+	for _, p := range []string{oldChunk, previousChunk, newChunk, path + "page-axottle-horizon.js", "/axottle-assets/subscription-page.js"} {
 		w := httptest.NewRecorder()
 		if !Asset(w, httptest.NewRequest("GET", p, nil)) || w.Code != 200 || !strings.Contains(w.Body.String(), "/subscription-page/remnawave") || strings.Contains(w.Body.String(), "/subscription-theme/") {
 			t.Fatal(p)
@@ -124,7 +124,7 @@ func TestPanelEditorAssets(t *testing.T) {
 		}
 	}
 	raw := oldChunk + " " + strings.TrimPrefix(oldChunk, "/_next/")
-	if got := AdjustLegacy([]byte(raw)); bytes.Count(got, []byte("page-axottle-remnawave.js")) != 2 {
+	if got := AdjustLegacy([]byte(raw)); bytes.Count(got, []byte("page-axottle-subscription-130.js")) != 2 {
 		t.Fatal(string(got))
 	}
 }

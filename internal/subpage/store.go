@@ -42,6 +42,7 @@ type Block struct {
 	Buttons     []Button          `json:"buttons"`
 }
 type Button struct {
+	Type string            `json:"type,omitempty"`
 	Text map[string]string `json:"text"`
 	URL  string            `json:"url,omitempty"`
 }
@@ -90,7 +91,7 @@ func Read(cfg object) (Settings, error) {
 					if !ok {
 						return Settings{}, remnapage.ErrInvalid
 					}
-					target := Button{Text: translations(button, "text")}
+					target := Button{Type: text(button, "type"), Text: translations(button, "text")}
 					if text(button, "type") == "external" {
 						target.URL = text(button, "link")
 					}
@@ -145,7 +146,7 @@ func mergeApp(m object, was, next App) error {
 		for j, button := range b.Buttons {
 			orig := old.Buttons[j]
 			entry := list(raw, "buttons")[j].(object)
-			if setText(entry, "text", orig.Text, button.Text) != nil {
+			if (button.Type != "" && button.Type != orig.Type) || setText(entry, "text", orig.Text, button.Text) != nil {
 				return invalid
 			}
 			if button.URL != orig.URL {
