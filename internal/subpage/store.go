@@ -1,241 +1,215 @@
-// Package subpage owns the Horizon presentation, not subscription credentials.
+// Package subpage edits a single existing Remnawave subscription page.
+// Remnawave owns both the settings and the HTML delivered to subscribers.
 package subpage
 
 import (
-	"context"
-	"crypto/rand"
-	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
-	"regexp"
+	"slices"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/looksmm/axottle/internal/remnapage"
 )
 
-const schema = `CREATE TABLE IF NOT EXISTS core_subscription_themes (
- project_id text PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
- slug text NOT NULL UNIQUE,
- version bigint NOT NULL DEFAULT 1,
- draft jsonb NOT NULL,
- published jsonb,
- published_at timestamptz,
- edited_by text NOT NULL,
- edited_at timestamptz NOT NULL DEFAULT now()
-)`
+type object = remnapage.Object
 
+// Only these fields cross the editor boundary. In particular SVG markup,
+// subscription links and import templates are never interpreted by Axottle.
 type Settings struct {
-	Brand     string `json:"brand"`
-	Preferred string `json:"preferred"`
-	Traffic   bool   `json:"traffic"`
-	Devices   bool   `json:"devices"`
-	QR        bool   `json:"qr"`
-	StatusURL string `json:"status_url"`
-	HelpURL   string `json:"help_url"`
-	RenewURL  string `json:"renew_url"`
+	Brand       string           `json:"brand"`
+	Logo        string           `json:"logo"`
+	Support     string           `json:"support"`
+	Title       string           `json:"title"`
+	Description string           `json:"description"`
+	Info        string           `json:"info"`
+	Guide       string           `json:"guide"`
+	HideLink    bool             `json:"hide_link"`
+	ShowKeys    bool             `json:"show_keys"`
+	Apps        map[string][]App `json:"apps"`
+}
+type App struct {
+	Index    int     `json:"index"`
+	Name     string  `json:"name"`
+	Featured bool    `json:"featured"`
+	Blocks   []Block `json:"blocks"`
+}
+type Block struct {
+	Title       map[string]string `json:"title"`
+	Description map[string]string `json:"description"`
+	Buttons     []Button          `json:"buttons"`
+}
+type Button struct {
+	Text map[string]string `json:"text"`
+	URL  string            `json:"url,omitempty"`
 }
 
-func (s *Settings) valid() bool {
-	s.Brand = strings.TrimSpace(s.Brand)
-	if s.Brand == "" || utf8.RuneCountInString(s.Brand) > 40 || strings.IndexFunc(s.Brand, unicode.IsControl) >= 0 {
-		return false
+var invalid = errors.New("Проверьте поля и порядок приложений. Обновите страницу, если её меняли в Remnawave.")
+
+func section(m object, k string) object { v, _ := m[k].(object); return v }
+func text(m object, k string) string    { v, _ := m[k].(string); return v }
+func flag(m object, k string) bool      { v, _ := m[k].(bool); return v }
+func list(m object, k string) []any     { v, _ := m[k].([]any); return v }
+func translations(m object, key string) map[string]string {
+	result := map[string]string{}
+	for lang, v := range section(m, key) {
+		if s, ok := v.(string); ok {
+			result[lang] = s
+		}
 	}
-	switch s.Preferred {
-	case "Happ", "INCY", "":
-	default:
-		return false
+	return result
+}
+func Read(cfg object) (Settings, error) {
+	b, u, s, p := section(cfg, "brandingSettings"), section(cfg, "uiConfig"), section(cfg, "baseSettings"), section(cfg, "platforms")
+	if text(cfg, "version") != "1" || b == nil || u == nil || s == nil || p == nil {
+		return Settings{}, remnapage.ErrInvalid
 	}
-	for _, f := range []*string{&s.StatusURL, &s.HelpURL, &s.RenewURL} {
-		*f = strings.TrimSpace(*f)
-		if *f == "" {
+	out := Settings{Brand: text(b, "title"), Logo: text(b, "logoUrl"), Support: text(b, "supportUrl"), Title: text(s, "metaTitle"), Description: text(s, "metaDescription"), Info: text(u, "subscriptionInfoBlockType"), Guide: text(u, "installationGuidesBlockType"), HideLink: flag(s, "hideGetLinkButton"), ShowKeys: flag(s, "showConnectionKeys"), Apps: map[string][]App{}}
+	for platform := range p {
+		apps := list(section(p, platform), "apps")
+		if apps == nil {
+			return Settings{}, remnapage.ErrInvalid
+		}
+		out.Apps[platform] = make([]App, 0, len(apps))
+		for i, item := range apps {
+			raw, ok := item.(object)
+			if !ok || text(raw, "name") == "" {
+				return Settings{}, remnapage.ErrInvalid
+			}
+			a := App{Index: i, Name: text(raw, "name"), Featured: flag(raw, "featured"), Blocks: []Block{}}
+			for _, v := range list(raw, "blocks") {
+				block, ok := v.(object)
+				if !ok {
+					return Settings{}, remnapage.ErrInvalid
+				}
+				entry := Block{Title: translations(block, "title"), Description: translations(block, "description"), Buttons: []Button{}}
+				for _, v := range list(block, "buttons") {
+					button, ok := v.(object)
+					if !ok {
+						return Settings{}, remnapage.ErrInvalid
+					}
+					target := Button{Text: translations(button, "text")}
+					if text(button, "type") == "external" {
+						target.URL = text(button, "link")
+					}
+					entry.Buttons = append(entry.Buttons, target)
+				}
+				a.Blocks = append(a.Blocks, entry)
+			}
+			out.Apps[platform] = append(out.Apps[platform], a)
+		}
+	}
+	return out, nil
+}
+func https(s string) bool {
+	u, e := url.Parse(s)
+	return e == nil && len(s) <= 2048 && u.Scheme == "https" && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(s, "\\ \r\n\t")
+}
+func plain(s string, limit int) bool {
+	return utf8.RuneCountInString(s) <= limit && strings.IndexFunc(s, unicode.IsControl) < 0 && !strings.ContainsAny(s, "<>")
+}
+func setText(m object, key string, original, next map[string]string) error {
+	if len(original) != len(next) {
+		return invalid
+	}
+	for lang, was := range original {
+		s, ok := next[lang]
+		if !ok {
+			return invalid
+		}
+		if was == s {
 			continue
 		}
-		u, e := url.Parse(*f)
-		if e != nil || len(*f) > 512 || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(*f, "\\ \t\r\n") {
-			return false
+		if len(s) > 16000 || strings.ContainsAny(s, "<>\x00") {
+			return invalid
 		}
-	}
-	return true
-}
-
-type record struct {
-	Project     string     `json:"project_id"`
-	Slug        string     `json:"slug"`
-	Version     int64      `json:"version"`
-	Draft       Settings   `json:"draft"`
-	Published   *Settings  `json:"published"`
-	PublishedAt *time.Time `json:"published_at"`
-	Deploy      bool       `json:"deploy"`
-}
-type Store struct {
-	db    *sql.DB
-	mu    sync.Mutex
-	ready bool
-}
-
-func New(db *sql.DB) *Store { return &Store{db: db} }
-func (s *Store) ensure(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.ready {
-		if _, err := s.db.ExecContext(ctx, schema); err != nil {
-			return err
-		}
-		s.ready = true
+		section(m, key)[lang] = s
 	}
 	return nil
 }
-func (s *Store) load(ctx context.Context, id string) (record, error) {
-	p := record{Project: id}
-	if err := s.ensure(ctx); err != nil {
-		return p, err
+func mergeApp(m object, was, next App) error {
+	if next.Name != was.Name || len(next.Blocks) != len(was.Blocks) {
+		return invalid
 	}
-	var raw, live []byte
-	err := s.db.QueryRowContext(ctx, `SELECT slug,version,draft,published,published_at FROM core_subscription_themes WHERE project_id=$1`, id).Scan(&p.Slug, &p.Version, &raw, &live, &p.PublishedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		p.Draft = Settings{Traffic: true, Devices: true, QR: true, Preferred: "Happ"}
-		err = s.db.QueryRowContext(ctx, `SELECT left(name,40) FROM projects WHERE id=$1`, id).Scan(&p.Draft.Brand)
-		return p, err
+	if next.Featured != was.Featured {
+		m["featured"] = next.Featured
 	}
-	if err != nil {
-		return p, err
-	}
-	if err = json.Unmarshal(raw, &p.Draft); err == nil && live != nil {
-		err = json.Unmarshal(live, &p.Published)
-	}
-	return p, err
-}
-
-type change struct {
-	Version *int64    `json:"version"`
-	Draft   *Settings `json:"draft"`
-}
-
-func reply(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
-}
-func problem(w http.ResponseWriter, code int, msg string) {
-	reply(w, code, map[string]string{"error": msg})
-}
-func (s *Store) Manage(w http.ResponseWriter, r *http.Request, id, actor, action string, can func(string) bool) {
-	w.Header().Set("Cache-Control", "private, no-store")
-	method := map[string]string{"page": "GET", "draft": "PUT", "publish": "POST", "unpublish": "POST"}[action]
-	if method == "" {
-		http.NotFound(w, r)
-		return
-	}
-	deploy := can("subscription_page.deploy")
-	if !can("subscription_page.view") || action != "page" && !deploy {
-		problem(w, 403, "Недостаточно прав для этой операции.")
-		return
-	}
-	if r.Method != method {
-		w.Header().Set("Allow", method)
-		problem(w, 405, "Неверный метод запроса.")
-		return
-	}
-	var input change
-	if action != "page" {
-		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-		d.DisallowUnknownFields()
-		if d.Decode(&input) != nil || d.Decode(new(any)) != io.EOF || input.Version == nil || (input.Draft != nil) != (action == "draft") {
-			problem(w, 400, "Проверьте версию и настройки.")
-			return
+	for i, b := range next.Blocks {
+		old := was.Blocks[i]
+		raw := list(m, "blocks")[i].(object)
+		if len(b.Buttons) != len(old.Buttons) || setText(raw, "title", old.Title, b.Title) != nil || setText(raw, "description", old.Description, b.Description) != nil {
+			return invalid
 		}
-		if input.Draft != nil && !input.Draft.valid() {
-			problem(w, 400, "Нужно название до 40 символов, допустимое приложение и корректные HTTPS-ссылки.")
-			return
-		}
-	}
-	ctx := r.Context()
-	p, err := s.load(ctx, id)
-	if err != nil {
-		problem(w, 503, "Не удалось загрузить настройки страницы.")
-		return
-	}
-	p.Deploy = deploy
-	if action == "page" {
-		reply(w, 200, p)
-		return
-	}
-	conflict := func() {
-		problem(w, 409, "Версия изменилась или нет сохранённого черновика. Обновите страницу.")
-	}
-	if *input.Version != p.Version || action != "draft" && p.Version == 0 {
-		conflict()
-		return
-	}
-	var result sql.Result
-	switch action {
-	case "draft":
-		p.Draft = *input.Draft
-		raw, _ := json.Marshal(p.Draft)
-		if p.Version == 0 {
-			var nonce [16]byte
-			if _, err = rand.Read(nonce[:]); err != nil {
-				problem(w, 503, "Не удалось создать страницу.")
-				return
+		for j, button := range b.Buttons {
+			orig := old.Buttons[j]
+			entry := list(raw, "buttons")[j].(object)
+			if setText(entry, "text", orig.Text, button.Text) != nil {
+				return invalid
 			}
-			p.Slug = hex.EncodeToString(nonce[:])
-			result, err = s.db.ExecContext(ctx, `INSERT INTO core_subscription_themes(project_id,slug,draft,edited_by) VALUES($1,$2,$3,$4) ON CONFLICT(project_id) DO NOTHING`, id, p.Slug, string(raw), actor)
-		} else {
-			result, err = s.db.ExecContext(ctx, `UPDATE core_subscription_themes SET draft=$3,version=version+1,edited_at=now(),edited_by=$4 WHERE project_id=$1 AND version=$2`, id, p.Version, string(raw), actor)
+			if button.URL != orig.URL {
+				if text(entry, "type") != "external" || !https(button.URL) {
+					return invalid
+				}
+				entry["link"] = button.URL
+			}
 		}
-	case "publish", "unpublish":
-		if action == "publish" {
-			now := time.Now().UTC()
-			p.PublishedAt = &now
-			p.Published = &p.Draft
-		} else {
-			p.PublishedAt = nil
-			p.Published = nil
-		}
-		result, err = s.db.ExecContext(ctx, `UPDATE core_subscription_themes SET published=CASE WHEN $3 THEN draft ELSE NULL END,published_at=$4,version=version+1,edited_at=now(),edited_by=$5 WHERE project_id=$1 AND version=$2`, id, p.Version, action == "publish", p.PublishedAt, actor)
 	}
-	if err != nil {
-		problem(w, 503, "Не удалось сохранить изменения.")
-		return
-	}
-	if n, e := result.RowsAffected(); e != nil || n != 1 {
-		conflict()
-		return
-	}
-	p.Version++
-	reply(w, 200, p)
+	return nil
 }
 
-var slugPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
-// Public is deliberately read-only. No user ID, token, project metadata or drafts.
-func (s *Store) Public(w http.ResponseWriter, r *http.Request, slug string) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != "GET" && r.Method != "HEAD" {
-		w.Header().Set("Allow", "GET, HEAD")
-		w.WriteHeader(405)
-		return
+// Merge always starts from the fresh complete document. Match apps by their
+// original array positions so equal display names cannot swap configurations.
+func Merge(cfg object, next Settings) (object, error) {
+	old, err := Read(cfg)
+	if err != nil {
+		return nil, err
 	}
-	if !slugPattern.MatchString(slug) {
-		http.NotFound(w, r)
-		return
+	if len(next.Apps) != len(old.Apps) || strings.TrimSpace(next.Brand) == "" ||
+		next.Brand != old.Brand && !plain(next.Brand, 128) || next.Title != old.Title && !plain(next.Title, 256) ||
+		next.Description != old.Description && !plain(next.Description, 1024) ||
+		next.Logo != old.Logo && next.Logo != "" && !https(next.Logo) || next.Support != old.Support && !https(next.Support) ||
+		!slices.Contains([]string{"collapsed", "expanded", "cards", "hidden"}, next.Info) ||
+		!slices.Contains([]string{"cards", "accordion", "timeline", "minimal"}, next.Guide) {
+		return nil, invalid
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	var data []byte
-	var out Settings
-	if s.ensure(ctx) != nil || s.db.QueryRowContext(ctx, `SELECT published FROM core_subscription_themes WHERE slug=$1 AND published IS NOT NULL`, slug).Scan(&data) != nil || json.Unmarshal(data, &out) != nil || !out.valid() {
-		http.NotFound(w, r)
-		return
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, invalid
 	}
-	reply(w, 200, out)
+	var out object
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.UseNumber()
+	if dec.Decode(&out) != nil {
+		return nil, invalid
+	}
+	b, u, s, p := section(out, "brandingSettings"), section(out, "uiConfig"), section(out, "baseSettings"), section(out, "platforms")
+	b["title"], b["logoUrl"], b["supportUrl"] = next.Brand, next.Logo, next.Support
+	u["subscriptionInfoBlockType"], u["installationGuidesBlockType"] = next.Info, next.Guide
+	s["metaTitle"], s["metaDescription"], s["showConnectionKeys"], s["hideGetLinkButton"] = next.Title, next.Description, next.ShowKeys, next.HideLink
+	for key, prev := range old.Apps {
+		apps, exists := next.Apps[key]
+		if !exists || len(apps) != len(prev) {
+			return nil, invalid
+		}
+		os := section(p, key)
+		before := list(os, "apps")
+		after := make([]any, len(prev))
+		seen := make([]bool, len(prev))
+		for pos, item := range apps {
+			i := item.Index
+			if i < 0 || i >= len(prev) || seen[i] {
+				return nil, invalid
+			}
+			seen[i] = true
+			entry := before[i].(object)
+			if err := mergeApp(entry, prev[i], item); err != nil {
+				return nil, err
+			}
+			after[pos] = entry
+		}
+		os["apps"] = after
+	}
+	return out, nil
 }

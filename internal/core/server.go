@@ -397,10 +397,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if geoassets.AdminAsset(w, request) || statuspage.AdminAsset(w, request) || subpage.Asset(w, request) {
 			return
 		}
-		if slug, ok := strings.CutPrefix(r.URL.Path, "/subscription-theme/"); ok && s.apiPlane.SubscriptionPages != nil {
-			s.apiPlane.SubscriptionPages.Public(w, request, slug)
-			return
-		}
 		if strings.HasPrefix(r.URL.Path, "/routing/") {
 			geoassets.Public(w, request, s.database)
 			return

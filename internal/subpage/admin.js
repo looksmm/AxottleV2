@@ -1,38 +1,49 @@
 if (customElements.get('axottle-subpage')) return;
 const workspace = () => sessionStorage.getItem('axo.workspace') || '';
-const editorStyle = `
-axottle-subpage .split{display:grid;grid-template-columns: minmax(255px,300px) minmax(0,1fr);gap:20px;align-items:start}
-axottle-subpage .controls [aria-pressed=true]{border-color:var(--axo-accent);color:var(--axo-accent)}
-axottle-subpage .frame{overflow:hidden;isolation:isolate;border:1px solid var(--axo-border);border-radius:var(--axo-radius-lg,20px)}
-axottle-subpage .mobile{max-width:390px;margin:0 auto}
-axottle-subpage .frame>div{display:block}
-axottle-subpage .field{display:grid;gap:6px}
-axottle-subpage input:not([type=checkbox]),axottle-subpage select{width:100%}
-axottle-subpage .controls{display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap}
-axottle-subpage .controls label{max-width:100%}
-axottle-subpage .controls select{width:auto;max-width:100%}
-axottle-subpage .titlebar{margin-bottom:20px}
-axottle-subpage .editor-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-axottle-subpage pre{overflow-wrap:anywhere;white-space:pre-wrap;word-break:break-word}
-@media(max-width:1060px){axottle-subpage .split{grid-template-columns:1fr}}
+const esc = (value) =>
+  String(value ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const styles = `
+axottle-subpage .split{display:grid;grid-template-columns:minmax(265px, .8fr) minmax(0,1.35fr);gap:20px;align-items:start}
+axottle-subpage .field{display:grid;gap:6px;min-width:0}
+axottle-subpage input:not([type=checkbox]),axottle-subpage select,axottle-subpage textarea{width:100%}
+axottle-subpage .pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+axottle-subpage .app-list{margin:0;padding:0;list-style:none}
+axottle-subpage .app-list li{display:flex;align-items:center;gap:9px;min-height:53px;border-bottom:1px solid var(--axo-border);padding:7px 0;flex-wrap:wrap}
+axottle-subpage .app-list li:last-child{border-bottom:none}
+axottle-subpage .app-list .name{display:flex;align-items:center;flex:1;min-width:110px;gap:9px;overflow-wrap:anywhere}
+axottle-subpage .app-list .name b{font-weight:550}
+axottle-subpage .app-list .name small{min-width:18px}
+axottle-subpage .changes{font-size:13px;color:var(--axo-text-muted);line-height:1.55}
+axottle-subpage .block{border-top:1px solid var(--axo-border);padding-top:12px}
+axottle-subpage .block summary{overflow-wrap:anywhere}
+axottle-subpage .block textarea{min-height:84px;resize:vertical}
+@media(max-width:1090px){axottle-subpage .split{grid-template-columns:1fr}}
+@media(max-width:650px){axottle-subpage .pickers{grid-template-columns:1fr} axottle-subpage .app-list li .name{flex-basis:100%}}
 `;
-const demoApps = ['Happ', 'INCY', 'Stash'].map((name) => ({
-  name,
-  blocks: [
-    {
-      title: { ru: 'Установите ' + name },
-      description: { ru: 'Скачайте приложение и вернитесь к подписке.' },
-      buttons: [
-        { text: { ru: 'Скачать' }, type: 'external', link: 'https://demo.invalid/' },
-        { text: { ru: 'Добавить подписку' }, type: 'subscriptionLink', link: '' },
-      ],
-    },
-  ],
-}));
-const demoConfig = {
-  platforms: Object.fromEntries(Object.keys(osLabels).map((k) => [k, { apps: demoApps }])),
-  baseSettings: { hideGetLinkButton: false },
+const osNames = {
+  ios: 'iOS',
+  android: 'Android',
+  macos: 'macOS',
+  windows: 'Windows',
+  linux: 'Linux',
+  androidTV: 'Android TV',
+  appleTV: 'Apple TV',
 };
+const info = { cards: 'Карточки', expanded: 'Подробно', collapsed: 'Свёрнуто', hidden: 'Скрыть' };
+const guides = {
+  cards: 'Карточки',
+  accordion: 'Раскрывающиеся блоки',
+  minimal: 'Компактно',
+  timeline: 'Шаги',
+};
+function select(key, label, items, current, disabled = false) {
+  return `<label class="field">${label}<select name="${key}" ${disabled ? 'disabled' : ''}>${items.map(([v, t]) => `<option value="${esc(v)}" ${String(current) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+}
+const check = (k, label, v) =>
+  `<label class="check"><input name="${k}" type="checkbox" ${v ? 'checked' : ''}>${label}</label>`;
 class Editor extends HTMLElement {
   connectedCallback() {
     this.classList.add('axo-panel-editor');
@@ -41,221 +52,304 @@ class Editor extends HTMLElement {
   }
   disconnectedCallback() {
     clearInterval(this.timer);
-    clearTimeout(this.previewTimer);
-    this.controller?.abort();
+    this.cancel?.abort();
     this.project = null;
   }
   sync() {
-    if (this.project === workspace()) return;
-    this.project = workspace();
-    this.load();
+    if (this.project !== workspace()) {
+      this.project = workspace();
+      this.load('', '');
+    }
   }
-  async call(action, body) {
-    const response = await fetch('/api/v1/subscription-page/horizon/' + action, {
-      method: action === 'page' ? 'GET' : action === 'draft' ? 'PUT' : 'POST',
-      cache: 'no-store',
+  async request(connection, page, save, signal) {
+    const q = new URLSearchParams();
+    if (connection) q.set('connection_id', connection);
+    if (page) q.set('page_id', page);
+    const response = await fetch('/api/v1/subscription-page/remnawave?' + q, {
       headers: { 'X-Axottle-Project': this.project, 'Content-Type': 'application/json' },
-      signal: this.controller.signal,
-      body: body ? JSON.stringify(body) : undefined,
+      method: save ? 'PUT' : 'GET',
+      cache: 'no-store',
+      signal,
+      body: save ? JSON.stringify({ revision: this.data.revision, settings: this.settings }) : undefined,
     });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw Error(data.error || 'Запрос не выполнен. Код ' + response.status);
-    if (data.project_id !== this.project || workspace() !== this.project)
-      throw Error('Выбран другой проект.');
-    return data;
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw Error(result.error || 'Запрос не выполнен. Код ' + response.status);
+    if (
+      result.project_id !== this.project ||
+      workspace() !== this.project ||
+      (connection && connection !== result.connection_id) ||
+      (page && page !== result.page_id)
+    )
+      throw Error('Выбран другой проект или страница. Перечитайте данные.');
+    return result;
   }
-  async load() {
-    this.controller?.abort();
-    clearTimeout(this.previewTimer);
-    this.controller = new AbortController();
-    const { signal } = this.controller;
-    this.busy = false;
-    this.data = null;
-    this.innerHTML = `<style>${panelStyle}</style><h1>Страница подписок</h1><p class="note">${this.project ? 'Загрузка…' : 'Выберите проект.'}</p>`;
+  shell(body) {
+    this.innerHTML = `<style>${panelStyle}${styles}</style><div class="stack">
+   <header><div><h1>Страница подписок</h1><p>Настройки конструктора Remnawave</p></div><div class="actions">
+   <button type="button" data-refresh data-icon="refresh">Обновить</button>
+   ${this.data?.deploy ? '<button type="button" data-save data-icon="save" data-variant="primary" disabled>Сохранить в Remnawave</button>' : ''}
+   </div></header>
+   <div role="status"></div>
+   ${
+     this.connections?.length
+       ? `<section class="pickers">
+    ${select(
+      'connection',
+      'Подключение',
+      this.connections.map((x) => [x.id, x.name]),
+      this.cid,
+    )}
+    ${
+      this.pages?.length
+        ? select(
+            'page',
+            'Страница',
+            this.pages.map((p) => [p.uuid, p.name]),
+            this.pid,
+          )
+        : ''
+    }
+   </section>`
+       : ''
+   }
+   ${body}</div>`;
     decoratePanel(this);
+    this.querySelector('[data-refresh]').onclick = () => {
+      if (this.leave()) this.load(this.cid, this.pid);
+    };
+    this.querySelector('[data-save]')?.addEventListener('click', () => this.save());
+    for (const key of ['connection', 'page']) {
+      const pick = this.querySelector('[name="' + key + '"]');
+      if (pick)
+        pick.onchange = () => {
+          if (!this.leave()) {
+            pick.value = key === 'connection' ? this.cid : this.pid;
+            return;
+          }
+          this.load(key === 'connection' ? pick.value : this.cid, key === 'connection' ? '' : pick.value);
+        };
+    }
+  }
+  leave() {
+    return !this.saving && (!this.dirty || confirm('Отменить несохранённые изменения?'));
+  }
+  async load(cid, pid) {
+    this.cancel?.abort();
+    this.cancel = new AbortController();
+    const { signal } = this.cancel;
+    this.dirty = false;
+    this.saving = false;
+    this.data = null;
+    this.connections = [];
+    this.pages = [];
+    this.cid = '';
+    this.pid = '';
+    this.shell('<p class="note">' + (this.project ? 'Загрузка…' : 'Выберите проект в панели.') + '</p>');
     if (!this.project) return;
     try {
-      const data = await this.call('page');
+      const first = await this.request('', '', false, signal);
       if (signal.aborted) return;
-      this.data = data;
-      this.render();
-    } catch (err) {
+      this.connections = first.connections;
+      if (!this.connections.length) {
+        this.shell('<p class="note">Добавьте подключение в разделе Remnawave.</p>');
+        return;
+      }
+      this.cid = this.connections.some((c) => c.id === cid) ? cid : this.connections[0].id;
+      const list = await this.request(this.cid, '', false, signal);
       if (signal.aborted) return;
-      this.querySelector('p').textContent = err.message;
-      const retry = document.createElement('button');
-      retry.textContent = 'Повторить';
-      retry.onclick = () => this.load();
-      this.append(retry);
-      decorateActions(this);
+      this.pages = list.pages;
+      if (!this.pages.length) {
+        this.shell('<p class="note">В Remnawave ещё нет страниц.</p>');
+        return;
+      }
+      this.pid = (
+        this.pages.find((p) => p.uuid === pid) ||
+        this.pages.find((p) => p.uuid === '00000000-0000-0000-0000-000000000000') ||
+        this.pages[0]
+      ).uuid;
+      const data = await this.request(this.cid, this.pid, false, signal);
+      if (signal.aborted) return;
+      this.render(data);
+    } catch (e) {
+      if (!signal.aborted) {
+        this.shell('');
+        this.show(e.message, true);
+      }
     }
   }
   show(message, error = false) {
-    const notice = this.querySelector('[role=status]');
-    notice.textContent = message;
-    notice.classList.toggle('err', error);
+    const out = this.querySelector('[role=status]');
+    out.classList.toggle('err', error);
+    out.textContent = message;
+    if (message) out.scrollIntoView({ block: 'nearest' });
   }
-  settings() {
-    const out = { ...this.data.draft };
-    for (const input of this.querySelectorAll('form [name]'))
-      out[input.name] = input.type === 'checkbox' ? input.checked : input.value.trim();
-    return out;
-  }
-  preview() {
-    const state = this.querySelector('[data-state]').value;
-    const settings = this.settings();
-    account(
-      this.querySelector('[data-preview]'),
-      settings,
-      demoConfig,
-      {
-        username: 'Алексей',
-        daysLeft: 30,
-        expiresAt: new Date(Date.now() + (state === 'EXPIRED' ? -1 : 30) * 86400000).toISOString(),
-        userStatus: state,
-        isActive: state === 'ACTIVE',
-        trafficLimit: '100 ГБ',
-        trafficLimitBytes: '100000000000',
-        trafficUsed: state === 'LIMITED' ? '100 ГБ' : '18,4 ГБ',
-        trafficUsedBytes: state === 'LIMITED' ? '100000000000' : '18400000000',
-        hwidDeviceLimit: 5,
-        devices: [
-          { platform: 'ios', name: 'iPhone 15 Pro' },
-          { platform: 'macos', name: 'MacBook Air' },
-        ],
-      },
-      'https://demo.invalid/sub/example',
-    );
-  }
-  async action(action) {
-    if (this.busy || !this.data.deploy || this.project !== workspace()) return;
-    const body = { version: this.data.version };
-    if (action === 'draft') {
-      if (!this.querySelector('form').reportValidity()) return;
-      body.draft = this.settings();
-    } else {
-      if (action === 'publish' && this.dirty) {
-        this.show('Сначала сохраните черновик.', true);
-        return;
-      }
-      if (
-        !confirm(
-          action === 'publish'
-            ? 'Опубликовать сохранённый черновик на подключённой странице Remnawave?'
-            : 'Вернуть обычную страницу Remnawave? Несохранённые правки будут потеряны.',
-        )
-      )
-        return;
-    }
-    this.busy = true;
-    const { signal } = this.controller;
-    this.querySelector('.split').inert = true;
-    this.querySelector('header').inert = true;
+  async save() {
+    if (!this.data?.deploy || this.saving || !this.dirty || this.project !== workspace()) return;
+    if (!this.querySelector('form').reportValidity()) return;
+    if (!confirm('Сохранить изменения страницы «' + this.data.name + '» в Remnawave?')) return;
+    const { signal } = this.cancel;
+    this.saving = true;
+    this.querySelector('.stack').inert = true;
     try {
-      const data = await this.call(action, body);
+      const data = await this.request(this.cid, this.pid, true, signal);
       if (signal.aborted) return;
-      this.data = data;
-      this.render();
+      this.render(data);
       this.show(
-        {
-          draft: 'Черновик сохранён.',
-          publish:
-            'Настройки опубликованы. На подключённом сайте они появятся при следующем открытии страницы.',
-          unpublish: 'Оформление отключено. Черновик сохранён.',
-        }[action],
+        'Страница «' +
+          data.name +
+          '» сохранена и перечитана из Remnawave. Чтобы обновить кэш, перезапустите службу страницы подписок.',
       );
-    } catch (err) {
-      if (!signal.aborted) this.show(err.message, true);
+    } catch (e) {
+      if (!signal.aborted) this.show(e.message, true);
     } finally {
       if (!signal.aborted) {
-        this.busy = false;
-        this.querySelector('.split').inert = false;
-        this.querySelector('header').inert = false;
+        this.saving = false;
+        this.querySelector('.stack').inert = false;
       }
     }
   }
-  render() {
-    const data = this.data,
-      d = data.draft;
-    const field = (k, label, type = 'url', hint = 'https://') =>
-      `<label class="field">${label}<input type="${type}" name="${k}" placeholder="${hint}" value="${html(d[k])}" ${type === 'text' ? 'maxlength="40" required' : 'maxlength="512"'}></label>`;
-    const toggle = (k, label) =>
-      `<label class="check"><input type="checkbox" name="${k}" ${d[k] ? 'checked' : ''}>${label}</label>`;
-    const snippet =
-      '<script src="/assets/axottle-horizon.js" data-settings="' +
-      location.origin +
-      '/subscription-theme/' +
-      data.slug +
-      '" referrerpolicy="no-referrer"></script>';
+  changed() {
+    this.dirty = JSON.stringify(this.settings) !== JSON.stringify(this.data.settings);
+    const save = this.querySelector('[data-save]');
+    if (save) save.disabled = !this.dirty;
+    this.querySelector('[data-changes]').textContent = this.dirty ? 'Есть несохранённые изменения.' : '';
+  }
+  render(data) {
+    this.data = data;
+    this.settings = structuredClone(data.settings);
     this.dirty = false;
-    this.innerHTML = `<style>${panelStyle}${editorStyle}</style>
-   <header class="titlebar"><div><h1>Страница подписок</h1><p>«Горизонт» · Личный кабинет Remnawave</p></div>
-    <div class="editor-actions"><span class="state ${data.published ? 'live' : ''}">${data.published ? 'Опубликовано' : 'Черновик'}</span>
-    ${
-      data.deploy
-        ? `${data.published ? '<button data-op="unpublish">Отключить</button>' : ''}
-    <button data-op="draft" data-icon="save">Сохранить</button>
-    <button data-variant="primary" data-op="publish" ${data.version ? '' : 'disabled'}>Опубликовать</button>`
-        : ''
-    }</div>
-   </header>
-   <div role="status"></div>
-   <div class="split"><div class="stack"><section><form>
-   <h2>Оформление</h2>
-   ${field('brand', 'Название сервиса', 'text', 'Название проекта')}
-   <label class="field">Приложение по умолчанию<select name="preferred">${['', 'Happ', 'INCY'].map((app) => `<option value="${app}" ${app === d.preferred ? 'selected' : ''}>${app || 'Из Remnawave'}</option>`).join('')}</select></label>
-   ${toggle('traffic', 'Расход трафика')}${toggle('devices', 'Устройства при наличии данных')}${toggle('qr', 'QR-код подписки')}
-   ${field('status_url', 'Состояние сети')}${field('help_url', 'Помощь', 'url', 'Из Remnawave')}${field('renew_url', 'Продление подписки')}
-   <small>Без ссылки продления кнопка скрыта. Список приложений и инструкции зависят от платформы в Remnawave.</small>
-   </form></section>
-   ${
-     data.deploy
-       ? `<section><details><summary>Подключение к Remnawave</summary>
-   <p>Один раз подключите оформление на домене подписок. Публикация изменяет настройки уже подключённого сайта.</p>
-   ${
-     data.slug
-       ? `<p><a download="axottle-horizon.js" href="/axottle-assets/subscription-horizon.js">Скачать axottle-horizon.js</a></p>
-    <p>Поместите файл в /assets/ и вставьте тег после блока #sbpg перед закрытием body. Сохраните исходный шаблон.</p>
-    <pre>${html(snippet)}</pre>`
-       : '<p>Сохраните черновик, чтобы получить код подключения.</p>'
-   }
-   </details></section>`
-       : ''
-   }
-   </div><div class="stack"><div class="controls"><div class="actions">
-     <button data-view="wide" aria-pressed="true" data-size="sm">Компьютер</button>
-     <button data-view="mobile" aria-pressed="false" data-size="sm">Телефон</button></div>
-     <select data-state aria-label="Состояние для предпросмотра"><option value="ACTIVE">Активна</option><option value="EXPIRED">Истекла</option><option value="LIMITED">Лимит исчерпан</option></select>
-   </div>
-   <div><div class="frame"><div data-preview></div></div></div>
-   <small>Предпросмотр на примере. При отсутствии данных об устройствах блок не появится у клиента.</small>
-   </div></div>`;
-    decoratePanel(this);
+    const d = this.settings;
+    const platforms = Object.keys(d.apps);
+    if (!platforms.includes(this.os)) this.os = platforms.includes('ios') ? 'ios' : platforms[0];
+    this.app = 0;
+    const field = (k, label, t = 'text') =>
+      `<label class="field">${label}<input type="${t}" name="${k}" value="${esc(d[k])}" ${k === 'brand' || k === 'support' ? 'required' : ''}></label>`;
+    this.shell(`<form class="split">
+   <div class="stack"><section class="stack"><h2>Оформление</h2>
+   ${field('brand', 'Название сервиса')}${field('logo', 'Ссылка на логотип', 'url')}${field('support', 'Ссылка на поддержку', 'url')}
+   ${field('title', 'Заголовок вкладки')}${field('description', 'Описание страницы')}
+   </section><section class="stack"><h2>Блоки страницы</h2>
+   ${select('info', 'Сведения о подписке', Object.entries(info), d.info)}
+   ${select('guide', 'Инструкции по установке', Object.entries(guides), d.guide)}
+   ${check('hide_link', 'Скрыть кнопку получения ссылки', d.hide_link)}
+   ${check('show_keys', 'Показывать ключи подключения', d.show_keys)}
+   </section></div>
+   <div class="stack">
+   <section class="stack"><div><h2>Приложения</h2><p>Первое приложение открывается по умолчанию. Отметка рекомендации отображается отдельно.</p></div>
+    ${select(
+      'platform',
+      'Платформа',
+      platforms.map((os) => [os, osNames[os] || os]),
+      this.os,
+    )}
+    <div data-apps></div></section>
+   <section class="stack"><div><h2>Инструкции и кнопки</h2><p>Здесь можно изменить текст и внешние ссылки. Адреса импорта сохраняются из Remnawave.</p></div><div data-blocks></div></section>
+   </div></form><div class="changes" data-changes></div>
+   <p class="note">${data.deploy ? 'Изменения записываются только в выбранную страницу. Служба Remnawave загружает настройки при запуске. После сохранения перезапустите её.' : 'Только просмотр. Для сохранения нужны права на изменение Remnawave и публикацию страницы.'}</p>`);
     const form = this.querySelector('form');
-    if (!data.deploy) form.querySelectorAll('input,select').forEach((x) => (x.disabled = true));
-    form.onsubmit = (e) => {
-      e.preventDefault();
-      this.action('draft');
-    };
-    form.oninput = () => {
-      this.dirty = true;
-      this.show('Есть несохранённые изменения.');
-      clearTimeout(this.previewTimer);
-      this.previewTimer = setTimeout(() => this.preview(), 180);
-    };
-    this.querySelector('[data-state]').onchange = () => this.preview();
-    this.querySelectorAll('[data-op]').forEach((x) => (x.onclick = () => this.action(x.dataset.op)));
-    const setView = (mobile) => {
-      this.mobile = mobile;
-      this.querySelector('.frame').classList.toggle('mobile', mobile);
-      this.querySelectorAll('[data-view]').forEach((x) =>
-        x.setAttribute('aria-pressed', String((x.dataset.view === 'mobile') === mobile)),
-      );
-    };
-    this.querySelectorAll('[data-view]').forEach(
-      (x) => (x.onclick = () => setView(x.dataset.view === 'mobile')),
+    form.onsubmit = (e) => e.preventDefault();
+    form.querySelectorAll('input,select').forEach((input) => {
+      const k = input.name;
+      if (k === 'platform') {
+        input.onchange = () => {
+          this.os = input.value;
+          this.app = 0;
+          this.renderApps();
+        };
+        return;
+      }
+      input.disabled = !data.deploy;
+      input.oninput = () => {
+        d[k] = input.type === 'checkbox' ? input.checked : input.value;
+        this.changed();
+      };
+    });
+    this.renderApps();
+  }
+  renderApps() {
+    const target = this.querySelector('[data-apps]');
+    const apps = this.settings.apps[this.os] || [];
+    const enabled = this.data.deploy;
+    const move = (idx, up) =>
+      `<button type="button" data-size="sm" data-index="${idx}" data-step="${up ? -1 : 1}" aria-label="${up ? 'Выше' : 'Ниже'} · ${esc(apps[idx].name)}" ${!enabled || (up ? !idx : idx === apps.length - 1) ? 'disabled' : ''}>${up ? '↑' : '↓'}</button>`;
+    target.innerHTML = apps.length
+      ? `<ol class="app-list">${apps.map((app, i) => `<li><div class="name"><small>${i + 1}</small><b>${esc(app.name)}</b></div>${check('feature-' + i, 'Рекомендовать', app.featured)}<div class="actions">${move(i, true)}${move(i, false)}</div></li>`).join('')}</ol>`
+      : '<p>Приложения не настроены.</p>';
+    decoratePanel(target);
+    target.querySelectorAll('button').forEach(
+      (b) =>
+        (b.onclick = () => {
+          if (!enabled) return;
+          const i = Number(b.dataset.index),
+            j = i + Number(b.dataset.step),
+            selected = apps[this.app];
+          [apps[i], apps[j]] = [apps[j], apps[i]];
+          this.app = apps.indexOf(selected);
+          this.renderApps();
+          this.changed();
+        }),
     );
-    setView(!!this.mobile);
-    this.preview();
+    target.querySelectorAll('input').forEach((input, i) => {
+      input.disabled = !enabled;
+      input.onchange = () => {
+        apps[i].featured = input.checked;
+        this.changed();
+      };
+    });
+    this.renderBlocks();
+  }
+  renderBlocks() {
+    const target = this.querySelector('[data-blocks]');
+    const apps = this.settings.apps[this.os] || [],
+      current = apps[this.app];
+    if (!current) {
+      target.textContent = 'Выберите другую платформу.';
+      return;
+    }
+    const langs = [...new Set(current.blocks.flatMap((b) => Object.keys(b.title)))];
+    if (!langs.includes(this.lang)) this.lang = langs.includes('ru') ? 'ru' : langs[0];
+    const lang = this.lang;
+    const edits = [];
+    const field = (obj, k, label, type = 'text') => {
+      if (!Object.hasOwn(obj, k)) return '';
+      const idx = edits.push({ obj, k }) - 1;
+      return `<label class="field">${esc(label)}${type === 'area' ? `<textarea data-edit="${idx}" rows="4">${esc(obj[k])}</textarea>` : `<input data-edit="${idx}" type="${type}" value="${esc(obj[k])}">`}</label>`;
+    };
+    target.innerHTML = `<div class="stack"><div class="pickers">${select(
+      'app',
+      'Приложение',
+      apps.map((a, i) => [i, a.name]),
+      this.app,
+    )}${select(
+      'lang',
+      'Язык',
+      langs.map((x) => [x, x.toUpperCase()]),
+      lang,
+    )}</div>
+  ${current.blocks
+    .map(
+      (b, i) => `<details class="block"><summary>${i + 1}. ${esc(b.title[lang] || 'Инструкция')}</summary>
+  <div class="stack">${field(b.title, lang, 'Заголовок')}${field(b.description, lang, 'Описание', 'area')}
+  ${b.buttons.map((button, j) => field(button.text, lang, 'Кнопка ' + (j + 1)) + (button.url ? field(button, 'url', 'Ссылка для всех языков', 'url') : '')).join('')}</div></details>`,
+    )
+    .join('')}</div>`;
+    decoratePanel(target);
+    target.querySelector('[name=app]').onchange = (e) => {
+      this.app = Number(e.target.value);
+      this.renderBlocks();
+    };
+    target.querySelector('[name=lang]').onchange = (e) => {
+      this.lang = e.target.value;
+      this.renderBlocks();
+    };
+    target.querySelectorAll('[data-edit]').forEach((input) => {
+      input.disabled = !this.data.deploy;
+      const { obj, k } = edits[Number(input.dataset.edit)];
+      input.oninput = () => {
+        obj[k] = input.value;
+        this.changed();
+      };
+    });
   }
 }
 customElements.define('axottle-subpage', Editor);
