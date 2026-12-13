@@ -97,10 +97,11 @@ func (m Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 	defer cancel()
 	// This optional view is installed separately. A broken or missing
 	// adapter must never roll back the health scan or suppress its alerts.
-	var abuse []notice
+	var abuse, external []notice
 	if !dry && m.Token != "" && m.Chat != "" {
 		probe, done := context.WithTimeout(ctx, 2*time.Second)
 		abuse, s.abuseReady = s.abuseNotices(probe, m.DB)
+		external, s.probeReady = s.probeNotices(probe, m.DB)
 		done()
 	}
 	summary, notices, err := s.scan(scanCtx, m.DB, !dry, m.Token != "" && m.Chat != "")
@@ -150,6 +151,7 @@ func (m Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 	}
 	if err == nil {
 		notices = append(notices, abuse...)
+		notices = append(notices, external...)
 	}
 	notifyErr := m.deliver(ctx, &s, now, notices, announcement)
 	if err = s.save(m.StateFile); err != nil {

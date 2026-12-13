@@ -121,6 +121,7 @@ func Load(ctx context.Context, db Reader) (Policy, string, error) {
 
 // Runtime contains only non-sensitive observations for the settings page.
 type Runtime struct {
+	ProbeTelegram bool      `json:"probe_telegram_ready,omitempty"`
 	AbuseTelegram bool      `json:"abuse_telegram_ready,omitempty"`
 	Scheduler     bool      `json:"scheduler_enabled"`
 	AtReach       time.Time `json:"at_reach"`

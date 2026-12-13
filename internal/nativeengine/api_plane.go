@@ -172,6 +172,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if p == "/api/v1/health/external-providers" && !a.HasEngine {
+		a.externalProbes(w, r)
+		return true
+	}
 	if key, ok := strings.CutPrefix(p, "/api/v1/geo-assets/"); ok && !a.HasEngine && (key == "direct" || key == "direct/check" || key == "direct/preview" || key == "direct/routing" || key == "direct/clients") {
 		a.handleGeoDirect(w, r, strings.TrimPrefix(key, "direct/"))
 		return true

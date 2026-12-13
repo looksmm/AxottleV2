@@ -108,13 +108,29 @@ func (a *APIPlane) poolCoverage(ctx context.Context, pid, filter string) (map[st
 
 func (a *APIPlane) regionalCoverage(ctx context.Context, pid, filter string) (map[string]flowCell, error) {
 	rows, err := a.db.QueryContext(ctx, `
- SELECT DISTINCT ON (b.id,p.id,e.entry_block_id) b.id,p.id,p.name,p.region,coalesce(e.entry_block_id,''),e.status,e.checked_at
+ (SELECT DISTINCT ON (b.id,p.id,e.entry_block_id) b.id,p.id,p.name,p.region,coalesce(e.entry_block_id,''),e.status,e.checked_at,900 AS ttl
  FROM external_probe_results e JOIN external_probe_providers p ON p.id=e.provider_id
  JOIN connection_bundles b ON b.id=e.connection_unit_id
  JOIN connection_bundle_versions v ON v.bundle_id=b.id AND v.id=b.active_version_id
- WHERE b.project_id=$1 AND ($2='' OR b.id=$2) AND p.status='enabled'
+ WHERE b.project_id=$1 AND ($2='' OR b.id=$2) AND p.status='enabled' AND p.id NOT LIKE 'probe-v1-%'
  AND e.checked_at>=greatest(v.applied_at,now()-interval '24 hours') AND e.checked_at<=now()
- ORDER BY b.id,p.id,e.entry_block_id,e.checked_at DESC,e.id DESC`, pid, filter)
+ ORDER BY b.id,p.id,e.entry_block_id,e.checked_at DESC,e.id DESC)
+ UNION ALL
+ SELECT DISTINCT b.id,p.id,p.name,p.name||' · TCP '||(t->>'port'),c.id,
+ CASE WHEN to_timestamp((r->>'at')::bigint)>=greatest(v.applied_at,c.applied_at) THEN r->>'status' ELSE '' END,
+ to_timestamp(coalesce((r->>'at')::bigint,0)),(p.metadata_json->'policy'->>'interval')::int*60+120
+ FROM external_probe_providers p
+ CROSS JOIN LATERAL jsonb_array_elements(p.metadata_json->'policy'->'targets') t
+ JOIN nodes n ON n.id=t->>'node_id' AND n.ip=t->>'address' AND n.project_id=$1 AND n.status='active'
+ JOIN node_config_contributions c ON c.node_id=n.id AND c.status='active' AND c.profile_role='entry'
+ JOIN connection_bundles b ON b.id=c.bundle_id AND b.active_version_id=c.version_id AND b.project_id=n.project_id
+ JOIN connection_bundle_versions v ON v.bundle_id=b.id AND v.id=b.active_version_id
+ CROSS JOIN LATERAL (SELECT p.metadata_json->'readings'->(n.id||':'||(t->>'port'))) s(r)
+ WHERE p.status='enabled' AND p.id LIKE 'probe-v1-%' AND p.metadata_json->>'project'=$1
+ AND ($2='' OR b.id=$2) AND EXISTS (
+ SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.body_fragment_json->'inbounds')='array'
+ THEN c.body_fragment_json->'inbounds' END) i WHERE i->>'port'=t->>'port'
+ AND coalesce(i->>'listen','') IN ('','*','::','0.0.0.0',n.ip))`, pid, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +139,8 @@ func (a *APIPlane) regionalCoverage(ctx context.Context, pid, filter string) (ma
 	for rows.Next() {
 		var id, provider, name, region, block, status string
 		var at time.Time
-		if err := rows.Scan(&id, &provider, &name, &region, &block, &status, &at); err != nil {
+		var ttl int
+		if err := rows.Scan(&id, &provider, &name, &region, &block, &status, &at, &ttl); err != nil {
 			return nil, err
 		}
 		agg := cells[id]
@@ -135,10 +152,14 @@ func (a *APIPlane) regionalCoverage(ctx context.Context, pid, filter string) (ma
 		}
 		state, code, freshness := "ok", "regional_ok", "fresh"
 		switch {
-		case time.Since(at) > 15*time.Minute:
+		case status == "" || at.Unix() == 0:
+			state, code, freshness = "unknown", "regional_unchecked", "unknown"
+		case time.Since(at) > time.Duration(ttl)*time.Second:
 			state, code, freshness = "unknown", "regional_stale", "stale"
-		case status == "blocked" || status == "unreachable":
+		case status == "blocked" || status == "unreachable" || status == "closed":
 			state, code = "critical", "regional_blocked"
+		case status == "partial":
+			state, code = "warning", "regional_partial"
 		case status != "ok" && status != "reachable" && status != "healthy":
 			state, code, freshness = "unknown", "regional_provider_unavailable", "unknown"
 		}
@@ -146,7 +167,7 @@ func (a *APIPlane) regionalCoverage(ctx context.Context, pid, filter string) (ma
 		if state != "unknown" {
 			agg["available_evidence"] = agg["available_evidence"].(int) + 1
 		}
-		if state == "critical" || state == "unknown" && agg["status"] == "ok" {
+		if state == "critical" || state == "warning" && agg["status"] != "critical" || state == "unknown" && agg["status"] == "ok" {
 			agg["status"], agg["code"], agg["freshness"] = state, code, freshness
 		}
 		agg["regions"] = append(agg["regions"].([]flowCell), flowCell{"provider_id": provider, "provider_name": name, "region": region, "block_id": block, "checked_at": at, "status": state, "code": code, "freshness": freshness})

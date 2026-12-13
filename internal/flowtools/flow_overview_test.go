@@ -77,6 +77,16 @@ func TestFlowOverview(t *testing.T) {
 	if strings.Contains(latest, "p95_latency_ms") || strings.Contains(latest, "never-serialize") {
 		t.Fatal("previous success or sensitive field in failed tunnel")
 	}
+	fixtureSQL(t, db, `INSERT INTO external_probe_providers(id,name,type,status,metadata_json) VALUES
+ ('probe-v1-example','IWTSY','iwtsy','enabled',
+ jsonb_build_object('project','project','policy','{"interval":30,"targets":[{"node_id":"n","port":443,"address":"192.0.2.1"}]}'::jsonb,
+ 'readings',jsonb_build_object('n:443',jsonb_build_object('at',extract(epoch from now()-interval '16 minutes')::bigint,'status','partial'))))`)
+	call("GET", "health/connection-units/analytics?flow_id=second", 200, `"code":"regional_not_configured"`)
+	fixtureSQL(t, db, `UPDATE node_config_contributions SET profile_role='entry' WHERE id='c2'`)
+	call("GET", "health/connection-units/analytics?flow_id=second", 200, `"code":"regional_partial"`, `IWTSY · TCP 443`)
+	fixtureSQL(t, db, `UPDATE external_probe_providers SET metadata_json=jsonb_set(metadata_json,'{policy,targets,0,port}','22')`)
+	call("GET", "health/connection-units/analytics?flow_id=second", 200, `"code":"regional_not_configured"`)
+	fixtureSQL(t, db, `UPDATE node_config_contributions SET profile_role='transit' WHERE id='c2'`)
 	call("GET", "health/destination-failures?limit=1", 200, `"failures":5`, `"max_confirmed_session_floor":1`, `"visible_domains":1`, `"primary_failure_class":"dns"`, `"top_domains":[`)
 	path := "connection-units/verification"
 	call("GET", path, 200, `"queued":0`)

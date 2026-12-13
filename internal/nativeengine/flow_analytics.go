@@ -49,7 +49,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 		return
 	}
 	var regional bool
-	if err := a.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM external_probe_providers WHERE status='enabled')").Scan(&regional); err != nil {
+	if err := a.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM external_probe_providers WHERE status='enabled' AND id NOT LIKE 'probe-v1-%')").Scan(&regional); err != nil {
 		storageFailure(w)
 		return
 	}

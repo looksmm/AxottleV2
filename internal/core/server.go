@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/regionprobe"
 	"github.com/looksmm/axottle/internal/secretstore"
 	"io"
 	"log"
@@ -129,6 +130,7 @@ func New(cfg Config) (*Server, error) {
 		if s.engine == nil {
 			s.apiPlane.StatusPages.Start(mCtx)
 			geoassets.StartClientUpdates(mCtx, s.database)
+			regionprobe.Service{DB: s.database, Vault: cfg.Secrets}.Start(mCtx)
 		}
 		s.apiPlane.RolloutPolicy = &s.agentPolicies
 		s.agentPolicies.Rollout = s.apiPlane.PollRollout

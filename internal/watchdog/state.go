@@ -11,6 +11,8 @@ import (
 
 // Persist only transitions and short diagnostic labels. Never keep raw output.
 type State struct {
+	Probes             map[string]*problem `json:",omitempty"`
+	probeReady         bool
 	Abuse              map[string]*problem `json:",omitempty"`
 	abuseReady         bool
 	ReachAt, ServiceAt time.Time
