@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/looksmm/axottle/internal/statuspage"
 )
 
 func TestFrontendArchive(t *testing.T) {
@@ -81,6 +83,25 @@ func TestPreviewUsesNoLiveCredentials(t *testing.T) {
 	for _, token := range []string{"<%", "/assets/.app-config", "data-panel=", `src="/assets/`} {
 		if strings.Contains(doc, token) {
 			t.Fatal(token)
+		}
+	}
+}
+
+func TestSharedHorizonStyles(t *testing.T) {
+	_, art := statuspage.HorizonArtwork()
+	// Normalize font paths that differ between the public build and srcdoc.
+	font := regexp.MustCompile(`url\([^)]*\) format\('woff2'\)`)
+	norm := func(css string) string { return font.ReplaceAllString(css, "FONT") }
+	for _, preview := range []bool{false, true} {
+		doc := string(build(preview)["index.html"])
+		_, css, ok := strings.Cut(doc, "<style>")
+		if !ok || !strings.HasPrefix(norm(css), norm(string(art["horizon.css"]))) {
+			t.Errorf("preview %v does not use Horizon styles", preview)
+		}
+		for _, marker := range []string{`class="brand"`, `class="cloudHero"`, `class="sign stale"`, `class="summary cloudCard"`, `class="connect cloudCard"`} {
+			if !strings.Contains(doc, marker) {
+				t.Errorf("missing %s", marker)
+			}
 		}
 	}
 }

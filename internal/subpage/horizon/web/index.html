@@ -2,32 +2,42 @@
 <html lang="ru" dir="ltr">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <meta name="robots" content="noindex,nofollow,noarchive">
-  <meta name="theme-color" content="#c7e3fd">
+  <meta name="theme-color" content="#c1defa">
   <meta name="description" content="<%= metaDescription %>">
   <title><%= metaTitle %></title>
   <link rel="icon" href="@@MARK@@">
   <style>@@CSS@@</style>
   @@BOOT@@
 </head>
-<body>
-  <main id="horizon" aria-busy="true">
+<body data-state="0">
+  <div id="site">
     <div class="scenery"><canvas id="sky" aria-hidden="true"></canvas></div>
     <script>@@SKY@@</script>
-    <header>
-      <div class="logo"><img alt="" src="@@MARK@@"><span></span></div>
-    </header>
-    <div class="hero"><h1>Моя подписка</h1><span class="badge pending" role="status">Загрузка…</span></div>
-    <div class="columns">
-      <section class="summary" aria-label="Сведения о подписке"></section>
-      <section class="connect" aria-live="polite"></section>
+    <div class="wrap">
+      <header>
+        <div class="brand"><img class="logo" alt="" src="@@MARK@@"><span id="brand"></span></div>
+        <span class="division"></span><span class="domain"></span>
+        <div class="tools"></div>
+      </header>
+      <main id="horizon" aria-busy="true">
+        <div class="cloudHero">
+          <span class="sign stale" aria-hidden="true">…</span>
+          <h1>Моя подписка</h1>
+          <p role="status">Загрузка…</p>
+        </div>
+        <div class="columns">
+          <section class="summary cloudCard" aria-label="Сведения о подписке"></section>
+          <section class="connect cloudCard" aria-live="polite"></section>
+        </div>
+        <noscript>Для просмотра подписки включите JavaScript.</noscript>
+      </main>
+      <footer><span id="foot-brand">Моя подписка</span></footer>
     </div>
-    <footer><span>Личная подписка</span></footer>
     <dialog aria-label="Подробности"></dialog>
-    <noscript>Для просмотра подписки включите JavaScript.</noscript>
-  </main>
+  </div>
   @@DATA@@
 </body>
 </html>

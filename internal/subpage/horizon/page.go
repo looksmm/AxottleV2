@@ -43,20 +43,20 @@ func build(preview bool) map[string][]byte {
 		return "/" + key
 	}
 	sky, art := statuspage.HorizonArtwork()
-	var fonts strings.Builder
-	for _, family := range []string{"Manrope", "Onest"} {
-		for _, lang := range []string{"latin", "ru"} {
-			name := strings.ToLower(family) + "-" + lang + ".woff2"
-			src := dataURL("font/woff2", art[name])
-			if !preview {
-				src = asset(name, art[name])
-			}
-			chars := "U+0000-00FF,U+2000-206F,U+20AC,U+2190-21FF"
-			if lang == "ru" {
-				chars = "U+0400-052F,U+2116"
-			}
-			fmt.Fprintf(&fonts, "@font-face{font-family:'Horizon %s';src:url(%s) format('woff2');font-weight:400 800;font-display:swap;unicode-range:%s}\n", family, src, chars)
+	// Only the paths differ. Remnawave serves assets by digest while
+	// the sandboxed preview has no access to the subscription domain.
+	styles := string(art["horizon.css"])
+	for name, font := range art {
+		if !strings.HasSuffix(name, ".woff2") {
+			continue
 		}
+		var src string
+		if preview {
+			src = dataURL("font/woff2", font)
+		} else {
+			src = asset(name, font)
+		}
+		styles = strings.ReplaceAll(styles, "./"+name, src)
 	}
 	common := "(()=>{\n'use strict';\n" + read("widgets.bundle.js") + "\n" + read("account.js") + "\n"
 	var boot, data string
@@ -71,7 +71,7 @@ func build(preview bool) map[string][]byte {
 		out["assets/fonts.txt"] = art["fonts.txt"]
 	}
 	tpl := strings.NewReplacer("@@MARK@@", dataURL("image/svg+xml", art["mark.svg"]),
-		"@@CSS@@", fonts.String()+read("account.css"), "@@BOOT@@", boot, "@@DATA@@", data,
+		"@@CSS@@", styles+"\n"+read("account.css"), "@@BOOT@@", boot, "@@DATA@@", data,
 		"@@SKY@@", "(()=>{\n"+sky+"\ntry {mountain()} catch { /* CSS gradient remains */ }\n})();").Replace(read("index.html"))
 	if preview {
 		tpl = strings.NewReplacer("<%= metaTitle %>", "Горизонт", "<%= metaDescription %>", "Предпросмотр").Replace(tpl)

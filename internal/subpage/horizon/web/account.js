@@ -11,7 +11,8 @@ function https(value) {
   return '';
 }
 const paths = {
-  check: 'M5 12l5 5L20 6',
+  check: 'm5 12 4.5 4.5L19 7',
+  issue: 'M12 5v9m0 4v.5',
   plus: 'M5 12h14M12 5v14',
   arrow: 'M6 18 18 6M6 6h12v12',
   close: 'M6 6l12 12M18 6 6 18',
@@ -26,8 +27,8 @@ const paths = {
   more: 'M5 12h1m5 0h1m5 0h1',
   lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2',
 };
-const ico = (name) =>
-  `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
+const ico = (name, size = 17) =>
+  `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
 const osLabels = {
   ios: 'iPhone / iPad',
   android: 'Android',
@@ -93,9 +94,10 @@ function subscriptionURL(location, id) {
 function unavailable() {
   const main = document.querySelector('#horizon');
   main.setAttribute('aria-busy', 'false');
-  main.querySelector('.badge').remove();
+  main.querySelector('.sign').innerHTML = ico('issue', 32);
+  main.querySelector('[role=status]').textContent = 'Нет данных';
   main.querySelector('.columns').innerHTML =
-    '<section class="error"><h2>Не удалось загрузить подписку</h2><p class="muted">Обновите страницу. Если ошибка повторится, откройте ссылку из сообщения о подписке.</p><button class="primary" type="button">Повторить</button></section>';
+    '<section class="cloudCard error"><h2>Не удалось загрузить подписку</h2><p class="muted">Обновите страницу. Если ошибка повторится, откройте ссылку из сообщения о подписке.</p><button class="primary" type="button">Повторить</button></section>';
   main.querySelector('.error button').onclick = () => location.reload();
 }
 function action(item) {
@@ -150,7 +152,7 @@ function account(cfg, response, url, previewOS) {
     index = 0;
   };
   pick();
-  const main = document.querySelector('#horizon');
+  const main = document.querySelector('#site');
   const el = (sel) => main.querySelector(sel);
   const button = (act, body, cl = '', attrs = '') =>
     `<button type="button" class="${cl}" data-action="${act}" ${attrs}>${body}</button>`;
@@ -191,7 +193,7 @@ function account(cfg, response, url, previewOS) {
   const initial = html(Array.from(user.username)[0]?.toUpperCase());
   const logo = https(cfg.brandingSettings?.logoUrl);
   if (logo && logo !== 'https://docs.rw/img/logo.svg') {
-    const img = el('.logo img'),
+    const img = el('img.logo'),
       mark = img.src;
     img.onerror = () => {
       img.onerror = null;
@@ -200,11 +202,15 @@ function account(cfg, response, url, previewOS) {
     img.referrerPolicy = 'no-referrer';
     img.src = logo;
   }
-  el('.logo span').textContent = brand;
-  const badge = el('.badge');
-  badge.className = 'badge' + (active ? '' : ' warn');
-  badge.textContent = statusLabel;
-  main.setAttribute('aria-busy', 'false');
+  el('#brand').textContent = brand;
+  el('.domain').textContent = preview ? 'Страница подписки' : location.hostname;
+  el('#foot-brand').textContent = brand + ' · Моя подписка';
+  const sign = el('.sign');
+  const redacted = info === 'hidden';
+  sign.className = 'sign ' + (redacted ? 'private' : active ? 'good' : 'bad');
+  sign.innerHTML = ico(redacted ? 'lock' : active ? 'check' : 'issue', 32);
+  el('.cloudHero p').textContent = redacted ? 'Подключение устройств' : statusLabel;
+  el('#horizon').setAttribute('aria-busy', 'false');
   el('footer').insertAdjacentHTML('beforeend', button('privacy', ico('lock') + 'Безопасность'));
   function summary() {
     const feature = (role) => https(buttons().find((b) => action(b) === role)?.link);
@@ -212,14 +218,14 @@ function account(cfg, response, url, previewOS) {
       renew = feature('renew');
     el('header .network')?.remove();
     el('header .help')?.remove();
-    el('header').insertAdjacentHTML(
+    el('.tools').insertAdjacentHTML(
       'beforeend',
       external(
         network,
         ico('network') + '<span>Состояние сети</span>',
-        'network',
+        'network hist-link',
         'aria-label="Состояние сети"',
-      ) + button('help', ico('help') + '<span>Помощь</span>', 'help', 'aria-label="Помощь"'),
+      ) + button('help', ico('help') + '<span>Помощь</span>', 'help bell', 'aria-label="Помощь"'),
     );
     const person = `<div class="person"><div class="avatar">${initial}</div><div><h2>${label}</h2><small>${html(expiry)}</small></div></div>`;
     const details =
@@ -230,7 +236,7 @@ function account(cfg, response, url, previewOS) {
         : '');
     const card = el('.summary');
     card.hidden = info === 'hidden';
-    badge.hidden = card.hidden;
+
     if (!card.hidden) {
       card.innerHTML =
         info === 'collapsed' ? `<details><summary>${person}</summary>${details}</details>` : person + details;
@@ -240,7 +246,7 @@ function account(cfg, response, url, previewOS) {
   }
   const dialog = el('dialog');
   function show(title, body) {
-    dialog.innerHTML = `<div class="row"><h2>${html(title)}</h2>${button('close', ico('close'), 'close', 'aria-label="Закрыть"')}</div>${body}`;
+    dialog.innerHTML = `<div class="dialogBody"><div class="hrow"><h2>${html(title)}</h2>${button('close', ico('close'), 'close x', 'aria-label="Закрыть"')}</div>${body}</div>`;
     dialog.setAttribute('aria-label', title);
     if (!dialog.open) dialog.showModal();
   }
@@ -288,7 +294,7 @@ function account(cfg, response, url, previewOS) {
     const hasImport = buttons().some((b) => b.type === 'subscriptionLink');
     const device = `<label class="device">${ico(compact(os))}${osLabels[os]}${ico('down')}<select aria-label="Платформа">${systems.map((s) => `<option value="${s}" ${s === os ? 'selected' : ''}>${osLabels[s]}</option>`).join('')}</select></label>`;
     area.innerHTML = `<div class="row"><h2>Подключить</h2>${device}</div>
-      <div class="apps">${shown.map(appTab).join('')}${apps.length > 2 ? button('more', ico('more'), 'more', 'aria-label="Все приложения"') : ''}</div>
+      <div class="apps period">${shown.map(appTab).join('')}${apps.length > 2 ? button('more', ico('more'), 'more', 'aria-label="Все приложения"') : ''}</div>
       ${button(hasImport ? 'import' : 'help', hasImport ? ico('plus') + 'Добавить в ' + html(a.name) : 'Инструкция', 'primary')}
       ${!hidden ? button('qr', qr() + '<span><strong>На другом устройстве</strong><small>Откройте QR-код и отсканируйте его в приложении.</small></span>', 'qrlink') : ''}
       <div class="actions"><div>${hidden ? '' : button('copy', ico('copy') + 'Ссылка') + button('qr', ico('qr') + 'QR-код', 'mini')}</div>

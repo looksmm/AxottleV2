@@ -94,6 +94,14 @@ func TestPublicSurface(t *testing.T) {
 			t.Error("HEAD", p)
 		}
 	}
+	_, shared := HorizonArtwork()
+	css := get("GET", "/style.css").Body.Bytes()
+	if !bytes.HasPrefix(css, shared["horizon.css"]) || !bytes.Contains(css, []byte(".history-area")) {
+		t.Fatal("missing shared Horizon or status styles")
+	}
+	if bytes.Contains(get("GET", "/").Body.Bytes(), []byte("horizon.css")) {
+		t.Fatal("new asset route would require proxy changes")
+	}
 	w := get("GET", "/api/status")
 	if w.Header().Get("Cache-Control") != "no-store" || !bytes.Equal(w.Body.Bytes(), b) {
 		t.Fatal("invalid snapshot")

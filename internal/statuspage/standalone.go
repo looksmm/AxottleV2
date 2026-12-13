@@ -53,7 +53,11 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		body = *ptr
 		h.Set("Content-Type", "application/json; charset=utf-8")
-	case "/", "/style.css", "/site.js", "/horizon.js", "/mark.svg", "/fonts.txt", "/manrope-ru.woff2", "/manrope-latin.woff2", "/onest-ru.woff2", "/onest-latin.woff2":
+	case "/style.css":
+		h.Set("Content-Type", "text/css; charset=utf-8")
+		h.Set("Cache-Control", "no-cache")
+		body = statusStyles
+	case "/", "/site.js", "/horizon.js", "/mark.svg", "/fonts.txt", "/manrope-ru.woff2", "/manrope-latin.woff2", "/onest-ru.woff2", "/onest-latin.woff2":
 		file := r.URL.Path
 		if file == "/" {
 			file = "/index.html"
@@ -70,8 +74,6 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case strings.HasSuffix(file, ".woff2"):
 			h.Set("Content-Type", "font/woff2")
 			h.Set("Cache-Control", "public, max-age=86400")
-		case strings.HasSuffix(file, ".css"):
-			h.Set("Content-Type", "text/css; charset=utf-8")
 		case strings.HasSuffix(file, ".js"):
 			h.Set("Content-Type", "text/javascript; charset=utf-8")
 		case strings.HasSuffix(file, ".svg"):
