@@ -123,7 +123,7 @@ func (s Service) advance(ctx context.Context, o order, tx *sql.Tx) error {
 		if e != nil {
 			return e
 		}
-		if callBot(ctx, key, msg.method, msg.data, nil) != nil {
+		if s.send(ctx, o.Service, key, msg) != nil {
 			return errors.New("Не удалось отправить ссылку.")
 		}
 		_, e = tx.ExecContext(ctx, `UPDATE franchise_orders SET notice=now(),detail='' WHERE id=$1`, o.ID)
@@ -143,7 +143,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	// persisted on a separate connection so it survives a crashed worker.
 	e = tx.QueryRowContext(ctx, `SELECT o.id,o.service,o.chat,o.status,s.project_id,o.plan,s.live,o.amount,coalesce(o.charge,''),o.target
  FROM franchise_orders o JOIN franchise_services s ON s.id=o.service JOIN franchise_clients f ON f.service=o.service AND f.chat=o.chat
- WHERE s.running AND o.retry<=now() AND (o.status IN ('verify','paid','refund_check') OR (o.status='delivered' AND o.notice IS NULL AND o.attempt<10))
+ WHERE s.running AND o.retry<=now() AND (o.status IN ('verify','paid','refund_check') OR (o.status='delivered' AND o.notice IS NULL AND o.attempt<10 AND coalesce(s.send_after,'-infinity')<=now()))
  AND NOT EXISTS(SELECT FROM franchise_orders older WHERE older.service=o.service AND older.chat=o.chat AND older.status='paid'
  AND (older.paid,older.id)<(o.paid,o.id) AND o.status='paid')
  ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target)
@@ -174,6 +174,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	return true, tx.Commit()
 }
 func (s Service) Run(ctx context.Context) {
+	go s.drain(ctx)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {

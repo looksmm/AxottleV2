@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/looksmm/axottle/internal/botpoll"
 )
@@ -55,7 +57,9 @@ type update struct {
 		ID, Data string
 		From     person
 		Message  struct {
-			Chat struct {
+			ID    int64 `json:"message_id"`
+			Photo []photoSize
+			Chat  struct {
 				ID   int64
 				Type string
 			}
@@ -98,20 +102,17 @@ func (s Service) Lease(ctx context.Context, pid, node, owner string) ([]botpoll.
 
 type obj = map[string]any
 type reply struct {
-	method string
-	data   obj
+	Chat, Message             int64
+	Current                   photoSize
+	Text, Image, ImageVersion string
+	Rows                      [][]obj
+	Account                   bool
+	Invoice, Check            obj
 }
 
-func message(id int64, txt string) reply {
-	return reply{"sendMessage", obj{"chat_id": id, "text": txt}}
-}
-func key(label, cmd string) obj { return obj{"text": label, "callback_data": cmd} }
-func keyboard(msg reply, rows [][]obj) reply {
-	if len(rows) > 0 {
-		msg.data["reply_markup"] = obj{"inline_keyboard": rows}
-	}
-	return msg
-}
+func message(id int64, txt string) reply     { return reply{Chat: id, Text: txt} }
+func keyboard(msg reply, rows [][]obj) reply { msg.Rows = rows; return msg }
+
 func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll.Request) error {
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -149,12 +150,21 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 			if e != nil {
 				return e
 			}
-			result, e = s.process(ctx, tx, pid, req.ID, username, c, u)
+			result, e = s.process(ctx, tx, req.ID, username, c, u)
 			if e != nil {
 				return e
 			}
 			if u.Callback != nil {
 				cb = u.Callback.ID
+				if result.Chat > 0 && result.Invoice == nil {
+					result.Message = u.Callback.Message.ID
+					result.Current = largest(u.Callback.Message.Photo)
+				}
+			}
+			if result.Chat > 0 {
+				if e = enqueue(ctx, tx, req.ID, req.Epoch, u.ID, result); e != nil {
+					return e
+				}
 			}
 		}
 		cursor = u.ID + 1
@@ -167,24 +177,20 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 		return e
 	}
 	if cb != "" {
-		_ = callBot(ctx, key, "answerCallbackQuery", obj{"callback_query_id": cb}, nil)
+		ack, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_ = callBot(ack, key, "answerCallbackQuery", obj{"callback_query_id": cb}, nil)
+		cancel()
 	}
-	if result.method != "" {
-		if e = callBot(ctx, key, result.method, result.data, nil); e != nil {
-			if result.method == "sendPhoto" {
-				delete(result.data, "photo")
-				result.data["text"] = result.data["caption"]
-				delete(result.data, "caption")
-				e = callBot(ctx, key, "sendMessage", result.data, nil)
-			}
-			if e != nil {
-				_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_services SET fault='Telegram не принял ответ бота.' WHERE id=$1 AND published=$2`, req.ID, req.Epoch)
-			}
-		}
+	if result.Check != nil {
+		_ = callBot(ctx, key, "answerPreCheckoutQuery", result.Check, nil)
+	} else if result.Chat > 0 {
+		// Acknowledge the button before any Remnawave calls. The committed
+		// reply survives a short agent request or a Telegram retry_after.
+		s.flush(context.WithoutCancel(ctx), req.ID)
 	}
 	return nil
 }
-func (s Service) process(ctx context.Context, tx *sql.Tx, pid, id, username string, c Config, u update) (reply, error) {
+func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c Config, u update) (reply, error) {
 	if q := u.Check; q != nil {
 		var valid bool
 		e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND id=$3 AND amount=$4 AND currency='XTR' AND status='pending' AND created_at>now()-interval '30 minutes')`, id, q.From.ID, q.Payload, q.Amount).Scan(&valid)
@@ -192,7 +198,7 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, pid, id, username stri
 		if answer["ok"] == false {
 			answer["error_message"] = "Заказ истёк. Выберите тариф заново."
 		}
-		return reply{"answerPreCheckoutQuery", answer}, e
+		return reply{Check: answer}, e
 	}
 	var from person
 	var action string
@@ -237,7 +243,7 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, pid, id, username stri
 		return reply{}, e
 	}
 	fallback := func(t string) reply {
-		return keyboard(message(chat, t), [][]obj{{key("Главное меню", "home")}})
+		return keyboard(message(chat, t), [][]obj{{c.key("Назад", "home")}})
 	}
 	if action == "trial" {
 		if used || c.Trial == nil {
@@ -250,36 +256,37 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, pid, id, username stri
 		if !expires.Valid {
 			return fallback("У вас пока нет подписки."), nil
 		}
-		msg, err := s.accountReply(ctx, pid, id, chat, c)
-		if err != nil {
-			return fallback("Не удалось проверить подписку. Повторите попытку через минуту."), nil
-		}
-		return msg, nil
+		return reply{Chat: chat, Account: true}, nil
 	}
 	if action == "paysupport" || action == "support" {
-		return fallback("Поддержка " + c.Name + "\n" + c.Support), nil
+		return keyboard(message(chat, "Поддержка "+c.Name), [][]obj{{c.url("Написать в поддержку", "support", c.Support)}, {c.key("Назад", "home")}}), nil
 	}
 	if action == "invite" {
-		return fallback(fmt.Sprintf("Ваша ссылка для приглашения\nhttps://t.me/%s?start=ref_%d", username, chat)), nil
+		refURL := fmt.Sprintf("https://t.me/%s?start=ref_%d", username, chat)
+		return keyboard(message(chat, "Ваша ссылка для приглашения\n"+refURL), [][]obj{{c.url("Поделиться с другом", "share", "https://t.me/share/url?url="+url.QueryEscape(refURL))}, {c.key("Назад", "home")}}), nil
 	}
 	if action == "buy" {
 		var rows [][]obj
 		for _, p := range c.Plans {
-			rows = append(rows, []obj{key(fmt.Sprintf("%s · %d дн. · %d ★", p.Name, p.Days, p.Stars), "plan:"+hash(string(Encode(p)))[:16])})
+			rows = append(rows, []obj{c.key(fmt.Sprintf("%s · %d дн. · %d ★", p.Name, p.Days, p.Stars), "plan:"+hash(string(Encode(p)))[:16])})
 		}
 		if len(rows) == 0 {
 			return fallback("Сейчас нет доступных тарифов."), nil
 		}
-		return keyboard(message(chat, "Выберите тариф"), append(rows, []obj{key("Главное меню", "home")})), nil
+		return keyboard(message(chat, "Выберите тариф"), append(rows, []obj{c.key("Назад", "home")})), nil
 	}
 	if strings.HasPrefix(action, "plan:") {
 		for _, p := range c.Plans {
 			if action != "plan:"+hash(string(Encode(p)))[:16] {
 				continue
 			}
+			var repeat bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND currency='XTR' AND status='pending' AND plan=$3::jsonb AND created_at>now()-interval '3 seconds')`, id, chat, Encode(p)).Scan(&repeat); err != nil || repeat {
+				return reply{}, err
+			}
 			order := uid()
 			_, e = tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status) VALUES($1,$2,$3,$4,$5,'XTR','pending')`, order, id, chat, Encode(p), p.Stars)
-			return reply{"sendInvoice", obj{"chat_id": chat, "title": p.Name, "description": fmt.Sprintf("%s · %d дн. · до %d устройств", c.Name, p.Days, p.Devices), "payload": order, "currency": "XTR", "prices": []obj{{"label": p.Name, "amount": p.Stars}}}}, e
+			return reply{Chat: chat, Invoice: obj{"title": p.Name, "description": fmt.Sprintf("%s · %d дн. · до %d устройств", c.Name, p.Days, p.Devices), "payload": order, "currency": "XTR", "prices": []obj{{"label": p.Name, "amount": p.Stars}}}}, e
 		}
 		return fallback("Тариф изменился. Откройте покупку заново."), nil
 	}
@@ -303,14 +310,15 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, pid, id, username stri
 	text := strings.NewReplacer("{name}", from.Name, "{service}", c.Name, "{date}", date).Replace(screen.Text)
 	msg := message(chat, text)
 	if screen.Image != "" {
-		msg = reply{"sendPhoto", obj{"chat_id": chat, "photo": screen.Image, "caption": text}}
+		msg.Image = screen.Image
+		msg.ImageVersion = screen.ImageVersion
 	}
 	var rows [][]obj
 	for _, b := range screen.Buttons {
 		if b.Action == "trial" && (used || c.Trial == nil) || b.Action == "buy" && len(c.Plans) == 0 || b.Action == "account" && !expires.Valid {
 			continue
 		}
-		button := key(b.Label, b.Action)
+		button := c.decorate(obj{"text": b.Label, "callback_data": b.Action}, b.Action, b.Icon)
 		if b.Pair && len(rows) > 0 && len(rows[len(rows)-1]) < 2 {
 			rows[len(rows)-1] = append(rows[len(rows)-1], button)
 		} else {
@@ -319,15 +327,15 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, pid, id, username stri
 	}
 	if len(rows) == 0 {
 		if c.Trial != nil && !used {
-			rows = append(rows, []obj{key("Бесплатный пробный период", "trial")})
+			rows = append(rows, []obj{c.key("Бесплатный пробный период", "trial")})
 		}
 		if expires.Valid {
-			rows = append(rows, []obj{key("Моя подписка", "account")})
+			rows = append(rows, []obj{c.key("Моя подписка", "account")})
 		}
 		if len(c.Plans) > 0 {
-			rows = append(rows, []obj{key("Купить подписку", "buy")})
+			rows = append(rows, []obj{c.key("Купить подписку", "buy")})
 		}
-		rows = append(rows, []obj{key("Поддержка", "support")})
+		rows = append(rows, []obj{c.key("Поддержка", "support")})
 	}
 	return keyboard(msg, rows), nil
 }
@@ -356,12 +364,15 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 			title = "Белые списки"
 		}
 		text += "\n\n" + title + " · до " + v.ExpireAt.UTC().Format("02.01.2006") + "\n" + link(v, c)
-		rows = append(rows, []obj{{"text": "Открыть · " + title, "url": link(v, c)}})
+		rows = append(rows, []obj{c.url("Открыть · "+title, "open", link(v, c))})
 	}
 	if len(rows) == 0 {
 		text += "\nСрок подписки истёк."
 	}
 	msg := message(chat, text)
-	msg.data["link_preview_options"] = obj{"is_disabled": true}
-	return keyboard(msg, append(rows, []obj{key("Главное меню", "home")})), nil
+
+	if len(c.Plans) > 0 {
+		rows = append(rows, []obj{c.key("Управление подпиской", "buy")})
+	}
+	return keyboard(msg, append(rows, []obj{c.key("Назад", "home")})), nil
 }

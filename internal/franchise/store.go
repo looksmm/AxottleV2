@@ -233,6 +233,11 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 			return v, ErrUnavailable
 		}
 	}
+	if action == "publish" || action == "pause" {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_replies WHERE service=$1", v.ID); e != nil {
+			return v, ErrUnavailable
+		}
+	}
 	if c.Plans == nil {
 		c.Plans = []Plan{}
 	}

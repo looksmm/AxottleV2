@@ -39,3 +39,20 @@ CREATE TABLE IF NOT EXISTS franchise_setup (
  connection text, page text NOT NULL DEFAULT '', squad text NOT NULL DEFAULT '',
  PRIMARY KEY(service,connection)
 );
+-- A service cannot change its bot identity. URLs and Telegram credentials
+-- are never used as cache keys. Store the returned largest photo size.
+CREATE TABLE IF NOT EXISTS franchise_photos(
+ service text REFERENCES franchise_services ON DELETE CASCADE,
+ source_hash text NOT NULL, file_id text NOT NULL, unique_id text NOT NULL,
+ updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(service,source_hash)
+);
+ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS send_after timestamptz;
+CREATE TABLE IF NOT EXISTS franchise_replies(
+ service text REFERENCES franchise_services ON DELETE CASCADE,
+ update_id bigint, epoch bigint NOT NULL, payload jsonb NOT NULL,
+ attempt int NOT NULL DEFAULT 0, due timestamptz NOT NULL DEFAULT now(),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(service,update_id)
+);
+CREATE INDEX IF NOT EXISTS franchise_reply_due ON franchise_replies(due);

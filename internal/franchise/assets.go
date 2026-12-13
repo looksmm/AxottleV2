@@ -17,7 +17,7 @@ var editor = func() []byte {
 	script, _ := statuspage.HorizonArtwork()
 	script = strings.Replace(script, "document.querySelector('#' + id)", "document.createElement('canvas')", 1)
 	script = strings.Replace(script, "return c;", "artCanvas = el; return c;", 1)
-	return adminui.Editor(bytes.Join([][]byte{[]byte("let artCanvas;"), []byte(script), source}, []byte("\n")))
+	return adminui.Editor(bytes.Join([][]byte{[]byte("let artCanvas;const iconDefaults="), Encode(icons), []byte(";"), []byte(script), source}, []byte("\n")))
 }()
 var legacy = bytes.Join([][]byte{editor, []byte(`
 (self.webpackChunk_N_E=self.webpackChunk_N_E||[]).push([[1141995],{

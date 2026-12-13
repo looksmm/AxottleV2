@@ -52,18 +52,19 @@ type Plan struct {
 	ExtraGB                  int
 }
 type Screen struct {
-	Text, Image string
-	Buttons     []Button
+	Text, Image, ImageVersion string
+	Buttons                   []Button
 }
 type Button struct {
-	Label, Action string
-	Pair          bool
+	Label, Action, Icon string
+	Pair                bool
 }
 type Config struct {
 	Name, Node, Connection, Domain, External, Support, Logo string
 	Trial                                                   *Plan
 	Plans                                                   []Plan
 	Screens                                                 map[string]Screen
+	Icons                                                   map[string]string
 }
 type Record struct {
 	ID, Project, Username    string
@@ -141,14 +142,22 @@ func (c Config) validate(publish bool) error {
 			seen[v] = true
 		}
 	}
+	for k, value := range c.Icons {
+		if _, ok := icons[k]; !ok || !validIcon(value) {
+			return errIcon
+		}
+	}
 	if len(c.Screens) > 30 {
 		return errors.New("Слишком много экранов.")
 	}
 	for k, v := range c.Screens {
-		if !idRE.MatchString(k) || len(v.Buttons) > 18 || utf8.RuneCountInString(v.Text) > 640 || v.Image != "" && !goodURL(v.Image) {
+		if v.ImageVersion != "" && !idRE.MatchString(v.ImageVersion) || !idRE.MatchString(k) || len(v.Buttons) > 18 || utf8.RuneCountInString(v.Text) > 640 || v.Image != "" && !goodURL(v.Image) {
 			return errors.New("Проверьте текст, кнопки и HTTPS-баннер экрана.")
 		}
 		for _, b := range v.Buttons {
+			if !validIcon(b.Icon) {
+				return errIcon
+			}
 			if strings.TrimSpace(b.Label) == "" || utf8.RuneCountInString(b.Label) > 44 {
 				return errors.New("Введите подпись кнопки до 44 символов.")
 			}

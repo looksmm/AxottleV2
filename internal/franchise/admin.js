@@ -54,6 +54,22 @@ const actions = {
   about: 'О сервисе',
   help: 'Помощь',
 };
+const iconEntries = Object.entries(iconDefaults);
+const presets = [...new Map(iconEntries.filter(([, v]) => v.ID).map(([, v]) => [v.ID, v])).values()];
+function iconField(label, path, value = '', inherit = 'По действию') {
+  const options = [['', inherit], ['-', 'Без иконки'], ...presets.map(v => [v.ID, v.Glyph + ' ' + v.Name]), ['custom', 'Свой эмодзи или ID…']];
+  const custom = !options.some(([id]) => id === value && id !== 'custom');
+  const picker = select(label, path, custom ? 'custom' : value, options)
+    .replace('<select ', '<select data-icon-choice ');
+  return `<div class="fr-icon-field">${picker}<div ${custom ? '' : 'hidden'}>${field('Эмодзи или ID Telegram', path, custom ? value : '')}</div></div>`;
+}
+function iconPreview(config, button) {
+  const preset = iconDefaults[button.Action];
+  const value = button.Icon || config.Icons?.[button.Action] || preset?.ID || preset?.Glyph;
+  if (!value || value === '-') return '';
+  const glyph = /^\d+$/.test(value) ? (presets.find(v => v.ID === value)?.Glyph || '◈') : value;
+  return esc(glyph) + ' ';
+}
 const button = (Label, Action, Pair = false) => ({ Label, Action, Pair });
 function defaults() {
   const screen = (Text, Buttons) => ({ Text, Buttons, Image: '' });
@@ -128,6 +144,10 @@ axottle-franchises .fr-chat img{border-radius:11px;width:100%;margin-bottom:10px
 axottle-franchises .fr-chart{height:205px;display:flex;align-items:end;gap:3px;border-bottom:1px solid var(--line);background:repeating-linear-gradient(0deg,transparent 0,transparent 50px,var(--line) 50px,var(--line) 51px)}
 axottle-franchises .fr-chart i{flex:1;background:var(--tone);border-radius:5px 5px 0 0}
 axottle-franchises .fr-chart i:hover{background:var(--axo-status-ok)}
+axottle-franchises .fr-icon-field{min-width:0}
+axottle-franchises .fr-icon-field>div:not([hidden]){margin-top:8px}
+axottle-franchises .fr-icon-field select{width:100%;text-overflow:ellipsis}
+axottle-franchises .fr-icon-field [hidden]{display:none}
 axottle-franchises .fr-line{border-top:1px solid var(--line);padding-top:14px}
 axottle-franchises .fr-checks{display:flex;gap:12px;flex-wrap:wrap}
 axottle-franchises .fr-config{background:var(--axo-surface-2);border-radius:14px;padding:13px;color:var(--mut);font-size:13px;white-space:pre-wrap}
@@ -207,6 +227,7 @@ class Franchises extends HTMLElement {
   async open(x) {
     this.item = x;
     this.cfg = structuredClone(x.Draft);
+    this.cfg.Icons ??= {};
     this.cfg.Screens = { ...defaults().Screens, ...this.cfg.Screens };
     for (const screen of Object.values(this.cfg.Screens)) screen.Buttons ??= [];
     this.token = '';
@@ -293,6 +314,14 @@ class Franchises extends HTMLElement {
       } else if (action === 'cancel') this.confirm = '';
       else {
         const s = this.cfg.Screens[this.screen];
+        if (action === 'reloadimage') {
+          if (!s.Image) throw Error('Сначала укажите HTTPS-адрес баннера.');
+          const version = crypto.randomUUID();
+          for (const screen of Object.values(this.cfg.Screens)) {
+            if (screen.Image === s.Image) screen.ImageVersion = version;
+          }
+          msg = 'После публикации бот заново загрузит этот баннер при первом показе.';
+        }
         if (action === 'addbutton') s.Buttons.push(button('Новая кнопка', 'support'));
         if (action === 'removebutton') s.Buttons.splice(i, 1);
         if (action === 'up' && i > 0) [s.Buttons[i - 1], s.Buttons[i]] = [s.Buttons[i], s.Buttons[i - 1]];
@@ -331,7 +360,13 @@ class Franchises extends HTMLElement {
       key = keys.pop();
     let target = this.cfg;
     for (const x of keys) target = target[x];
-    if (k === 'token') this.token = el.value;
+    if (el.hasAttribute('data-icon-choice')) {
+      const box = el.closest('.fr-icon-field').querySelector('div');
+      const input = box.querySelector('input');
+      box.hidden = el.value !== 'custom';
+      target[key] = box.hidden ? el.value : input.value;
+      if (!box.hidden) input.focus();
+    } else if (k === 'token') this.token = el.value;
     else if (el.dataset.squad) {
       const id = el.dataset.squad;
       target[key] = el.checked ? [...target[key], id] : target[key].filter((x) => x !== id);
@@ -352,7 +387,12 @@ class Franchises extends HTMLElement {
       }
       this.run('catalog');
     }
-    if (k.startsWith('Screens.')) {
+    if (key === 'Image') {
+      target.ImageVersion = Object.values(this.cfg.Screens).find(s => s !== target && s.Image === el.value)?.ImageVersion || '';
+      const reload = this.querySelector('[data-do="reloadimage"]');
+      if (reload) reload.disabled = !el.value;
+    }
+    if (k.startsWith('Screens.') || k.startsWith('Icons.')) {
       const node = this.querySelector('.fr-chat');
       if (node) node.innerHTML = this.chat();
     }
@@ -536,7 +576,7 @@ class Franchises extends HTMLElement {
       .replaceAll('{name}', 'Алексей')
       .replaceAll('{service}', () => c.Name || 'Сервис')
       .replaceAll('{date}', '15.01.2027');
-    return `<b>${esc(c.Name || 'Telegram')}</b><div style="font-size:12px;color:#99b2ca;margin-bottom:12px">бот · предпросмотр</div><div class="msg">${this.image(m.Image)}${esc(text)}</div>${map(rows, (r) => `<nav>${map(r, (b) => `<span data-tg="${esc(b.Action)}">${esc(b.Label)}</span>`)}</nav>`)}`;
+    return `<b>${esc(c.Name || 'Telegram')}</b><div style="font-size:12px;color:#99b2ca;margin-bottom:12px">бот · предпросмотр</div><div class="msg">${this.image(m.Image)}${esc(text)}</div>${map(rows, (r) => `<nav>${map(r, (b) => `<span data-tg="${esc(b.Action)}">${iconPreview(c,b)}${esc(b.Label)}</span>`)}</nav>`)}`;
   }
   bot() {
     const c = this.cfg,
@@ -570,16 +610,18 @@ class Franchises extends HTMLElement {
         heading('Тексты и меню'),
         select('Экран', 'screen', k, Object.entries(screens)),
         field('Баннер · URL HTTPS', prefix + 'Image', m.Image),
+        group(btn('Обновить фото', 'reloadimage', 'outline', 'sm', !m.Image)),
+        '<small>Нажмите, если заменили файл по прежнему адресу. Новый URL бот заметит сам.</small>',
         field('Текст сообщения', prefix + 'Text', m.Text, 'area'),
         '<p>Переменные · {name}, {service}, {date}</p>',
         row(heading('Кнопки'), btn('+ Кнопка', 'addbutton')),
         map(
           m.Buttons,
           (b, i) =>
-            `<div class="stack fr-line">${columns(field('Подпись', prefix + 'Buttons.' + i + '.Label', b.Label), select('Действие', prefix + 'Buttons.' + i + '.Action', b.Action, Object.entries(actions)))}${row(check('В один ряд', prefix + 'Buttons.' + i + '.Pair', b.Pair), group(i ? btn('↑ Выше', 'up:' + i) : '', btn('Убрать', 'removebutton:' + i)))}</div>`,
+            `<div class="stack fr-line">${columns(field('Подпись', prefix + 'Buttons.' + i + '.Label', b.Label), select('Действие', prefix + 'Buttons.' + i + '.Action', b.Action, Object.entries(actions)))}${iconField('Иконка', prefix + 'Buttons.' + i + '.Icon', b.Icon)}${row(check('В один ряд', prefix + 'Buttons.' + i + '.Pair', b.Pair), group(i ? btn('↑ Выше', 'up:' + i) : '', btn('Убрать', 'removebutton:' + i)))}</div>`,
         ),
         group(btn('Сохранить черновик', 'save', 'primary')),
-      )}<div class="stack">${card(heading('Вид в Telegram', 'Пример для выбранного экрана'), `<div class="fr-chat">${this.chat()}</div>`)}${card(heading('Изменения меню', 'Приглашения учитываются без начисления бонусов. Пустое меню заменяется стандартными действиями.'), group(btn('К подпискам →', 'tab:2')))}</div></div>`
+      )}<div class="stack">${card(heading('Вид в Telegram', 'В предпросмотре значки Telegram показаны обычными эмодзи.'), `<div class="fr-chat">${this.chat()}</div>`)}${card(`<details><summary>Иконки по действиям</summary><div class="stack"><p>По умолчанию используются иконки HideNet. Здесь можно изменить их для всего бота, включая служебные кнопки. Настройка отдельной кнопки имеет приоритет.</p>${columns(...iconEntries.map(([id, v]) => iconField(v.Name, 'Icons.' + id, c.Icons[id], v.Glyph ? v.Glyph + ' По умолчанию' : 'По умолчанию')))}<small>Для своих значков вставьте один эмодзи или числовой ID Telegram. Если бот не может использовать особые эмодзи, меню останется доступно.</small></div></details>`)}${card(heading('Изменения меню', 'Приглашения учитываются без начисления бонусов. Пустое меню заменяется стандартными действиями.'), group(btn('К подпискам →', 'tab:2')))}</div></div>`
     );
   }
   nodePicker() {

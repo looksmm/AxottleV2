@@ -57,3 +57,40 @@ func TestAgentPoll(t *testing.T) {
 		t.Fatal("advanced past failed relay")
 	}
 }
+
+func TestTelegramRecovery(t *testing.T) {
+	old := client
+	defer func() { client = old }()
+	for _, tc := range []struct {
+		code int
+		msg  string
+		want error
+	}{
+		{400, "message is not modified", ErrNotModified},
+		{400, "message to edit not found", ErrNotEditable},
+		{400, "wrong file identifier/HTTP URL specified", ErrImage},
+		{400, "BUTTON_ICON_CUSTOM_EMOJI_ID_INVALID", ErrDecorations},
+		{400, "CUSTOM_EMOJI_NOT_ALLOWED", ErrDecorations},
+		{429, "Too Many Requests", nil},
+		{500, "message can't be edited", nil},
+	} {
+		client = &http.Client{Transport: stub(func(r *http.Request) (*http.Response, error) {
+			raw, _ := json.Marshal(map[string]any{"ok": false, "error_code": tc.code, "description": "private " + tc.msg, "parameters": map[string]int{"retry_after": 17}})
+			return &http.Response{StatusCode: tc.code, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
+		})}
+		err := Call(t.Context(), "secret", "editMessageText", nil, nil)
+		if err == nil || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "secret") {
+			t.Fatal("unsafe error")
+		}
+		if tc.want != nil && !errors.Is(err, tc.want) {
+			t.Error(tc.msg, err)
+		}
+		var throttle *RetryAfter
+		if tc.code == 429 && (!errors.As(err, &throttle) || throttle.Seconds != 17) {
+			t.Fatal("lost rate limit")
+		}
+		if tc.code == 500 && errors.Is(err, ErrNotEditable) {
+			t.Fatal("ambiguous response")
+		}
+	}
+}

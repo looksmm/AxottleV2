@@ -287,6 +287,7 @@ func TestStoreAndWorker(t *testing.T) {
 		t.Error("unexpected writes or expiry", writes)
 	}
 	mu.Unlock()
+	checkMenus(t, s, x, node, test.ID)
 	_, e = s.Change(ctx, pid, "admin", "pause", Change{ID: x.ID, Project: pid, Revision: x.Revision})
 	must(e)
 	if e = s.Event(ctx, pid, node, "owner", botpoll.Request{ID: x.ID, Epoch: x.Published}); e == nil {
