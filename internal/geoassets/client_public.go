@@ -1,6 +1,7 @@
 package geoassets
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	_ "embed"
@@ -39,13 +40,20 @@ func (b publication) install() []installOption {
 			item.Help = "Добавьте профиль с обновлением по ссылке. Встроенную маршрутизацию можно отключить в приложении."
 			item.Import = template.URL("incy://autorouting/onadd/" + b.link() + "profile.json")
 			item.Off = "incy://routing/off"
+			if b.Options.Inline {
+				item.Import = template.URL("incy://routing/onadd/" + b.incy())
+				item.Help = "Тот же профиль Direct приходит в подписке. Для ручной установки добавьте профиль в INCY."
+			}
 			item.File = "profile.json"
 		case "xray":
 			item.Help = "Обновите JSON-подписку. Для ручной настройки добавьте правила перед общим маршрутом в routing.rules. Нужен выход direct и обе базы. Файл содержит только правила."
 			item.File = "xray.json"
-		case "mihomo", "clash":
+		case "mihomo", "clash", "stash":
 			item.Help = "Обновите подписку. Для ручной настройки добавьте источник типа http с behavior classical в rule-providers и правило RULE-SET,axottle-direct,DIRECT,no-resolve перед MATCH. Для отключения уберите правило."
 			item.File = "rules.yaml"
+			if f.Key == "clash" {
+				item.File = "classic.yaml"
+			}
 		case "singbox":
 			item.Help = "Обновите подписку. Для ручной настройки добавьте ссылку как удалённый rule-set формата source и направьте совпадения в direct. Для отключения удалите это правило."
 			item.File = "rules.json"
@@ -89,15 +97,24 @@ func Public(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 		data, _ = base64.StdEncoding.DecodeString(strings.TrimPrefix(b.Policy.Happ(b.release()), "happ://routing/onadd/"))
 	case file == "xray.json" && o.has("xray"):
 		data, _ = json.MarshalIndent(object{"routing": object{"rules": b.Policy.Rules()}}, "", "  ")
-	case file == "rules.json" && o.has("singbox"), file == "rules.yaml" && (o.has("clash") || o.has("mihomo")):
+	case file == "rules.json" && o.has("singbox"), file == "classic.yaml" && o.has("clash"), file == "rules.yaml" && (o.has("clash") || o.has("mihomo") || o.has("stash")):
 		query := "SELECT sing FROM core_geo_clients WHERE token=$1"
-		if file == "rules.yaml" {
+		if file == "rules.yaml" || file == "classic.yaml" {
 			query = "SELECT clash FROM core_geo_clients WHERE token=$1"
 			typ = "text/yaml; charset=utf-8"
 		}
 		if db.QueryRowContext(r.Context(), query, token).Scan(&data) != nil || len(data) == 0 {
 			http.NotFound(w, r)
 			return
+		}
+		if file == "classic.yaml" {
+			var filtered bytes.Buffer
+			for line := range bytes.Lines(data) {
+				if !bytes.HasPrefix(line, []byte(`  - "DOMAIN-REGEX,`)) {
+					filtered.Write(line)
+				}
+			}
+			data = filtered.Bytes()
 		}
 	case (file == "geoip.dat" || file == "geosite.dat") && (o.has("incy") || o.has("happ") || o.has("xray")):
 		http.Redirect(w, r, "https://github.com/"+repo+"/releases/download/"+b.Tag+"/"+file, http.StatusFound)

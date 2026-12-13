@@ -23,6 +23,8 @@ const clientSchema = `CREATE TABLE IF NOT EXISTS core_geo_clients (
  sing bytea, clash bytea, checked_at timestamptz NOT NULL DEFAULT now())`
 
 type clientOptions struct {
+	All        bool              `json:"all"`
+	Inline     bool              `json:"inline"`
 	Connection string            `json:"connection"`
 	Origin     string            `json:"origin"`
 	Clients    []string          `json:"clients"`
@@ -50,6 +52,8 @@ type publication struct {
 	Rules                  map[string]string
 	// NextHapp permits recovery after losing the response to a header refresh.
 	NextHapp string
+	NextIncy string
+	Skipped  []string
 	Policy   Policy
 	Tag      string
 	Version  int64
@@ -64,7 +68,9 @@ func (b publication) templateName(f clientFormat) string {
 }
 func (o clientOptions) has(key string) bool { return slices.Contains(o.Clients, key) }
 func (o clientOptions) remote() bool        { return o.Detect || o.Page != "" }
-func (o clientOptions) native() bool        { return o.has("singbox") || o.has("mihomo") || o.has("clash") }
+func (o clientOptions) native() bool {
+	return o.has("singbox") || o.has("mihomo") || o.has("clash") || o.has("stash")
+}
 func (b publication) release() *Release {
 	prefix := "https://github.com/" + repo + "/releases/download/" + b.Tag + "/"
 	if b.Options.Updates {
@@ -76,7 +82,7 @@ func (b publication) happ() string {
 	return b.Policy.Happ(b.release())
 }
 func (b publication) info() object {
-	return object{"link": b.Key, "url": b.link(), "options": b.Options, "version": b.Version, "tag": b.Tag, "updated": b.Updated, "pending": b.Pending, "note": b.Note}
+	return object{"link": b.Key, "url": b.link(), "options": b.Options, "version": b.Version, "tag": b.Tag, "updated": b.Updated, "pending": b.Pending, "note": b.Note, "skipped": b.Skipped}
 }
 func getPublication(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -113,22 +119,13 @@ func (b *publication) store(ctx context.Context, db *sql.DB, project string, fil
 	}
 	return nil
 }
-func (o clientOptions) validate(host string) error {
+func (o *clientOptions) validate(host string) error {
 	u, err := url.Parse(o.Origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || o.Origin != "https://"+u.Host || !strings.EqualFold(host, u.Host) {
 		return errors.New("Откройте панель по её публичному HTTPS-адресу для публикации профиля.")
 	}
-	if len(o.Clients) == 0 {
-		return errors.New("Выберите хотя бы одно приложение.")
-	}
-	n := 0
-	for _, f := range formats {
-		if o.has(f.Key) {
-			n++
-		}
-	}
-	if n != len(o.Clients) || len(o.Sources) > 3 {
-		return errors.New("Проверьте список приложений.")
+	if err := o.selectClients(); err != nil {
+		return err
 	}
 	if o.remote() && o.Connection == "" {
 		return errors.New("Выберите подключение Remnawave.")
@@ -143,10 +140,10 @@ func (o clientOptions) compile(ctx context.Context, s state) (providers, error) 
 	if e != nil {
 		return providers{}, e
 	}
-	if (o.has("mihomo") || o.has("clash")) && pr.ClashIssue != "" {
+	if (o.has("mihomo") || o.has("clash") || o.has("stash")) && pr.ClashIssue != "" {
 		return providers{}, errors.New(pr.ClashIssue)
 	}
-	if o.has("clash") && pr.LegacyIssue != "" {
+	if o.has("clash") && pr.LegacyIssue != "" && (!o.All || pr.Count == pr.Regex) {
 		return providers{}, errors.New(pr.LegacyIssue)
 	}
 	return pr, nil
@@ -218,15 +215,31 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		return out, clientCatalog(ctx, p, out)
 	}
 	var files providers
+	var skipped []string
+	if in.Action == "publish" {
+		saved, e := readDelivery(ctx, db, project)
+		if e != nil || saved == nil {
+			return nil, errors.New("Сохраните настройки выдачи.")
+		}
+		in.Options = *saved
+		in.Options.Origin = "https://" + host
+	}
 	switch in.Action {
-	case "preview", "apply":
+	case "preview", "apply", "publish":
 		if b != nil {
 			return nil, errors.New("Сначала откатите предыдущую публикацию.")
 		}
 		if err = in.Options.validate(host); err != nil {
 			return nil, err
 		}
-		files, err = in.Options.compile(ctx, current)
+		var p remotePanel
+		if in.Options.remote() {
+			p, err = r.remote(ctx, project, in.Options.Connection)
+			if err != nil {
+				return nil, err
+			}
+		}
+		files, skipped, err = in.Options.prepare(ctx, current, p)
 	case "sync", "pause", "rollback":
 		if b == nil || b.Key != in.Link {
 			return nil, errChanged
@@ -281,7 +294,10 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		if e != nil {
 			return nil, e
 		}
-		if j.target() != nil {
+		if j.Intent != nil {
+			return nil, errUnknown
+		}
+		if j.target() != nil && !in.Options.Inline {
 			return nil, errors.New("У Happ уже есть привязка. Откатите её или снимите отметку Happ в новой публикации.")
 		}
 	}
@@ -289,7 +305,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 	if _, err = rand.Read(key); err != nil {
 		return nil, err
 	}
-	b = &publication{Key: hex.EncodeToString(key), Options: in.Options, Version: current.Version, Tag: current.Release.Tag, Policy: current.Policy, Updated: time.Now().UTC(), Pending: true, Rules: map[string]string{}, Copies: map[string]templateRef{}}
+	b = &publication{Skipped: skipped, Key: hex.EncodeToString(key), Options: in.Options, Version: current.Version, Tag: current.Release.Tag, Policy: current.Policy, Updated: time.Now().UTC(), Pending: true, Rules: map[string]string{}, Copies: map[string]templateRef{}}
 	plan := &publishPlan{}
 	if b.Options.remote() {
 		p, e := r.remote(ctx, project, b.Options.Connection)
@@ -304,12 +320,13 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 	out["revision"] = digest([]any{project, current.Version, in.Options, plan.Revision})
 	out["steps"] = plan.Steps
 	out["count"] = files.Count
+	out["skipped"] = b.Skipped
 	out["buttons"] = plan.Buttons
 	out["tag"] = current.Release.Tag
 	if in.Action == "preview" {
 		return out, nil
 	}
-	if in.Revision != out["revision"] {
+	if in.Action != "publish" && in.Revision != out["revision"] {
 		return nil, errChanged
 	}
 	if err = b.store(ctx, db, project, &files, true); err != nil {

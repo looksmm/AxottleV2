@@ -83,8 +83,8 @@ func (b *publication) plan(ctx context.Context, p remotePanel) (*publishPlan, er
 				}
 				plan.copies = append(plan.copies, copyPlan{f, body})
 			}
-			if f.Key == "happ" && len(b.happ()) > 7500 {
-				return nil, errors.New("Слишком большой заголовок Happ. Сократите Direct или используйте ручную установку.")
+			if (f.Key == "happ" || f.Key == "incy" && b.Options.Inline) && len(b.happ()) > 7500 {
+				return nil, errors.New("Слишком большой заголовок routing. Сократите Direct или используйте ручную установку.")
 			}
 			rule := f.rule(b, b.happ())
 			b.Rules[f.Key] = digest(rule)
@@ -221,7 +221,7 @@ func (b *publication) check(ctx context.Context, p remotePanel, removing bool) (
 			return nil, errDrift
 		}
 		actual := digest(s.rules[i])
-		if actual != b.Rules[f.Key] && (f.Key != "happ" || actual != b.NextHapp) {
+		if actual != b.Rules[f.Key] && (f.Key != "happ" || actual != b.NextHapp) && (f.Key != "incy" || actual != b.NextIncy) {
 			return nil, errDrift
 		}
 	}
@@ -321,27 +321,50 @@ func (b *publication) refresh(ctx context.Context, db *sql.DB, project string, p
 		if err != nil {
 			return err
 		}
-		if b.Options.has("happ") {
-			if len(next.happ()) > 7500 {
-				return errors.New("Сократите профиль Happ для передачи в заголовке.")
+		before := rules.revision()
+		// Both applications consume the same payload. Update the two formats
+		// in a single revision-checked replacement of responseRules.
+		for _, f := range formats {
+			if !b.Options.has(f.Key) || (f.Key != "happ" && (f.Key != "incy" || !b.Options.Inline)) {
+				continue
 			}
-			f := formats[0]
-			rule := f.rule(b, next.happ())
+			if len(next.happ()) > 7500 {
+				return errors.New("Сократите профиль для передачи в заголовке.")
+			}
+			rule := f.rule(&next, next.happ())
 			idx := rules.find(str(rule, "name"))
+			if idx < 0 {
+				return errDrift
+			}
 			if digest(rules.rules[idx]) != digest(rule) {
-				before := rules.revision()
-				b.NextHapp = digest(rule)
-				if err = b.store(ctx, db, project, nil, false); err != nil {
-					return err
+				if f.Key == "happ" {
+					b.NextHapp = digest(rule)
+				} else {
+					b.NextIncy = digest(rule)
 				}
 				rules.rules[idx] = rule
-				if err = p.writeRules(ctx, before, rules); err != nil {
-					return err
-				}
 			}
-			next.Rules["happ"] = digest(rule)
-			next.NextHapp = ""
 		}
+		if before != rules.revision() {
+			if err = b.store(ctx, db, project, nil, false); err != nil {
+				return err
+			}
+			if err = p.writeRules(ctx, before, rules); err != nil {
+				return err
+			}
+		}
+		for _, f := range formats {
+			if b.Rules[f.Key] == "" {
+				continue
+			}
+			idx := rules.find(str(f.rule(b, ""), "name"))
+			if idx < 0 {
+				return errDrift
+			}
+			next.Rules[f.Key] = digest(rules.rules[idx])
+		}
+		next.NextHapp = ""
+		next.NextIncy = ""
 	}
 	next.Updated = time.Now().UTC()
 	next.Note = ""

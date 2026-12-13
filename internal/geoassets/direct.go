@@ -147,12 +147,13 @@ const schema = `CREATE TABLE IF NOT EXISTS core_geo_direct (
  flows jsonb NOT NULL, edited_by text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`
 
 type state struct {
-	Project string     `json:"project_id"`
-	Version int64      `json:"version"`
-	Release *Release   `json:"release"`
-	Policy  Policy     `json:"policy"`
-	Flows   []string   `json:"flows"`
-	Updated *time.Time `json:"updated"`
+	AllFlows bool       `json:"all_flows"`
+	Project  string     `json:"project_id"`
+	Version  int64      `json:"version"`
+	Release  *Release   `json:"release"`
+	Policy   Policy     `json:"policy"`
+	Flows    []string   `json:"flows"`
+	Updated  *time.Time `json:"updated"`
 }
 
 func read(ctx context.Context, db interface {
@@ -170,6 +171,10 @@ func read(ctx context.Context, db interface {
 	if json.Unmarshal(rel, &out.Release) != nil || json.Unmarshal(p, &out.Policy) != nil || json.Unmarshal(f, &out.Flows) != nil || out.Release == nil {
 		return out, errors.New("invalid policy")
 	}
+	out.AllFlows = slices.Contains(out.Flows, "*")
+	if out.AllFlows {
+		out.Flows = slices.DeleteFunc(out.Flows, func(f string) bool { return f == "*" })
+	}
 	return out, nil
 }
 
@@ -181,7 +186,7 @@ func Load(ctx context.Context, db *sql.DB, project, flow string) (*Policy, error
 		return nil, err
 	}
 	var raw []byte
-	err := db.QueryRowContext(ctx, `SELECT policy FROM core_geo_direct WHERE project_id=$1 AND flows ? $2`, project, flow).Scan(&raw)
+	err := db.QueryRowContext(ctx, `SELECT policy FROM core_geo_direct WHERE project_id=$1 AND (flows ? $2 OR flows ? '*')`, project, flow).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

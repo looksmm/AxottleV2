@@ -72,8 +72,9 @@
       return unique(this.q('#' + key).value.split(/[\s,;]+/));
     }
     change() {
+      this.directDirty = true;
       this.q('#output').hidden = true;
-      this.q('[data-act=subscription]').hidden = true;
+
       this.q('#state').textContent = 'Есть изменения';
     }
     fill(policy) {
@@ -107,11 +108,11 @@
     output(data) {
       if (!data.happ) return;
       this.q('#output').hidden = false;
-      this.q('[data-act=subscription]').hidden = false;
+
       this.q('#rules').textContent = JSON.stringify(data.rules, null, 2);
       this.q('#routing').value = 'routing: ' + data.happ;
       mountRouting(this, data, escape);
-      mountClients(this, data, escape);
+
       this.q('#header-size').textContent =
         data.happ.length > 7500
           ? 'Большой заголовок. Проверьте лимиты прокси или сократите список.'
@@ -125,10 +126,6 @@
     }
     async act(action) {
       if (this.busy || workspace() !== this.project) return;
-      if (action === 'subscription') {
-        this.q('#output').scrollIntoView({ block: 'start' });
-        return;
-      }
       if (action === 'reset') {
         this.render();
         return;
@@ -145,7 +142,28 @@
       }
       const signal = this.abort.signal;
       const check = action === 'check' || action === 'latest';
-      if (!check && !this.release) {
+      const publishing = action === 'publish';
+      const delivery = this.deliveryOptions?.();
+      if (publishing) {
+        if (!delivery?.clients.length) {
+          this.notify('Выберите приложения.', true);
+          return;
+        }
+        if (delivery.detect && !delivery.connection) {
+          this.notify('Выберите подключение Remnawave.', true);
+          return;
+        }
+        if (
+          !confirm(
+            (delivery.detect
+              ? 'Обновить выдачу для всех подходящих подписок Remnawave? Новые правила получат приоритет над прежними для этих приложений.'
+              : 'Создать страницу установки?') +
+              ' Файлы с адресами Direct будут доступны по ссылке. Flow не применяются.',
+          )
+        )
+          return;
+      }
+      if (!check && !this.release && !['save', 'publish'].includes(action)) {
         this.notify('Сначала проверьте версию баз Runet Freedom.', true);
         return;
       }
@@ -179,8 +197,17 @@
           );
           return;
         }
+        if (!this.release) {
+          this.notify('Проверяем базы Runet Freedom…');
+          this.release = await this.call('POST', '/check', { tag: '' });
+          if (signal.aborted) return;
+          this.source();
+        }
         const body = {
           version: this.data.version,
+          all_flows: this.q('#flows-all').checked,
+          save_only: publishing,
+          delivery,
           flows: Array.from(this.querySelectorAll('[name=flow]:checked'), (x) => x.value),
           site_hash: this.release.site.sha256,
           ip_hash: this.release.ip.sha256,
@@ -191,17 +218,39 @@
             torrent: this.q('#torrent').checked,
           },
         };
-        const saving = action === 'save';
+        const saving = action === 'save' || publishing;
         const v = await this.call(saving ? 'PUT' : 'POST', saving ? '' : '/preview', body);
         if (signal.aborted) return;
         if (saving) {
           this.data = v;
+          let message =
+            v.routing?.message || (delivery ? 'Direct и настройки выдачи сохранены.' : 'Direct сохранён.');
+          let failed = !!v.routing?.failed;
+          if (publishing) {
+            this.notify('Настройки сохранены. Обновляем выдачу…');
+            try {
+              const result = await this.call('POST', '/clients', { action: 'publish', version: v.version });
+              if (signal.aborted) return;
+              v.clients = result.active;
+              v.client_auto = result.active.options.auto;
+              message = delivery.detect
+                ? 'Профиль передан в Remnawave. Обновите подписку в приложении.'
+                : 'Страница установки опубликована.';
+              if (result.skipped?.length) message += ' ' + result.skipped.join(' ');
+            } catch (err) {
+              if (signal.aborted) return;
+              failed = true;
+              message = 'Настройки сохранены. Выдача не подтверждена. ' + err.message;
+              try {
+                v.clients = (
+                  await this.call('POST', '/clients', { action: 'status', version: v.version })
+                ).active;
+              } catch {}
+              if (signal.aborted) return;
+            }
+          }
           this.render();
-          this.notify(
-            v.routing?.message ||
-              'Сохранено. Для выдачи через Remnawave перейдите к разделу «Маршрутизация клиентов». Изменения шаблонов Flow применяются отдельно.',
-            !!v.routing?.failed,
-          );
+          this.notify(message, failed);
         } else {
           this.output(v);
           this.notify('Предпросмотр готов. Настройки не изменены.');
@@ -220,6 +269,7 @@
     }
     render() {
       const d = this.data;
+      this.directDirty = false;
       this.release = d.release;
       const groups = (key, name, hint) => `<div class="stack compact">
  <label>${name}<textarea rows="6" spellcheck="false" id="${key}"></textarea></label>
@@ -231,7 +281,7 @@
  <span class="badge" id="state">${d.updated ? 'Сохранено ' + stamp(d.updated) : 'Без изменений в Flow'}</span></div></header>
  <div class="notice" role="status"></div>
  ${d.manage ? '' : '<p class="hint">Только просмотр. Для редактирования требуется geo_assets.manage, для настроек привязанных Flow также connection_units.edit.</p>'}
- <div class="stack"><div class="actions"><button hidden data-act="subscription" data-size="sm">К маршрутизации клиентов</button></div><fieldset class="stack" id="direct-settings">
+ <div class="stack"><fieldset class="stack" id="direct-settings">
  <section class="stack"><div class="line"><div><h2>Runet Freedom</h2><p id="version"></p></div>
  <div class="actions"><details><summary>Указать версию</summary><div class="inline-row"><input type="text" inputmode="numeric" id="tag" placeholder="202610071030" maxlength="12" aria-label="Номер версии"><button data-act="check">Проверить</button></div></details><button data-variant="primary" data-icon="refresh" data-act="latest">Проверить обновления</button></div></div>
  <div id="files" class="source"></div><small id="checked"></small></section>
@@ -245,20 +295,19 @@
  <div class="hint">Списки ru-blocked содержат заблокированные в России адреса. При добавлении в Direct они пойдут через вашего провайдера.</div>
  </section>
  <div class="stack">
- <section class="stack"><div><h2>Конфиги Flow</h2><p>Для шаблонов Xray выберите нужные конфигурации. Каскады и выбор серверов остаются в Flow.</p></div>
+ <section class="stack"><h2>Маршрутизация клиентов</h2>
+ <fieldset id="clients" class="stack"></fieldset>
+ <hr><h3>Шаблоны Xray</h3>
+ <label class="check"><input id="flows-all" type="checkbox" ${d.assign && (d.all_flows || !d.version) ? 'checked' : ''} ${d.assign ? '' : 'disabled'}>Все Flow проекта</label>
  <div class="choices">${d.available.map((f) => `<label class="check"><input type="checkbox" name="flow" value="${escape(f.id)}" ${d.flows.includes(f.id) ? 'checked' : ''} ${d.assign ? '' : 'disabled'}>${escape(f.name)}</label>`).join('') || '<small>Нет доступных конфигов проекта.</small>'}</div>
  ${d.assign ? '' : '<small>Для привязки требуется право connection_units.edit.</small>'}
- <hr><p>Сохранение не применяет Flow автоматически. Снимите отметку и заново примените конфиг, чтобы вернуть встроенные правила.</p>
+ <small>Примените Flow отдельно для записи правил в шаблоны Xray. Выбор Flow не ограничивает выдачу подписок.</small>
  <p id="client-warning" hidden class="hint">Включена синхронизация. Изменения Direct при сохранении обновят опубликованный профиль клиентов.</p>
  <p id="sync-warning" hidden class="hint">Включена автосинхронизация. При сохранении изменённый routing будет отправлен в Remnawave для всех подписок связанного правила.</p>
- <div class="actions"><button data-variant="primary" data-icon="save" data-act="save">Сохранить</button><button data-act="preview">Предпросмотр</button><button data-variant="ghost" data-act="reset">Отменить</button></div></section>
- <section class="stack"><h3>Как передать базы</h3><p>Перед применением Flow обновите обе базы в клиенте. Если в них нет выбранной группы, Xray может не запуститься.</p><p>Сохраните настройки, затем выберите приложения в разделе «Маршрутизация клиентов». Там же можно опубликовать файлы для ручной установки.</p>
- <p>В Happ профиль относится ко всей подписке. Выбор Flow не ограничивает его действие. BitTorrent задаётся только в шаблоне Xray.</p></section>
+ <div class="actions"><button hidden data-variant="primary" data-icon="save" data-act="publish">Сохранить и раздать</button><button data-act="save">Сохранить</button><button data-act="preview">Предпросмотр</button><button data-variant="ghost" data-act="reset">Отменить</button></div></section>
  </div></div></fieldset>
  <section id="output" hidden class="stack">
- <h2>Маршрутизация клиентов</h2>
- <fieldset id="clients" class="stack"></fieldset>
- <details id="single-happ" ${d.routing?.link ? 'open' : ''}><summary>Отдельное правило Happ и проверка выдачи</summary><fieldset id="srr" class="stack"></fieldset></details>
+ <details id="single-happ"><summary>Отдельное правило Happ и проверка выдачи</summary><fieldset id="srr" class="stack"></fieldset></details>
  <details id="manual"><summary>Заголовок Happ для ручной настройки</summary><div class="stack"><small id="header-size"></small>
  <textarea readonly id="routing" aria-label="Заголовок routing" rows="3"></textarea>
  <div class="actions"><button data-size="sm" data-copy="header">Копировать заголовок</button><button data-size="sm" data-copy="happ">Только значение</button><button data-size="sm" data-copy="remna">JSON для Remnawave</button></div></div></details>
@@ -268,10 +317,25 @@
       decoratePanel(this);
       this.fill(d.policy);
       this.output(d);
+      mountClients(this, d, escape);
+      const all = this.q('#flows-all');
+      const flows = Array.from(this.querySelectorAll('[name=flow]'));
+      if (all.checked) flows.forEach((f) => (f.checked = true));
+      all.onchange = () => {
+        flows.forEach((f) => (f.checked = all.checked));
+        this.change();
+      };
+      flows.forEach(
+        (f) =>
+          (f.onchange = () => {
+            if (!f.checked) all.checked = false;
+          }),
+      );
+
       if (!d.manage) {
-        this.querySelectorAll('#direct-settings input,#direct-settings button:not([data-copy])').forEach(
-          (e) => (e.disabled = true),
-        );
+        this.querySelectorAll(
+          '#direct-settings input:not(#clients input),#direct-settings button:not([data-copy],#clients button)',
+        ).forEach((e) => (e.disabled = true));
         this.querySelectorAll('#direct-settings textarea').forEach((e) => (e.readOnly = true));
       }
       this.q(':scope > .stack').oninput = (e) => {

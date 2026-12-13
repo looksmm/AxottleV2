@@ -146,7 +146,9 @@ func TestClientsProbe(t *testing.T) {
 				h.Set("autorouting", "incy://autorouting/onadd/"+b.link()+"profile.json")
 			case "xray":
 				body += "AXO-GEO-DOMAINS"
-			case "clash", "mihomo":
+			case "clash":
+				body += providerTag + " " + b.link() + "classic.yaml"
+			case "mihomo", "stash":
 				body += providerTag + " " + b.link() + "rules.yaml"
 			case "singbox":
 				body += providerTag + " " + b.link() + "rules.json"

@@ -22,7 +22,7 @@ rule-providers:
     type: file
     path: './old.yaml'
 `
-	out, err := yamlTemplate(base64.StdEncoding.EncodeToString([]byte(yamlSrc)), "https://demo.com/routing/key/")
+	out, err := yamlTemplate(base64.StdEncoding.EncodeToString([]byte(yamlSrc)), "https://demo.com/routing/key/", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ rule-providers:
 	if len(rules) != 3 || rules[0] != "DOMAIN,test.example,REJECT" || rules[1] != "RULE-SET,axottle-direct,DIRECT,no-resolve" || rules[2] != "MATCH,Auto" {
 		t.Fatal(rules)
 	}
-	if _, err = yamlTemplate(out, "https://demo.com/"); err == nil {
+	if _, err = yamlTemplate(out, "https://demo.com/", false); err == nil {
 		t.Fatal("duplicate provider")
 	}
 	sb := object{"outbounds": []any{object{"type": "direct", "tag": "bypass"}}, "route": object{"rules": []any{object{"action": "sniff"}, object{"outbound": "proxy"}}}}
@@ -93,6 +93,35 @@ func TestClientsOptions(t *testing.T) {
 		raw, _ := json.Marshal(f.rule(&b, "happ://routing/onadd/value"))
 		if strings.Contains(string(raw), "ignoreHostXrayJsonTemplate") || f.Key != "happ" && strings.Contains(string(raw), "happ://") {
 			t.Fatal(f.Key)
+		}
+	}
+}
+
+func TestClientsSharedDefaults(t *testing.T) {
+	opts := clientOptions{All: true, Origin: "https://preview.test", Clients: []string{"happ"}}
+	if err := opts.normalizeDraft(); err != nil || opts.Origin != "" || !opts.Inline || !opts.has("incy") || !opts.has("stash") || len(opts.Clients) != 7 {
+		t.Fatalf("invalid draft %v %v", opts, err)
+	}
+	opts.Sources = map[string]string{"happ": "a"}
+	if opts.normalizeDraft() == nil {
+		t.Fatal("unexpected template source")
+	}
+	src := object{"encodedTemplateYaml": base64.StdEncoding.EncodeToString([]byte("rules:\n  - MATCH,PROXY\n"))}
+	for _, f := range formats {
+		if f.Key != "clash" && f.Key != "stash" && f.Key != "mihomo" {
+			continue
+		}
+		body, err := templateBody(f, src, "https://demo.com/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := base64.StdEncoding.DecodeString(str(body, "encodedTemplateYaml"))
+		file := "rules.yaml"
+		if f.Key == "clash" {
+			file = "classic.yaml"
+		}
+		if err != nil || !strings.Contains(string(raw), "https://demo.com/"+file) {
+			t.Fatal(f.Key, err)
 		}
 	}
 }

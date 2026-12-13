@@ -187,4 +187,68 @@ func TestClientsProject(t *testing.T) {
 		t.Error("manual mode contacted Remnawave")
 	}
 	mu.Unlock()
+
+	// Keep the draft independent from a successful remote write. Both apps
+	// use one profile, so a change must update both in a single PATCH.
+	link, revision = "", ""
+	save["delivery"] = obj{"connection": "remote", "clients": []string{"happ", "incy"}, "auto": true, "detect": true}
+	save["version"], save["save_only"], save["all_flows"] = version, true, true
+	call("PUT", "", save, 200)
+	version++
+	saved := call("GET", "", nil, 200)
+	prefs := saved["delivery"].(obj)
+	if prefs["connection"] != "remote" || prefs["inline"] != true || len(prefs["clients"].([]any)) != 2 || saved["all_flows"] != true {
+		t.Fatal("delivery preferences were not restored")
+	}
+	if policy, err := geoassets.Load(t.Context(), db, "project", "new-flow"); err != nil || policy == nil {
+		t.Fatal("future Flow did not inherit Direct", err)
+	}
+	mu.Lock()
+	if reads+writes != count {
+		t.Error("draft contacted Remnawave")
+	}
+	initial := writes
+	mu.Unlock()
+	limited(true)
+	if call("GET", "", nil, 200)["delivery"] != nil {
+		t.Fatal("shared delivery preferences")
+	}
+	post("publish", 403)
+	limited(false)
+	link = post("publish", 200)["active"].(obj)["link"].(string)
+	match := func(n int) string {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		list := rules["rules"].([]any)
+		if len(list) != 3 || list[2].(obj)["description"] != "unrelated-private-field" || writes != initial+n {
+			t.Fatal("unexpected rule changes", writes, initial, len(list))
+		}
+		headers := map[string]string{}
+		for _, raw := range list[:2] {
+			rule := raw.(obj)
+			h := rule["responseModifications"].(obj)["headers"].([]any)[0].(obj)
+			if h["key"] != "routing" || rule["responseType"] != "XRAY_JSON" {
+				t.Fatal("missing routing header")
+			}
+			key := strings.Fields(rule["name"].(string))[2]
+			headers[key] = h["value"].(string)
+		}
+		if headers["incy"] == "" || headers["happ"] != "happ://routing/onadd/"+headers["incy"] {
+			t.Fatal("profiles diverged")
+		}
+		return headers["incy"]
+	}
+	prev := match(1)
+	save["version"], save["save_only"] = version, false
+	save["policy"].(obj)["domains"] = []string{"changed.example"}
+	delete(save, "delivery")
+	call("PUT", "", save, 200)
+	version++
+	if match(2) == prev {
+		t.Fatal("stale routing")
+	}
+	post("rollback", 200)
+	public("", 404)
+
 }

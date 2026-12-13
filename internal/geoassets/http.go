@@ -17,9 +17,10 @@ type flowOption struct {
 	Name string `json:"name"`
 }
 type result struct {
-	Clients    object       `json:"clients,omitempty"`
-	ClientAuto bool         `json:"client_auto,omitempty"`
-	Routing    *routingInfo `json:"routing,omitempty"`
+	Delivery   *clientOptions `json:"delivery,omitempty"`
+	Clients    object         `json:"clients,omitempty"`
+	ClientAuto bool           `json:"client_auto,omitempty"`
+	Routing    *routingInfo   `json:"routing,omitempty"`
 	state
 	Manage      bool         `json:"manage"`
 	Assign      bool         `json:"assign"`
@@ -29,11 +30,14 @@ type result struct {
 	Happ        string       `json:"happ,omitempty"`
 }
 type change struct {
-	Version  int64    `json:"version"`
-	Policy   Policy   `json:"policy"`
-	Flows    []string `json:"flows"`
-	SiteHash string   `json:"site_hash"`
-	IPHash   string   `json:"ip_hash"`
+	Delivery *clientOptions `json:"delivery,omitempty"`
+	AllFlows bool           `json:"all_flows"`
+	SaveOnly bool           `json:"save_only"`
+	Version  int64          `json:"version"`
+	Policy   Policy         `json:"policy"`
+	Flows    []string       `json:"flows"`
+	SiteHash string         `json:"site_hash"`
+	IPHash   string         `json:"ip_hash"`
 }
 
 func send(w http.ResponseWriter, code int, v any) {
@@ -85,7 +89,7 @@ var schemaLock sync.Mutex
 func ensure(ctx context.Context, db *sql.DB) error {
 	schemaLock.Lock()
 	defer schemaLock.Unlock()
-	_, err := db.ExecContext(ctx, schema+";"+clientSchema)
+	_, err := db.ExecContext(ctx, schema+";"+clientSchema+";"+deliverySchema)
 	return err
 }
 func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, action string, can func(string) bool, routing *Routing) {
@@ -151,10 +155,26 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	} else {
 		res.Flows = []string{}
 	}
-	if len(saved.Flows) > 0 && !assign {
+	if canPublish(can) && routing != nil && routing.Secrets != nil {
+		res.Delivery, err = readDelivery(ctx, db, project)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+	}
+	if saved.AllFlows && assign {
+		res.Flows = []string{}
+		for _, f := range res.Available {
+			res.Flows = append(res.Flows, f.ID)
+		}
+	}
+	if (saved.AllFlows || len(saved.Flows) > 0) && !assign {
 		res.Manage = false
 	}
 	if r.Method == "GET" {
+		if saved.Release == nil {
+			res.Routing = routing.info(ctx, db, project, "", can)
+		}
 		if saved.Release != nil {
 			res.Rules = saved.Policy.Rules()
 			res.Happ = saved.Policy.Happ(saved.Release)
@@ -182,11 +202,29 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		conflict(w)
 		return
 	}
-	if !assign && (len(saved.Flows) != 0 || len(input.Flows) != 0) {
+	if input.Delivery != nil {
+		if !canPublish(can) || routing == nil || routing.Secrets == nil {
+			problem(w, 403, errDenied.Error())
+			return
+		}
+		if e := input.Delivery.normalizeDraft(); e != nil {
+			problem(w, 400, e.Error())
+			return
+		}
+		res.Delivery = input.Delivery
+	}
+	if !assign && (saved.AllFlows || input.AllFlows || len(saved.Flows) != 0 || len(input.Flows) != 0) {
 		problem(w, 403, "Для изменения Direct в Flow нужно право connection_units.edit.")
 		return
 	}
-	if len(input.Flows) > 512 {
+	if input.AllFlows {
+		input.Flows = []string{}
+		for _, f := range res.Available {
+			input.Flows = append(input.Flows, f.ID)
+		}
+	}
+	res.AllFlows = input.AllFlows
+	if !input.AllFlows && len(input.Flows) > 512 {
 		problem(w, 400, "Слишком много конфигов.")
 		return
 	}
@@ -229,6 +267,9 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	raw, _ := json.Marshal(rel)
 	rules, _ := json.Marshal(input.Policy)
 	ids, _ := json.Marshal(input.Flows)
+	if input.AllFlows {
+		ids, _ = json.Marshal(append(slices.Clone(input.Flows), "*"))
+	}
 	if saved.Version == 0 {
 		err = tx.QueryRowContext(ctx, `INSERT INTO core_geo_direct(project_id,version,release,policy,flows,edited_by) VALUES($1,1,$2,$3,$4,$5)
  ON CONFLICT(project_id) DO NOTHING RETURNING version,updated_at`, project, string(raw), string(rules), string(ids), actor).Scan(&res.Version, &res.Updated)
@@ -247,7 +288,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	// Rechecking the same files leaves applied Flows alone.
 	affected := []string{}
 	for _, f := range res.Available {
-		before, after := slices.Contains(saved.Flows, f.ID), slices.Contains(input.Flows, f.ID)
+		before, after := saved.AllFlows || slices.Contains(saved.Flows, f.ID), input.AllFlows || slices.Contains(input.Flows, f.ID)
 		if before != after || after && !saved.Policy.Equal(&input.Policy) {
 			affected = append(affected, f.ID)
 		}
@@ -266,12 +307,19 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			return
 		}
 	}
+	if input.Delivery != nil {
+		opts, _ := json.Marshal(input.Delivery)
+		if _, e := tx.ExecContext(ctx, "INSERT INTO core_geo_delivery(project_id,options) VALUES($1,$2) ON CONFLICT(project_id) DO UPDATE SET options=excluded.options", project, string(opts)); e != nil {
+			unavailable(w)
+			return
+		}
+	}
 	pub, err := getPublication(ctx, tx, project)
 	if err != nil {
 		unavailable(w)
 		return
 	}
-	clientSync := pub != nil && pub.Options.Auto && !saved.Policy.Equal(&res.Policy)
+	clientSync := pub != nil && pub.Options.Auto && !pub.Policy.Equal(&res.Policy)
 	if clientSync {
 		if !canPublish(can) || routing == nil || routing.Secrets == nil {
 			problem(w, 403, errDenied.Error())
@@ -283,7 +331,8 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		}
 	}
 	syncNow := false
-	if saved.Release != nil && routing != nil && routing.Secrets != nil && saved.Policy.Happ(saved.Release) != res.Happ {
+	sharedHapp := pub != nil && pub.Options.Detect && pub.Options.has("happ")
+	if !input.SaveOnly && !sharedHapp && saved.Release != nil && routing != nil && routing.Secrets != nil && saved.Policy.Happ(saved.Release) != res.Happ {
 		j, e := loadJournal(ctx, routing.Secrets.WithTx(tx), project)
 		if e != nil {
 			unavailable(w)

@@ -120,7 +120,7 @@ func (p remotePanel) probe(ctx context.Context, username, os, want string, clien
 	return p.probeWith(ctx, username, os, "Happ", "routing", want, client)
 }
 func (p remotePanel) probeClient(ctx context.Context, user, os, app string, b *publication, client *http.Client) (*probeResult, error) {
-	agent := map[string]string{"happ": "Happ", "incy": "INCY", "mihomo": "mihomo", "clash": "clash", "singbox": "sing-box", "xray": "v2rayNG"}[app]
+	agent := map[string]string{"happ": "Happ", "incy": "INCY", "mihomo": "mihomo", "clash": "clash", "stash": "Stash", "singbox": "sing-box", "xray": "v2rayNG"}[app]
 	if agent == "" {
 		return nil, errChanged
 	}
@@ -129,8 +129,14 @@ func (p remotePanel) probeClient(ctx context.Context, user, os, app string, b *p
 	case "happ":
 		header, expected = "routing", b.happ()
 	case "incy":
+		if b.Options.Inline {
+			header, expected = "routing", b.incy()
+			break
+		}
 		header, expected = "autorouting", "incy://autorouting/onadd/"+b.link()+"profile.json"
-	case "mihomo", "clash":
+	case "clash":
+		expected = b.link() + "classic.yaml"
+	case "mihomo", "stash":
 		expected = b.link() + "rules.yaml"
 	case "singbox":
 		expected = b.link() + "rules.json"

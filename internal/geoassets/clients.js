@@ -3,7 +3,9 @@
 function mountClients(editor, data, escape) {
   const root = editor.q('#clients'),
     q = (s) => root.querySelector(s);
+  editor.deliveryOptions = null;
   const rights = data.routing;
+  const prefs = data.delivery || data.clients?.options || {};
   const warning = editor.q('#client-warning');
   if (!rights) {
     root.innerHTML = '<small>Сохраните Direct для настройки выдачи клиентам.</small>';
@@ -17,15 +19,15 @@ function mountClients(editor, data, escape) {
   }
   const apps = [
     ['happ', 'Happ', 'Заголовок routing для JSON-подписки'],
-    ['incy', 'INCY', 'Автообновляемый профиль по URL'],
+    ['incy', 'INCY', 'Профиль в подписке'],
+    ['stash', 'Stash', 'Правила YAML', 'STASH'],
     ['xray', 'Xray JSON', 'v2rayNG, v2rayN и v2rayTun · шаблоны Flow'],
     ['mihomo', 'Mihomo', 'Удалённый список правил YAML', 'MIHOMO'],
     ['clash', 'Clash', 'Классический Clash с rule-providers', 'CLASH'],
     ['singbox', 'sing-box', 'Удалённый набор правил JSON', 'SINGBOX'],
   ];
   let active = data.clients,
-    catalog = null,
-    preview = null;
+    catalog = null;
   const names = (keys) =>
     apps
       .filter(([k]) => keys.includes(k))
@@ -33,16 +35,24 @@ function mountClients(editor, data, escape) {
       .join(' · ');
   const options = () => ({
     origin: location.origin,
+    all: q('#apps-all').checked,
+    inline: true,
     clients: apps.filter(([k]) => q('#app-' + k).checked).map((a) => a[0]),
     detect: q('#client-detect').checked,
     auto: q('#client-auto').checked,
     updates: q('#client-updates').checked,
     connection: q('#client-connection').value,
-    page: q('#client-page')?.value || '',
+    page:
+      q('#client-page')?.value ??
+      (prefs.connection === q('#client-connection').value ? prefs.page || '' : ''),
     sources: Object.fromEntries(
       apps
         .filter(([k, , , type]) => type && q('#app-' + k).checked && q('#client-detect').checked)
-        .map(([k]) => [k, q('#src-' + k)?.value || '']),
+        .map(([k]) => [
+          k,
+          q('#src-' + k)?.value ??
+            (prefs.connection === q('#client-connection').value ? prefs.sources?.[k] || '' : ''),
+        ]),
     ),
   });
   function notice(text, failed = false) {
@@ -100,8 +110,14 @@ function mountClients(editor, data, escape) {
     const settings = active?.options;
     warning.hidden = !settings?.auto;
     editor.q('#single-happ').hidden = !!(settings?.detect && settings?.clients.includes('happ'));
+    editor.q('#sync-warning').hidden = editor.q('#single-happ').hidden || !rights.auto || rights.pending;
+    editor.deliveryOptions = active ? null : options;
+    editor.q('[data-act=publish]').hidden = !data.manage || !!active;
+    editor.q('[data-act=save]').textContent = active?.options.auto ? 'Сохранить и обновить' : 'Сохранить';
     if (active) {
       root.innerHTML = `<div class="line"><h3>${escape(names(settings.clients))}</h3><span class="state">${active.pending ? 'Нужен откат' : settings.detect ? 'Автоопределение' : 'Ручная установка'}</span></div>
+    ${(active.skipped || []).map((t) => '<small>' + escape(t) + '</small>').join('')}
+    <details id="publication-info" ${active.pending ? 'open' : ''}><summary>Управление выдачей</summary><div class="stack">
     <p>Базы ${escape(active.tag)} · Синхронизация Direct ${settings.auto ? 'включена' : 'выключена'} · ${settings.updates ? 'Ежедневная проверка баз' : 'Версия закреплена'}</p>
     ${active.pending ? '<p class="hint">Публикация не завершена. Выполните откат и проверьте настройки.</p>' : `<label>Страница установки<input id="client-url" readonly value="${escape(active.url)}"></label><div class="actions"><a class="button" rel="noreferrer" target="_blank" href="${escape(active.url)}">Открыть страницу</a><button data-client="copy">Скопировать ссылку</button></div>`}
     ${active.version !== data.version ? '<p class="hint">После публикации настройки Direct изменились.</p>' : ''}
@@ -120,47 +136,57 @@ function mountClients(editor, data, escape) {
     }
  <small>Для изменения списка клиентов или шаблонов сначала откатите публикацию. Переподключение подписки в приложении может потребоваться после отката.</small>
     <div class="actions">${active.pending ? '' : `<button data-client="sync" data-icon="refresh">Обновить профиль</button>${settings.auto || settings.updates ? '<button data-client="pause">Остановить обновления</button>' : ''}`}
-    <button data-client="rollback">Откатить публикацию</button></div><div role="status" aria-live="polite"></div>`;
+    <button data-client="rollback">Откатить публикацию</button></div></div></details><div role="status" aria-live="polite"></div>`;
     } else {
       const conn = rights.connections || [];
-      root.innerHTML = `<div class="source">${apps.map(([k, label, desc]) => `<label class="check"><input type="checkbox" id="app-${k}" ${(k === 'happ' && !rights.link) || k === 'incy' ? 'checked' : ''}><span>${label}<br><small>${desc}</small></span></label>`).join('')}</div>
-    <small>Серверы и балансировка остаются в Flow. Для Xray примените нужные Flow отдельно. Проверьте поддержку транспорта и баз на устройствах. BitTorrent действует только в шаблоне Xray.</small>
-    <hr>
-    <label class="check"><input type="checkbox" id="client-detect" ${conn.length ? 'checked' : 'disabled'}>Автоматически определять приложение в Remnawave</label>
-    <small>Без автоопределения публикуется только страница с файлами для ручной установки. В JSON-подписке Happ профилем управляет провайдер.</small>
-    <div class="inline-row srr-row" ${conn.length ? '' : 'hidden'}><label>Подключение Remnawave<select id="client-connection">${picker(conn, 'Выберите подключение')}</select></label><button data-client="catalog" data-icon="refresh">Загрузить шаблоны и страницы</button></div>
-    <div class="stack" id="client-sources" hidden></div>
-    <label class="check"><input type="checkbox" id="client-auto">Синхронизировать при сохранении изменений Direct</label>
-    <label class="check"><input type="checkbox" id="client-updates">Ежедневно проверять и обновлять базы для клиентов</label>
-    <small>Автообновление баз относится к опубликованным файлам. Приложения загружают их по своему расписанию. Версия в редакторе и применённых Flow остаётся прежней.</small>
-    <div class="actions"><button type="button" data-client="preview" data-icon="refresh">Проверить совместимость</button></div>
-    <div role="status" aria-live="polite"></div><div id="client-preview" hidden class="stack"></div>`;
+      const all = prefs.all ?? true;
+      root.innerHTML = `<label class="check"><input type="checkbox" id="apps-all" ${all ? 'checked' : ''}>Все совместимые приложения</label>
+      <div id="app-list" class="source" ${all ? 'hidden' : ''}>${apps.map(([k, label, desc]) => `<label class="check"><input type="checkbox" id="app-${k}" ${all || prefs.clients?.includes(k) ? 'checked' : ''}><span>${label}<br><small>${desc}</small></span></label>`).join('')}</div>
+      <small>Happ и INCY получат один профиль прямо в подписке. Панель подберёт формат для остальных приложений.</small>
+      <label ${conn.length > 1 ? '' : 'hidden'}>Remnawave<select id="client-connection">${picker(conn, 'Выберите подключение')}</select></label>
+      <details id="more-clients"><summary>Дополнительно</summary><div class="stack">
+      <label class="check"><input type="checkbox" id="client-detect" ${conn.length && (prefs.connection ? prefs.detect : true) ? 'checked' : ''} ${conn.length ? '' : 'disabled'}>Определять приложение в Remnawave</label>
+      <label class="check"><input type="checkbox" id="client-auto" ${(prefs.auto ?? true) ? 'checked' : ''}>Синхронизировать при сохранении Direct</label>
+      <label class="check"><input type="checkbox" id="client-updates" ${prefs.updates ? 'checked' : ''}>Ежедневно обновлять базы для клиентов</label>
+      <div class="actions"><button type="button" data-client="catalog" ${conn.length ? '' : 'hidden'}>Загрузить шаблоны и страницы</button></div>
+      <div class="stack" id="client-sources" hidden></div>
+      <small>По умолчанию используются шаблоны Default. При отключённом автоопределении доступны только файлы для ручной установки.</small>
+      <div class="actions"><button data-client="preview" data-icon="refresh">Проверить совместимость</button></div>
+      </div></details><div role="status" aria-live="polite"></div><div id="client-preview" hidden class="stack"></div>`;
       if (conn.length === 1) q('#client-connection').value = conn[0].id;
+      else if (prefs.connection) q('#client-connection').value = prefs.connection;
       sources();
     }
     decoratePanel(root);
   }
   function result(v, opts) {
-    preview = v;
     const box = q('#client-preview');
     box.hidden = false;
     box.innerHTML = `<h3>План публикации</h3>
    <p>${escape(names(opts.clients))} · Базы ${escape(v.tag)}${v.count ? ' · ' + v.count.toLocaleString('ru') + ' условий для наборов правил' : ''}</p>
+   ${(v.skipped || []).map((t) => '<small>' + escape(t) + '</small>').join('')}
    ${(v.steps || []).map((x) => '<small>' + escape(x) + '</small>').join('')}
    ${v.buttons ? '<p>Количество новых кнопок на странице Remnawave · ' + v.buttons + '.</p>' : ''}
    <div class="hint">Домены, адреса и выбранные правила будут доступны всем, у кого есть ссылка на страницу установки. ${opts.detect ? 'Новые правила могут получить приоритет над текущими правилами и шаблонами сквадов. Они действуют на все подходящие подписки, независимо от выбора Flow. Проверьте их порядок.' : 'Правила выдачи Remnawave останутся прежними.'}</div>
-   <div class="actions"><button data-variant="primary" data-icon="save" data-client="apply">${opts.detect ? 'Применить к подписке' : 'Опубликовать страницу'}</button></div>`;
+   <small>Для публикации нажмите «Сохранить и раздать».</small>`;
     decoratePanel(box);
     box.scrollIntoView({ block: 'nearest' });
   }
   root.onchange = (e) => {
     if (active) return;
-    preview = null;
+
     q('#client-preview').hidden = true;
     notice('');
     const id = e.target.id;
+    if (id === 'apps-all') {
+      const all = q('#apps-all').checked;
+      q('#app-list').hidden = all;
+      if (all) for (const [k] of apps) q('#app-' + k).checked = true;
+    }
+    editor.q('#state').textContent = 'Есть изменения';
     if (id === 'client-connection') catalog = null;
-    if (id === 'client-connection' || id === 'client-detect' || id.startsWith('app-')) sources();
+    if (id === 'apps-all' || id === 'client-connection' || id === 'client-detect' || id.startsWith('app-'))
+      sources();
   };
   root.onclick = async (e) => {
     const button = e.target.closest('[data-client]');
@@ -177,11 +203,6 @@ function mountClients(editor, data, escape) {
       return;
     }
     if (
-      action === 'apply' &&
-      (!preview || !confirm('Опубликовать профиль и выполнить все операции из плана?'))
-    )
-      return;
-    if (
       action === 'rollback' &&
       !confirm(
         'Убрать добавленные правила, копии шаблонов и кнопки? Ссылка на профиль перестанет работать. Исходные шаблоны и Flow сохранятся.',
@@ -190,13 +211,16 @@ function mountClients(editor, data, escape) {
       return;
     if (action === 'sync' && !confirm('Обновить опубликованные правила из сохранённых настроек Direct?'))
       return;
+    if (action === 'preview' && (!data.version || editor.directDirty)) {
+      notice('Сохраните изменения Direct перед проверкой.', true);
+      return;
+    }
     const opts = active ? {} : options();
     const call = (action) =>
       editor.call('POST', '/clients', {
         action,
         version: data.version,
         options: opts,
-        revision: preview?.revision || '',
         link: active?.link || '',
         ...(action === 'verify'
           ? {
@@ -236,7 +260,6 @@ function mountClients(editor, data, escape) {
         return;
       }
       if (action === 'catalog') {
-        preview = null;
         q('#client-preview').hidden = true;
         catalog = v;
         sources();
@@ -248,11 +271,10 @@ function mountClients(editor, data, escape) {
         return;
       }
       active = data.clients = v.active;
-      catalog = preview = null;
+      catalog = null;
       render();
       notice(
         {
-          apply: 'Профиль опубликован. Обновите тестовую подписку.',
           pause: 'Оба вида обновлений остановлены.',
           rollback: 'Публикация отменена.',
           sync: 'Профиль обновлён.',
@@ -260,12 +282,12 @@ function mountClients(editor, data, escape) {
       );
     } catch (err) {
       if (signal.aborted) return;
-      if (['apply', 'rollback', 'sync', 'pause'].includes(action)) {
+      if (['rollback', 'sync', 'pause'].includes(action)) {
         try {
           const state = await call('status');
           if (signal.aborted) return;
           active = data.clients = state.active;
-          preview = null;
+
           render();
         } catch {}
       }

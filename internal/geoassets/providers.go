@@ -152,6 +152,7 @@ func (m matchers) expand(src io.Reader, file File, groups map[string]bool, domai
 type providers struct {
 	Sing, Clash []byte
 	Count       int
+	Regex       int
 	ClashIssue  string
 	LegacyIssue string
 }
@@ -250,6 +251,7 @@ func compileProviders(ctx context.Context, s state) (providers, error) {
 				typ = "IP-CIDR6"
 			}
 			if k == "domain_regex" {
+				out.Regex++
 				out.LegacyIssue = "В наборе есть регулярные выражения. Используйте Mihomo вместо классического Clash."
 				// Classical providers split predicates at commas. Expand the bounded
 				// repetition used by geosite:private without changing its language.

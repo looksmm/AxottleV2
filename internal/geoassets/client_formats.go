@@ -20,7 +20,8 @@ var formats = []clientFormat{
 	{"happ", "Happ", "XRAY_JSON", `^happ(?:[/ ._-]|$)`},
 	{"incy", "INCY", "XRAY_JSON", `^incy(?:[/ ._-]|$)`},
 	{"xray", "Xray JSON", "XRAY_JSON", `^(?:v2rayng|v2raytun|v2rayn)(?:[/ ._-]|$)`},
-	{"mihomo", "Mihomo", "MIHOMO", `^(?:flclash|mihomo|clash(?:-verge|-nyanpasu|x meta|[-.]?meta)|koala-clash|prizrak-box|flowvy|murge)`},
+	{"mihomo", "Mihomo", "MIHOMO", `^(?:flclash|rabbit|mihomo|clash(?:-verge|-nyanpasu|x meta|[-.]?meta)|koala-clash|prizrak-box|flowvy|murge)`},
+	{"stash", "Stash", "STASH", `^stash`},
 	{"clash", "Clash", "CLASH", `^clash(?:[/ .]|$)`},
 	{"singbox", "sing-box", "SINGBOX", `^(?:sfa|sfi|sfm|sft|karing|sing-?box)(?:[/ ._-]|$)`},
 }
@@ -33,6 +34,10 @@ func (f clientFormat) rule(b *publication, happ string) object {
 	case "happ":
 		mods["headers"] = []any{object{"key": "routing", "value": happ}}
 	case "incy":
+		if b.Options.Inline {
+			mods["headers"] = []any{object{"key": "routing", "value": b.incy()}}
+			break
+		}
 		mods["headers"] = []any{object{"key": "autorouting", "value": "incy://autorouting/onadd/" + b.link() + "profile.json"}}
 	case "xray":
 		return rule // Keep the host's own template, including Flow balancers.
@@ -80,7 +85,11 @@ var errTemplate = errors.New("Шаблон несовместим с Direct. П�
 
 // Work on a private copy. Keep null proxy slots, groups, remnawave mappings,
 // existing rule providers, and all prior explicit rules before MATCH.
-func yamlTemplate(encoded, link string) (string, error) {
+func yamlTemplate(encoded, link string, legacy bool) (string, error) {
+	file := "rules.yaml"
+	if legacy {
+		file = "classic.yaml"
+	}
 	raw, e := base64.StdEncoding.DecodeString(encoded)
 	if e != nil {
 		return "", errTemplate
@@ -107,7 +116,7 @@ func yamlTemplate(encoded, link string) (string, error) {
 		return "", errTemplate
 	}
 	var entry yaml.Node
-	if entry.Encode(object{"type": "http", "behavior": "classical", "url": link + "rules.yaml", "interval": 86400, "path": "./rules/axottle-" + digest(link)[:16] + ".yaml"}) != nil {
+	if entry.Encode(object{"type": "http", "behavior": "classical", "url": link + file, "interval": 86400, "path": "./rules/axottle-" + digest(link)[:16] + ".yaml"}) != nil {
 		return "", errTemplate
 	}
 	yamlAppend(prov, providerTag, &entry)
@@ -198,7 +207,7 @@ func templateBody(f clientFormat, src object, link string) (object, error) {
 		return object{"templateJson": doc}, nil
 	}
 	encoded, _ := src["encodedTemplateYaml"].(string)
-	modified, e := yamlTemplate(encoded, link)
+	modified, e := yamlTemplate(encoded, link, f.Key == "clash")
 	if e != nil {
 		return nil, e
 	}
