@@ -92,7 +92,7 @@ func TestGeoSourceAndPermissions(t *testing.T) {
 	}
 	for _, method := range []string{"POST", "PUT", "GET"} {
 		w := httptest.NewRecorder()
-		Serve(w, httptest.NewRequest(method, "/", nil), nil, "p", "a", "direct", func(k string) bool { return method != "GET" && k == "geo_assets.view" })
+		Serve(w, httptest.NewRequest(method, "/", nil), nil, "p", "a", "direct", func(k string) bool { return method != "GET" && k == "geo_assets.view" }, nil)
 		if w.Code != 403 {
 			t.Fatal(method, w.Code)
 		}

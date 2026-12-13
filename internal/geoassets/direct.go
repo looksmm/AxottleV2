@@ -155,7 +155,9 @@ type state struct {
 	Updated *time.Time `json:"updated"`
 }
 
-func read(ctx context.Context, db *sql.DB, project string) (state, error) {
+func read(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, project string) (state, error) {
 	out := state{Project: project, Policy: Recommended(), Flows: []string{}}
 	var rel, p, f []byte
 	err := db.QueryRowContext(ctx, `SELECT version,release,policy,flows,updated_at FROM core_geo_direct WHERE project_id=$1`, project).Scan(&out.Version, &rel, &p, &f, &out.Updated)

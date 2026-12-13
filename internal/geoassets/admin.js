@@ -73,6 +73,7 @@
     }
     change() {
       this.q('#output').hidden = true;
+      this.q('[data-act=subscription]').hidden = true;
       this.q('#state').textContent = 'Есть изменения';
     }
     fill(policy) {
@@ -106,8 +107,10 @@
     output(data) {
       if (!data.happ) return;
       this.q('#output').hidden = false;
+      this.q('[data-act=subscription]').hidden = false;
       this.q('#rules').textContent = JSON.stringify(data.rules, null, 2);
       this.q('#routing').value = 'routing: ' + data.happ;
+      mountRouting(this, data, escape);
       this.q('#header-size').textContent =
         data.happ.length > 7500
           ? 'Большой заголовок. Проверьте лимиты прокси или сократите список.'
@@ -121,6 +124,10 @@
     }
     async act(action) {
       if (this.busy || workspace() !== this.project) return;
+      if (action === 'subscription') {
+        this.q('#output').scrollIntoView({ block: 'start' });
+        return;
+      }
       if (action === 'reset') {
         this.render();
         return;
@@ -146,7 +153,9 @@
         return;
       }
       this.busy = true;
-      const form = this.q('fieldset');
+      const form = this.q('#direct-settings');
+      const srr = this.q('#srr');
+      srr.disabled = true;
       form.disabled = true;
       this.notify(
         check
@@ -187,7 +196,9 @@
           this.data = v;
           this.render();
           this.notify(
-            'Сохранено. Проверьте базы в клиенте, пересоберите план и примените нужные Flow. Затем обновите подписку.',
+            v.routing?.message ||
+              'Сохранено. Для выдачи через Remnawave перейдите к разделу «Подписка Happ». Изменения шаблонов Flow применяются отдельно.',
+            !!v.routing?.failed,
           );
         } else {
           this.output(v);
@@ -199,6 +210,7 @@
       } finally {
         if (!signal.aborted) {
           this.busy = false;
+          srr.disabled = false;
           form.disabled = !this.data.manage;
         }
       }
@@ -216,7 +228,7 @@
  <span class="badge" id="state">${d.updated ? 'Сохранено ' + stamp(d.updated) : 'Без изменений в Flow'}</span></div></header>
  <div class="notice" role="status"></div>
  ${d.manage ? '' : '<p class="hint">Только просмотр. Для редактирования требуется geo_assets.manage, для настроек привязанных Flow также connection_units.edit.</p>'}
- <div class="stack"><fieldset class="stack">
+ <div class="stack"><div class="actions"><button hidden data-act="subscription" data-size="sm">Перейти к подписке Happ</button></div><fieldset class="stack" id="direct-settings">
  <section class="stack"><div class="line"><div><h2>Runet Freedom</h2><p id="version"></p></div>
  <div class="actions"><details><summary>Указать версию</summary><div class="inline-row"><input type="text" inputmode="numeric" id="tag" placeholder="202610071030" maxlength="12" aria-label="Номер версии"><button data-act="check">Проверить</button></div></details><button data-variant="primary" data-icon="refresh" data-act="latest">Проверить обновления</button></div></div>
  <div id="files" class="source"></div><small id="checked"></small></section>
@@ -230,18 +242,20 @@
  <div class="hint">Списки ru-blocked содержат заблокированные в России адреса. При добавлении в Direct они пойдут через вашего провайдера.</div>
  </section>
  <div class="stack">
- <section class="stack"><div><h2>Конфиги Flow</h2><p>Правила действуют только в отмеченных конфигурациях. Каскады и выбор серверов остаются в Flow.</p></div>
+ <section class="stack"><div><h2>Конфиги Flow</h2><p>Для шаблонов Xray выберите нужные конфигурации. Каскады и выбор серверов остаются в Flow.</p></div>
  <div class="choices">${d.available.map((f) => `<label class="check"><input type="checkbox" name="flow" value="${escape(f.id)}" ${d.flows.includes(f.id) ? 'checked' : ''} ${d.assign ? '' : 'disabled'}>${escape(f.name)}</label>`).join('') || '<small>Нет доступных конфигов проекта.</small>'}</div>
  ${d.assign ? '' : '<small>Для привязки требуется право connection_units.edit.</small>'}
  <hr><p>Сохранение не применяет Flow автоматически. Снимите отметку и заново примените конфиг, чтобы вернуть встроенные правила.</p>
+ <p id="sync-warning" hidden class="hint">Включена автосинхронизация. При сохранении изменённый routing будет отправлен в Remnawave для всех подписок связанного правила.</p>
  <div class="actions"><button data-variant="primary" data-icon="save" data-act="save">Сохранить</button><button data-act="preview">Предпросмотр</button><button data-variant="ghost" data-act="reset">Отменить</button></div></section>
- <section class="stack"><h3>Как передать базы</h3><p>Перед применением Flow обновите обе базы в клиенте. Если в них нет выбранной группы, Xray может не запуститься.</p><p>После проверки откройте предпросмотр и скопируйте заголовок для Happ. В других клиентах укажите URL, если приложение поддерживает свои базы.</p>
- <p>В Happ профиль относится ко всей подписке. Добавьте заголовок только в нужное правило выдачи и обновляйте при изменениях. Общие правила Remnawave автоматически не меняются.</p></section>
+ <section class="stack"><h3>Как передать базы</h3><p>Перед применением Flow обновите обе базы в клиенте. Если в них нет выбранной группы, Xray может не запуститься.</p><p>Для Happ сохраните настройки и выберите правило выдачи в разделе «Подписка Happ» ниже. В других клиентах укажите URL, если приложение поддерживает свои базы.</p>
+ <p>В Happ профиль относится ко всей подписке. Выбор Flow не ограничивает его действие. BitTorrent задаётся только в шаблоне Xray.</p></section>
  </div></div></fieldset>
  <section id="output" hidden class="stack">
- <h2>Подписка Happ</h2><small id="header-size"></small>
+ <h2>Подписка Happ</h2><fieldset id="srr" class="stack"></fieldset>
+ <details id="manual"><summary>Заголовок для ручной настройки</summary><div class="stack"><small id="header-size"></small>
  <textarea readonly id="routing" aria-label="Заголовок routing" rows="3"></textarea>
- <div class="actions"><button data-size="sm" data-copy="header">Копировать заголовок</button><button data-size="sm" data-copy="happ">Только значение</button><button data-size="sm" data-copy="remna">JSON для Remnawave</button></div>
+ <div class="actions"><button data-size="sm" data-copy="header">Копировать заголовок</button><button data-size="sm" data-copy="happ">Только значение</button><button data-size="sm" data-copy="remna">JSON для Remnawave</button></div></div></details>
  <details><summary>Правила Xray · Direct</summary><pre id="rules"></pre><button data-size="sm" data-copy="rules">Копировать правила</button></details>
  </section></div>`;
       this.source();
@@ -249,10 +263,10 @@
       this.fill(d.policy);
       this.output(d);
       if (!d.manage) {
-        this.querySelectorAll('fieldset input,fieldset button:not([data-copy])').forEach(
+        this.querySelectorAll('#direct-settings input,#direct-settings button:not([data-copy])').forEach(
           (e) => (e.disabled = true),
         );
-        this.querySelectorAll('fieldset textarea').forEach((e) => (e.readOnly = true));
+        this.querySelectorAll('#direct-settings textarea').forEach((e) => (e.readOnly = true));
       }
       this.q(':scope > .stack').oninput = (e) => {
         if (e.target.matches('#domains,#ips,#torrent,[name=flow]')) this.change();

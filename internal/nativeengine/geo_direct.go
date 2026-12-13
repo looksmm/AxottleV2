@@ -16,5 +16,5 @@ func (a *APIPlane) handleGeoDirect(w http.ResponseWriter, r *http.Request, actio
 		writeJSON(w, 403, map[string]string{"error": "Выберите доступный проект."})
 		return
 	}
-	geoassets.Serve(w, r, a.db, project, op.ID, action, op.Can)
+	geoassets.Serve(w, r, a.db, project, op.ID, action, op.Can, &geoassets.Routing{Secrets: a.Secrets, Resolve: a.resolveRemnawaveConn})
 }

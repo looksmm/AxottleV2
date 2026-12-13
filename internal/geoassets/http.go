@@ -17,6 +17,7 @@ type flowOption struct {
 	Name string `json:"name"`
 }
 type result struct {
+	Routing *routingInfo `json:"routing,omitempty"`
 	state
 	Manage      bool         `json:"manage"`
 	Assign      bool         `json:"assign"`
@@ -85,12 +86,16 @@ func ensure(ctx context.Context, db *sql.DB) error {
 	_, err := db.ExecContext(ctx, schema)
 	return err
 }
-func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, action string, can func(string) bool) {
+func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, action string, can func(string) bool, routing *Routing) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	manage := can("geo_assets.manage")
 	assign := manage && can("connection_units.edit")
 	if !can("geo_assets.view") || r.Method != "GET" && !manage {
 		problem(w, 403, "Недостаточно прав GeoAssets.")
+		return
+	}
+	if action == "routing" {
+		routing.serve(w, r, db, project, actor, can)
 		return
 	}
 	if action == "check" {
@@ -147,6 +152,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		if saved.Release != nil {
 			res.Rules = saved.Policy.Rules()
 			res.Happ = saved.Policy.Happ(saved.Release)
+			res.Routing = routing.info(ctx, db, project, res.Happ, can)
 		}
 		send(w, 200, res)
 		return
@@ -243,9 +249,37 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			return
 		}
 	}
+	syncNow := false
+	if saved.Release != nil && routing != nil && routing.Secrets != nil && saved.Policy.Happ(saved.Release) != res.Happ {
+		j, e := loadJournal(ctx, routing.Secrets.WithTx(tx), project)
+		if e != nil {
+			unavailable(w)
+			return
+		}
+		if j.Intent != nil {
+			problem(w, 409, errUnknown.Error())
+			return
+		}
+		syncNow = j.Active != nil && j.Active.Auto
+		if syncNow && !canPublish(can) {
+			problem(w, 403, "Включена синхронизация с Remnawave. "+errDenied.Error())
+			return
+		}
+	}
 	if tx.Commit() != nil {
 		unavailable(w)
 		return
+	}
+	var syncErr error
+	if syncNow {
+		_, syncErr = routing.execute(ctx, db, project, actor, subscriptionRequest{Version: res.Version}, true)
+	}
+	res.Routing = routing.info(ctx, db, project, res.Happ, can)
+	if syncErr != nil {
+		res.Routing.Failed = true
+		res.Routing.Message = "Direct сохранён. Выдача не подтверждена. " + syncErr.Error()
+	} else if syncNow && !res.Routing.Failed && res.Routing.Current {
+		res.Routing.Message = "Remnawave подтвердил запись routing. Обновите тестовую подписку для проверки."
 	}
 	send(w, 200, res)
 }
