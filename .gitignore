@@ -10,3 +10,4 @@ __pycache__/
 /web/admin/public/_assets/
 /internal/coreui/static/*
 !/internal/coreui/static/.gitkeep
+/internal/subpage/web/node_modules/

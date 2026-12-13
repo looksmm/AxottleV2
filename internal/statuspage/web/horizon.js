@@ -1,7 +1,6 @@
 'use strict';
 
-function graphic(id, w, h, scale = 2) {
-  const el = document.querySelector('#' + id);
+function graphic(el, w, h, scale = 2) {
   el.width = w * scale;
   el.height = h * scale;
   const c = el.getContext('2d');
@@ -16,10 +15,10 @@ function grad(c, x, y, u, v, cols) {
   cols.forEach((s, i) => g.addColorStop(i / (cols.length - 1), s));
   return g;
 }
-function mountain() {
+function mountain(canvas = document.getElementById('sky')) {
   const w = 1520,
     h = 522,
-    c = graphic('sky', w, h),
+    c = graphic(canvas, w, h),
     rnd = seed(3388);
   function noise(x, z) {
     let a = Math.floor(x),

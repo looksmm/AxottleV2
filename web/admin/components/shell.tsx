@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import {
   Activity,
   Globe2,
+  QrCode,
   FileClock,
   FolderOpen,
   Workflow,
@@ -60,6 +61,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
     },
     ...(session.can("geo_assets.view")
       ? [{ href: "/new/geo-assets", label: "Маршрутизация", icon: Globe2 }] : []),
+    ...(session.can("subscription_page.view")
+      ? [{ href: "/new/subscription-page", label: text("Страница подписок", "Subscription page"), icon: QrCode }] : []),
     ...(session.can("statuspage.view")
       ? [{ href: "/new/statuspage", label: "Statuspage", icon: Activity }] : []),
     ...(presentation.node_agents === "enabled" && session.can("nodes.view")

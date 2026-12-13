@@ -17,6 +17,7 @@ import (
 	"github.com/looksmm/axottle/internal/geoassets"
 	"github.com/looksmm/axottle/internal/staticui"
 	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/axottle/internal/subpage"
 )
 
 var (
@@ -229,6 +230,9 @@ func (h *staticUIHandler) serveHTML(w http.ResponseWriter, r *http.Request, full
 	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") {
 		raw = geoassets.AdjustLegacy(raw)
 	}
+	if h.geoDirect && strings.HasSuffix(full, "/new/subscription-page.html") {
+		raw = subpage.AdjustLegacy(raw)
+	}
 	if strings.HasSuffix(full, "/new/statuspage.html") {
 		raw = statuspage.AdjustLegacy(raw)
 	}
@@ -326,6 +330,9 @@ func (h *staticUIHandler) extractRSCFromHTML(full string) ([]byte, bool) {
 	}
 	if h.geoDirect && strings.HasSuffix(full, "/new/geo-assets.html") {
 		raw = geoassets.AdjustLegacy(raw)
+	}
+	if h.geoDirect && strings.HasSuffix(full, "/new/subscription-page.html") {
+		raw = subpage.AdjustLegacy(raw)
 	}
 	if strings.HasSuffix(full, "/new/statuspage.html") {
 		raw = statuspage.AdjustLegacy(raw)

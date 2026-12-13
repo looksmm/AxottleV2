@@ -31,6 +31,7 @@ import (
 	"github.com/looksmm/axottle/internal/pointjson"
 	"github.com/looksmm/axottle/internal/staticui"
 	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/axottle/internal/subpage"
 	"github.com/looksmm/axottle/internal/version"
 	"github.com/looksmm/axottle/packaging/agentupdates"
 	"github.com/looksmm/axottle/packaging/nativeagent"
@@ -393,7 +394,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine == nil && s.apiPlane != nil {
-		if geoassets.AdminAsset(w, request) || statuspage.AdminAsset(w, request) {
+		if geoassets.AdminAsset(w, request) || statuspage.AdminAsset(w, request) || subpage.Asset(w, request) {
+			return
+		}
+		if slug, ok := strings.CutPrefix(r.URL.Path, "/subscription-theme/"); ok && s.apiPlane.SubscriptionPages != nil {
+			s.apiPlane.SubscriptionPages.Public(w, request, slug)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/routing/") {

@@ -22,6 +22,7 @@ import (
 
 	"github.com/looksmm/axottle/internal/auth"
 	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/axottle/internal/subpage"
 )
 
 const (
@@ -70,8 +71,9 @@ func (o *Operator) CanAccessProject(projectID string) bool {
 // Postgres (auth/me, projects, node agent, task queue async/sync, metrics, services)
 // so core requests no longer depend on the closed Axottle Engine.
 type APIPlane struct {
-	StatusPages   *statuspage.Store
-	RolloutPolicy interface {
+	StatusPages       *statuspage.Store
+	SubscriptionPages *subpage.Store
+	RolloutPolicy     interface {
 		Release() (string, string)
 		RegisterRollout(project, node, agent, prefix string) (string, error)
 	}
@@ -94,9 +96,10 @@ func NewAPIPlane(db *sql.DB, agents *AgentPlane) *APIPlane {
 		return nil
 	}
 	return &APIPlane{
-		StatusPages: statuspage.New(db),
-		db:          db,
-		agents:      agents,
+		StatusPages:       statuspage.New(db),
+		SubscriptionPages: subpage.New(db),
+		db:                db,
+		agents:            agents,
 	}
 }
 
@@ -173,6 +176,19 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 	if key, ok := strings.CutPrefix(p, "/api/v1/geo-assets/"); ok && !a.HasEngine && (key == "direct" || key == "direct/check" || key == "direct/preview" || key == "direct/routing" || key == "direct/clients") {
 		a.handleGeoDirect(w, r, strings.TrimPrefix(key, "direct/"))
+		return true
+	}
+	if action, ok := strings.CutPrefix(p, "/api/v1/subscription-page/horizon/"); ok && a.SubscriptionPages != nil && !a.HasEngine {
+		op, allowed := a.requireOperator(w, r)
+		if !allowed {
+			return true
+		}
+		pid := r.Header.Get("X-Axottle-Project")
+		if pid == "" || !op.allowsResource(r, pid) {
+			writeJSON(w, 403, map[string]string{"error": "Выберите доступный проект."})
+			return true
+		}
+		a.SubscriptionPages.Manage(w, r, pid, op.ID, action, op.Can)
 		return true
 	}
 	if action, ok := strings.CutPrefix(p, "/api/v1/statuspage/"); ok && a.StatusPages != nil && !a.HasEngine {
