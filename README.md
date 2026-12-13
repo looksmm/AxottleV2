@@ -23,9 +23,9 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 ## What you can do
 
-### Nodes and providers
+### Nodes
 
-Connect existing servers over SSH or create VPS instances through supported provider APIs. Choose an account, region, plan and operating system; install services, agents and TLS. Manage node groups and server deletion where the provider adapter supports it, with explicit controls for destructive operations.
+Connect existing servers over SSH or import nodes from Remnawave. Configure agents, services and TLS, and organize nodes into groups. Node cards display the hosting company and its logo. Removing a node from the panel leaves the rented server running.
 
 ### Flow Studio
 
@@ -37,7 +37,7 @@ Manage HAProxy servers, routes, pools, connection limits and port rotation. Run 
 
 ### Flow Guard and RescueFlow
 
-Build recovery scenarios with checks, conditions and explicit action branches. Reprovision a server, replace a node, transfer its role in Flow and switch routes where supported. Choose manual execution or permitted automation, then follow each attempt in the execution history. Available provider actions depend on the adapter.
+Build recovery scenarios with checks, conditions and explicit action branches. Switch routes where supported, choose manual execution or permitted automation and follow each attempt in the execution history.
 
 ### Multiple Remnawave panels
 

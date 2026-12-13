@@ -12,7 +12,7 @@ import (
 
 // handleRealDBSubsystems serves real Postgres-backed data and mutations for
 // security profiles, detectors, egress guard, Cloudflare & Telegram integrations,
-// anti-abuse policy/incidents/signals/identities, provider bundles, agent update
+// anti-abuse policy/incidents/signals/identities, agent update
 // rollouts and persisted health settings.
 func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
@@ -115,11 +115,6 @@ func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request
 		return true
 	case r.Method == http.MethodGet && p == "/api/v1/abuse/summary":
 		a.handleAbuseSummary(w, r)
-		return true
-
-	// --- Provider Bundles (real 47 rows in provider_bundles) ---
-	case r.Method == http.MethodGet && p == "/api/v1/providers/bundles":
-		a.handleListProviderBundles(w, r)
 		return true
 
 	// Fork rollouts use the signed node schedule, separately from Engine jobs.
@@ -806,50 +801,6 @@ func (a *APIPlane) handleAbuseSummary(w http.ResponseWriter, r *http.Request) {
 		"signals_count":   totalSig,
 		"summary":         map[string]any{"open": openInc, "total": totalInc, "signals": totalSig},
 	})
-}
-
-func (a *APIPlane) handleListProviderBundles(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT id, name, coalesce(version,'1.0.0'), coalesce(author,''), coalesce(type,'provider'),
-		       coalesce(capabilities_json::text,'{}'), coalesce(icon_url,''), coalesce(docs_url,''),
-		       coalesce(status,'available'), coalesce(description,'')
-		FROM provider_bundles ORDER BY name ASC`)
-	list := make([]map[string]any, 0)
-	seen := map[string]bool{}
-	if err == nil {
-		for rows.Next() {
-			var id, name, ver, auth, typ, capsRaw, icon, docs, st, desc string
-			if rows.Scan(&id, &name, &ver, &auth, &typ, &capsRaw, &icon, &docs, &st, &desc) == nil {
-				caps := map[string]any{}
-				_ = json.Unmarshal([]byte(capsRaw), &caps)
-				seen[strings.ToLower(id)] = true
-				list = append(list, map[string]any{
-					"id": id, "name": name, "version": ver, "author": auth, "type": typ,
-					"capabilities": caps, "icon_url": icon, "docs_url": docs, "status": st, "description": desc,
-				})
-			}
-		}
-		_ = rows.Close()
-	}
-	for _, p := range customHostingProviders {
-		if seen[strings.ToLower(p.ID)] {
-			continue
-		}
-		logo := ""
-		if p.Domain != "" {
-			logo = "https://www.google.com/s2/favicons?domain=" + p.Domain + "&sz=64"
-		}
-		list = append(list, map[string]any{
-			"id": p.ID, "name": p.Name, "version": "1.0.0", "author": "looksmm", "type": "provider",
-			"capabilities": map[string]any{"manual_vps": true}, "icon_url": logo, "docs_url": p.DocsURL,
-			"status": "installed", "description": p.Name + " (" + p.Domain + ")",
-		})
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"bundles": list, "items": list, "count": len(list)})
 }
 
 // Engine history has no project_id. Only show orders whose complete set

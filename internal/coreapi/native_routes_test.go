@@ -598,8 +598,7 @@ func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 	traffic_status text, source text, management_mode text, runtime_mode text, node_type text, country_code text, country_name text, city text,
 	location_json jsonb, ssh_port int, ssh_user text, ssh_auth_mode text, node_port int, config_profile_uuid text, dns_mode text, cert_mode
 	text, domain_source text, domain_config_json jsonb, security_profile_id text, monitoring_config_json jsonb, recovery_config_json jsonb,
-	custom_geo_files jsonb, weight int, priority int, uplink_mbps int, provider_plugin_id text, provider_instance_id text, provisioning_mode
-	text, provider_bundle_id text, provider_account_id text, provider_resource_id text, provider_plan_code text, notes text, tags_json jsonb,
+	custom_geo_files jsonb, weight int, priority int, uplink_mbps int, notes text, tags_json jsonb,
 	pools_json jsonb, cert_issuer text, cert_not_after timestamptz, cert_days_left int, cert_source text, cert_checked_at timestamptz,
 	cert_last_error text, last_security_check_status text, last_security_check_error text, last_security_services_overall text,
 	last_security_services_report_json jsonb, project_id text, created_at timestamptz default now(), updated_at timestamptz default now(),

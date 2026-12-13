@@ -12,59 +12,52 @@ import (
 	"time"
 )
 
+// Display metadata for manual nodes. No accounts or external actions.
 type hostingProviderDef struct {
 	ID      string
 	Name    string
 	Domain  string
-	DocsURL string
 	Aliases []string
 }
 
-var customHostingProviders = []hostingProviderDef{
+var hostingLabels = []hostingProviderDef{
 	{
 		ID:      "qwins-hoster",
 		Name:    "QWINS hoster",
 		Domain:  "qwins.co",
-		DocsURL: "https://qwins.co/en",
 		Aliases: []string{"qwins", "qwins.co", "qwins hoster"},
 	},
 	{
 		ID:      "dhost-su",
 		Name:    "dhost.su",
 		Domain:  "dhost.su",
-		DocsURL: "https://dhost.su",
 		Aliases: []string{"dhost", "dhost.su"},
 	},
 	{
 		ID:      "reg-ru",
 		Name:    "REG.RU / Рег.ру",
 		Domain:  "www.reg.ru",
-		DocsURL: "https://www.reg.ru",
 		Aliases: []string{"reg.ru", "regru", "рег.ру"},
 	},
 	{
 		ID:      "serv-host",
 		Name:    "Serv.Host",
 		Domain:  "serv.host",
-		DocsURL: "https://serv.host",
 		Aliases: []string{"serv.host", "servhost"},
 	},
 	{
 		ID:      "aeza",
 		Name:    "Aeza",
 		Domain:  "aeza.net",
-		DocsURL: "https://aeza.net",
 		Aliases: []string{"aeza", "aeza.net"},
 	},
-}
 
-var extraProviderAliases = []hostingProviderDef{
-	{ID: "ruvds", Name: "RUVDS", Domain: "ruvds.com", DocsURL: "https://ruvds.com", Aliases: []string{"ruvds"}},
-	{ID: "astra", Name: "Astra", Domain: "astra.hosting", DocsURL: "", Aliases: []string{"astra"}},
-	{ID: "takehost", Name: "TakeHost", Domain: "takehost.org", DocsURL: "", Aliases: []string{"takehost"}},
-	{ID: "hetzner", Name: "Hetzner", Domain: "hetzner.com", DocsURL: "https://hetzner.com", Aliases: []string{"hetzner"}},
-	{ID: "timeweb", Name: "Timeweb Cloud", Domain: "timeweb.cloud", DocsURL: "https://timeweb.cloud", Aliases: []string{"timeweb"}},
-	{ID: "selectel", Name: "Selectel", Domain: "selectel.ru", DocsURL: "https://selectel.ru", Aliases: []string{"selectel"}},
+	{ID: "ruvds", Name: "RUVDS", Domain: "ruvds.com", Aliases: []string{"ruvds"}},
+	{ID: "astra", Name: "Astra", Domain: "astra.hosting", Aliases: []string{"astra"}},
+	{ID: "takehost", Name: "TakeHost", Domain: "takehost.org", Aliases: []string{"takehost"}},
+	{ID: "hetzner", Name: "Hetzner", Domain: "hetzner.com", Aliases: []string{"hetzner"}},
+	{ID: "timeweb", Name: "Timeweb Cloud", Domain: "timeweb.cloud", Aliases: []string{"timeweb"}},
+	{ID: "selectel", Name: "Selectel", Domain: "selectel.ru", Aliases: []string{"selectel"}},
 }
 
 func bundledProviderIcon(id string) string {
@@ -89,10 +82,7 @@ func inferProviderFromName(name string) (id, display, logoURL string) {
 	if lower == "" {
 		return "", "", ""
 	}
-	all := make([]hostingProviderDef, 0, len(customHostingProviders)+len(extraProviderAliases))
-	all = append(all, customHostingProviders...)
-	all = append(all, extraProviderAliases...)
-	for _, p := range all {
+	for _, p := range hostingLabels {
 		for _, a := range p.Aliases {
 			if strings.Contains(lower, "["+a+"]") || strings.Contains(lower, "("+a+")") || strings.Contains(lower, " "+a) || strings.HasPrefix(lower, a+" ") {
 				logo := bundledProviderIcon(p.ID)

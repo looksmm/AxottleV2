@@ -131,9 +131,6 @@ const nodeSelectColumns = `
 		       coalesce(n.monitoring_config_json::text,'{}'), coalesce(n.recovery_config_json::text,'{}'),
 		       coalesce(n.custom_geo_files::text,'[]'),
 		       coalesce(n.weight,100), coalesce(n.priority,0), coalesce(n.uplink_mbps,0),
-		       coalesce(n.provider_plugin_id,''), coalesce(n.provider_instance_id,''),
-		       coalesce(n.provisioning_mode,'manual'), coalesce(n.provider_bundle_id,''),
-		       coalesce(n.provider_account_id,''), coalesce(n.provider_resource_id,''), coalesce(n.provider_plan_code,''),
 		       coalesce(n.notes,''), coalesce(n.tags_json::text,'[]'), coalesce(n.pools_json::text,'[]'),
 		       coalesce(n.cert_issuer,''), n.cert_not_after, coalesce(n.cert_days_left, 0), coalesce(n.cert_source,''),
 		       n.cert_checked_at, coalesce(n.cert_last_error,''),
@@ -263,7 +260,6 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 	var sshPort, nodePort, weight, priority, uplinkMbps, certDays int
 	var sshUser, sshAuthMode, cfgProfUUID, dnsMode, certMode, domSource, domCfgRaw string
 	var secProfID, monCfgRaw, recCfgRaw, geoFilesRaw string
-	var provPluginID, provInstID, provMode, provBundleID, provAcctID, provResID, provPlanCode string
 	var notes, tagsRaw, poolsRaw, certIssuer, certSource, certLastErr string
 	var lastSecSt, lastSecErr, lastSecSvcOverall, lastSecSvcRepRaw, projID string
 	var agStatus, agVer, osFamily, osDistro, osVersion, kernelVer, arch, capsRaw, healthSt, rwStatus, rwRawJSON, activeFlowsRaw, svcsRaw string
@@ -280,7 +276,6 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		&dnsMode, &certMode, &domSource, &domCfgRaw,
 		&secProfID, &monCfgRaw, &recCfgRaw, &geoFilesRaw,
 		&weight, &priority, &uplinkMbps,
-		&provPluginID, &provInstID, &provMode, &provBundleID, &provAcctID, &provResID, &provPlanCode,
 		&notes, &tagsRaw, &poolsRaw,
 		&certIssuer, &certNotAfter, &certDays, &certSource, &certCheckedAt, &certLastErr,
 		&lastSecSt, &lastSecErr, &lastSecSvcOverall, &lastSecSvcRepRaw,
@@ -474,13 +469,6 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		"weight":                         weight,
 		"priority":                       priority,
 		"uplink_mbps":                    uplinkMbps,
-		"provider_plugin_id":             provPluginID,
-		"provider_instance_id":           provInstID,
-		"provisioning_mode":              provMode,
-		"provider_bundle_id":             provBundleID,
-		"provider_account_id":            provAcctID,
-		"provider_resource_id":           provResID,
-		"provider_plan_code":             provPlanCode,
 		"notes":                          notes,
 		"tags":                           tags,
 		"pools":                          pools,

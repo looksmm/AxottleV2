@@ -97,7 +97,7 @@ func TestStaticUIHandlerRoutesAndFlowToolsInjection(t *testing.T) {
 
 func TestRetiredModulesDoesNotFallBackToUIOrEngine(t *testing.T) {
 	dir := t.TempDir()
-	for _, file := range []string{"index.html", "new/cdn.html", "new/support.html", "new/support/tickets.html", "_next/static/chunks/app/new/support/page-test.js"} {
+	for _, file := range []string{"index.html", "new/providers.html", "new/providers/orders.html", "new/cdn.html", "new/support.html", "new/support/tickets.html", "_next/static/chunks/app/new/support/page-test.js"} {
 		name := filepath.Join(dir, file)
 		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
 			t.Fatal(err)
@@ -117,6 +117,10 @@ func TestRetiredModulesDoesNotFallBackToUIOrEngine(t *testing.T) {
 		"/new/cdn", "/new/cdn.html", "/new/cdn.txt", "/new/%63dn", "/_next/static/chunks/app/new/cdn/page-test.js",
 		"/api/v1/cdn/operations/id", "/api/v1/cdn-providers", "/api/v1/cdn-provider", "/api/v1/cdn-provider-accounts?include_archived=1",
 		"/api/v1/cdn-provider-accounts/x/check", "/api/v1/telegram-proxies", "/api/v1/telegram-proxies/1/deploy",
+		"/new/providers", "/new/providers.html", "/new/providers/orders", "/new/providers/orders.html", "/new/providers/orders.txt",
+		"/new/%70roviders", "/new/providers.segments/tree.rsc", "/_next/static/chunks/app/new/providers/orders/page.js",
+		"/api/v1/providers", "/api/v1/providers/accounts", "/api/v1/%70roviders/accounts/id/check", "/api/v1/providers/bundles",
+		"/api/v1/providers/events", "/api/v1/providers/provisions/id", "/api/v1/providers/provisions",
 		"/new/telepurte", "/new/telepurte/", "/new/telepurte.html", "/new/telepurte.txt", "/new/telepurte.segments/_tree.segment.rsc",
 		"/new/%74elepurte", "/telepurte/sso", "/_next/static/chunks/app/new/telepurte/page-old.js",
 		"/api/v1/telepurte", "/api/v1/telepurte/setup", "/api/v1/telepurte/installation", "/api/v1/telepurte/inventory/status", "/api/v1/telepurte/users/status",
@@ -136,7 +140,7 @@ func TestRetiredModulesDoesNotFallBackToUIOrEngine(t *testing.T) {
 		}
 	}
 	for _, p := range []string{"/new/nodes/support", "/new/supporting", "/api/v1/supporting", "/api/v1/projects/support", "/new/connection-units/test",
-		"/new/nodes/telepurte", "/api/v1/projects/telepurte", "/new/telepurte-project", "/statuspage/sso", "/new/connection-units/cdn", "/new/providers", "/api/v1/providers/accounts", "/api/v1/notifications/telegram", "/api/v1/auth/telegram", "/api/v1/integrations/cloudflare", "/api/v1/geo-assets/profiles", "/api/v1/statuspage/instances",
+		"/new/nodes/telepurte", "/api/v1/projects/telepurte", "/new/telepurte-project", "/statuspage/sso", "/new/connection-units/cdn", "/api/v1/auth/providers", "/api/v1/health/external-providers", "/axottle-assets/provider-icon?domain=dhost.su", "/new/nodes/providers", "/api/v1/projects/providers", "/new/providers-extra", "/api/v1/notifications/telegram", "/api/v1/auth/telegram", "/api/v1/integrations/cloudflare", "/api/v1/geo-assets/profiles", "/api/v1/statuspage/instances",
 	} {
 		if !publicPathAllowed(httptest.NewRequest("GET", p, nil).URL) {
 			t.Errorf("unrelated page blocked: %s", p)
@@ -164,6 +168,22 @@ func TestGeoDirectLegacyRoute(t *testing.T) {
 			if w.Code != 200 || strings.Contains(w.Body.String(), "page-axottle-direct.js") != want || strings.Contains(w.Body.String(), chunk) == want {
 				t.Fatalf("native=%v path=%s code=%v body=%s", native, path, w.Code, w.Body.String())
 			}
+		}
+	}
+}
+
+func TestRetiredVPSDeleteOption(t *testing.T) {
+	gateway := &Server{config: Config{SourceEngine: true}, proxy: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })}
+	for path, want := range map[string]int{
+		"/api/v1/nodes/a?provider=1":                     404,
+		"/api/v1/nodes/a?remnawave=true&%70rovider=true": 404,
+		"/api/v1/nodes/a?remnawave=true":                 204,
+		"/api/v1/nodes/a":                                204,
+	} {
+		w := httptest.NewRecorder()
+		gateway.ServeHTTP(w, httptest.NewRequest("DELETE", path, nil))
+		if w.Code != want {
+			t.Errorf("DELETE %s returned %d, want %d", path, w.Code, want)
 		}
 	}
 }

@@ -83,7 +83,7 @@ const (
 	PermAccountsManage Permission = "accounts.manage"
 
 	// General panel settings: notifications, integrations, panel/agent
-	// updates, cloud providers, internal tokens.
+	// updates and internal tokens.
 	PermSettingsView   Permission = "settings.view"
 	PermSettingsManage Permission = "settings.manage"
 

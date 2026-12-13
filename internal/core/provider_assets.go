@@ -26,7 +26,15 @@ func serveProviderIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data []byte
-	switch domain := strings.ToLower(r.URL.Query().Get("domain")); domain {
+	// The static node picker tries these filenames before its logo URL.
+	domain := strings.ToLower(r.URL.Query().Get("domain"))
+	switch r.URL.Path {
+	case "/assets/providers/dhost-su.png":
+		domain = "dhost.su"
+	case "/assets/providers/qwins-hoster.png":
+		domain = "qwins.co"
+	}
+	switch domain {
 	case "dhost.su":
 		data = dhostIcon
 		w.Header().Set("Content-Type", "image/png")

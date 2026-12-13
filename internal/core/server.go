@@ -338,7 +338,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// the public proxy, including unrecognised future internal endpoints.
 	request := s.proxyRequest(r)
 	authhttp.SecurityHeaders(w, request.URL.Scheme == "https")
-	if !publicPathAllowed(r.URL) {
+	// Fail closed if an old tab still requests deletion of a rented VPS.
+	// Never forward this option to a paired Engine or silently remove just the node.
+	if !publicPathAllowed(r.URL) || (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/nodes/") && r.URL.Query().Has("provider")) {
 		http.NotFound(w, r)
 		return
 	}
@@ -389,7 +391,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		agentupdates.Serve(w, r)
 		return
 	}
-	if r.URL.Path == "/axottle-assets/provider-icon" {
+	switch r.URL.Path {
+	case "/axottle-assets/provider-icon", "/assets/providers/dhost-su.png", "/assets/providers/qwins-hoster.png":
 		serveProviderIcon(w, r)
 		return
 	}

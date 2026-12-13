@@ -2,7 +2,7 @@
 
 Ветка независимой реализации использует Go-код из этого репозитория для Core, Engine и Agent. Core запускает соседний axottle-engine и связывается с ним через закрытый Unix-сокет. Версия пары содержит коммит сборки. Agent работает от обычного пользователя и соединяется с панелью по HTTPS.
 
-## Обновление внешнего интерфейса в flow-126
+## Обновление внешнего интерфейса в flow-132
 
 Если указан `AXOTTLE_STATIC_UI_DIR`, Core загружает отдельный статический экспорт Next.js. Обновление Core не заменяет этот каталог. Интерфейсу из `web/admin` миграция не нужна.
 
@@ -21,15 +21,24 @@ node scripts/open-core/prune-support.cjs /path/to/ui-original /path/to/ui-112
 node scripts/open-core/prune-integrations.cjs /path/to/ui-112 /path/to/ui-113
 ~~~
 
-Для сборок flow-113–125 выполните последний шаг. Он удаляет Telepúrte из меню, настроек операторов, карточек нод, массовых операций и обработчиков входа. Установка агента по SSH и вход в Statuspage сохраняются.
+Для сборок flow-113–125 выполните следующий шаг. Он удаляет Telepúrte из меню, настроек операторов, карточек нод, массовых операций и обработчиков входа. Установка агента по SSH и вход в Statuspage сохраняются.
 
 ~~~sh
 node scripts/open-core/prune-telepurte.cjs /path/to/ui-113 /path/to/ui-126
 ~~~
 
-Сценарии сверяют исходные файлы по SHA-256 и записывают результат в новый каталог вне исходного. Списки совместимых файлов лежат в `scripts/open-core/legacy-ui-files.json`, `scripts/open-core/flow-112-ui.json` и `scripts/open-core/flow-113-ui.json`. При несовпадении версии подготовка останавливается. Для другой сборки нужны её исходники или отдельная миграция.
+Для сборок flow-126–131 уберите раздел «Провайдеры», историю заказов VPS и связанные действия в мастере нод, Flow Guard и настройках MCP.
 
-Сохраните прежние Core и интерфейс для отката. Укажите каталог `ui-126` в `AXOTTLE_STATIC_UI_DIR` и перезапустите Core вместе с обновлением бинарного файла. Проверьте вход, холст Flow, карточку ноды, настройки и разрешения. Адреса `/new/support`, `/new/cdn`, `/new/telepurte`, `/api/v1/telepurte/setup`, `/api/v1/cdn-provider-accounts` и `/api/v1/telegram-proxies` должны возвращать HTTP 404. Старая ссылка `/new/connection-units?section=telegram` открывает обзор.
+~~~sh
+AXOTTLE_UI_126_FIXTURE=/path/to/ui-126 node --test scripts/open-core/prune-providers.test.cjs
+node scripts/open-core/prune-providers.cjs /path/to/ui-126 /path/to/ui-132
+~~~
+
+Мастер подключает готовую машину по SSH и сохраняет выбор существующей ноды Remnawave. Для названия и логотипа хостера в карточке достаточно справочных данных ноды. Вход через Telegram, DNS, ручная установка через cloud-init и внешние проверки сети работают независимо от раздела заказов. Запрос удаления ноды со старым параметром `provider` отклоняется целиком. Если у вас ранее были платные серверы, их аренда и оплата продолжаются в кабинете хостера.
+
+Сценарии сверяют исходные файлы по SHA-256 и записывают результат в новый каталог вне исходного. Списки совместимых файлов лежат в `scripts/open-core/legacy-ui-files.json`, `scripts/open-core/flow-112-ui.json`, `scripts/open-core/flow-113-ui.json` и `scripts/open-core/flow-126-ui.json`. При несовпадении версии подготовка останавливается. Для другой сборки нужны её исходники или отдельная миграция.
+
+Сохраните прежние Core и интерфейс для отката. Укажите каталог `ui-132` в `AXOTTLE_STATIC_UI_DIR` и перезапустите Core вместе с обновлением бинарного файла. Проверьте вход, холст Flow, карточку ноды, настройки и разрешения. Адреса `/new/providers`, `/new/providers/orders`, `/api/v1/providers/accounts`, `/api/v1/providers/provisions`, `/new/support`, `/new/cdn`, `/new/telepurte`, `/api/v1/telepurte/setup`, `/api/v1/cdn-provider-accounts` и `/api/v1/telegram-proxies` должны возвращать HTTP 404. Старая ссылка `/new/connection-units?section=telegram` открывает обзор.
 
 Core игнорирует сохранённые `support.access`, `cdn.view` и `cdn.manage`. Новые назначения этих прав отклоняются. Исторические таблицы и учётные записи в базе сохраняются. Миграция не удаляет внешние ресурсы, службы нод или существующие графы Flow.
 

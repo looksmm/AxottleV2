@@ -169,7 +169,7 @@ func (a *APIPlane) handleFullEngineCompat(w http.ResponseWriter, r *http.Request
 		"agent/update-rollouts", "agent/cloud-init-campaign", "agent/fleet-enrollment", "onboarding",
 		"security", "abuse", "performance-profiles", "openflux", "censor-check",
 		"decoy", "geo-assets", "integrations/cloudflare", "settings", "security-profiles", "transit-pool-policies",
-		"internal-tokens", "mcp", "notifications/telegram", "providers", "statuspage",
+		"internal-tokens", "mcp", "notifications/telegram", "statuspage",
 		"subscription-presentation",
 	} {
 		path := "/api/v1/" + root

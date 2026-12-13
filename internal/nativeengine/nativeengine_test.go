@@ -173,7 +173,7 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		{http.MethodGet, "/api/v1/cdn-providers", false},
 		{http.MethodGet, "/api/v1/cdn-provider-accounts", false},
 		{http.MethodGet, "/api/v1/notifications/telegram", true},
-		{http.MethodGet, "/api/v1/providers/accounts", true},
+		{http.MethodGet, "/api/v1/providers/accounts", false},
 		{http.MethodGet, "/api/v1/support/proxies", false},
 		{http.MethodGet, "/api/v1/nodes", true},
 		{http.MethodGet, "/api/v1/nodes/node1", true},
@@ -257,7 +257,11 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		{http.MethodGet, "/api/v1/abuse/signals", true},
 		{http.MethodGet, "/api/v1/abuse/service-identities", true},
 		{http.MethodGet, "/api/v1/abuse/summary", true},
-		{http.MethodGet, "/api/v1/providers/bundles", true},
+		{http.MethodGet, "/api/v1/providers/bundles", false},
+		{http.MethodPost, "/api/v1/providers/provisions", false},
+		{http.MethodDelete, "/api/v1/providers/accounts/a", false},
+		{http.MethodGet, "/api/v1/providers/events", false},
+		{http.MethodGet, "/api/v1/health/external-providers", true},
 		{http.MethodGet, "/api/v1/agent/update-rollouts", true},
 		{http.MethodGet, "/api/v1/agent/update-rollouts/roll1", true},
 		{http.MethodGet, "/api/v1/support/settings", false},
@@ -306,7 +310,7 @@ func TestParseSinceDuration(t *testing.T) {
 }
 
 func TestNodeProviderCountryAndScoreEnrichment(t *testing.T) {
-	// 1. All 5 requested providers must be recognized and present in customHostingProviders
+	// 1. Host labels and logos remain available without a hosting API.
 	for _, tc := range []struct {
 		name     string
 		wantID   string
@@ -367,10 +371,10 @@ type nodeTrafficTestRow struct {
 
 func (r nodeTrafficTestRow) Scan(dest ...any) error {
 	*dest[8].(*string) = r.stored
-	*dest[56].(*string) = "online" // agent status
-	*dest[67].(*string) = r.snapshot
-	*dest[68].(*string) = r.activeFlows
-	*dest[69].(*bool) = r.drained
+	*dest[49].(*string) = "online" // agent status
+	*dest[60].(*string) = r.snapshot
+	*dest[61].(*string) = r.activeFlows
+	*dest[62].(*bool) = r.drained
 	return nil
 }
 

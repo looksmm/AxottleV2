@@ -35,3 +35,13 @@ func TestProviderCatalogAndIcons(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeHostIconPaths(t *testing.T) {
+	for name, icon := range map[string][]byte{"dhost-su": dhostIcon, "qwins-hoster": qwinsIcon} {
+		w := httptest.NewRecorder()
+		(&Server{}).ServeHTTP(w, httptest.NewRequest("GET", "/assets/providers/"+name+".png", nil))
+		if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), icon) {
+			t.Errorf("%s host label lost its local icon: %d", name, w.Code)
+		}
+	}
+}
