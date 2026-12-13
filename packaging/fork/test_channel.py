@@ -25,12 +25,23 @@ class InstalledCoreTest(unittest.TestCase):
             with self.subTest(target=target):
                 link.symlink_to(target)
                 channel.state(74, "available")
-                with patch.object(channel, "manifest", return_value=(96, "flow-96", "")):
+                with patch.object(channel, "manifest", return_value=(96, "flow-96", "", None)):
                     channel.main("check")
                 status = json.loads((self.state / "status.json").read_text())
                 self.assertEqual(status, {"latest": 96, "status": "current", "base": channel.BASE})
                 self.assertEqual(os.readlink(link), target)
                 link.unlink()
+
+    def test_semver_label_keeps_numeric_update_order(self):
+        (self.state / "current").symlink_to("core-139")
+        with patch.object(channel, "manifest", return_value=(140, "flow-140", "", "1.0.1")):
+            channel.main("check")
+        status = json.loads((self.state / "status.json").read_text())
+        self.assertEqual(status, {"latest":140, "status":"available", "version":"1.0.1", "base":channel.BASE})
+        with patch.object(channel, "manifest", return_value=(138, "flow-138", "", None)):
+            channel.main("check")
+        status = json.loads((self.state / "status.json").read_text())
+        self.assertEqual(status, {"latest":139, "status":"current", "base":channel.BASE})
 
     def test_only_direct_numbered_builds_are_accepted(self):
         link = self.state / "current"

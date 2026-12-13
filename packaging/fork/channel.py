@@ -41,8 +41,11 @@ def atomic(path, content):
     os.chmod(f.name, 0o644)
     os.replace(f.name, path)
 
-def state(latest, status):
-    atomic(STATE / "status.json", json.dumps(dict(latest=latest, status=status, base=BASE)))
+def state(latest, status, version=None):
+    data = dict(latest=latest, status=status, base=BASE)
+    if version:
+        data["version"] = version
+    atomic(STATE / "status.json", json.dumps(data))
 
 def download(url, destination, limit):
     subprocess.run(["curl","--fail","--silent","--show-error","--location","--proto","=https",
@@ -67,7 +70,10 @@ def manifest(work):
     digest=item["linux-"+ARCH]
     if not re.fullmatch(r"[a-f0-9]{64}",digest):
         raise ValueError("invalid digest")
-    return number,tag,digest
+    version=item.get("version")
+    if version is not None and (not isinstance(version,str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,7})(?:\.(?:0|[1-9][0-9]{0,7})){2}",version)):
+        raise ValueError("invalid product version")
+    return number,tag,digest,version
 
 def switch(target):
     tmp=STATE/"next"
@@ -102,14 +108,14 @@ def installed():
         raise ValueError("unexpected installed Core")
     return int(target[5:])
 
-def finish(number,previous):
+def finish(number,previous,version=None):
     if not healthy(number):
         switch("core-"+str(previous));restart()
         if not healthy(previous):
             raise RuntimeError("previous Core failed readiness")
-        state(number,"rolled_back")
+        state(number,"rolled_back",version)
     else:
-        state(number,"current")
+        state(number,"current",version)
     (STATE/"transaction.json").unlink()
 
 def requested_build():
@@ -141,25 +147,25 @@ def main(action):
         tx=STATE/"transaction.json"
         if tx.exists():
             rec=json.loads(tx.read_bytes())
-            finish(rec["next"],rec["previous"])
+            finish(rec["next"],rec["previous"],rec.get("version"))
             return
         current=installed()
         with tempfile.TemporaryDirectory(dir=STATE) as folder:
             work=Path(folder)
             try:
-                number,tag,digest=manifest(work)
+                number,tag,digest,version=manifest(work)
             except Exception:
                 state(current,"offline")
                 raise
             if number<=current:
-                state(current,"current")
+                state(current,"current",version if number==current else None)
                 return
             if requested is not None and requested != number:
-                state(number, "available")
+                state(number,"available",version)
                 return
             if action=="check":
-                state(number,"available");return
-            state(number,"updating")
+                state(number,"available",version);return
+            state(number,"updating",version)
             try:
                 exe=work/"core"
                 download(RELEASES+"/download/"+tag+"/axottle-core-linux-"+ARCH,exe,128<<20)
@@ -171,16 +177,16 @@ def main(action):
                     raise ValueError("Core checksum mismatch")
                 os.chmod(exe,0o755)
                 os.replace(exe,STATE/("core-"+str(number)))
-                atomic(tx,json.dumps(dict(previous=current,next=number)))
+                atomic(tx,json.dumps(dict(previous=current,next=number,version=version)))
                 switch("core-"+str(number));restart()
-                finish(number,current)
+                finish(number,current,version)
             except Exception:
                 if tx.exists():
                     switch("core-"+str(current));restart()
                     if healthy(current):
-                        state(number,"rolled_back");tx.unlink()
+                        state(number,"rolled_back",version);tx.unlink()
                 else:
-                    state(number,"failed")
+                    state(number,"failed",version)
                 raise
 
 if __name__=="__main__":

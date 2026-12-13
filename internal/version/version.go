@@ -20,6 +20,17 @@ import (
 // packager (scripts/release/*) and the Makefile build target.
 var Version = "dev"
 
+// EngineBase pins the protocol and readiness contract of an existing
+// installation independently of the public version of the fork.
+var EngineBase string
+
+func Compatibility() string {
+	if EngineBase != "" {
+		return EngineBase
+	}
+	return Current()
+}
+
 // Release is the logical release identity of a component, in the form
 // "<component>@<version>" (e.g. "axottle@v1.0.1-beta"). It groups every
 // physical build (dist) of the same source version and is the primary key the

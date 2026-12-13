@@ -361,7 +361,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(map[string]any{
+			// Updaters installed before 1.0.0 check "version" against the Engine base.
 			"status": status, "version": s.config.Version, "component": "axottle",
+			"product_version":   version.Current(),
 			"engine_configured": s.engine != nil,
 			"native_engine":     s.apiPlane != nil,
 		})
@@ -377,14 +379,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/install/looksmm-agent.sh" {
-		nativeagent.Serve(w, r, flowtools.Build, version.CurrentCommit())
+		build, commit := flowtools.AgentBuild()
+		nativeagent.Serve(w, r, build, commit)
 		return
 	}
 	if r.Method == http.MethodGet && (r.URL.Path == "/install/axottle-agent-linux-amd64" || r.URL.Path == "/install/axottle-agent-linux-arm64") {
 		arch := strings.TrimPrefix(r.URL.Path, "/install/axottle-agent-linux-")
 		target := "https://github.com/looksmm/axottle/releases/latest/download/looksmm-agent-linux-" + arch
-		if flowtools.Build != "" && flowtools.Build != "dev" {
-			target = "https://github.com/looksmm/axottle/releases/download/flow-" + flowtools.Build + "/looksmm-agent-linux-" + arch
+		if build, _ := flowtools.AgentBuild(); build != "" && build != "dev" {
+			target = "https://github.com/looksmm/axottle/releases/download/flow-" + build + "/looksmm-agent-linux-" + arch
 		}
 		http.Redirect(w, r, target, http.StatusFound)
 		return

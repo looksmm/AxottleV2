@@ -59,9 +59,25 @@ type nodePoll struct {
 var stableAgent = regexp.MustCompile(`^v?(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
 var sourceAgentVersion = regexp.MustCompile(`^looksmm-[0-9a-f]{12}$`)
 
+// Panel-only releases can retain a previously published Agent for both
+// new installs and update policies. A Core version change must not force a
+// new enrollment target when the Agent has not changed.
+var agentBuild, agentCommit string
+
+func AgentBuild() (string, string) {
+	if agentBuild != "" && agentCommit != "" {
+		return agentBuild, agentCommit
+	}
+	return Build, version.CurrentCommit()
+}
+
+func agentTag() string {
+	build, _ := AgentBuild()
+	return "flow-" + build
+}
 func availableSourceAgent() string {
-	rev := version.CurrentCommit()
-	if len(rev) == 40 && sourceAgentVersion.MatchString("looksmm-"+rev[:12]) && validSourceTag.MatchString("flow-"+Build) {
+	revBuild, rev := AgentBuild()
+	if len(rev) == 40 && sourceAgentVersion.MatchString("looksmm-"+rev[:12]) && validSourceTag.MatchString("flow-"+revBuild) {
 		return "looksmm-" + rev[:12]
 	}
 	return ""
@@ -78,7 +94,7 @@ func pollProof(id, node, prefix string) string {
 	h := sha256.Sum256([]byte("axottle-agent-poll-v1/" + id + "/" + node + "/" + prefix))
 	return hex.EncodeToString(h[:])
 }
-func (s *AgentPolicies) Release() (string, string) { return availableSourceAgent(), "flow-" + Build }
+func (s *AgentPolicies) Release() (string, string) { return availableSourceAgent(), agentTag() }
 
 // RegisterRollout binds an existing registration to its schedule without
 // enabling automatic updates. The database, not this file, holds the order.
@@ -244,7 +260,7 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 		// Legacy timers followed upstream/latest. New timers use a runtime pinned by the fork.
 		policy := map[string]any{"enabled": p.Enabled && manager != "", "baseline": p.Baseline}
 		if available := availableSourceAgent(); manager != "" && available != "" && (p.Enabled || p.SourceTarget == available) {
-			policy["source_version"], policy["source_tag"] = available, "flow-"+Build
+			policy["source_version"], policy["source_tag"] = available, agentTag()
 			if p.SourceTarget == available && p.SourceAttempt != "" {
 				policy["source_attempt"] = p.SourceAttempt
 			}
@@ -258,7 +274,7 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 				return
 			}
 			if attempt != "" {
-				policy["source_version"], policy["source_tag"], policy["source_attempt"] = availableSourceAgent(), "flow-"+Build, attempt
+				policy["source_version"], policy["source_tag"], policy["source_attempt"] = availableSourceAgent(), agentTag(), attempt
 			}
 		}
 		if manager != "" && p.Requested != "" && p.RequestedTag != "" {

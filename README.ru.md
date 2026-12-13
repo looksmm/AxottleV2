@@ -2,12 +2,13 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Всё сложное — проще." />
 </p>
 
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.0.0</strong></a></p>
 <p align="center"><strong>Всё сложное — проще.</strong></p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/source-runtime.md">Сборка из исходников</a></p>
 
 Официальный репозиторий форка и источник подписанных обновлений — [looksmm/axottle](https://github.com/looksmm/axottle).
 
-В этой ветке Core, Engine, Agent и Xray собираются из исходников. Порядок запуска на отдельном Linux-сервере, доступные функции и статус переноса приведены в [инструкции](docs/source-runtime.md). Каталог возможностей ниже относится к действующему производственному дистрибутиву.
+В ветке `main` Core, Engine, Agent и Xray собираются из исходников. Порядок запуска на отдельном Linux-сервере, доступные функции и статус переноса приведены в [инструкции](docs/source-runtime.md). Каталог возможностей ниже относится к действующему производственному дистрибутиву.
 
 ---
 
@@ -105,7 +106,7 @@ curl -fsSL https://raw.githubusercontent.com/looksmm/axottle/main/install.sh | b
 
 ```sh
 python3 scripts/open-core/build-ui.py
-go build -trimpath -buildvcs=false -ldflags='-X github.com/looksmm/axottle/internal/version.Version=v2.0.5' -o axottle ./cmd/axottle-core
+go build -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/axottle/internal/version.Version=$(cat VERSION) -X github.com/looksmm/axottle/internal/version.EngineBase=v2.0.5" -o axottle ./cmd/axottle-core
 go test ./...
 ```
 

@@ -34,6 +34,7 @@ var releaseKeyPath = "/usr/local/lib/axottle-fork/release.pub"
 var errInvalidManifest = errors.New("release manifest verification failed")
 
 type channelState struct {
+	Version string    `json:"version,omitempty"`
 	Latest  int       `json:"latest"`
 	Status  string    `json:"status"`
 	Base    string    `json:"base"`
@@ -50,7 +51,7 @@ func diskState() (channelState, error) {
 	if err = json.NewDecoder(io.LimitReader(f, 8192)).Decode(&s); err != nil {
 		return s, err
 	}
-	if s.Base != version.Current() || s.Latest < 1 || s.Latest > 999999 {
+	if s.Base != version.Compatibility() || s.Latest < 1 || s.Latest > 999999 {
 		return s, errors.New("incompatible fork channel")
 	}
 	info, err := f.Stat()
@@ -63,13 +64,39 @@ func diskState() (channelState, error) {
 func tag(n int) string    { return "flow-" + strconv.Itoa(n) }
 func installedBuild() int { n, _ := strconv.Atoi(Build); return n }
 
+// Only numeric sequences are queued and compared. The public label comes
+// from this binary or the verified release manifest, never from a client.
+func publicVersion(v string) bool { return !strings.HasPrefix(v, "v") && stableAgent.MatchString(v) }
+func installedLabel() string {
+	if installedBuild() <= 0 {
+		return "dev"
+	}
+	if publicVersion(version.Current()) {
+		return version.Current()
+	}
+	return tag(installedBuild())
+}
+func (s channelState) label() string {
+	if s.Latest == installedBuild() && s.Latest > 0 {
+		return installedLabel()
+	}
+	if publicVersion(s.Version) {
+		return s.Version
+	}
+	return tag(s.Latest)
+}
+func (s channelState) notesURL() string {
+	v := s.label()
+	if publicVersion(v) {
+		v = "v" + v
+	}
+	return repositoryURL + "/releases/tag/" + v
+}
+
 func versionInfo(s channelState) map[string]any {
 	installed := installedBuild()
 	stamped := installed > 0
-	currentVersion := "dev"
-	if stamped {
-		currentVersion = tag(installed)
-	}
+	currentVersion := installedLabel()
 	available := stamped && s.Latest > installed && s.Status != "offline"
 	current := map[string]any{"stamped": stamped, "current_version": currentVersion,
 		"update_available": available, "can_apply": available && s.Status == "available"}
@@ -81,9 +108,9 @@ func versionInfo(s channelState) map[string]any {
 		current["blocked_reason"] = "Состояние канала обновлений недоступно."
 		return info
 	}
-	latest := tag(s.Latest)
+	latest := s.label()
 	current["latest_version"] = latest
-	current["latest"] = map[string]any{"version": latest, "type": "regular", "channel": "stable", "notes": repositoryURL + "/releases/tag/" + latest}
+	current["latest"] = map[string]any{"version": latest, "type": "regular", "channel": "stable", "notes": s.notesURL()}
 	if s.Status == "offline" {
 		current["blocked_reason"] = "GitHub недоступен. Повторите проверку позже."
 	}
@@ -114,51 +141,56 @@ func fetchSmall(ctx context.Context, url string, limit int64) ([]byte, error) {
 }
 
 type releaseManifest struct {
+	Version          string `json:"version,omitempty"`
 	Repository, Base string
 	Sequence         int
 }
 
-func getLatest(ctx context.Context) (int, error) {
+func getLatest(ctx context.Context) (int, string, error) {
 	raw, err := fetchSmall(ctx, releaseChannelURL+"/releases/latest/download/fork-manifest.json", 8192)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	var m releaseManifest
-	if json.Unmarshal(raw, &m) != nil || m.Repository != Repository || m.Base != version.Current() || m.Sequence < 1 || m.Sequence > 999999 {
-		return 0, errInvalidManifest
+	if json.Unmarshal(raw, &m) != nil || m.Repository != Repository || m.Base != version.Compatibility() || m.Sequence < 1 || m.Sequence > 999999 {
+		return 0, "", errInvalidManifest
 	}
 	sig, err := fetchSmall(ctx, releaseChannelURL+"/releases/download/"+tag(m.Sequence)+"/fork-manifest.sig", 1024)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	pub, err := os.ReadFile(releaseKeyPath)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	block, _ := pem.Decode(pub)
 	if block == nil {
-		return 0, errors.New("invalid release key")
+		return 0, "", errors.New("invalid release key")
 	}
 	key, err := x509.ParsePKIXPublicKey(block.Bytes)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	k, ok := key.(*rsa.PublicKey)
 	if !ok {
-		return 0, errors.New("invalid release key")
+		return 0, "", errors.New("invalid release key")
 	}
 	h := sha256.Sum256(raw)
 	if err = rsa.VerifyPKCS1v15(k, crypto.SHA256, h[:], sig); err != nil {
-		return 0, errInvalidManifest
+		return 0, "", errInvalidManifest
 	}
-	return m.Sequence, nil
+	if m.Version != "" && !publicVersion(m.Version) {
+		return 0, "", errInvalidManifest
+	}
+	return m.Sequence, m.Version, nil
 }
 
 var checks struct {
 	sync.Mutex
-	when   time.Time
-	number int
-	err    error
+	when    time.Time
+	number  int
+	version string
+	err     error
 }
 
 func checkedState(r *http.Request, s channelState, refresh bool) (channelState, error) {
@@ -172,7 +204,7 @@ func checkedState(r *http.Request, s channelState, refresh bool) (channelState, 
 	if refresh && time.Since(checks.when) > 15*time.Second {
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		checks.number, checks.err = getLatest(ctx)
+		checks.number, checks.version, checks.err = getLatest(ctx)
 		checks.when = time.Now().UTC()
 	}
 	if checks.when.After(s.Checked) {
@@ -184,6 +216,7 @@ func checkedState(r *http.Request, s channelState, refresh bool) (channelState, 
 		}
 		if s.Status != "updating" {
 			s.Latest = checks.number
+			s.Version = checks.version
 			s.Checked = checks.when
 			if s.Latest > installedBuild() {
 				s.Status = "available"
@@ -240,7 +273,7 @@ func nativeStatus(s channelState) map[string]any {
 	case s.Status == "current" && s.Latest == installedBuild():
 		status, phase = "succeeded", "done"
 	}
-	return map[string]any{"status": status, "phase": phase, "can_trigger": status != "running", "target_version": tag(s.Latest), "updated_at": s.Checked}
+	return map[string]any{"status": status, "phase": phase, "can_trigger": status != "running", "target_version": s.label(), "updated_at": s.Checked}
 }
 func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 	var method string
@@ -309,14 +342,11 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 		var v struct {
 			Target string `json:"target_version"`
 		}
-		if !readOnlyJSON(r, w, &v) || (v.Target != "" && v.Target != tag(s.Latest)) || installedBuild() <= 0 || s.Latest <= installedBuild() || s.Status != "available" {
+		if !readOnlyJSON(r, w, &v) || (v.Target != "" && v.Target != s.label() && v.Target != tag(s.Latest)) || installedBuild() <= 0 || s.Latest <= installedBuild() || s.Status != "available" {
 			response(w, 409, map[string]string{"error": "Проверьте доступную версию форка."})
 			return true
 		}
-		target := v.Target
-		if target == "" {
-			target = tag(s.Latest)
-		}
+		target := s.label()
 		if queueUpdate(s.Latest) != nil {
 			w.WriteHeader(503)
 			return true

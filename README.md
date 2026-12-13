@@ -2,12 +2,13 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Making the complex simple." />
 </p>
 
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.0.0</strong></a></p>
 <p align="center"><strong>Making the complex simple.</strong></p>
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/source-runtime.md">Build the independent runtime</a></p>
 
 The official repository for this fork and its signed updates is [looksmm/axottle](https://github.com/looksmm/axottle).
 
-This development branch builds Core, Engine, Agent and Xray from source. For installation on a separate Linux host, supported features and migration status, see the [source runtime guide](docs/source-runtime.md). The feature catalogue below describes the existing production distribution.
+The `main` branch builds Core, Engine, Agent and Xray from source. For installation on a separate Linux host, supported features and migration status, see the [source runtime guide](docs/source-runtime.md). The feature catalogue below describes the existing production distribution.
 
 ---
 
@@ -103,7 +104,7 @@ Before building the Go binary, compile the public UI. Generated bundles are not 
 
 ```sh
 python3 scripts/open-core/build-ui.py
-go build -trimpath -buildvcs=false -ldflags='-X github.com/looksmm/axottle/internal/version.Version=v2.0.5' -o axottle ./cmd/axottle-core
+go build -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/axottle/internal/version.Version=$(cat VERSION) -X github.com/looksmm/axottle/internal/version.EngineBase=v2.0.5" -o axottle ./cmd/axottle-core
 go test ./...
 ```
 

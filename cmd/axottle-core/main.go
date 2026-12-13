@@ -113,7 +113,7 @@ func run() error {
 		if err := os.MkdirAll(filepath.Dir(socket), 0700); err != nil {
 			return fmt.Errorf("prepare engine runtime directory: %w", err)
 		}
-		child, err = enginerun.Start(ctx, engine, version.Current(), socket, os.Stderr)
+		child, err = enginerun.Start(ctx, engine, version.Compatibility(), socket, os.Stderr)
 		if err != nil {
 			return err
 		}
@@ -133,7 +133,7 @@ func run() error {
 	if trusted != "" {
 		proxies = strings.Split(trusted, ",")
 	}
-	coreConfig := core.Config{SourceEngine: version.EngineRequired == "source", Version: version.Current(), EngineSocket: socket, TrustedProxies: proxies, DatabaseURL: os.Getenv("AXOTTLE_DB_URL"), StaticUIDir: staticUIDir}
+	coreConfig := core.Config{SourceEngine: version.EngineRequired == "source", Version: version.Compatibility(), EngineSocket: socket, TrustedProxies: proxies, DatabaseURL: os.Getenv("AXOTTLE_DB_URL"), StaticUIDir: staticUIDir}
 	if socket == "" || (!coreConfig.SourceEngine && coreConfig.DatabaseURL != "") {
 		databaseURL := os.Getenv("AXOTTLE_DB_URL")
 		if databaseURL == "" {

@@ -181,10 +181,59 @@ func TestSignedChannelLifecycle(t *testing.T) {
 	assertCard(run("GET", "version", "", 200), "dev", "flow-97", false, false)
 	run("POST", "upgrade", `{"target_version":"flow-97"}`, 409)
 	Build = "97"
+	// The old release channel still uses flow-N paths and numeric triggers.
+	// Only the verified label appears in the UI and in links to release notes.
+	oldProduct, oldBase := version.Version, version.EngineBase
+	defer func() { version.Version, version.EngineBase = oldProduct, oldBase }()
+	version.Version, version.EngineBase = "1.0.0", "v2.0.5"
+	Build = "139"
+	stamp := func(v string) {
+		raw, _ = json.Marshal(releaseManifest{Repository: Repository, Base: "v2.0.5", Sequence: 140, Version: v})
+		hash = sha256.Sum256(raw)
+		sig, err = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks.when = time.Time{}
+	}
+	if err := os.WriteFile(statePath, []byte(`{"latest":139,"base":"v2.0.5","status":"current"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	checks.when = time.Time{}
+	info := run("GET", "version", "", 200)
+	assertCard(info, "1.0.0", "1.0.0", true, false)
+	if !strings.Contains(info, "/releases/tag/v1.0.0") || !strings.Contains(info, "axottle@1.0.0") {
+		t.Fatal(info)
+	}
+	stamp("1.0.1")
+	info = run("POST", "check", "", 200)
+	assertCard(info, "1.0.0", "1.0.1", true, true)
+	if !strings.Contains(info, "/releases/tag/v1.0.1") {
+		t.Fatal(info)
+	}
+	run("POST", "upgrade", `{"target_version":"1.0.0"}`, 409)
+	run("POST", "upgrade", `{"target_version":"1.0.1"}`, 202)
+	if b, err := os.ReadFile(requestPath); err != nil || string(b) != "140" {
+		t.Fatal(err, string(b))
+	}
+	os.Remove(requestPath)
+	stamp("../v1.0.1")
+	run("POST", "check", "", 422)
+	stamp("1.0.1")
 	invalid = true
 	checks.when = time.Time{}
 	run("POST", "check", "", 422)
 	offline = true
 	checks.when = time.Time{}
 	run("POST", "check", "", 502)
+}
+
+func TestIndependentPanelAgentBuild(t *testing.T) {
+	oldBuild, oldAgent, oldCommit := Build, agentBuild, agentCommit
+	defer func() { Build, agentBuild, agentCommit = oldBuild, oldAgent, oldCommit }()
+	Build, agentBuild, agentCommit = "139", "138", strings.Repeat("a", 40)
+	release, ref := new(AgentPolicies).Release()
+	if release != "looksmm-aaaaaaaaaaaa" || ref != "flow-138" || installedBuild() != 139 {
+		t.Fatal(release, ref)
+	}
 }
