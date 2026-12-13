@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,32 @@ import (
 
 func TestClientTemplatePreviewAndApply(t *testing.T) {
 	testTemplateDelivery(t, nil)
+}
+
+func TestClientGeminiMatchers(t *testing.T) {
+	other := []string{"domain:example.org", "geosite:private"}
+	if got := sliceStrings(clientAIDomains(other)); !slices.Equal(got, other) {
+		t.Fatal("unrelated domains changed", got)
+	}
+	for _, input := range []string{"domain:google.com", "geosite:google-gemini", "geosite:GOOGLE-GEMINI"} {
+		src := []string{"domain:example.org", input, "domain:gemma.ai", "geosite:private"}
+		got := sliceStrings(clientAIDomains(src))
+		if !slices.Equal(src, []string{"domain:example.org", input, "domain:gemma.ai", "geosite:private"}) {
+			t.Fatal("mutated source rule")
+		}
+		seen := map[string]bool{}
+		for _, d := range got {
+			if seen[d] || strings.EqualFold(d, "geosite:google-gemini") {
+				t.Fatalf("duplicate or nonportable matcher %q", d)
+			}
+			seen[d] = true
+		}
+		for _, d := range []string{"domain:example.org", "geosite:private", "domain:gemma.ai", "domain:gemini.google.com", "domain:notebooklm.google", "full:cloudcode-pa.googleapis.com"} {
+			if !seen[d] {
+				t.Fatalf("missing matcher %q for %q", d, input)
+			}
+		}
+	}
 }
 
 func TestGeoTemplatePreviewAndApply(t *testing.T) {
@@ -107,6 +134,17 @@ func testTemplateDelivery(t *testing.T, geo *geoassets.Policy) {
 				expected = map[string]string{"axo-primary": "axo-to-reserve", "axo-ai": "axo-ai-to-reserve", "axo-reserve": "R", "axo-ai-reserve": "AI_R"}
 			}
 			routing := template["routing"].(map[string]any)
+			foundAI := false
+			for _, v := range sliceAny(routing["rules"]) {
+				rule := v.(map[string]any)
+				if rule["ruleTag"] == "AXO-CLIENT-AI" {
+					domains := sliceStrings(rule["domain"])
+					foundAI = rule["balancerTag"] == "axo-ai" && slices.Contains(domains, "domain:gemini.google.com") && slices.Contains(domains, "domain:gemma.ai") && !slices.Contains(domains, "geosite:google-gemini")
+				}
+			}
+			if !foundAI {
+				t.Fatal("missing portable Gemini routing to AI pool")
+			}
 			for _, v := range sliceAny(routing["balancers"]) {
 				b := v.(map[string]any)
 				name := stringVal(b["tag"])
@@ -235,6 +273,10 @@ func TestDeliveryCacheRequiresCurrentBalancer(t *testing.T) {
 	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}','5'::jsonb) WHERE id='id'`)
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
 		t.Fatal("reused a plan with implicit push notification bypasses")
+	}
+	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}','6'::jsonb) WHERE id='id'`)
+	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
+		t.Fatal("reused a plan requiring the client's GOOGLE-GEMINI section")
 	}
 	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}',to_jsonb($1::int)) WHERE id='id'`, directDeliveryVersion)
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); !ok {

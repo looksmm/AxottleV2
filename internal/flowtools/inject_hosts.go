@@ -531,23 +531,10 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 		)
 	}
 	if hasAI && len(topo.AIDomains) > 0 {
-		var aiDomAny []any
-		if hasGoogleOrGeminiDomain(topo.AIDomains) {
-			aiDomAny = expandGoogleGeminiDomains(topo.AIDomains)
-		} else {
-			aiDomAny = make([]any, 0, len(topo.AIDomains))
-			seen := map[string]bool{}
-			for _, d := range topo.AIDomains {
-				if d != "" && !seen[d] {
-					seen[d] = true
-					aiDomAny = append(aiDomAny, d)
-				}
-			}
-		}
 		rules = append(rules, map[string]any{
 			"type":        "field",
 			"ruleTag":     "AXO-CLIENT-AI",
-			"domain":      aiDomAny,
+			"domain":      clientAIDomains(topo.AIDomains),
 			"balancerTag": "axo-ai",
 		})
 	}
