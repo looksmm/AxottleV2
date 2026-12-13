@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/looksmm/axottle/internal/healthpolicy"
 	"github.com/looksmm/axottle/internal/secretstore"
 )
 
@@ -48,6 +49,9 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 }
 
 func Run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, binary string, dry bool) error {
+	return run(ctx, db, vault, project, binary, dry, 15*time.Minute, &healthpolicy.Runtime{})
+}
+func run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, binary string, dry bool, ttl time.Duration, stats *healthpolicy.Runtime) error {
 	if !filepath.IsAbs(binary) || project == "" {
 		return errors.New("invalid probe configuration")
 	}
@@ -96,10 +100,14 @@ func Run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, b
 			}
 		}
 		overall, counts := summarize(results)
+		stats.Count += counts["total"]
+		stats.OK += counts["healthy"]
+		stats.Failed += counts["critical"]
+		stats.Pending += counts["unknown"]
 		fmt.Printf("flow=%d checked=%d ok=%d failed=%d unknown=%d direct_excluded=%d\n", index+1, len(results), counts["healthy"], counts["critical"], counts["unknown"], p.direct)
 		incomplete = incomplete || counts["unknown"] > 0
 		if !dry {
-			if err := record(ctx, db, project, f, started, results, p.direct, overall, counts); err != nil {
+			if err := record(ctx, db, project, f, started, results, p.direct, overall, counts, ttl); err != nil {
 				return errors.New("cannot store probe results")
 			}
 		}
@@ -140,7 +148,7 @@ func summarize(results []result) (string, map[string]int) {
 	}
 }
 
-func record(ctx context.Context, db *sql.DB, project string, f flow, started time.Time, results []result, direct int, overall string, counts map[string]int) error {
+func record(ctx context.Context, db *sql.DB, project string, f flow, started time.Time, results []result, direct int, overall string, counts map[string]int, ttl time.Duration) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -162,7 +170,7 @@ func record(ctx context.Context, db *sql.DB, project string, f flow, started tim
 			return err
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"source": "axottle_xray", "active_revision": f.version, "routes": counts, "entry_checks": results, "direct_excluded": direct})
+	payload, _ := json.Marshal(map[string]any{"source": "axottle_xray", "active_revision": f.version, "ttl_seconds": int(ttl.Seconds()), "routes": counts, "entry_checks": results, "direct_excluded": direct})
 	cause, message := "", ""
 	if counts["critical"] > 0 {
 		cause, message = "tunnel_https", "Проверка HTTPS через Xray не прошла."

@@ -1,0 +1,36 @@
+[Unit]
+Description=Axottle agent workload monitor
+After=network-online.target docker.service axottle.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=axottle-watch
+StateDirectoryMode=0700
+LoadCredential=database-url:/etc/axottle-watch/database-url
+LoadCredential=bot-token:/etc/axottle-watch/bot-token
+LoadCredential=chat-id:/etc/axottle-watch/chat-id
+ExecStart=/usr/local/bin/axottle-watch -announce
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+LockPersonality=true
+MemoryDenyWriteExecute=true
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

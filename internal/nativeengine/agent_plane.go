@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/agenttasks"
+	"github.com/looksmm/axottle/internal/healthpolicy"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -99,8 +100,11 @@ func (p *AgentPlane) StartMaintenance(ctx context.Context) {
 					log.Printf("native-agent: reconcile health actions: %v", err)
 				}
 				if lastPrune.IsZero() || now.Sub(lastPrune) >= time.Hour {
-					_, _ = p.db.ExecContext(mCtx, `DELETE FROM node_metrics WHERE ts < now() - interval '7 days'`)
-					lastPrune = now
+					if err := pruneMetrics(mCtx, p.db); err == nil {
+						lastPrune = now
+					} else if mCtx.Err() == nil {
+						log.Print("native-agent: metrics pruning deferred")
+					}
 				}
 				cancel()
 			}
@@ -1148,4 +1152,14 @@ func clientIPFromRequest(r *http.Request) string {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+// Do not fall back to a shorter retention period when policy storage fails.
+func pruneMetrics(ctx context.Context, db *sql.DB) error {
+	p, _, err := healthpolicy.Load(ctx, db)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM node_metrics WHERE ts < now()-make_interval(days=>$1)`, p.Days)
+	return err
 }

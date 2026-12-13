@@ -294,8 +294,10 @@ func (a *APIPlane) requireProject(w http.ResponseWriter, r *http.Request, op *Op
 
 // Only current observations describe live routes. Deployment state is
 // independent, and a pending reconciliation invalidates the observation.
+const sampleTTLSQL = `CASE WHEN hus.components_json->>'source'='axottle_xray'
+ AND hus.components_json->>'ttl_seconds' IN ('1200','2100','3900') THEN (hus.components_json->>'ttl_seconds')::int ELSE 900 END`
 const observedUnitSQL = `CASE WHEN hus.last_checked_at IS NULL
- OR hus.last_checked_at < now() - interval '15 minutes'
+ OR hus.last_checked_at < now() - make_interval(secs=>` + sampleTTLSQL + `)
  OR hus.last_checked_at > now() + interval '1 minute'
  OR nullif(hus.components_json->>'active_revision','') IS NOT NULL
     AND hus.components_json->>'active_revision' IS DISTINCT FROM cb.active_version_id
@@ -320,15 +322,6 @@ const healthNodeFilter = ` AND ($2='' OR EXISTS (
      OR EXISTS (SELECT 1 FROM node_config_contributions c WHERE c.bundle_id=b.id AND c.node_id=n.id AND c.status='active'))
 ))`
 
-const openIncidentScope = `FROM nodes n
-		LEFT JOIN agents a ON a.node_id = n.id
-		WHERE n.status <> 'removed'
-		  AND ($1 = '' OR n.project_id = $1)
-		  AND (a.status IS DISTINCT FROM 'online' OR a.last_heartbeat_at < now()-interval '120 seconds')
-        AND (n.status <> 'imported' OR a.id IS NOT NULL)
-		  AND NOT EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND ns.suppress_health AND (ns.expires_at IS NULL OR ns.expires_at > now()))
-		  AND NOT EXISTS(SELECT 1 FROM health_incident_mutes m WHERE m.node_id = n.id AND m.problem_key = 'agent_offline')` + healthNodeFilter
-
 func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 	op, ok := a.requireOperator(w, r)
 	if !ok {
@@ -341,15 +334,16 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 
+	var warpOK, warpBad, warpUnknown int
 	var totalNodes, onlineNodes, offlineNodes, healthyNodes, degradedNodes int
 	rows, err := a.db.QueryContext(ctx, `
-		SELECT CASE WHEN a.last_heartbeat_at < now()-interval '120 seconds' THEN 'offline' ELSE coalesce(a.status, ncs.agent_status, 'offline') END AS agent_st,
-		       coalesce(ncs.health_status, n.health_status, 'unknown') AS health_st,
+		SELECT `+agentStatusSQL+` AS agent_st,
+		       coalesce(w.health,ncs.health_status,n.health_status,'unknown') AS health_st,w.health IS NOT NULL, coalesce(w.warp,''),
 		       EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND (ns.expires_at IS NULL OR ns.expires_at > now())) AS suppressed
 		FROM nodes n
 		LEFT JOIN agents a ON a.node_id = n.id
 		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
-		WHERE n.status <> 'removed' AND (n.status<>'imported' OR a.id IS NOT NULL) AND ($1 = '' OR n.project_id = $1)`+healthNodeFilter, pid, healthFlowFilter(r))
+		`+a.workloadJoin(ctx)+` WHERE n.status <> 'removed' AND (n.status<>'imported' OR a.id IS NOT NULL) AND ($1 = '' OR n.project_id = $1)`+healthNodeFilter, pid, healthFlowFilter(r))
 	if err != nil {
 		storageFailure(w)
 		return
@@ -357,17 +351,26 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	for rows.Next() {
 		var agSt, hSt string
-		var sup bool
-		if err := rows.Scan(&agSt, &hSt, &sup); err != nil {
+		var sup, watched bool
+		var warp string
+		if err := rows.Scan(&agSt, &hSt, &watched, &warp, &sup); err != nil {
 			storageFailure(w)
 			return
 		}
 		totalNodes++
+		switch warp {
+		case "healthy":
+			warpOK++
+		case "degraded":
+			warpBad++
+		case "unknown":
+			warpUnknown++
+		}
 		if agSt == "online" {
 			onlineNodes++
-			if hSt == "ok" || hSt == "healthy" || hSt == "unknown" {
+			if hSt == "ok" || hSt == "healthy" || (!watched && hSt == "unknown") {
 				healthyNodes++
-			} else if !sup {
+			} else if !sup && hSt != "unknown" {
 				degradedNodes++
 			}
 		} else {
@@ -420,11 +423,11 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		overall = "critical"
 	} else if degradedNodes > 0 || degradedUnits > 0 {
 		overall = "degraded"
-	} else if totalUnits > healthyUnits {
+	} else if totalUnits > healthyUnits || totalNodes > healthyNodes+degradedNodes {
 		overall = "unknown"
 	}
 	var incidentsCount int
-	if err := a.db.QueryRowContext(ctx, "SELECT count(*) "+openIncidentScope, pid, healthFlowFilter(r)).Scan(&incidentsCount); err != nil {
+	if err := a.db.QueryRowContext(ctx, "SELECT count(*) "+a.incidentScope(r.Context()), pid, healthFlowFilter(r)).Scan(&incidentsCount); err != nil {
 		storageFailure(w)
 		return
 	}
@@ -459,16 +462,10 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		"critical": criticalUnits,
 		"unknown":  max(0, totalUnits-healthyUnits-degradedUnits-criticalUnits),
 	}
-	warpSummary := map[string]any{
-		"total":    0,
-		"healthy":  0,
-		"degraded": 0,
-		"critical": 0,
-		"unknown":  0,
-	}
+	warpSummary := map[string]any{"total": warpOK + warpBad + warpUnknown, "healthy": warpOK, "degraded": warpBad, "critical": 0, "unknown": warpUnknown}
 	score := 100
 	if totalNodes > 0 {
-		score = (onlineNodes * 100) / totalNodes
+		score = (healthyNodes * 100) / totalNodes
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -533,8 +530,8 @@ func (a *APIPlane) handleHealthIncidents(w http.ResponseWriter, r *http.Request)
 	}
 	incidents := make([]map[string]any, 0)
 	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT n.id, n.name, coalesce(a.status, 'offline'), a.last_heartbeat_at
-		`+openIncidentScope+`
+		SELECT n.id, n.name, issue.key,issue.title,issue.since
+		`+a.incidentScope(r.Context())+`
 		ORDER BY n.name ASC`, pid, healthFlowFilter(r))
 	if err != nil {
 		storageFailure(w)
@@ -542,9 +539,9 @@ func (a *APIPlane) handleHealthIncidents(w http.ResponseWriter, r *http.Request)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var nid, name, agSt string
+		var nid, name, key, title string
 		var lastHB sql.NullTime
-		if err := rows.Scan(&nid, &name, &agSt, &lastHB); err != nil {
+		if err := rows.Scan(&nid, &name, &key, &title, &lastHB); err != nil {
 			storageFailure(w)
 			return
 		}
@@ -553,8 +550,8 @@ func (a *APIPlane) handleHealthIncidents(w http.ResponseWriter, r *http.Request)
 			ts = lastHB.Time
 		}
 		incidents = append(incidents, map[string]any{
-			"id":            "inc_agent_" + nid,
-			"problem_key":   "agent_offline",
+			"id":            "inc_" + key + "_" + nid,
+			"problem_key":   key,
 			"severity":      "warning",
 			"status":        "open",
 			"resource_type": "node",
@@ -562,8 +559,8 @@ func (a *APIPlane) handleHealthIncidents(w http.ResponseWriter, r *http.Request)
 			"resource_name": name,
 			"node_id":       nid,
 			"node_name":     name,
-			"title":         "Агент не на связи: " + name,
-			"message":       "Агент на ноде " + name + " в статусе " + agSt,
+			"title":         title + " · " + name,
+			"message":       title,
 			"created_at":    ts,
 			"updated_at":    ts,
 		})
@@ -593,17 +590,17 @@ func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT n.id, n.name, coalesce(a.status, ncs.agent_status, 'offline'),
-		       coalesce(ncs.health_status, n.health_status, 'unknown'),
+		SELECT n.id, n.name, `+agentStatusSQL+`,
+		       coalesce(w.health,ncs.health_status, n.health_status, 'unknown'),
 		       coalesce(ncs.cpu_percent, 0), coalesce(ncs.mem_percent, 0), coalesce(ncs.disk_percent, 0),
 		       coalesce(ncs.load_avg_1, 0), coalesce(ncs.uptime_seconds, 0),
-		       coalesce(ext.reachability_status, 'unknown'), coalesce(ext.services_status, 'unknown'),
-		       coalesce(ext.warp_status, 'unknown'), coalesce(ext.failure_cause, ''),
+		       coalesce(ext.reachability_status, 'unknown'), coalesce(w.services,ext.services_status, 'unknown'),
+		       coalesce(w.warp,ext.warp_status, 'unknown'), coalesce(w.incidents->0->>'title',ext.failure_cause, ''),
 		       coalesce(a.last_heartbeat_at, ncs.last_heartbeat_at)
 		FROM nodes n
 		LEFT JOIN agents a ON a.node_id = n.id
 		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
-		LEFT JOIN health_node_status_ext ext ON ext.node_id = n.id
+		LEFT JOIN health_node_status_ext ext ON ext.node_id = n.id `+a.workloadJoin(r.Context())+`
 		WHERE n.status <> 'removed' AND ($1 = '' OR n.project_id = $1)
 		ORDER BY n.name ASC`, pid)
 	if err != nil {
@@ -658,18 +655,18 @@ func (a *APIPlane) handleHealthNodeOne(w http.ResponseWriter, r *http.Request, n
 	var up int64
 	var lastHB sql.NullTime
 	err := a.db.QueryRowContext(r.Context(), `
-		SELECT n.name, coalesce(a.status, ncs.agent_status, 'offline'),
-		       coalesce(ncs.health_status, n.health_status, 'unknown'),
+		SELECT n.name, `+agentStatusSQL+`,
+		       coalesce(w.health,ncs.health_status, n.health_status, 'unknown'),
 		       coalesce(ncs.cpu_percent, 0), coalesce(ncs.mem_percent, 0), coalesce(ncs.disk_percent, 0),
 		       coalesce(ncs.load_avg_1, 0), coalesce(ncs.uptime_seconds, 0),
 		       coalesce(ncs.services_json::text, '{}'),
-		       coalesce(ext.reachability_status, 'unknown'), coalesce(ext.services_status, 'unknown'),
-		       coalesce(ext.warp_status, 'unknown'), coalesce(ext.failure_cause, ''),
+		       coalesce(ext.reachability_status, 'unknown'), coalesce(w.services,ext.services_status, 'unknown'),
+		       coalesce(w.warp,ext.warp_status, 'unknown'), coalesce(w.incidents->0->>'title',ext.failure_cause, ''),
 		       coalesce(a.last_heartbeat_at, ncs.last_heartbeat_at)
 		FROM nodes n
 		LEFT JOIN agents a ON a.node_id = n.id
 		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
-		LEFT JOIN health_node_status_ext ext ON ext.node_id = n.id
+		LEFT JOIN health_node_status_ext ext ON ext.node_id = n.id `+a.workloadJoin(r.Context())+`
 		WHERE n.id = $1`, nodeID,
 	).Scan(&name, &agSt, &hSt, &cpu, &mem, &disk, &l1, &up, &servicesJSON, &reach, &svcSt, &warpSt, &cause, &lastHB)
 	if err != nil {

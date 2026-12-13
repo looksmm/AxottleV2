@@ -126,7 +126,7 @@ func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending b
 	if json.Unmarshal(raw, &snapshot) != nil || snapshot.Source != "axottle_xray" || active == "" || snapshot.Version != active || pending || !at.Valid || at.Time.Before(since.Time) || time.Until(at.Time) > time.Minute || len(snapshot.Checks) == 0 {
 		return nil
 	}
-	if time.Since(at.Time) > 15*time.Minute {
+	if time.Since(at.Time) > tunnelTTL(raw) {
 		return cell("unknown", "tunnel_stale", at, 0, len(snapshot.Checks))
 	}
 	success, failed := 0, 0
@@ -150,4 +150,18 @@ func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending b
 	c := cell(state, code, at, success+failed, len(snapshot.Checks))
 	c["checks"], c["successful"], c["failed"], c["direct_excluded"] = snapshot.Checks, success, failed, snapshot.Excluded
 	return c
+}
+
+func tunnelTTL(raw []byte) time.Duration {
+	var meta struct {
+		Source string
+		TTL    int `json:"ttl_seconds"`
+	}
+	if json.Unmarshal(raw, &meta) == nil && meta.Source == "axottle_xray" {
+		switch meta.TTL {
+		case 1200, 2100, 3900:
+			return time.Duration(meta.TTL) * time.Second
+		}
+	}
+	return 15 * time.Minute
 }

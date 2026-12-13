@@ -16,8 +16,9 @@ import (
 // application DB from a diagnostic run.
 func probeFlows(parent context.Context, args []string) error {
 	dry := len(args) == 1 && args[0] == "--dry-run"
-	if len(args) != 0 && !dry {
-		return errors.New("usage: flow-probe [--dry-run]")
+	scheduled := len(args) == 1 && args[0] == "--scheduled"
+	if len(args) != 0 && !dry && !scheduled {
+		return errors.New("usage: flow-probe [--dry-run|--scheduled]")
 	}
 	ctx, cancel := context.WithTimeout(parent, 210*time.Second)
 	defer cancel()
@@ -48,6 +49,9 @@ func probeFlows(parent context.Context, args []string) error {
 	vault, err := secretstore.New(db, key, legacy...)
 	if err != nil {
 		return errors.New("cannot open secret store")
+	}
+	if scheduled {
+		return flowprobe.Scheduled(ctx, db, vault, project, binary)
 	}
 	return flowprobe.Run(ctx, db, vault, project, binary, dry)
 }

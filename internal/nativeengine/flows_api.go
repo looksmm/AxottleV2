@@ -75,7 +75,7 @@ func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
-const flowSelect = `SELECT cb.id,cb.name, coalesce(cb.display_name,''), coalesce(cb.description,''), coalesce(cb.server_description,''),
+var flowSelect = `SELECT cb.id,cb.name, coalesce(cb.display_name,''), coalesce(cb.description,''), coalesce(cb.server_description,''),
 		       coalesce(cb.status,'draft'), coalesce(cb.work_state,'draft_saved'), coalesce(cb.mode,'standalone'),
 		       coalesce(cb.ownership,'managed_by_flow_builder'),
 		       coalesce(cb.active_version_id,''), coalesce(cb.draft_version_id,''),
@@ -83,7 +83,7 @@ const flowSelect = `SELECT cb.id,cb.name, coalesce(cb.display_name,''), coalesce
 		       coalesce(metadata_json::text,'{}'), coalesce(balancer_settings_json::text,'{}'),
 		       cb.created_at,cb.updated_at
 		,coalesce(nodes.count,0),coalesce(applied.count,0),coalesce(h.overall_status,''),h.last_checked_at,
- applied.since,coalesce(h.components_json->>'active_revision',''),coalesce(o.plan_id,''),coalesce(o.revision,'')
+ applied.since,` + strings.ReplaceAll(sampleTTLSQL, "hus.", "h.") + `,coalesce(h.components_json->>'active_revision',''),coalesce(o.plan_id,''),coalesce(o.revision,'')
  FROM connection_bundles cb
  LEFT JOIN (SELECT bundle_id,count(DISTINCT node_id) AS count FROM connection_bundle_nodes GROUP BY bundle_id) nodes ON nodes.bundle_id=cb.id
  LEFT JOIN (SELECT bundle_id,count(DISTINCT node_id) AS count,max(applied_at) AS since FROM node_config_contributions WHERE status='active' GROUP BY bundle_id) applied ON applied.bundle_id=cb.id
@@ -98,10 +98,10 @@ func scanFlow(row taskScanner) (map[string]any, string, error) {
 	var activeVer, draftVer, squadID, projID, metaRaw, balRaw string
 	var created, updated time.Time
 	var flowID, observedStatus, observedVersion, pending, pendingRevision string
-	var nodeCount, appliedNodes int
+	var nodeCount, appliedNodes, ttl int
 	var husChecked, since sql.NullTime
 	err := row.Scan(&flowID, &name, &displayName, &desc, &serverDesc, &status, &workState, &mode, &ownership,
-		&activeVer, &draftVer, &squadID, &projID, &metaRaw, &balRaw, &created, &updated, &nodeCount, &appliedNodes, &observedStatus, &husChecked, &since, &observedVersion, &pending, &pendingRevision,
+		&activeVer, &draftVer, &squadID, &projID, &metaRaw, &balRaw, &created, &updated, &nodeCount, &appliedNodes, &observedStatus, &husChecked, &since, &ttl, &observedVersion, &pending, &pendingRevision,
 	)
 	if err != nil {
 		return nil, "", err
@@ -114,7 +114,7 @@ func scanFlow(row taskScanner) (map[string]any, string, error) {
 	if nodeCount == 0 {
 		nodeCount = appliedNodes
 	}
-	state, routesOK := flowState(status, workState, activeVer, draftVer, pending, pendingRevision, observedStatus, observedVersion, husChecked, since)
+	state, routesOK := flowState(status, workState, activeVer, draftVer, pending, pendingRevision, observedStatus, observedVersion, husChecked, since, time.Duration(ttl)*time.Second)
 	return map[string]any{
 		"id":                 flowID,
 		"name":               name,

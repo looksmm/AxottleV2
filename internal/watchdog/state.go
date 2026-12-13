@@ -1,0 +1,172 @@
+package watchdog
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Persist only transitions and short diagnostic labels. Never keep raw output.
+type State struct {
+	ReachAt, ServiceAt time.Time
+	SkipReach          bool `json:"-"`
+	Telegram, Running  bool
+	Nodes              map[string]map[string]*problem
+	Database           *problem
+	RetryAt            time.Time
+	Retries            int
+	Announced          bool
+}
+type problem struct {
+	Incident
+	Sample, Change, ChangeSample string
+	Confirmed, Delivered         bool
+}
+type notice struct {
+	p        *problem
+	text     string
+	recovery bool
+}
+
+func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (Snapshot, []notice) {
+	report := Snapshot{Health: "unknown", Services: "unknown", Warp: "unknown", Incidents: []Incident{}}
+	if n.Paused {
+		delete(s.Nodes, n.ID)
+		return report, nil
+	}
+	if s.Nodes == nil {
+		s.Nodes = map[string]map[string]*problem{}
+	}
+	if s.Nodes[n.ID] == nil {
+		s.Nodes[n.ID] = map[string]*problem{}
+	}
+	entries := s.Nodes[n.ID]
+	var notices []notice
+	expected := map[string]bool{"agent_offline": true, "queue": true}
+	if n.Collect {
+		expected["services"] = true
+		expected["telemetry"] = true
+	}
+	if len(n.Inbounds) > 0 {
+		expected["inventory"] = true
+	}
+	for _, p := range probes {
+		expected["probe."+p.Kind] = true
+		if p.Kind == "listener.inspect" {
+			expected["listeners"] = true
+		}
+		if p.Warp {
+			expected["warp"] = true
+		}
+		if p.Psiphon {
+			expected["psiphon"] = true
+		}
+	}
+	if n.live(now) {
+		// Retiring a workload is not evidence of recovery.
+		for key := range entries {
+			if !expected[key] {
+				delete(entries, key)
+			}
+		}
+	}
+	healthy := map[string]bool{}
+	for _, c := range checks {
+		p := entries[c.Key]
+		if s.SkipReach && c.Key == "agent_offline" {
+			if !c.Failed && p == nil {
+				healthy[c.Key] = true
+			}
+			continue
+		}
+		muted := n.Muted || slices.Contains(n.Mutes, c.Key)
+		if !c.Failed {
+			healthy[c.Key] = true
+			if p != nil && p.Delivered && !muted {
+				notices = append(notices, notice{p, "✅ " + short(n.Name) + " · проверка снова проходит\nПрежняя проблема — " + p.Title, true})
+			} else {
+				delete(entries, c.Key)
+			}
+			continue
+		}
+		if p == nil || p.Sample == "" {
+			p = &problem{Incident: Incident{Key: c.Key, Since: now}, Sample: c.Sample}
+			entries[c.Key] = p
+		} else if c.Sample != p.Sample {
+			p.Confirmed = p.Confirmed || p.Title == c.Title
+			p.Sample = c.Sample
+		}
+		// Do not let a long-lived incident hide a second stuck job or
+		// a different failed service. Confirm the change independently.
+		if p.Delivered && p.Title != c.Title {
+			if p.Change != c.Title {
+				p.Change, p.ChangeSample = c.Title, c.Sample
+				continue
+			}
+			if p.ChangeSample == c.Sample {
+				continue
+			}
+			p.Delivered = false
+		}
+		p.Change, p.ChangeSample = "", ""
+		p.Title = c.Title
+		if p.Confirmed && !p.Delivered && !muted {
+			notices = append(notices, notice{p, "⚠️ " + short(n.Name) + " · " + p.Title, false})
+		}
+	}
+	if healthy["services"] && healthy["telemetry"] {
+		report.Services = "healthy"
+	}
+	if n.live(now) && !expected["warp"] {
+		report.Warp = "unassigned"
+	}
+	if healthy["warp"] {
+		report.Warp = "healthy"
+	}
+	if n.Collect && len(expected) == len(healthy) {
+		report.Health = "healthy"
+	}
+	for k, p := range entries {
+		if !p.Confirmed || healthy[k] {
+			continue
+		}
+		report.Health = "degraded"
+		if k == "services" || k == "telemetry" {
+			report.Services = "degraded"
+		}
+		if k == "warp" && expected[k] {
+			report.Warp = "degraded"
+		}
+		if !slices.Contains(n.Mutes, k) {
+			report.Incidents = append(report.Incidents, p.Incident)
+		}
+	}
+	slices.SortFunc(report.Incidents, func(a, b Incident) int { return strings.Compare(a.Key, b.Key) })
+	return report, notices
+}
+
+func readState(file string) (State, error) {
+	var s State
+	b, err := os.ReadFile(file)
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
+	}
+	if err != nil || json.Unmarshal(b, &s) != nil {
+		return State{}, errors.New("cannot read watchdog state")
+	}
+	return s, nil
+}
+
+func (s State) save(file string) error {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	if err = os.WriteFile(file+".new", data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(file+".new", file)
+}

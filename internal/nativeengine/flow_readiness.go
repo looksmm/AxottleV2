@@ -14,7 +14,7 @@ import (
 
 // A draft can have its own id even immediately after Apply. Its presence does
 // not by itself mean that there are unsaved changes.
-func flowState(status, work, active, draft, pending, revision, observed, observedVersion string, checked, since sql.NullTime) (map[string]any, bool) {
+func flowState(status, work, active, draft, pending, revision, observed, observedVersion string, checked, since sql.NullTime, ttl time.Duration) (map[string]any, bool) {
 	changed := active == "" || (draft != "" && draft != active && status != "applied")
 	desired, applied, transition := "matches_applied", "active", "idle"
 	if changed {
@@ -49,7 +49,7 @@ func flowState(status, work, active, draft, pending, revision, observed, observe
 	freshness := "unknown"
 	if checked.Valid {
 		freshness = "fresh"
-		if (observedVersion != "" && observedVersion != active) || time.Since(checked.Time) > 15*time.Minute || time.Until(checked.Time) > time.Minute || since.Valid && since.Time.After(checked.Time) {
+		if (observedVersion != "" && observedVersion != active) || time.Since(checked.Time) > ttl || time.Until(checked.Time) > time.Minute || since.Valid && since.Time.After(checked.Time) {
 			freshness = "stale"
 		}
 	}

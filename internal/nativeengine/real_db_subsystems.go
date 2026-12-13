@@ -70,6 +70,9 @@ func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request
 		}
 
 	// --- Persisted Health Settings (system_settings key='health.settings') ---
+	case p == "/api/v1/health/settings/runtime" && r.Method == http.MethodGet:
+		a.handleHealthRuntime(w, r)
+		return true
 	case p == "/api/v1/health/settings":
 		if r.Method == http.MethodGet {
 			a.handleGetHealthSettings(w, r)
@@ -473,83 +476,6 @@ func (a *APIPlane) handleDeleteCloudflareIntegration(w http.ResponseWriter, r *h
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
-}
-
-func defaultHealthSettings() map[string]any {
-	return map[string]any{
-		"enabled":                    true,
-		"scheduler_enabled":          true,
-		"node_reachability_interval": 60,
-		"node_service_interval":      120,
-		"unit_synthetic_interval":    300,
-		"ai_trigger_policy":          "disabled",
-		"metrics_retention_days":     7,
-		"notification_channels":      []any{},
-	}
-}
-
-func (a *APIPlane) handleGetHealthSettings(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	out := defaultHealthSettings()
-	var raw []byte
-	err := a.db.QueryRowContext(r.Context(), `SELECT value_json FROM system_settings WHERE key='health.settings'`).Scan(&raw)
-	if err == nil {
-		err = json.Unmarshal(raw, &out)
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, 503, map[string]string{"error": "health settings unavailable"})
-		return
-	}
-	if _, ok := out["notification_channels"].([]any); !ok {
-		out["notification_channels"] = []any{}
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, out)
-}
-
-func (a *APIPlane) handleUpdateHealthSettings(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if !op.Can("settings.manage") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
-		return
-	}
-	var body map[string]any
-	if err := decodeJSONLimit(r, &body, 32<<10); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
-		return
-	}
-	if body == nil {
-		writeJSON(w, 400, map[string]string{"error": "expected settings object"})
-		return
-	}
-	if channels, exists := body["notification_channels"]; exists {
-		if _, ok := channels.([]any); !ok {
-			writeJSON(w, 400, map[string]string{"error": "notification_channels must be an array"})
-			return
-		}
-	}
-	defaults, _ := json.Marshal(defaultHealthSettings())
-	patch, _ := json.Marshal(body)
-	var saved json.RawMessage
-	ctx := r.Context()
-	err := a.db.QueryRowContext(ctx, `WITH saved AS (
-		INSERT INTO system_settings(key,value_json,updated_at) VALUES('health.settings',$1::jsonb||$2::jsonb,now())
-		ON CONFLICT(key) DO UPDATE SET value_json=$1::jsonb||system_settings.value_json||$2::jsonb,updated_at=now() RETURNING value_json
-	), audited AS (
-		INSERT INTO audit_log(actor_type,actor_id,action,resource_type,resource_id,resource_name,summary,status,metadata_json)
-		SELECT 'admin',$3,'health.settings.update','settings','health.settings','Health-политика','Обновлена политика проверок здоровья','ok','{}'::jsonb FROM saved
-	) SELECT value_json FROM saved`, string(defaults), string(patch), op.Username).Scan(&saved)
-	if err != nil {
-		writeJSON(w, 503, map[string]string{"error": "failed to persist health settings"})
-		return
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, 200, saved)
 }
 
 func (a *APIPlane) handleGetAbusePolicy(w http.ResponseWriter, r *http.Request) {

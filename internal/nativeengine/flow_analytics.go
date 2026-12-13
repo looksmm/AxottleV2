@@ -64,7 +64,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 		return
 	}
 	var incidents, metrics int
-	if err := a.db.QueryRowContext(ctx, "SELECT count(*) "+openIncidentScope, pid, filter).Scan(&incidents); err != nil {
+	if err := a.db.QueryRowContext(ctx, "SELECT count(*) "+a.incidentScope(ctx), pid, filter).Scan(&incidents); err != nil {
 		storageFailure(w)
 		return
 	}
@@ -197,7 +197,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 			resilience["stage_count"], resilience["single_point_stages"] = stages, singles
 		}
 		delay := cell("unknown", "latency_unavailable", last, 0, 0)
-		if last.Valid && time.Since(last.Time) > 15*time.Minute {
+		if last.Valid && time.Since(last.Time) > tunnelTTL(components) {
 			delay = cell("unknown", "latency_stale", last, 0, samples)
 		} else if latency.Valid && !pending {
 			level := "ok"
