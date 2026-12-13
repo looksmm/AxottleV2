@@ -330,8 +330,8 @@ func graphPanel(t *testing.T) nativeTestPanel {
 	CREATE TABLE connection_bundles(id text primary key,name text,display_name text,description text,server_description text,status text,work_state text,mode text,ownership text,active_version_id text,draft_version_id text,internal_squad_id text,project_id text, metadata_json jsonb,balancer_settings_json jsonb,created_at timestamptz default now(),updated_at timestamptz default now());
 	CREATE TABLE connection_bundle_versions(id text primary key,bundle_id text,graph_snapshot_json jsonb,version_number int default 1,version_type text,status text,normalized_model_json jsonb,created_by text,message text);
  CREATE TABLE connection_bundle_nodes(bundle_id text,node_id text);
- CREATE TABLE node_config_contributions(bundle_id text,node_id text,status text);
- CREATE TABLE health_unit_status(connection_unit_id text,overall_status text,last_checked_at timestamptz);
+ CREATE TABLE node_config_contributions(bundle_id text,node_id text,status text,applied_at timestamptz);
+ CREATE TABLE health_unit_status(connection_unit_id text,overall_status text,last_checked_at timestamptz,components_json jsonb);
 	CREATE TABLE flow_graphs(id text primary key,bundle_id text,version_id text,status text,layout_json jsonb,created_at timestamptz default now(),updated_at timestamptz default now());
 	CREATE TABLE flow_blocks(id text primary key,bundle_id text,graph_id text,type text,position_x float8,position_y float8,data_json jsonb,status text,created_at timestamptz,updated_at timestamptz);
 	CREATE TABLE flow_edges(id text primary key,bundle_id text,graph_id text,source_block_id text,target_block_id text,edge_type text,priority int,condition_json jsonb,created_at timestamptz,updated_at timestamptz);

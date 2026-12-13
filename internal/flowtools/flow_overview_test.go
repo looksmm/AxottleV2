@@ -1,0 +1,92 @@
+package flowtools
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/looksmm/axottle/internal/nativeengine"
+)
+
+func TestFlowOverview(t *testing.T) {
+	db := engineFixture(t, `nodes agents node_current_status node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks
+ synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions connection_bundle_versions
+ node_groups node_group_members external_probe_results external_probe_providers flow_destination_failure_windows audit_log`)
+	fixtureSQL(t, db, `INSERT INTO projects(id,name) VALUES ('outside','Outside');
+ INSERT INTO nodes(id,project_id,name,ip,status) VALUES ('n','project','Entry','192.0.2.1','active'),('import','project','Imported','192.0.2.2','imported');
+ INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('a','n','dummy','online',now());
+ INSERT INTO node_current_status(node_id,services_json,cpu_percent,mem_percent,disk_percent) VALUES('n','{"docker:remnanode":"active"}',2,80,10);
+ INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id,draft_version_id) VALUES
+ ('first','project','First','applied','applied','v1','d1'),('second','project','Second','draft','dirty','v2','d2'),
+ ('draft','project','Draft','draft','draft_saved',null,'d3'),('other','outside','Other','applied','applied','v4','d4');
+ INSERT INTO connection_bundle_versions(id,bundle_id,version_type,version_number,graph_snapshot_json,applied_at) VALUES
+ ('v2','second','applied',1,'{"blocks":[{"id":"block","type":"transit_node","data":{"node_group_id":"pool"}}]}',now()-interval '1 hour');
+ INSERT INTO node_groups(id,name,project_id) VALUES ('pool','Transit','project');
+ INSERT INTO node_group_members(group_id,node_id) VALUES ('pool','n');
+ INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,body_fragment_json,inbound_tags_json,applied_at) VALUES
+ ('c1','n','first','v1','entry',to_jsonb(encode(convert_to('{"inbounds":[{"port":443,"protocol":"vless","tag":"rewritten","settings":{"privateKey":"never-serialize"}}]}','utf8'),'base64')),'["original"]',now()-interval '1 hour'),
+ ('c2','n','second','v2','transit','{"inbounds":[{"port":443,"protocol":"vless","tag":"owned"},{"port":5678,"protocol":"vless","tag":"unrelated"}]}','["owned"]',now()-interval '1 hour');
+ INSERT INTO health_unit_status(connection_unit_id,overall_status,last_checked_at,components_json) VALUES
+ ('first','healthy',now()-interval '2 hours','{"routes":{"total":3,"healthy":3}}'),
+ ('second','healthy',now(),'{"active_revision":"v2","routes":{"total":2,"healthy":2}}');
+ INSERT INTO synthetic_probes(connection_unit_id,probe_level,probe_type,status,latency_ms) VALUES
+ ('first','level_1_basic_reachability','tcp','ok',5000),('first','level_4_route_synthetic_probe','connection_path','ok',87);
+ INSERT INTO flow_destination_failure_windows(connection_unit_id,node_id,domain,failure_class,source,bucket_start,failures,attempts,affected_sessions) VALUES
+ ('first','n','example.test','dns','synthetic_probe',now(),3,4,1),('first','n','example.test','tcp_reset','synthetic_probe',now(),2,4,1),
+ ('other','n','private.test','dns','synthetic_probe',now(),10,10,9);
+ CREATE FUNCTION report_test() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+ IF NEW.kind<>'listener.inspect' OR NEW.payload_json<>'{"targets":[{"port":443,"protocol":"tcp"}]}'::jsonb THEN RAISE EXCEPTION 'unchecked scope';END IF;
+ NEW.status='succeeded';NEW.finished_at=clock_timestamp();
+ NEW.result_json='{"targets":[{"protocol":"tcp","port":443,"supported":true,"free":false,"owners":[{"process":"never-serialize"}]}]}';
+ RETURN NEW;
+ END $$;
+ CREATE TRIGGER report BEFORE INSERT ON agent_tasks FOR EACH ROW EXECUTE FUNCTION report_test();`)
+	api := nativeengine.NewAPIPlane(db, nil)
+	call := func(method, path string, expected int, parts ...string) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if !api.Handle(w, fixtureRequest(method, path, "")) || w.Code != expected {
+			t.Fatalf("%s HTTP %d %.150s", path, w.Code, w.Body.String())
+		}
+		s := w.Body.String()
+		if strings.Contains(s, "never-serialize") || strings.Contains(s, "private.test") {
+			t.Fatalf("%s: private fields leaked", path)
+		}
+		for _, part := range parts {
+			if !strings.Contains(s, part) {
+				t.Fatalf("%s missing %s: %.320s", path, part, s)
+			}
+		}
+		return s
+	}
+	call("GET", "connection-units/first", 200, `"status":"matches_applied"`, `"freshness":"stale"`, `"routes_healthy":false`)
+	call("GET", "connection-units/second", 200, `"status":"changes_waiting"`, `"status":"active"`, `"last_checked_at"`)
+	call("GET", "connection-units/draft", 200, `"status":"initial_draft"`, `"status":"not_applied"`)
+	call("GET", "health/connection-units", 200, `"rows":[`, `"nodes_healthy":1`, `"routes_unknown":3`, `"routes_healthy":2`)
+	call("GET", "health/summary", 200, `"open_incidents":0`, `"proposed_actions":0`)
+	var summary struct{ Flows []json.RawMessage }
+	if err := json.Unmarshal([]byte(call("GET", "health/connection-units/analytics", 200, `"p95_latency_ms":87`, `"code":"capacity_warning"`, `"code":"pool_ok"`, `"healthy_runtime_members":1`)), &summary); err != nil || len(summary.Flows) != 2 {
+		t.Fatal("draft in deployed table", err)
+	}
+	call("GET", "health/destination-failures?limit=1", 200, `"failures":5`, `"max_confirmed_session_floor":1`, `"visible_domains":1`, `"primary_failure_class":"dns"`, `"top_domains":[`)
+	path := "connection-units/verification"
+	call("GET", path, 200, `"queued":0`)
+	call("POST", path+"?flow_id=other", 404)
+	call("POST", path+"?flow_id=draft", 404)
+	s := call("POST", path, 200, `"queued":1`, `"waiting":0`)
+	if strings.Count(s, `"status":"listening"`) != 2 {
+		t.Fatalf("shared listeners: %s", s)
+	}
+	call("POST", path, 200, `"queued":0`)
+	fixtureSQL(t, db, `UPDATE agent_tasks SET result_json=jsonb_set(result_json,'{targets,0,free}','true');
+ UPDATE health_unit_status SET components_json='{"active_revision":"old"}' WHERE connection_unit_id='second'`)
+	call("GET", path, 200, `"status":"missing"`)
+	call("GET", "connection-units/second", 200, `"freshness":"stale"`, `"routes_healthy":false`)
+	fixtureSQL(t, db, `UPDATE admins SET permissions='["connection_units.view"]' WHERE id='operator'`)
+	call("GET", path, 200, `"can_check":false`)
+	call("POST", path, 403)
+	fixtureSQL(t, db, `DROP TABLE flow_destination_failure_windows`)
+	call("GET", "health/destination-failures", 503)
+}

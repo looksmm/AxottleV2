@@ -404,7 +404,7 @@ func refreshAgentFreshness(ctx context.Context, db healthExecutor, pid string) e
 	}
 	_, err := db.ExecContext(ctx, `
 		UPDATE node_current_status ncs
-		SET agent_status = coalesce(ag.status, 'offline'), updated_at = now()
+		SET agent_status = coalesce(ag.status, 'offline')
 		FROM agents ag WHERE ag.node_id = ncs.node_id AND ag.node_id IN (SELECT id FROM nodes WHERE project_id=$1)`, pid)
 	return err
 }
@@ -462,110 +462,114 @@ func (a *APIPlane) handleRealDestinationFailures(w http.ResponseWriter, r *http.
 	sinceTime := time.Now().UTC().Add(-sinceDur)
 
 	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT w.connection_unit_id, coalesce(cb.name, w.connection_unit_id),
-		       w.domain, coalesce(w.failure_class,'unknown'), coalesce(w.source,''),
-		       sum(w.failures) AS failures, sum(w.attempts) AS attempts,
-		       sum(w.affected_sessions) AS affected_sessions,
-		       max(w.observed_at) AS last_seen
-		FROM flow_destination_failure_windows w
-		JOIN connection_bundles cb ON cb.id = w.connection_unit_id
-		WHERE w.bucket_start >= $1
-		  AND ($2 = '' OR cb.project_id = $2)
-		  AND ($3 = '' OR w.connection_unit_id = $3)
-		GROUP BY w.connection_unit_id, cb.name, w.domain, w.failure_class, w.source
-		ORDER BY sum(w.failures) DESC, max(w.observed_at) DESC
-		LIMIT 500`, sinceTime, pid, unitFilter)
-
-	type flowAgg struct {
-		ID       string
-		Name     string
-		Total    int64
-		Sessions int64
-		LastSeen time.Time
-		Items    []map[string]any
+        SELECT w.connection_unit_id,cb.name,w.domain,coalesce(w.failure_class,'unknown'),coalesce(w.source,''),
+               sum(w.failures),sum(w.attempts),max(w.affected_sessions),max(w.observed_at),
+               coalesce(jsonb_agg(DISTINCT w.node_id) FILTER (WHERE w.node_id IS NOT NULL AND w.node_id<>''),'[]')::text
+        FROM flow_destination_failure_windows w JOIN connection_bundles cb ON cb.id=w.connection_unit_id
+        WHERE w.bucket_start >= $1 AND cb.project_id=$2 AND ($3='' OR w.connection_unit_id=$3) AND w.failures>0
+        GROUP BY w.connection_unit_id,cb.name,w.domain,w.failure_class,w.source
+        ORDER BY sum(w.failures) DESC,max(w.observed_at) DESC,w.connection_unit_id,w.domain,w.failure_class,w.source`, sinceTime, pid, unitFilter)
+	if err != nil {
+		storageFailure(w)
+		return
 	}
-	flowMap := map[string]*flowAgg{}
-	flat := make([]map[string]any, 0)
-	var totalFailures int64
-
-	if err == nil {
-		for rows.Next() {
-			var cuID, cuName, dom, fclass, src string
-			var fails, attempts, sess int64
-			var lastSeen time.Time
-			if rows.Scan(&cuID, &cuName, &dom, &fclass, &src, &fails, &attempts, &sess, &lastSeen) == nil {
-				entry := map[string]any{
-					"connection_unit_id": cuID,
-					"flow_name":          cuName,
-					"domain":             dom,
-					"failure_class":      fclass,
-					"source":             src,
-					"failures":           fails,
-					"attempts":           attempts,
-					"affected_sessions":  sess,
-					"last_observed_at":   lastSeen,
-					"suppressed":         false,
-				}
-				flat = append(flat, entry)
-				totalFailures += fails
-				fa := flowMap[cuID]
-				if fa == nil {
-					fa = &flowAgg{ID: cuID, Name: cuName, LastSeen: lastSeen}
-					flowMap[cuID] = fa
-				}
-				fa.Total += fails
-				fa.Sessions += sess
-				if lastSeen.After(fa.LastSeen) {
-					fa.LastSeen = lastSeen
-				}
-				fa.Items = append(fa.Items, entry)
+	defer rows.Close()
+	type destination struct {
+		Domain   string `json:"domain"`
+		Failures int64  `json:"failures"`
+		Floor    int64  `json:"confirmed_session_floor"`
+	}
+	type aggregate struct {
+		name         string
+		total, floor int64
+		seen         time.Time
+		domains      map[string]*destination
+		classes      map[string]int64
+	}
+	groups := map[string]*aggregate{}
+	nodes, domains := map[string]bool{}, map[string]bool{}
+	flat := []map[string]any{}
+	var total, floor int64
+	for rows.Next() {
+		var id, name, domain, class, source, nodeList string
+		var failures, attempts, sessions int64
+		var at time.Time
+		if rows.Scan(&id, &name, &domain, &class, &source, &failures, &attempts, &sessions, &at, &nodeList) != nil {
+			storageFailure(w)
+			return
+		}
+		var affected []string
+		if json.Unmarshal([]byte(nodeList), &affected) != nil {
+			storageFailure(w)
+			return
+		}
+		for _, n := range affected {
+			nodes[n] = true
+		}
+		domains[domain] = true
+		total += failures
+		// A session can occur in multiple windows and failure classes.
+		floor = max(floor, sessions)
+		g := groups[id]
+		if g == nil {
+			g = &aggregate{name: name, domains: map[string]*destination{}, classes: map[string]int64{}}
+			groups[id] = g
+		}
+		g.total += failures
+		g.floor = max(g.floor, sessions)
+		g.classes[class] += failures
+		if at.After(g.seen) {
+			g.seen = at
+		}
+		if g.domains[domain] == nil {
+			g.domains[domain] = &destination{Domain: domain}
+		}
+		d := g.domains[domain]
+		d.Failures += failures
+		d.Floor = max(d.Floor, sessions)
+		if len(flat) < limit {
+			flat = append(flat, map[string]any{"connection_unit_id": id, "flow_name": name, "domain": domain, "failure_class": class,
+				"source": source, "failures": failures, "attempts": attempts, "affected_sessions": sessions, "last_observed_at": at, "suppressed": false})
+		}
+	}
+	if rows.Err() != nil {
+		storageFailure(w)
+		return
+	}
+	flows := make([]map[string]any, 0, len(groups))
+	for id, g := range groups {
+		primary := ""
+		for k, v := range g.classes {
+			if v > g.classes[primary] || v == g.classes[primary] && k < primary {
+				primary = k
 			}
 		}
-		_ = rows.Close()
-	}
-
-	flows := make([]map[string]any, 0, len(flowMap))
-	for _, fa := range flowMap {
-		topItems := fa.Items
-		if len(topItems) > limit {
-			topItems = topItems[:limit]
+		top := make([]*destination, 0, len(g.domains))
+		for _, d := range g.domains {
+			top = append(top, d)
 		}
-		flows = append(flows, map[string]any{
-			"connection_unit_id":  fa.ID,
-			"flow_id":             fa.ID,
-			"name":                fa.Name,
-			"flow_name":           fa.Name,
-			"total_failures":      fa.Total,
-			"visible_failures":    fa.Total,
-			"suppressed_failures": 0,
-			"affected_sessions":   fa.Sessions,
-			"last_observed_at":    fa.LastSeen,
-			"destinations":        topItems,
-			"failures":            topItems,
-			"items":               topItems,
+		sort.Slice(top, func(i, j int) bool {
+			if top[i].Failures == top[j].Failures {
+				return top[i].Domain < top[j].Domain
+			}
+			return top[i].Failures > top[j].Failures
 		})
+		top = top[:min(len(top), limit)]
+		flows = append(flows, map[string]any{"connection_unit_id": id, "flow_id": id, "name": g.name, "flow_name": g.name,
+			"total_failures": g.total, "visible_failures": g.total, "suppressed_failures": 0, "affected_sessions": g.floor, "last_observed_at": g.seen,
+			"failures": g.total, "visible_domains": len(g.domains), "primary_failure_class": primary, "last_seen_at": g.seen,
+			"max_confirmed_session_floor": g.floor, "top_domains": top, "destinations": top, "items": top})
 	}
 	sort.Slice(flows, func(i, j int) bool {
+		if flows[i]["total_failures"] == flows[j]["total_failures"] {
+			return flows[i]["flow_id"].(string) < flows[j]["flow_id"].(string)
+		}
 		return flows[i]["total_failures"].(int64) > flows[j]["total_failures"].(int64)
 	})
-	if len(flat) > limit {
-		flat = flat[:limit]
-	}
-
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"since":    sinceDur.String(),
-		"flows":    flows,
-		"failures": flat,
-		"items":    flat,
-		"total":    len(flat),
-		"totals": map[string]any{
-			"affected_flows":      len(flows),
-			"visible_failures":    totalFailures,
-			"suppressed_failures": 0,
-			"total_failures":      totalFailures,
-		},
-	})
+	writeJSON(w, 200, map[string]any{"since": sinceDur.String(), "flows": flows[:min(limit, len(flows))], "failures": flat, "items": flat, "total": len(flat),
+		"totals": map[string]any{"affected_flows": len(flows), "visible_failures": total, "total_failures": total, "suppressed_failures": 0,
+			"visible_domains": len(domains), "affected_nodes": len(nodes), "max_confirmed_session_floor": floor}})
 }
 
 func (a *APIPlane) requireFlowRead(w http.ResponseWriter, r *http.Request, id string) bool {

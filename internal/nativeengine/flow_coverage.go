@@ -1,0 +1,155 @@
+package nativeengine
+
+import (
+	"context"
+	"database/sql"
+	"time"
+)
+
+// Pool membership in the catalog is not sufficient. Count the intersection
+// with actual active contributions of the version being displayed.
+func (a *APIPlane) poolCoverage(ctx context.Context, pid, filter string) (map[string]flowCell, error) {
+	rows, err := a.db.QueryContext(ctx, `
+ WITH refs AS (
+ SELECT b.id AS flow,b.active_version_id AS version,x->>'id' AS block,
+ x#>>'{data,node_group_id}' AS gid
+ FROM connection_bundles b JOIN connection_bundle_versions v ON v.id=b.active_version_id AND v.bundle_id=b.id
+ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.graph_snapshot_json->'blocks')='array'
+ THEN v.graph_snapshot_json->'blocks' ELSE '[]' END) x
+ WHERE b.project_id=$1 AND b.status<>'archived' AND b.work_state<>'archived'
+ AND x->>'type'='transit_node' AND coalesce(x#>>'{data,node_group_id}','')<>''
+ ), inventory AS (
+ SELECT r.*,g.name,CASE WHEN g.policy_json->>'minimum_healthy' ~ '^[1-9][0-9]{0,5}$'
+ THEN (g.policy_json->>'minimum_healthy')::int ELSE 1 END AS minimum,
+ m.enabled,m.drained,n.status='removed' AS removed,
+ n.id IS NOT NULL AND m.enabled AND NOT m.drained AND n.status<>'removed' AS eligible,
+ c.id IS NOT NULL AS applied,a.last_heartbeat_at,
+ CASE WHEN a.id IS NULL OR a.last_heartbeat_at IS NULL THEN 'unknown'
+ WHEN a.status<>'online' OR a.last_heartbeat_at<now()-interval '120 seconds' THEN 'offline'
+ WHEN s.updated_at IS NULL OR s.updated_at<now()-interval '3 minutes' THEN 'unknown'
+ WHEN s.services_json->>'docker:remnanode'='active' OR s.services_json->>'remnanode.service'='active' THEN 'ok'
+ WHEN s.services_json->>'docker:remnanode' IN ('inactive','failed') THEN 'offline' ELSE 'unknown' END AS state
+ FROM refs r LEFT JOIN node_groups g ON g.id=r.gid AND g.project_id=$1
+ LEFT JOIN node_group_members m ON m.group_id=g.id
+ LEFT JOIN nodes n ON n.id=m.node_id AND n.project_id=$1
+ LEFT JOIN node_config_contributions c ON c.node_id=n.id AND c.bundle_id=r.flow AND c.version_id=r.version AND c.status='active' AND c.profile_role='transit'
+ LEFT JOIN agents a ON a.node_id=n.id LEFT JOIN node_current_status s ON s.node_id=n.id
+ WHERE ($2='' OR r.flow=$2)
+ )
+ SELECT flow,block,gid,coalesce(name,''),minimum,
+ count(*) FILTER(WHERE eligible),count(*) FILTER(WHERE applied),
+ count(*) FILTER(WHERE applied AND state='ok'),count(*) FILTER(WHERE applied AND state='offline'),
+ count(*) FILTER(WHERE NOT enabled),count(*) FILTER(WHERE drained),count(*) FILTER(WHERE removed),
+ max(last_heartbeat_at) FILTER(WHERE applied),
+ (SELECT count(distinct flow) FROM refs r WHERE r.gid=i.gid),
+ count(*) FILTER(WHERE applied IS DISTINCT FROM eligible)
+ FROM inventory i GROUP BY flow,block,gid,name,minimum ORDER BY flow,block`, pid, filter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cells := map[string]flowCell{}
+	for rows.Next() {
+		var id, block, gid, name string
+		var minCount, eligible, applied, online, failed, disabled, drained, removed, blast, changed int
+		var at sql.NullTime
+		if err := rows.Scan(&id, &block, &gid, &name, &minCount, &eligible, &applied, &online, &failed, &disabled, &drained, &removed, &at, &blast, &changed); err != nil {
+			return nil, err
+		}
+		status, code := "ok", "pool_ok"
+		unknown := applied - online - failed
+		switch {
+		case name == "":
+			status, code = "warning", "pool_catalog_missing"
+		case eligible < minCount:
+			status, code = "warning", "pool_catalog_below_minimum"
+		case applied == 0:
+			status, code = "unknown", "pool_runtime_unavailable"
+		case online+unknown < minCount:
+			status, code = "critical", "pool_runtime_below_minimum"
+		case failed > 0:
+			status, code = "warning", "pool_member_degraded"
+		case changed > 0:
+			status, code = "warning", "pool_changes_waiting"
+		case unknown > 0:
+			status, code = "unknown", "pool_runtime_partial"
+		}
+		detail := cell(status, code, at, online+failed, applied)
+		detail["block_id"], detail["group_id"], detail["group_name"] = block, gid, name
+		detail["minimum_healthy"], detail["eligible_members"], detail["applied_members"] = minCount, eligible, applied
+		detail["healthy_runtime_members"], detail["failed_runtime_members"] = online, failed
+		detail["stale_runtime_members"], detail["unknown_runtime_members"], detail["blast_radius_flows"] = 0, unknown, blast
+		detail["excluded"] = map[string]int{"disabled": disabled, "drained": drained, "removed": removed}
+		agg := cells[id]
+		if agg == nil {
+			agg = cell(status, code, at, 0, 0)
+			agg["pools"] = []flowCell{}
+			cells[id] = agg
+		}
+		rank := map[string]int{"critical": 3, "warning": 2, "unknown": 1, "ok": 0}
+		if rank[status] > rank[agg["status"].(string)] {
+			agg["status"], agg["code"] = status, code
+		}
+		agg["pools"] = append(agg["pools"].([]flowCell), detail)
+		agg["expected_evidence"] = agg["expected_evidence"].(int) + applied
+		agg["available_evidence"] = agg["available_evidence"].(int) + online + failed
+		if at.Valid {
+			agg["observed_at"] = at.Time
+		}
+		agg["freshness"] = "fresh"
+		if agg["available_evidence"] == 0 {
+			agg["freshness"] = "unknown"
+		} else if agg["available_evidence"] != agg["expected_evidence"] {
+			agg["freshness"] = "partial"
+		}
+	}
+	return cells, rows.Err()
+}
+
+func (a *APIPlane) regionalCoverage(ctx context.Context, pid, filter string) (map[string]flowCell, error) {
+	rows, err := a.db.QueryContext(ctx, `
+ SELECT DISTINCT ON (b.id,p.id,e.entry_block_id) b.id,p.id,p.name,p.region,coalesce(e.entry_block_id,''),e.status,e.checked_at
+ FROM external_probe_results e JOIN external_probe_providers p ON p.id=e.provider_id
+ JOIN connection_bundles b ON b.id=e.connection_unit_id
+ JOIN connection_bundle_versions v ON v.bundle_id=b.id AND v.id=b.active_version_id
+ WHERE b.project_id=$1 AND ($2='' OR b.id=$2) AND p.status='enabled'
+ AND e.checked_at>=greatest(v.applied_at,now()-interval '24 hours') AND e.checked_at<=now()
+ ORDER BY b.id,p.id,e.entry_block_id,e.checked_at DESC,e.id DESC`, pid, filter)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cells := map[string]flowCell{}
+	for rows.Next() {
+		var id, provider, name, region, block, status string
+		var at time.Time
+		if err := rows.Scan(&id, &provider, &name, &region, &block, &status, &at); err != nil {
+			return nil, err
+		}
+		agg := cells[id]
+		if agg == nil {
+			agg = cell("ok", "regional_ok", sql.NullTime{Time: at, Valid: true}, 0, 0)
+			agg["regions"] = []flowCell{}
+			agg["freshness"] = "fresh"
+			cells[id] = agg
+		}
+		state, code, freshness := "ok", "regional_ok", "fresh"
+		switch {
+		case time.Since(at) > 15*time.Minute:
+			state, code, freshness = "unknown", "regional_stale", "stale"
+		case status == "blocked" || status == "unreachable":
+			state, code = "critical", "regional_blocked"
+		case status != "ok" && status != "reachable" && status != "healthy":
+			state, code, freshness = "unknown", "regional_provider_unavailable", "unknown"
+		}
+		agg["expected_evidence"] = agg["expected_evidence"].(int) + 1
+		if state != "unknown" {
+			agg["available_evidence"] = agg["available_evidence"].(int) + 1
+		}
+		if state == "critical" || state == "unknown" && agg["status"] == "ok" {
+			agg["status"], agg["code"], agg["freshness"] = state, code, freshness
+		}
+		agg["regions"] = append(agg["regions"].([]flowCell), flowCell{"provider_id": provider, "provider_name": name, "region": region, "block_id": block, "checked_at": at, "status": state, "code": code, "freshness": freshness})
+	}
+	return cells, rows.Err()
+}

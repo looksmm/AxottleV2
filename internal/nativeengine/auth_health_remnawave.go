@@ -296,6 +296,11 @@ func (a *APIPlane) requireProject(w http.ResponseWriter, r *http.Request, op *Op
 // independent, and a pending reconciliation invalidates the observation.
 const observedUnitSQL = `CASE WHEN hus.last_checked_at IS NULL
  OR hus.last_checked_at < now() - interval '15 minutes'
+ OR hus.last_checked_at > now() + interval '1 minute'
+ OR nullif(hus.components_json->>'active_revision','') IS NOT NULL
+    AND hus.components_json->>'active_revision' IS DISTINCT FROM cb.active_version_id
+ OR EXISTS (SELECT 1 FROM node_config_contributions c WHERE c.bundle_id=cb.id
+ AND c.status='active' AND c.applied_at > hus.last_checked_at)
  OR EXISTS (SELECT 1 FROM core_flow_apply_operations o WHERE o.flow_id=cb.id
  AND o.project_id=cb.project_id AND o.status='reconciliation_required')
  THEN 'unknown' ELSE coalesce(hus.overall_status,'unknown') END`
@@ -319,7 +324,8 @@ const openIncidentScope = `FROM nodes n
 		LEFT JOIN agents a ON a.node_id = n.id
 		WHERE n.status <> 'removed'
 		  AND ($1 = '' OR n.project_id = $1)
-		  AND coalesce(a.status, 'offline') <> 'online'
+		  AND (a.status IS DISTINCT FROM 'online' OR a.last_heartbeat_at < now()-interval '120 seconds')
+        AND (n.status <> 'imported' OR a.id IS NOT NULL)
 		  AND NOT EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND ns.suppress_health AND (ns.expires_at IS NULL OR ns.expires_at > now()))
 		  AND NOT EXISTS(SELECT 1 FROM health_incident_mutes m WHERE m.node_id = n.id AND m.problem_key = 'agent_offline')` + healthNodeFilter
 
@@ -337,13 +343,13 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 
 	var totalNodes, onlineNodes, offlineNodes, healthyNodes, degradedNodes int
 	rows, err := a.db.QueryContext(ctx, `
-		SELECT coalesce(a.status, ncs.agent_status, 'offline') AS agent_st,
+		SELECT CASE WHEN a.last_heartbeat_at < now()-interval '120 seconds' THEN 'offline' ELSE coalesce(a.status, ncs.agent_status, 'offline') END AS agent_st,
 		       coalesce(ncs.health_status, n.health_status, 'unknown') AS health_st,
 		       EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND (ns.expires_at IS NULL OR ns.expires_at > now())) AS suppressed
 		FROM nodes n
 		LEFT JOIN agents a ON a.node_id = n.id
 		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
-		WHERE n.status <> 'removed' AND ($1 = '' OR n.project_id = $1)`+healthNodeFilter, pid, healthFlowFilter(r))
+		WHERE n.status <> 'removed' AND (n.status<>'imported' OR a.id IS NOT NULL) AND ($1 = '' OR n.project_id = $1)`+healthNodeFilter, pid, healthFlowFilter(r))
 	if err != nil {
 		storageFailure(w)
 		return
@@ -423,6 +429,11 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var proposed int
+	if err := a.db.QueryRowContext(ctx, "SELECT count(*) FROM health_actions WHERE status='proposed' AND "+healthActionInProject, pid).Scan(&proposed); err != nil {
+		storageFailure(w)
+		return
+	}
 	nodesSummary := map[string]any{
 		"total":    totalNodes,
 		"online":   onlineNodes,
@@ -465,6 +476,8 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		"status":           overall,
 		"score":            score,
 		"active_incidents": incidentsCount,
+		"proposed_actions": proposed,
+		"can_check_flows":  op.Can("nodes.operate") && op.Can("connection_units.view"),
 		"incidents_count":  incidentsCount,
 		"open_incidents":   incidentsCount,
 		"nodes":            nodesSummary,
@@ -486,6 +499,7 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 			"score":              score,
 			"open_incidents":     incidentsCount,
 			"active_incidents":   incidentsCount,
+			"proposed_actions":   proposed,
 			"critical_incidents": 0,
 			"warning_incidents":  incidentsCount,
 			"nodes":              nodesSummary,
@@ -689,62 +703,7 @@ func (a *APIPlane) handleHealthNodeOne(w http.ResponseWriter, r *http.Request, n
 }
 
 func (a *APIPlane) handleHealthConnectionUnits(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	pid, allowed := a.requestProjectID(r.Context(), op, r)
-	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
-		return
-	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT cb.id, cb.name, `+observedUnitSQL+`,
-		       coalesce(hus.components_json::text, '{}'), coalesce(hus.last_failure_cause, ''),
-		       coalesce(hus.last_failure_message, ''), coalesce(hus.failure_streak, 0), hus.last_checked_at
-		FROM connection_bundles cb
-		LEFT JOIN health_unit_status hus ON hus.connection_unit_id = cb.id
-		WHERE ($1 = '' OR cb.project_id = $1)
-		ORDER BY cb.name ASC`, pid)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unit health unavailable"})
-		return
-	}
-	defer rows.Close()
-	list := make([]map[string]any, 0)
-	for rows.Next() {
-		var id, name, overall, compRaw, cause, msg string
-		var streak int
-		var checked sql.NullTime
-		if err := rows.Scan(&id, &name, &overall, &compRaw, &cause, &msg, &streak, &checked); err != nil {
-			storageFailure(w)
-			return
-		}
-		comp := map[string]any{}
-		if json.Unmarshal([]byte(compRaw), &comp) != nil {
-			storageFailure(w)
-			return
-		}
-		item := map[string]any{
-			"connection_unit_id":   id,
-			"name":                 name,
-			"overall_status":       overall,
-			"components":           comp,
-			"last_failure_cause":   cause,
-			"last_failure_message": msg,
-			"failure_streak":       streak,
-		}
-		if checked.Valid {
-			item["last_checked_at"] = checked.Time
-		}
-		list = append(list, item)
-	}
-	if rows.Err() != nil {
-		storageFailure(w)
-		return
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"units": list, "items": list})
+	a.handleHealthConnectionUnitOne(w, r, "")
 }
 
 func (a *APIPlane) handleHealthConnectionUnitOne(w http.ResponseWriter, r *http.Request, unitID string) {
@@ -752,45 +711,76 @@ func (a *APIPlane) handleHealthConnectionUnitOne(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	pid, allowed := a.requestProjectID(r.Context(), op, r)
+	pid, allowed := a.requireProject(w, r, op)
 	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
-	var name, overall, compRaw, cause, msg string
-	var streak int
-	var checked sql.NullTime
-	err := a.db.QueryRowContext(r.Context(), `
-		SELECT cb.name, `+observedUnitSQL+`,
-		       coalesce(hus.components_json::text, '{}'), coalesce(hus.last_failure_cause, ''),
-		       coalesce(hus.last_failure_message, ''), coalesce(hus.failure_streak, 0), hus.last_checked_at
-		FROM connection_bundles cb
-		LEFT JOIN health_unit_status hus ON hus.connection_unit_id = cb.id
-		WHERE cb.id = $1 AND ($2 = '' OR cb.project_id = $2)`, unitID, pid,
-	).Scan(&name, &overall, &compRaw, &cause, &msg, &streak, &checked)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "flow not found"})
-		return
-	}
-	comp := map[string]any{}
-	if err != nil || json.Unmarshal([]byte(compRaw), &comp) != nil {
+	rows, err := a.db.QueryContext(r.Context(), `
+ SELECT cb.id,cb.name,`+observedUnitSQL+`,coalesce(hus.components_json,'{}'),coalesce(hus.last_failure_cause,''),
+ coalesce(hus.last_failure_message,''),coalesce(hus.failure_streak,0),hus.last_checked_at,
+ stats.total,stats.online
+ FROM connection_bundles cb LEFT JOIN health_unit_status hus ON hus.connection_unit_id=cb.id
+ CROSS JOIN LATERAL (
+ SELECT count(distinct c.node_id) AS total,count(distinct n.id) FILTER(WHERE a.status='online'
+ AND a.last_heartbeat_at>=now()-interval '120 seconds' AND n.status<>'removed') AS online
+ FROM node_config_contributions c JOIN nodes n ON n.id=c.node_id AND n.project_id=cb.project_id
+ LEFT JOIN agents a ON a.node_id=n.id
+ WHERE c.bundle_id=cb.id AND c.status='active' AND c.version_id=cb.active_version_id
+ ) stats
+ WHERE cb.project_id=$1 AND ($2='' OR cb.id=$2) ORDER BY cb.name,cb.id`, pid, unitID)
+	if err != nil {
 		storageFailure(w)
 		return
 	}
-	out := map[string]any{
-		"connection_unit_id":   unitID,
-		"name":                 name,
-		"overall_status":       overall,
-		"components":           comp,
-		"last_failure_cause":   cause,
-		"last_failure_message": msg,
-		"failure_streak":       streak,
+	defer rows.Close()
+	list := make([]map[string]any, 0)
+	for rows.Next() {
+		var id, name, overall, cause, msg string
+		var raw []byte
+		var streak, nodes, online int
+		var checked sql.NullTime
+		if err := rows.Scan(&id, &name, &overall, &raw, &cause, &msg, &streak, &checked, &nodes, &online); err != nil {
+			storageFailure(w)
+			return
+		}
+		comp := map[string]any{}
+		if json.Unmarshal(raw, &comp) != nil {
+			storageFailure(w)
+			return
+		}
+		var counts struct {
+			Routes struct{ Total, Healthy, Critical, Degraded, Unknown int }
+		}
+		_ = json.Unmarshal(raw, &counts)
+		routes := counts.Routes
+		total := max(0, routes.Total)
+		healthy, failed := 0, 0
+		if overall != "unknown" {
+			healthy = min(total, max(0, routes.Healthy))
+			failed = min(total-healthy, max(0, routes.Critical+routes.Degraded))
+		}
+		row := map[string]any{"id": id, "connection_unit_id": id, "name": name, "overall_status": overall, "components": comp,
+			"last_failure_cause": cause, "last_failure_message": msg, "failure_streak": streak,
+			"nodes_total": nodes, "nodes_healthy": online, "routes_total": total, "routes_healthy": healthy, "routes_unknown": total - healthy - failed}
+		if checked.Valid {
+			row["last_checked_at"] = checked.Time
+		}
+		list = append(list, row)
 	}
-	if checked.Valid {
-		out["last_checked_at"] = checked.Time
+	if rows.Err() != nil {
+		storageFailure(w)
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, out)
+	if unitID != "" {
+		if len(list) == 0 {
+			writeJSON(w, 404, map[string]string{"error": "flow not found"})
+			return
+		}
+		writeJSON(w, 200, list[0])
+		return
+	}
+	writeJSON(w, 200, map[string]any{"units": list, "items": list, "rows": list})
 }
 
 func (a *APIPlane) handleListRemnawaveConnections(w http.ResponseWriter, r *http.Request) {

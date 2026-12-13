@@ -13,6 +13,9 @@ import (
 func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
 	switch {
+	case p == "/api/v1/connection-units/verification" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		a.handleFlowReadiness(w, r)
+		return true
 	case r.Method == http.MethodGet && p == "/api/v1/connection-units":
 		a.handleListFlows(w, r)
 		return true
@@ -79,10 +82,11 @@ const flowSelect = `SELECT cb.id,cb.name, coalesce(cb.display_name,''), coalesce
 		       coalesce(cb.internal_squad_id,''), coalesce(cb.project_id,''),
 		       coalesce(metadata_json::text,'{}'), coalesce(balancer_settings_json::text,'{}'),
 		       cb.created_at,cb.updated_at
-		,coalesce(nodes.count,0),coalesce(applied.count,0),coalesce(h.overall_status,''),h.last_checked_at,coalesce(o.plan_id,''),coalesce(o.revision,'')
+		,coalesce(nodes.count,0),coalesce(applied.count,0),coalesce(h.overall_status,''),h.last_checked_at,
+ applied.since,coalesce(h.components_json->>'active_revision',''),coalesce(o.plan_id,''),coalesce(o.revision,'')
  FROM connection_bundles cb
  LEFT JOIN (SELECT bundle_id,count(DISTINCT node_id) AS count FROM connection_bundle_nodes GROUP BY bundle_id) nodes ON nodes.bundle_id=cb.id
- LEFT JOIN (SELECT bundle_id,count(DISTINCT node_id) AS count FROM node_config_contributions WHERE status='active' GROUP BY bundle_id) applied ON applied.bundle_id=cb.id
+ LEFT JOIN (SELECT bundle_id,count(DISTINCT node_id) AS count,max(applied_at) AS since FROM node_config_contributions WHERE status='active' GROUP BY bundle_id) applied ON applied.bundle_id=cb.id
  LEFT JOIN health_unit_status h ON h.connection_unit_id=cb.id
  LEFT JOIN core_flow_apply_operations o ON o.flow_id=cb.id AND o.project_id=cb.project_id AND o.status='reconciliation_required' `
 
@@ -93,11 +97,11 @@ func scanFlow(row taskScanner) (map[string]any, string, error) {
 	var name, displayName, desc, serverDesc, status, workState, mode, ownership string
 	var activeVer, draftVer, squadID, projID, metaRaw, balRaw string
 	var created, updated time.Time
-	var flowID, observedStatus, pending, pendingRevision string
+	var flowID, observedStatus, observedVersion, pending, pendingRevision string
 	var nodeCount, appliedNodes int
-	var husChecked sql.NullTime
+	var husChecked, since sql.NullTime
 	err := row.Scan(&flowID, &name, &displayName, &desc, &serverDesc, &status, &workState, &mode, &ownership,
-		&activeVer, &draftVer, &squadID, &projID, &metaRaw, &balRaw, &created, &updated, &nodeCount, &appliedNodes, &observedStatus, &husChecked, &pending, &pendingRevision,
+		&activeVer, &draftVer, &squadID, &projID, &metaRaw, &balRaw, &created, &updated, &nodeCount, &appliedNodes, &observedStatus, &husChecked, &since, &observedVersion, &pending, &pendingRevision,
 	)
 	if err != nil {
 		return nil, "", err
@@ -107,23 +111,10 @@ func scanFlow(row taskScanner) (map[string]any, string, error) {
 	_ = json.Unmarshal([]byte(metaRaw), &meta)
 	_ = json.Unmarshal([]byte(balRaw), &bal)
 
-	hasUnapplied := activeVer == "" || (draftVer != "" && activeVer != draftVer && status != "applied")
 	if nodeCount == 0 {
 		nodeCount = appliedNodes
 	}
-	freshness := "unknown"
-	if !husChecked.Valid || observedStatus == "" {
-		observedStatus = "unknown"
-	} else if time.Since(husChecked.Time) > 15*time.Minute {
-		freshness = "stale"
-	} else {
-		freshness = "fresh"
-	}
-	transition := "idle"
-	if pending != "" {
-		transition = "reconciliation_required"
-		observedStatus = "unknown"
-	}
+	state, routesOK := flowState(status, workState, activeVer, draftVer, pending, pendingRevision, observedStatus, observedVersion, husChecked, since)
 	return map[string]any{
 		"id":                 flowID,
 		"name":               name,
@@ -143,25 +134,10 @@ func scanFlow(row taskScanner) (map[string]any, string, error) {
 		"node_count":         nodeCount,
 		"nodes_count":        nodeCount,
 		"applied_nodes":      appliedNodes,
-		"routes_healthy":     transition == "idle" && (observedStatus == "healthy" || observedStatus == "ok") && freshness == "fresh",
-		"state": map[string]any{
-			"applied": map[string]any{
-				"transition":       transition,
-				"pending_plan_id":  pending,
-				"pending_revision": pendingRevision,
-				"version_id":       activeVer,
-			},
-			"desired": map[string]any{
-				"version_id":            draftVer,
-				"has_unapplied_changes": hasUnapplied,
-			},
-			"observed": map[string]any{
-				"status":    observedStatus,
-				"freshness": freshness,
-			},
-		},
-		"created_at": created,
-		"updated_at": updated,
+		"routes_healthy":     routesOK,
+		"state":              state,
+		"created_at":         created,
+		"updated_at":         updated,
 	}, projID, nil
 }
 

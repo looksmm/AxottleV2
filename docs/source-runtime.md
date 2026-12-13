@@ -36,9 +36,18 @@ node scripts/open-core/prune-providers.cjs /path/to/ui-126 /path/to/ui-132
 
 Мастер подключает готовую машину по SSH и сохраняет выбор существующей ноды Remnawave. Для названия и логотипа хостера в карточке достаточно справочных данных ноды. Вход через Telegram, DNS, ручная установка через cloud-init и внешние проверки сети работают независимо от раздела заказов. Запрос удаления ноды со старым параметром `provider` отклоняется целиком. Если у вас ранее были платные серверы, их аренда и оплата продолжаются в кабинете хостера.
 
+Для интерфейса flow-132 соберите обновлённый «Обзор» и «Центр готовности». Используйте этот экспорт вместе с Core версии flow-133 или новее.
+
+~~~sh
+AXOTTLE_UI_132_FIXTURE=/path/to/ui-132 node --test scripts/open-core/flow-overview.test.cjs
+node scripts/open-core/flow-overview.cjs /path/to/ui-132 /path/to/ui-133
+~~~
+
+В центре готовности отображаются только применённые версии текущего проекта. Запуск проверки требует `connection_units.view` и `nodes.operate`. Агент получает задачу `listener.inspect` для портов входов VLESS. Результат говорит о наличии слушателя на ноде. Только отдельная проверка маршрута может подтвердить прохождение клиентского трафика. Failure Lab рассчитывает влияние недоступности ноды по назначениям без изменений на серверах.
+
 Сценарии сверяют исходные файлы по SHA-256 и записывают результат в новый каталог вне исходного. Списки совместимых файлов лежат в `scripts/open-core/legacy-ui-files.json`, `scripts/open-core/flow-112-ui.json`, `scripts/open-core/flow-113-ui.json` и `scripts/open-core/flow-126-ui.json`. При несовпадении версии подготовка останавливается. Для другой сборки нужны её исходники или отдельная миграция.
 
-Сохраните прежние Core и интерфейс для отката. Укажите каталог `ui-132` в `AXOTTLE_STATIC_UI_DIR` и перезапустите Core вместе с обновлением бинарного файла. Проверьте вход, холст Flow, карточку ноды, настройки и разрешения. Адреса `/new/providers`, `/new/providers/orders`, `/api/v1/providers/accounts`, `/api/v1/providers/provisions`, `/new/support`, `/new/cdn`, `/new/telepurte`, `/api/v1/telepurte/setup`, `/api/v1/cdn-provider-accounts` и `/api/v1/telegram-proxies` должны возвращать HTTP 404. Старая ссылка `/new/connection-units?section=telegram` открывает обзор.
+Сохраните прежние Core и интерфейс для отката. Укажите каталог `ui-133` в `AXOTTLE_STATIC_UI_DIR` и перезапустите Core вместе с обновлением бинарного файла. Проверьте вход, холст Flow, карточку ноды, настройки и разрешения. Адреса `/new/providers`, `/new/providers/orders`, `/api/v1/providers/accounts`, `/api/v1/providers/provisions`, `/new/support`, `/new/cdn`, `/new/telepurte`, `/api/v1/telepurte/setup`, `/api/v1/cdn-provider-accounts` и `/api/v1/telegram-proxies` должны возвращать HTTP 404. Старая ссылка `/new/connection-units?section=telegram` открывает обзор.
 
 Core игнорирует сохранённые `support.access`, `cdn.view` и `cdn.manage`. Новые назначения этих прав отклоняются. Исторические таблицы и учётные записи в базе сохраняются. Миграция не удаляет внешние ресурсы, службы нод или существующие графы Flow.
 
