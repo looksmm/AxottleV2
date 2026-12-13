@@ -81,7 +81,11 @@ func checkNativeQueue(ctx context.Context, input io.Reader, continuous bool) err
 	if err != nil {
 		return err
 	}
-	httpClient := &http.Client{Timeout: 32 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	httpClient, err := nativePanelClient(32 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer httpClient.CloseIdleConnections()
 	if reg.ReportNodeHealth {
 		reg.publishMetrics = func(ctx context.Context) error {
 			return sampleNativeMetrics(ctx, httpClient, origin, reg.Token)

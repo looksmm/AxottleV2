@@ -37,7 +37,11 @@ func runListenerWorker(ctx context.Context) error {
 	if !nativeTaskID.MatchString(s.AgentID) || !nativeTaskID.MatchString(s.NodeID) || (len(s.Token) < 12 || len(s.Token) > 256 || strings.ContainsAny(s.Token, " \r\n\t")) || s.SourcePanel != "" && s.SourcePanel != origin {
 		return errors.New("invalid enrolled node")
 	}
-	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client, err := nativePanelClient(30 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
 	for ctx.Err() == nil {
 		err = listenerWorkerOnce(ctx, client, origin, s)
 		if errors.Is(err, errListenerIdentity) {

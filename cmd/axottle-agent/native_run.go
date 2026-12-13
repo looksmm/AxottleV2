@@ -191,7 +191,11 @@ func runEnrolledNative(ctx context.Context, args []string) error {
 	if s.SourcePanel != "" && s.SourcePanel != origin {
 		return errors.New("service panel differs from enrolled origin")
 	}
-	c := &http.Client{Timeout: 32 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	c, e := nativePanelClient(32 * time.Second)
+	if e != nil {
+		return e
+	}
+	defer c.CloseIdleConnections()
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()

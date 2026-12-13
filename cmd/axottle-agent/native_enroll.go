@@ -146,7 +146,11 @@ func requestNativeEnrollment(ctx context.Context, origin, node, token string) (n
 		return s, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	cli := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	cli, err := nativePanelClient(20 * time.Second)
+	if err != nil {
+		return s, err
+	}
+	defer cli.CloseIdleConnections()
 	res, err := cli.Do(req)
 	if err != nil {
 		return s, errors.New("node enrollment response unavailable; verify the invitation in the panel")
