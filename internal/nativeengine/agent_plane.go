@@ -77,6 +77,7 @@ func (p *AgentPlane) StartMaintenance(ctx context.Context) {
 	if p == nil || p.db == nil {
 		return
 	}
+	go p.runAbuseMonitor(ctx)
 	go func() {
 		ticker := time.NewTicker(60 * time.Second)
 		defer ticker.Stop()

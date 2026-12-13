@@ -121,15 +121,16 @@ func Load(ctx context.Context, db Reader) (Policy, string, error) {
 
 // Runtime contains only non-sensitive observations for the settings page.
 type Runtime struct {
-	Scheduler bool      `json:"scheduler_enabled"`
-	AtReach   time.Time `json:"at_reach"`
-	AtService time.Time `json:"at_service"`
-	AtTunnel  time.Time `json:"at_tunnel"`
-	Count     int       `json:"count"`
-	OK        int       `json:"ok"`
-	Failed    int       `json:"failed"`
-	Pending   int       `json:"pending"`
-	Telegram  string    `json:"telegram,omitempty"`
-	Running   bool      `json:"running,omitempty"`
-	Error     bool      `json:"error,omitempty"`
+	AbuseTelegram bool      `json:"abuse_telegram_ready,omitempty"`
+	Scheduler     bool      `json:"scheduler_enabled"`
+	AtReach       time.Time `json:"at_reach"`
+	AtService     time.Time `json:"at_service"`
+	AtTunnel      time.Time `json:"at_tunnel"`
+	Count         int       `json:"count"`
+	OK            int       `json:"ok"`
+	Failed        int       `json:"failed"`
+	Pending       int       `json:"pending"`
+	Telegram      string    `json:"telegram,omitempty"`
+	Running       bool      `json:"running,omitempty"`
+	Error         bool      `json:"error,omitempty"`
 }

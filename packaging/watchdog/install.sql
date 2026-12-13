@@ -97,3 +97,4 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON axottle_watch.snapshot TO axottle_watch;
 COMMIT;
 
 \ir policy.sql
+\ir abuse.sql

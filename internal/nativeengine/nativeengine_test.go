@@ -249,6 +249,7 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		{http.MethodPost, "/api/v1/integrations/cloudflare", true},
 		{http.MethodGet, "/api/v1/health/settings", true},
 		{http.MethodPatch, "/api/v1/health/settings", true},
+		{http.MethodGet, "/api/v1/abuse/runtime", true},
 		{http.MethodGet, "/api/v1/abuse/policy", true},
 		{http.MethodPut, "/api/v1/abuse/policy", true},
 		{http.MethodGet, "/api/v1/abuse/incidents", true},

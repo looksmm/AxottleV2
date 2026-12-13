@@ -153,7 +153,7 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 					tg = "retry"
 				}
 			}
-			payload, _ := json.Marshal(healthpolicy.Runtime{Scheduler: s.Running, AtReach: s.ReachAt, AtService: s.ServiceAt, Count: summary.Nodes, OK: summary.Live, Failed: summary.Incidents, Pending: summary.Enqueued, Telegram: tg})
+			payload, _ := json.Marshal(healthpolicy.Runtime{Scheduler: s.Running, AtReach: s.ReachAt, AtService: s.ServiceAt, Count: summary.Nodes, OK: summary.Live, Failed: summary.Incidents, Pending: summary.Enqueued, Telegram: tg, AbuseTelegram: s.abuseReady && s.Running && s.Telegram && s.Retries == 0})
 			_, err = tx.ExecContext(ctx, `UPDATE axottle_watch.runtime SET updated_at=now(),value_json=$1 WHERE singleton`, payload)
 			if err != nil {
 				return summary, nil, err

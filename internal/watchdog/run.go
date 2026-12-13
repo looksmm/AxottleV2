@@ -95,6 +95,14 @@ func (m Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 	}
 	scanCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
+	// This optional view is installed separately. A broken or missing
+	// adapter must never roll back the health scan or suppress its alerts.
+	var abuse []notice
+	if !dry && m.Token != "" && m.Chat != "" {
+		probe, done := context.WithTimeout(ctx, 2*time.Second)
+		abuse, s.abuseReady = s.abuseNotices(probe, m.DB)
+		done()
+	}
 	summary, notices, err := s.scan(scanCtx, m.DB, !dry, m.Token != "" && m.Chat != "")
 	now := time.Now().UTC()
 	var failure error
@@ -139,6 +147,9 @@ func (m Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 	// Persist confirmation state and snapshots independently of Telegram.
 	if !s.Running || !s.Telegram {
 		return summary, failure
+	}
+	if err == nil {
+		notices = append(notices, abuse...)
 	}
 	notifyErr := m.deliver(ctx, &s, now, notices, announcement)
 	if err = s.save(m.StateFile); err != nil {

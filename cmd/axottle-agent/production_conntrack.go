@@ -14,38 +14,54 @@ import (
 	"time"
 )
 
-func countUDPTargets(in io.Reader) (map[string]any, error) {
+func countConnections(in io.Reader) (map[string]any, error) {
 	lim := &io.LimitedReader{R: in, N: 32 << 20}
 	sc := bufio.NewScanner(lim)
 	seen := map[netip.AddrPort]bool{}
+	// Only export counts. Ignore reply tuples, which would turn ephemeral
+	// client ports into apparent service ports. These are node totals,
+	// not evidence against a subscriber.
+	var ports [65536]bool
+	var count, unique, mail int
 	for sc.Scan() {
-		words := strings.Fields(sc.Text())
-		udp := false
-		var port uint64
+		var protocol string
 		var ip netip.Addr
-		for _, w := range words {
-			if w == "udp" {
-				udp = true
+		for _, w := range strings.Fields(sc.Text()) {
+			if w == "udp" || w == "tcp" {
+				protocol = w
 			}
-			if !udp {
+			if protocol == "" {
 				continue
 			}
-			if s, ok := strings.CutPrefix(w, "dst="); ok && !ip.IsValid() {
+			if s, ok := strings.CutPrefix(w, "dst="); ok {
+				if ip.IsValid() {
+					break
+				}
 				ip, _ = netip.ParseAddr(s)
 			}
 			if s, ok := strings.CutPrefix(w, "dport="); ok {
-				port, _ = strconv.ParseUint(s, 10, 16)
+				p, err := strconv.ParseUint(s, 10, 16)
+				if err != nil || p == 0 || !ip.IsValid() {
+					break
+				}
+				count++
+				if !ports[p] {
+					ports[p] = true
+					unique++
+				}
+				if protocol == "udp" {
+					seen[netip.AddrPortFrom(ip.Unmap(), uint16(p))] = true
+				} else if p == 25 || p == 465 || p == 587 || p == 2525 {
+					mail++
+				}
 				break
 			}
-		}
-		if udp && ip.IsValid() && port > 0 {
-			seen[netip.AddrPortFrom(ip.Unmap(), uint16(port))] = true
 		}
 	}
 	if e := sc.Err(); e != nil {
 		return nil, e
 	}
-	r := map[string]any{"udp_dest_fanout": len(seen)}
+	r := map[string]any{"udp_dest_fanout": len(seen), "tcp_udp_count": count, "unique_ports": unique, "smtp_count": mail}
 	if lim.N == 0 {
 		r["partial"] = true
 	}
@@ -75,7 +91,7 @@ func nativeConntrack(ctx context.Context, raw json.RawMessage) (any, error) {
 		f, e := os.Open(p)
 		if e == nil {
 			defer f.Close()
-			return countUDPTargets(f)
+			return countConnections(f)
 		}
 		if !errors.Is(e, os.ErrNotExist) && !errors.Is(e, os.ErrPermission) {
 			return nil, e
@@ -91,7 +107,7 @@ func nativeConntrack(ctx context.Context, raw json.RawMessage) (any, error) {
 	if e = c.Start(); e != nil {
 		return nil, errors.New("установите conntrack или включите таблицу nf_conntrack")
 	}
-	r, e := countUDPTargets(pipe)
+	r, e := countConnections(pipe)
 	pipe.Close()
 	wait := c.Wait()
 	if e != nil {

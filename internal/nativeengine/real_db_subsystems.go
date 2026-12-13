@@ -84,6 +84,9 @@ func (a *APIPlane) handleRealDBSubsystems(w http.ResponseWriter, r *http.Request
 		}
 
 	// --- Anti-Abuse (real abuse_policy, abuse_incidents, abuse_signals, service_identities) ---
+	case p == "/api/v1/abuse/runtime" && r.Method == http.MethodGet:
+		a.handleAbuseRuntime(w, r)
+		return true
 	case p == "/api/v1/abuse/policy":
 		if r.Method == http.MethodGet {
 			a.handleGetAbusePolicy(w, r)
@@ -478,208 +481,8 @@ func (a *APIPlane) handleDeleteCloudflareIntegration(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
-func (a *APIPlane) handleGetAbusePolicy(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	pol := map[string]any{
-		"mode":                                         "require_confirmation",
-		"gc_idle_sec":                                  14400,
-		"evidence_retention_days":                      30,
-		"telegram_alerts_enabled":                      false,
-		"auto_limit_enabled":                           false,
-		"auto_quarantine_enabled":                      false,
-		"auto_disable_user_enabled":                    false,
-		"max_auto_slowdown_minutes":                    240,
-		"min_allowed_rate_kbps":                        512,
-		"detector_interval_sec":                        86400,
-		"e_agent_report_enabled":                       false,
-		"require_confirmation_for_destructive_actions": true,
-		"forbidden_actions":                            []string{"disable_user", "revoke_subscription"},
-		"require_confirmation":                         []string{"temporary_slowdown", "soft_quarantine"},
-		"bandwidth_thresholds":                         map[string]any{"spike_bps": 200000000, "window_sec": 300, "sustained_bps": 800000000},
-		"conntrack_thresholds":                         map[string]any{"count": 5000},
-		"signal_collector":                             map[string]any{"enabled": false, "privacy_mode": true, "evidence_retention_days": 30, "collection_window_seconds": 300, "max_unique_ports_per_window": 100, "max_new_connections_per_minute": 600, "max_unique_destinations_per_window": 250},
-		"smtp_lockdown":                                map[string]any{"scope": "all_users", "action": "block", "enabled": false, "blocked_ports": []int{25, 465, 587, 2525}, "exceptions_users": []string{}, "exceptions_squads": []string{}},
-		"port_scan_detection":                          map[string]any{"action": "temporary_slowdown", "enabled": false, "window_seconds": 300, "severity_threshold": "high", "unique_ips_threshold": 250, "unique_ports_threshold": 100, "new_connections_threshold": 600},
-		"amplification_protection":                     map[string]any{"action": "temporary_slowdown", "enabled": false, "blocked_udp_ports": []int{19, 53, 123, 1900, 11211}, "udp_fanout_threshold": 300, "packet_rate_threshold": 10000, "unique_destination_threshold": 500},
-		"botnet_detection":                             map[string]any{"action": "temporary_slowdown", "enabled": false, "score_threshold": 75, "threat_categories": []string{"mining_pool", "beacon", "malware_c2"}, "suspicious_port_patterns": []int{3333, 4444, 5555, 7777, 14444}, "suspicious_domain_patterns": []string{}},
-		"proxy_resale_detection":                       map[string]any{"action": "request_e_report", "enabled": false, "max_asn_per_day": 6, "max_devices_per_user": 5, "max_countries_per_day": 4, "max_concurrent_ips_per_user": 8, "traffic_pattern_score_threshold": 80},
-	}
-	var raw []byte
-	if err := a.db.QueryRowContext(r.Context(), `SELECT policy_json FROM abuse_policy ORDER BY id ASC LIMIT 1`).Scan(&raw); err == nil {
-		saved := map[string]any{}
-		if json.Unmarshal(raw, &saved) == nil {
-			for k, v := range saved {
-				pol[k] = v
-			}
-		}
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, pol)
-}
-
-func (a *APIPlane) handleUpdateAbusePolicy(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if !op.Can("settings.manage") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
-		return
-	}
-	var body map[string]any
-	if err := decodeJSONLimit(r, &body, 64<<10); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid abuse policy"})
-		return
-	}
-	raw, _ := json.Marshal(body)
-	_, err := a.db.ExecContext(r.Context(), `
-		INSERT INTO abuse_policy (id, policy_json, updated_at, updated_by)
-		VALUES (1, $1::jsonb, now(), $2)
-		ON CONFLICT (id) DO UPDATE SET policy_json = EXCLUDED.policy_json, updated_at = now(), updated_by = EXCLUDED.updated_by`,
-		string(raw), op.Username)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "save abuse policy failed"})
-		return
-	}
-	a.recordAudit(r.Context(), op, "abuse.policy.update", "settings", "abuse_policy", "Anti-abuse", "Обновлена политика Anti-abuse", true)
-	a.handleGetAbusePolicy(w, r)
-}
-
-func (a *APIPlane) handleListAbuseIncidents(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	stFilter := strings.TrimSpace(r.URL.Query().Get("status"))
-	nodeFilter := strings.TrimSpace(r.URL.Query().Get("node"))
-	if nodeFilter == "" {
-		nodeFilter = strings.TrimSpace(r.URL.Query().Get("node_id"))
-	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT id, status, severity, coalesce(user_uuid,''), coalesce(user_username,''),
-		       coalesce(node_id,''), coalesce(connection_unit_id,''), coalesce(title,''),
-		       coalesce(summary,''), coalesce(trigger_type,''), coalesce(detected_by,''),
-		       coalesce(evidence_json::text,'{}'), opened_at, resolved_at, updated_at
-		FROM abuse_incidents
-		WHERE ($1 = '' OR $1 = 'all' OR status = $1)
-		  AND ($2 = '' OR node_id = $2)
-		ORDER BY opened_at DESC LIMIT 100`, stFilter, nodeFilter)
-	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var id, st, sev, uUUID, uName, nid, cuID, title, summ, trig, detBy, evRaw string
-			var opened, updated time.Time
-			var resolved sql.NullTime
-			if rows.Scan(&id, &st, &sev, &uUUID, &uName, &nid, &cuID, &title, &summ, &trig, &detBy, &evRaw, &opened, &resolved, &updated) == nil {
-				ev := map[string]any{}
-				_ = json.Unmarshal([]byte(evRaw), &ev)
-				item := map[string]any{
-					"id": id, "status": st, "severity": sev, "user_uuid": uUUID, "user_username": uName,
-					"node_id": nid, "connection_unit_id": cuID, "title": title, "summary": summ,
-					"trigger_type": trig, "detected_by": detBy, "evidence": ev,
-					"opened_at": opened, "updated_at": updated,
-				}
-				if resolved.Valid {
-					item["resolved_at"] = resolved.Time
-				}
-				list = append(list, item)
-			}
-		}
-		_ = rows.Close()
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"incidents": list, "items": list, "total": len(list)})
-}
-
-func (a *APIPlane) handleGetAbuseIncident(w http.ResponseWriter, r *http.Request, id string) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	var st, sev, title, summ, trig, evRaw string
-	var opened, updated time.Time
-	err := a.db.QueryRowContext(r.Context(), `
-		SELECT status, severity, coalesce(title,''), coalesce(summary,''), coalesce(trigger_type,''),
-		       coalesce(evidence_json::text,'{}'), opened_at, updated_at
-		FROM abuse_incidents WHERE id = $1`, id,
-	).Scan(&st, &sev, &title, &summ, &trig, &evRaw, &opened, &updated)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "incident not found"})
-		return
-	}
-	if err != nil {
-		storageFailure(w)
-		return
-	}
-	ev := map[string]any{}
-	_ = json.Unmarshal([]byte(evRaw), &ev)
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"id": id, "status": st, "severity": sev, "title": title, "summary": summ,
-		"trigger_type": trig, "evidence": ev, "opened_at": opened, "updated_at": updated,
-	})
-}
-
-func (a *APIPlane) handleCloseAbuseIncident(w http.ResponseWriter, r *http.Request, id string) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	var body struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
-	}
-	if r.ContentLength != 0 {
-		if err := decodeJSONLimit(r, &body, 8<<10); err != nil {
-			writeJSON(w, 400, map[string]string{"error": "invalid incident body"})
-			return
-		}
-	}
-	st := strings.TrimSpace(body.Status)
-	if st == "" {
-		st = "resolved"
-	}
-	result, err := a.db.ExecContext(r.Context(), `
-		UPDATE abuse_incidents SET status = $2, closed_reason = $3, closed_by = $4, resolved_at = now(), updated_at = now()
-		WHERE id = $1`, id, st, body.Reason, op.Username)
-	if !changedRow(w, result, err) {
-		return
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "status": st})
-}
-
-func (a *APIPlane) handleListAbuseSignals(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT id, detected_at, coalesce(source,''), coalesce(user_username,''), coalesce(node_id,''),
-		       coalesce(signal_type,''), coalesce(severity,''), coalesce(metric_json::text,'{}'), coalesce(incident_id,'')
-		FROM abuse_signals ORDER BY detected_at DESC LIMIT 100`)
-	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var id int64
-			var dt time.Time
-			var src, uname, nid, stype, sev, metRaw, incID string
-			if rows.Scan(&id, &dt, &src, &uname, &nid, &stype, &sev, &metRaw, &incID) == nil {
-				met := map[string]any{}
-				_ = json.Unmarshal([]byte(metRaw), &met)
-				list = append(list, map[string]any{
-					"id": id, "detected_at": dt, "source": src, "user_username": uname,
-					"node_id": nid, "signal_type": stype, "severity": sev, "metric": met, "incident_id": incID,
-				})
-			}
-		}
-		_ = rows.Close()
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"signals": list, "items": list, "total": len(list)})
-}
-
 func (a *APIPlane) handleListServiceIdentities(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.abuseReader(w, r, false)
 	if !ok {
 		return
 	}
@@ -694,39 +497,32 @@ func (a *APIPlane) handleListServiceIdentities(w http.ResponseWriter, r *http.Re
 		       coalesce(status,'active'), created_at
 		FROM service_identities WHERE connection_id IN (SELECT id FROM remnawave_connections WHERE project_id=$1) ORDER BY created_at DESC LIMIT 100`, pid)
 	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var id, uUUID, uname, cls, role, squad, st string
-			var prot bool
-			var cr time.Time
-			if rows.Scan(&id, &uUUID, &uname, &cls, &role, &squad, &prot, &st, &cr) == nil {
-				list = append(list, map[string]any{
-					"id": id, "user_uuid": uUUID, "username": uname, "identity_class": cls,
-					"service_role": role, "internal_squad_name": squad, "protected_from_auto_actions": prot,
-					"status": st, "created_at": cr,
-				})
-			}
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, uUUID, uname, cls, role, squad, st string
+		var prot bool
+		var cr time.Time
+		if rows.Scan(&id, &uUUID, &uname, &cls, &role, &squad, &prot, &st, &cr) == nil {
+			list = append(list, map[string]any{
+				"id": id, "user_uuid": uUUID, "username": uname, "identity_class": cls,
+				"service_role": role, "internal_squad_name": squad, "protected_from_auto_actions": prot,
+				"status": st, "created_at": cr,
+			})
+		} else {
+			storageFailure(w)
+			return
 		}
-		_ = rows.Close()
+	}
+	if rows.Err() != nil {
+		storageFailure(w)
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"identities": list, "service_identities": list, "items": list})
-}
-
-func (a *APIPlane) handleAbuseSummary(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
-		return
-	}
-	var openInc, totalInc, totalSig int
-	_ = a.db.QueryRowContext(r.Context(), `SELECT count(*) FILTER (WHERE status = 'open'), count(*) FROM abuse_incidents`).Scan(&openInc, &totalInc)
-	_ = a.db.QueryRowContext(r.Context(), `SELECT count(*) FROM abuse_signals`).Scan(&totalSig)
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"open_incidents":  openInc,
-		"total_incidents": totalInc,
-		"signals_count":   totalSig,
-		"summary":         map[string]any{"open": openInc, "total": totalInc, "signals": totalSig},
-	})
 }
 
 // Engine history has no project_id. Only show orders whose complete set

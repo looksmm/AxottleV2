@@ -11,6 +11,8 @@ import (
 
 // Persist only transitions and short diagnostic labels. Never keep raw output.
 type State struct {
+	Abuse              map[string]*problem `json:",omitempty"`
+	abuseReady         bool
 	ReachAt, ServiceAt time.Time
 	SkipReach          bool `json:"-"`
 	Telegram, Running  bool
