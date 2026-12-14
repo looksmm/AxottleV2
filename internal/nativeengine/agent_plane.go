@@ -51,10 +51,11 @@ type AgentPlane struct {
 	mu        sync.RWMutex
 	authCache map[[32]byte]AgentIdentity
 
-	waitMu     sync.Mutex
-	waiters    map[string][]chan struct{}
-	taskDoneMu sync.Mutex
-	taskDone   map[string][]chan struct{}
+	waitMu      sync.Mutex
+	waiters     map[string][]chan struct{}
+	taskDoneMu  sync.Mutex
+	taskDone    map[string][]chan struct{}
+	installKeys sync.Map // task ID -> installKey, held only while the recipe is running
 }
 
 // NewAgentPlane creates a native /agent/v1/* handler backed by Postgres.
@@ -672,6 +673,21 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 		return nil, err
 	}
 
+	if kind == "remnanode.install" {
+		if key, ok := p.installKeys.Load(id); ok {
+			k := key.(installKey)
+			if ident.ID != k.agent || ident.NodeID != k.node {
+				return nil, errors.New("installation registration changed")
+			}
+			// Only the enrolled agent receives the secret. Never store it in
+			// task history, in the recipe or in the panel's HTTP responses.
+			wire, err := json.Marshal(map[string]any{"secret_key": k.secret, "node_port": k.port, "axottle_expected_agent_id": k.agent})
+			if err != nil {
+				return nil, err
+			}
+			payloadRaw = string(wire)
+		}
+	}
 	// Older panels and external producers may have queued oversized tasks.
 	// End the task once instead of leasing it again every five minutes.
 	if sizeErr := validateTaskSize(id, kind, json.RawMessage(payloadRaw)); sizeErr != nil {

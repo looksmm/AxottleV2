@@ -1,0 +1,470 @@
+package nativeengine
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/crypto/ssh"
+)
+
+type nodeInstaller struct {
+	ctx            context.Context
+	origin, script string
+	dial           func(context.Context, string, string) (net.Conn, error)
+	lookup         func(context.Context, string) ([]string, error)
+	slots          chan struct{}
+	rw             *http.Client
+}
+
+func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, script string) {
+	a.install = &nodeInstaller{ctx: ctx, origin: strings.TrimSuffix(origin, "/"), script: script,
+		dial: (&net.Dialer{}).DialContext, lookup: net.DefaultResolver.LookupHost, slots: make(chan struct{}, 4),
+		rw: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	// A live SSH session cannot survive a Core restart. Close interrupted runs,
+	// never replay a credential or automatically issue another invitation.
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			a.expireInstalls(ctx)
+		}
+	}()
+}
+
+func (a *APIPlane) expireInstalls(ctx context.Context) {
+	_, _ = a.db.ExecContext(ctx, `
+ WITH stale AS (
+ UPDATE node_install_recipes SET status='failed',finished_at=now(),updated_at=now(),error='Установка прервана. Проверьте регистрацию агента перед повтором.'
+ WHERE mode='native_ssh' AND status='running' AND updated_at < now()-interval '16 minutes'
+ RETURNING id)
+ UPDATE node_install_steps SET status=CASE WHEN status='pending' THEN 'skipped' ELSE 'failed' END,finished_at=now()
+ WHERE recipe_id IN (SELECT id FROM stale) AND status IN ('pending','running')`)
+}
+
+type setupRequest struct {
+	setupSSH
+	Notes    string            `json:"notes"`
+	Name     string            `json:"name"`
+	Domain   string            `json:"domain"`
+	DNS      string            `json:"dns_mode"`
+	Cert     string            `json:"cert_mode"`
+	Conn     string            `json:"connection_id"`
+	Mode     string            `json:"remnawave_attach_mode"`
+	Node     string            `json:"remnawave_node_id"`
+	Profile  string            `json:"config_profile_uuid"`
+	Inbounds []string          `json:"active_inbounds"`
+	NodePort int               `json:"node_port"`
+	Location map[string]string `json:"location"`
+}
+
+func (q *setupRequest) normalize() bool {
+	q.IP = strings.TrimSpace(q.IP)
+	if !setupAddress(q.IP) {
+		return false
+	}
+	q.IP = netip.MustParseAddr(q.IP).String()
+	q.Name = strings.TrimSpace(q.Name)
+	q.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(q.Domain), "."))
+	return q.Domain == "" || len(q.Domain) <= 253 && installHost.MatchString(q.Domain) && !strings.HasSuffix(q.Domain, ".local") && !strings.HasSuffix(q.Domain, ".internal")
+}
+
+func (q setupRequest) valid() bool {
+	if utf8.RuneCountInString(q.Name) < 3 || utf8.RuneCountInString(q.Name) > 30 || strings.ContainsAny(q.Name, "\r\n\x00") || !agentIDPattern.MatchString(q.Conn) {
+		return false
+	}
+	switch q.Cert {
+	case "auto_issue", "existing", "install_later":
+		if q.Domain == "" {
+			return false
+		}
+	case "none":
+	default:
+		return false
+	}
+	if len(q.Notes) > 4096 || q.DNS != "manual" && (q.DNS != "cloudflare_auto" || q.Domain == "") {
+		return false
+	}
+	switch q.Mode {
+	case "create_new":
+		return q.Node == "" && agentIDPattern.MatchString(q.Profile) && q.NodePort > 0 && q.NodePort <= 65535 && q.NodePort != q.Port && len(q.Inbounds) <= 256
+	case "attach_existing":
+		return agentIDPattern.MatchString(q.Node) && len(q.Inbounds) == 0
+	}
+	return false
+}
+
+func canSetup(op *Operator) bool {
+	return op.Can("nodes.create") && op.Can("nodes.operate") && op.Can("nodes.view") && op.Can("remnawave.manage")
+}
+
+func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action string) {
+	if r.Method != "POST" {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	op, ok := a.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
+	pid, allowed := a.requestProjectID(r.Context(), op, r)
+	if !allowed || pid == "" || !canSetup(op) {
+		fail(403, "Нужны права на создание, просмотр и управление нодами и управление Remnawave в выбранном проекте.")
+		return
+	}
+	s := a.install
+	if s == nil || a.agents == nil {
+		fail(503, "Служба установки недоступна.")
+		return
+	}
+	var q setupRequest
+	if decodeJSONLimit(r, &q, 64<<10) != nil || !q.normalize() {
+		fail(400, "Проверьте публичный IP и полное имя домена.")
+		return
+	}
+	ctx := r.Context()
+	if action == "dns" && q.Domain != "" {
+		writeJSON(w, 200, s.dns(ctx, q))
+		return
+	}
+	if (action != "host-key" && action != "start") || q.Port < 1 || q.Port > 65535 || !installUser.MatchString(q.User) {
+		fail(400, "Проверьте порт и пользователя SSH.")
+		return
+	}
+	if !installOrigin.MatchString(s.origin) || s.script == "" {
+		fail(503, "Для установки нужен подписанный релиз и HTTPS-адрес AXOTTLE_PUBLIC_URL на Core.")
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+	default:
+		fail(429, "Уже выполняются другие установки. Повторите позднее.")
+		return
+	}
+	started := false
+	defer func() {
+		if !started {
+			<-s.slots
+		}
+	}()
+	if action == "host-key" {
+		_, pin, err := s.connect(ctx, q.setupSSH, true)
+		if err != nil {
+			fail(422, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]string{"fingerprint": pin})
+		return
+	}
+	if !q.valid() {
+		fail(400, "Проверьте имя ноды (3–30 символов), порт, профиль Remnawave и параметры TLS.")
+		return
+	}
+	dns := s.dns(ctx, q)
+	if !dns.Ready && (q.Cert == "auto_issue" || q.DNS == "cloudflare_auto") {
+		fail(422, "Повторите проверку DNS. "+dns.Message)
+		return
+	}
+	job := &setupJob{api: a, project: pid, op: op, recipe: "nr_" + randomHex(12), node: randomHex(16), dns: dns}
+	// Validate the selected project, panel and profile before logging in.
+	access := q.setupSSH
+	q.Password, q.Key = "", ""
+	job.q = q
+	if err := job.preparePanel(ctx); err != nil {
+		fail(422, err.Error())
+		return
+	}
+	client, _, err := s.connect(ctx, access, false)
+	access = setupSSH{}
+	if err != nil {
+		fail(422, err.Error())
+		return
+	}
+	if err = checkSSH(ctx, client, q); err != nil {
+		client.Close()
+		fail(422, err.Error())
+		return
+	}
+	if job.q.Location == nil {
+		job.q.Location = map[string]string{}
+	}
+	loc := job.q.Location
+	if loc["country_code"] == "" {
+		if info, ok := lookupGeoIP(ctx, q.IP); ok {
+			loc["country_code"] = info.CountryCode
+			loc["country_name"] = info.CountryName
+			if loc["city"] == "" {
+				loc["city"] = info.City
+			}
+			if loc["provider"] == "" {
+				loc["provider"] = info.ISP
+			}
+		} else {
+			loc["country_code"] = inferCountryFromName(q.Name)
+		}
+	}
+	if cc := loc["country_code"]; cc != "" {
+		loc["country"] = cc
+		loc["country_flag"] = countryCodeToFlag(cc)
+		if loc["country_name"] == "" {
+			loc["country_name"] = countryCodeToName(cc)
+		}
+	}
+	job.client = client
+	if err = job.reserve(ctx); err != nil {
+		client.Close()
+		if errors.Is(err, errSetupConflict) {
+			fail(409, err.Error())
+			return
+		}
+		fail(500, "Не удалось создать журнал установки. Установка не запускалась.")
+		return
+	}
+	started = true
+	a.recordAudit(ctx, op, "node.install.start", "node", job.node, q.Name, "Запущена установка по SSH", true)
+	go func() { defer func() { <-s.slots }(); job.run() }()
+	writeJSON(w, 202, map[string]string{"id": job.node, "recipe_id": job.recipe, "status": "running"})
+}
+
+type setupJob struct {
+	api                                  *APIPlane
+	op                                   *Operator
+	q                                    setupRequest
+	project, recipe, node, agent, ticket string
+	panel, token                         string
+	dns                                  setupDNS
+	client                               *ssh.Client
+}
+
+type installKey struct {
+	agent, node, secret string
+	port                int
+}
+
+type setupStep struct {
+	kind, title string
+	do          func(context.Context) error
+}
+
+func (j *setupJob) steps() []setupStep {
+	steps := []setupStep{
+		{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
+		{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat},
+	}
+	if j.q.Cert == "auto_issue" {
+		steps = append(steps, setupStep{"cert.auto_issue", "Выпуск сертификата через HTTP-01", j.issue})
+	}
+	if j.q.Mode == "create_new" {
+		steps = append(steps, setupStep{"remnanode.install", "Установка Remnanode", j.remnaInstall},
+			setupStep{"remnawave.create_node", "Создание ноды в выбранном профиле", j.createRemote})
+	}
+	return append(steps, setupStep{"remnawave.verify_online", "Проверка подключения Remnawave", j.verifyRemote})
+}
+
+var errSetupConflict = errors.New("Эта нода уже добавлена или устанавливается. Проверьте её карточку и журнал установки.")
+
+func (j *setupJob) reserve(ctx context.Context) error {
+	tx, e := j.api.db.BeginTx(ctx, nil)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	q := j.q
+	// The removed record of a previous server must not reserve its name/domain.
+	if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('axottle.node.setup'))"); e != nil {
+		return e
+	}
+	rows, e := tx.QueryContext(ctx, `SELECT id,coalesce(management_mode,''),status,coalesce(remnawave_node_id,''),coalesce(connection_id,''),coalesce(project_id,''),
+ (ip=$1 AND domain=$2 AND name=$5 AND EXISTS(SELECT 1 FROM node_install_recipes r WHERE r.node_id=n.id AND mode='native_ssh' AND status='failed')),
+ EXISTS(SELECT 1 FROM agents WHERE node_id=n.id), EXISTS(SELECT 1 FROM node_install_recipes WHERE node_id=n.id AND status='running')
+ FROM nodes n WHERE status<>'removed' AND
+ (ip=$1 OR ($2<>'' AND lower(domain)=$2) OR ($3<>'' AND remnawave_node_id=$3) OR (project_id=$4 AND lower(name)=lower($5))) FOR UPDATE`, q.IP, q.Domain, q.Node, j.project, q.Name)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	reuse := false
+	for rows.Next() {
+		var id, mgmt, status, remote, conn, p string
+		var retry, agent, running bool
+		if e = rows.Scan(&id, &mgmt, &status, &remote, &conn, &p, &retry, &agent, &running); e != nil {
+			return e
+		}
+		attach := q.Mode == "attach_existing" && status == "imported" && mgmt == "unmanaged"
+		retry = retry && q.Mode == "create_new" && mgmt == "managed" && status == "active"
+		if reuse || agent || running || !(attach || retry) || conn != q.Conn || remote != q.Node || p != j.project || !j.op.Can("nodes.edit") {
+			return errSetupConflict
+		}
+		j.node = id
+		reuse = true
+	}
+	if e = rows.Err(); e != nil {
+		return e
+	}
+	if !reuse {
+		loc, _ := json.Marshal(q.Location)
+		_, e = tx.ExecContext(ctx, `INSERT INTO nodes(id,project_id,name,display_name,ip,domain,dns_mode,cert_mode,ssh_user,ssh_port,ssh_auth_mode,
+    node_port,connection_id,remnawave_node_id,config_profile_uuid,status,management_mode,traffic_status,agent_status,health_status,
+    country_code,country_name,city,location_json,node_type,runtime_mode,source,notes,created_at,updated_at)
+    VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,nullif($13,''),$14,'active','managed','standby','not_installed','unknown',$15,$16,$17,$18::jsonb,'worker','remnanode_docker','manual',$19,now(),now())`,
+			j.node, j.project, q.Name, q.IP, q.Domain, q.DNS, q.Cert, q.User, q.Port, q.Auth, q.NodePort, q.Conn, q.Node, q.Profile, q.Location["country_code"], q.Location["country_name"], q.Location["city"], string(loc), q.Notes)
+		if e != nil {
+			return e
+		}
+	}
+	if q.Domain != "" {
+		ips, _ := json.Marshal(j.dns.Addresses)
+		_, e = tx.ExecContext(ctx, `INSERT INTO node_domains(id,node_id,domain,managed,dns_mode,cert_mode,dns_ready,dns_addresses,dns_last_error,dns_checked_at)
+  SELECT $1,$2,$3,true,$4,$5,$6,$7::jsonb,$8,now() WHERE NOT EXISTS(SELECT 1 FROM node_domains WHERE node_id=$2 AND lower(domain)=$3)`,
+			randomHex(16), j.node, q.Domain, q.DNS, q.Cert, j.dns.Ready, string(ips), j.dns.Message)
+		if e != nil {
+			return e
+		}
+	}
+	// No form, password, private key or invitation is written to the recipe.
+	if _, e = tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by) VALUES($1,$2,'native_ssh','running',$3)`, j.recipe, j.node, j.op.Username); e != nil {
+		return e
+	}
+	for i, step := range j.steps() {
+		if _, e = tx.ExecContext(ctx, `INSERT INTO node_install_steps(id,recipe_id,step_order,type,title)VALUES($1,$2,$3,$4,$5)`, randomHex(16), j.recipe, i+1, step.kind, step.title); e != nil {
+			return e
+		}
+	}
+	j.ticket = "axe_" + randomHex(24)
+	sum := sha256.Sum256([]byte(j.ticket))
+	if _, e = tx.ExecContext(ctx, `UPDATE agent_enrollment_tokens SET revoked_at=now() WHERE node_id=$1 AND used_at IS NULL AND revoked_at IS NULL AND id IN (SELECT id FROM node_install_recipes WHERE node_id=$1 AND mode='native_ssh')`, j.node); e != nil {
+		return e
+	}
+	if _, e = tx.ExecContext(ctx, `INSERT INTO agent_enrollment_tokens(id,node_id,token_hash,token_prefix,expires_at,created_by,role,token_kind,project_id) VALUES($1,$2,$3,$4,now()+interval '13 minutes',$5,'node','single',$6)`, j.recipe, j.node, hex.EncodeToString(sum[:]), j.ticket[:12], j.op.Username, j.project); e != nil {
+		return e
+	}
+	return tx.Commit()
+}
+
+func (j *setupJob) run() {
+	ctx, cancel := context.WithTimeout(j.api.install.ctx, 32*time.Minute)
+	defer cancel()
+	defer j.client.Close()
+	status, msg := "success", ""
+	for i, step := range j.steps() {
+		result, err := j.api.db.ExecContext(ctx, `
+   UPDATE node_install_steps SET status='running',started_at=now()
+   WHERE recipe_id=$1 AND step_order=$2 AND EXISTS(
+    SELECT 1 FROM node_install_recipes r JOIN nodes n ON n.id=r.node_id
+    WHERE r.id=$1 AND r.status='running' AND n.project_id=$3 AND n.status<>'removed' AND n.connection_id=$4)`, j.recipe, i+1, j.project, j.q.Conn)
+		if err != nil || !oneSetupRow(result) {
+			status, msg = "failed", "Нода удалена, изменена или журнал недоступен."
+			break
+		}
+		outcome := "success"
+		if e := step.do(ctx); e != nil {
+			status, outcome, msg = "failed", "failed", e.Error()
+		}
+		if _, err = j.api.db.ExecContext(ctx, `UPDATE node_install_steps SET status=$3,error=$4,finished_at=now() WHERE recipe_id=$1 AND step_order=$2`, j.recipe, i+1, outcome, msg); err != nil {
+			status, msg = "failed", "Запись этапа в журнал не удалась."
+		}
+		if status != "success" {
+			break
+		}
+		if _, err = j.api.db.ExecContext(ctx, `UPDATE node_install_recipes SET updated_at=now() WHERE id=$1`, j.recipe); err != nil {
+			status, msg = "failed", "Журнал временно недоступен."
+			break
+		}
+	}
+	done, stop := context.WithTimeout(context.Background(), 8*time.Second)
+	defer stop()
+	_, _ = j.api.db.ExecContext(done, `UPDATE agent_enrollment_tokens SET revoked_at=now() WHERE id=$1 AND used_at IS NULL`, j.recipe)
+	_, _ = j.api.db.ExecContext(done, `UPDATE node_install_steps SET status=CASE WHEN status='pending' THEN 'skipped' ELSE 'failed' END,finished_at=now() WHERE recipe_id=$1 AND status IN ('pending','running')`, j.recipe)
+	_, _ = j.api.db.ExecContext(done, `UPDATE node_install_recipes SET status=$2,error=$3,finished_at=now(),updated_at=now() WHERE id=$1`, j.recipe, status, msg)
+	j.api.recordAudit(done, j.op, "node.install.finish", "node", j.node, j.q.Name, "Установка по SSH", status == "success")
+}
+
+func oneSetupRow(r sql.Result) bool { n, err := r.RowsAffected(); return err == nil && n == 1 }
+
+func (j *setupJob) heartbeat(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
+	defer cancel()
+	for {
+		err := j.api.db.QueryRowContext(ctx, `SELECT a.id FROM agents a JOIN agent_enrollment_tokens t ON t.used_by_agent=a.id AND t.node_id=a.node_id
+    WHERE t.id=$1 AND a.node_id=$2 AND a.status='online' AND a.last_heartbeat_at>t.used_at`, j.recipe, j.node).Scan(&j.agent)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, sql.ErrNoRows) || !waitInstall(ctx, time.Second) {
+			return errors.New("Нет первого отчёта от зарегистрированного агента. Проверьте подключение к панели.")
+		}
+	}
+	q := j.q
+	result, err := j.api.db.ExecContext(ctx, `UPDATE nodes SET status='active',management_mode='axottle_managed',agent_status='online',
+    ip=$3,ssh_user=$4,ssh_port=$5,ssh_auth_mode=$6,domain=coalesce(nullif($7,''),domain),
+    dns_mode=CASE WHEN $7='' THEN dns_mode ELSE $8 END,cert_mode=CASE WHEN $7='' THEN cert_mode ELSE $9 END,
+    node_port=$10,config_profile_uuid=$11,updated_at=now()
+    WHERE id=$1 AND project_id=$2 AND status<>'removed'`, j.node, j.project, q.IP, q.User, q.Port, q.Auth, q.Domain, q.DNS, q.Cert, q.NodePort, q.Profile)
+	if err != nil || !oneSetupRow(result) {
+		return errors.New("Агент подключён, но обновить карточку не удалось.")
+	}
+	return nil
+}
+
+func waitInstall(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any, secret string) (map[string]any, error) {
+	id := "tk_" + randomHex(12)
+	if secret != "" {
+		j.api.agents.installKeys.Store(id, installKey{j.agent, j.node, secret, j.q.NodePort})
+		defer j.api.agents.installKeys.Delete(id)
+	}
+	payload["axottle_expected_agent_id"] = j.agent
+	raw, _ := json.Marshal(payload)
+	_, err := j.api.db.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by,created_at,updated_at)
+ VALUES($1,$2,$3,$4::jsonb,'pending','axottle-install',now(),now())`, id, j.node, kind, string(raw))
+	if err != nil {
+		return nil, errors.New("Не удалось поставить задачу агенту.")
+	}
+	_, res, _, err := j.api.waitAgentTask(ctx, j.node, id, 10*time.Minute)
+	if err != nil {
+		clean, stop := context.WithTimeout(context.Background(), 4*time.Second)
+		defer stop()
+		_, _ = j.api.db.ExecContext(clean, `UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now() WHERE id=$1 AND status IN ('pending','leased')`, id)
+		return nil, errors.New("Нет подтверждения выполнения. Проверьте задачу " + id + " в журнале агента.")
+	}
+	return res, nil
+}
+
+func (j *setupJob) issue(ctx context.Context) error {
+	res, e := j.task(ctx, "cert.issue", map[string]any{"domain": j.q.Domain}, "")
+	if e != nil {
+		return errors.New("Выпуск TLS через HTTP-01 требует доступного TCP/80. " + e.Error())
+	}
+	expiry, e := time.Parse(time.RFC3339, strField(res, "expires_at"))
+	if e != nil || strField(res, "domain") != j.q.Domain || !expiry.After(time.Now()) || res["test"] == true {
+		return errors.New("Агент не подтвердил действующий сертификат домена.")
+	}
+	_, e = j.api.db.ExecContext(ctx, `UPDATE node_domains SET cert_not_after=$3,cert_checked_at=now(),cert_issuer='Let''s Encrypt',cert_last_error='',updated_at=now() WHERE node_id=$1 AND domain=$2`, j.node, j.q.Domain, expiry)
+	if e != nil {
+		return errors.New("Сертификат выпущен. Обновите статус домена в карточке.")
+	}
+	return nil
+}

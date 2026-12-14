@@ -1,0 +1,134 @@
+const fs = require('fs'),
+  p = require('path'),
+  assert = require('node:assert/strict');
+const { test } = require('node:test');
+const { migrate } = require('./node-install.cjs');
+const os = require('node:os');
+const fixture = process.env.AXOTTLE_UI_147_FIXTURE;
+test(
+  'guided setup: recheck manual DNS, confirm SSH identity and submit once',
+  { skip: !fixture || !process.env.AXOTTLE_TEST_BROWSER },
+  async (t) => {
+    const { chromium } = require('playwright');
+    const root = fs.mkdtempSync(p.join(os.tmpdir(), 'axo-browser-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const ui = p.join(root, 'ui');
+    migrate(fixture, ui);
+    let b = await chromium.launch({ headless: true }),
+      page = await b.newPage({ locale: 'ru-RU', viewport: { width: 1360, height: 940 } });
+    page.setDefaultTimeout(6000);
+    const op = {
+      username: 'root',
+      id: 'u',
+      is_admin: true,
+      is_bootstrap_superuser: true,
+      global_projects: true,
+      permissions: ['global.admin', '*'],
+      project_ids: ['p'],
+      role: 'admin',
+      language: 'ru',
+      status: 'active',
+    };
+    const projects = [{ id: 'p', name: 'Sandbox', is_default: true, enabled: true }];
+    const seen = [],
+      err = [];
+    let ready = false,
+      sent;
+    page.on('pageerror', (e) => {
+      err.push(e.message);
+    });
+    await page.context().addCookies([{ url: 'https://test.invalid/', name: 'axo_authed', value: '1' }]);
+    await page.route('**/*', async (r) => {
+      const u = new URL(r.request().url()),
+        k = u.pathname;
+      if (u.hostname !== 'test.invalid') return r.abort();
+      if (k.startsWith('/api/')) {
+        seen.push(k);
+        if (k.includes('/nodes/install/') && !k.endsWith('/start'))
+          assert(!JSON.stringify(r.request().postDataJSON()).includes('dummy'));
+        const fixtures = {
+          '/api/v1/auth/me': { ...op, user: op, admin: op, authenticated: true },
+          '/api/v1/projects': { projects, items: projects, current_project_id: 'p' },
+          '/api/v1/nodes': { nodes: [], items: [] },
+          '/api/v1/remnawave/connections': { connections: [{ name: 'Mock', id: 'c' }] },
+          '/api/v1/remnawave/config-profiles': {
+            config_profiles: [
+              { name: 'Primary config', uuid: 'profile', inbounds: [{ uuid: 'in', tag: 'One' }] },
+            ],
+          },
+          '/api/v1/nodes/install/dns': {
+            dns_ready: ready,
+            dns_addresses: [ready ? '192.0.2.1' : '1.1.1.1'],
+            message: ready ? '' : 'DNS mismatch',
+          },
+          '/api/v1/nodes/install/host-key': { fingerprint: 'SHA256:' + 'x'.repeat(43) },
+          '/api/v1/nodes/install/start': { id: 'checked', recipe_id: 'ok' },
+          '/api/v1/setup/status': {
+            setup_complete: true,
+            admin_created: true,
+            has_admin: true,
+            sealed: true,
+            needs_setup: false,
+            initialized: true,
+            completed: true,
+            setup_required: false,
+          },
+          '/api/v1/core/status': { status: 'ok', native_engine: true },
+        };
+        if (k.endsWith('/install/start')) sent = r.request().postDataJSON();
+        return r.fulfill({ json: fixtures[k] || {} });
+      }
+      let f = p.join(ui, k);
+      if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) f += '.html';
+      if (fs.existsSync(f)) return r.fulfill({ path: f });
+      return r.fulfill({ status: 404, body: '' });
+    });
+    try {
+      await page.goto('https://test.invalid/new/nodes');
+
+      const click = (s) => page.getByText(s, { exact: true }).last().click();
+      const next = () => click('Продолжить');
+      await click('Добавить ноду');
+      await page.fill('#node-name', 'test-6');
+      await next();
+      await page.fill('#node-ip', '192.0.2.1');
+      await click('Пароль');
+      await page.fill('#node-ssh-password', 'dummy');
+      await next();
+      await next();
+      await page.fill('#node-domain', 'node.example.org');
+      await next();
+      await click('Нет, пропишу сам');
+      await page.getByText('DNS mismatch').waitFor();
+      assert(await page.getByText('Продолжить', { exact: true }).last().isDisabled());
+      ready = true;
+      await click('Проверить DNS ещё раз');
+      await next();
+      await click('One');
+      await next();
+      await click('Проверить ключ SSH');
+      await click('Отпечаток совпадает');
+      await next();
+      await Promise.all([
+        page.waitForRequest((r) => r.url().endsWith('/install/start')),
+        click('Запустить установку'),
+      ]);
+      await page.waitForLoadState('domcontentloaded');
+      assert.equal(sent.dns_mode, 'manual');
+      assert.equal(sent.cert_mode, 'auto_issue');
+      assert.equal(sent.ssh_password, 'dummy');
+      assert.equal(sent.ssh_auth_mode, 'password');
+      assert.deepEqual(sent.active_inbounds, ['in']);
+      assert.equal(sent.domain, 'node.example.org');
+      assert.equal(sent.ssh_port, 22);
+      assert.equal(sent.node_port, 3000);
+      assert.equal(err.length, 0);
+      assert.deepEqual(
+        seen.filter((x) => x.startsWith('/api/v1/nodes/install/')).map((x) => x.split('/').pop()),
+        ['dns', 'dns', 'host-key', 'start'],
+      );
+    } finally {
+      await b.close();
+    }
+  },
+);

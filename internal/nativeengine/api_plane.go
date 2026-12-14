@@ -81,6 +81,7 @@ type APIPlane struct {
 	Secrets   *secretstore.Service
 	db        *sql.DB
 	agents    *AgentPlane
+	install   *nodeInstaller
 
 	regionMu         sync.Mutex
 	pendingRegions   map[string]*RegionCheckJob
@@ -172,6 +173,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if !a.HasEngine && strings.HasPrefix(p, "/api/v1/nodes/install/") {
+		a.handleInstall(w, r, strings.TrimPrefix(p, "/api/v1/nodes/install/"))
+		return true
+	}
 	if !a.HasEngine && (p == "/api/v1/franchises" || strings.HasPrefix(p, "/api/v1/franchises/")) {
 		a.franchisePanel(w, r, strings.TrimPrefix(strings.TrimPrefix(p, "/api/v1/franchises"), "/"))
 		return true

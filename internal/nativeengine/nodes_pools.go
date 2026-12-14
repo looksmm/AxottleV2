@@ -1714,6 +1714,8 @@ func (a *APIPlane) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		SSHPassword       string         `json:"ssh_password"`
+		SSHKey            string         `json:"ssh_key"`
 		Name              string         `json:"name"`
 		DisplayName       string         `json:"display_name"`
 		IP                string         `json:"ip"`
@@ -1742,6 +1744,10 @@ func (a *APIPlane) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodeID := randomHex(16)
+	if req.SSHPassword != "" || req.SSHKey != "" {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Обновите страницу и подтвердите ключ SSH в мастере установки."})
+		return
+	}
 	sshPort := req.SSHPort
 	if sshPort <= 0 {
 		sshPort = 22

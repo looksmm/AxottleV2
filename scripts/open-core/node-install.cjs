@@ -1,0 +1,588 @@
+#!/usr/bin/env node
+'use strict';
+const vm = require('node:vm');
+const { prepareExport } = require('./static-export.cjs');
+
+function installation(form, domain, fingerprint, active) {
+  const attach = form.remnawave_attach_mode === 'attach_existing';
+  const location = {};
+  for (const k of [
+    'country',
+    'country_name',
+    'country_flag',
+    'city',
+    'provider',
+    'provider_id',
+    'provider_logo_url',
+    'provider_logo_asset',
+  ])
+    location[k] = String(form[k] || '').trim();
+  location.country_code = location.country;
+  return {
+    name: form.name.trim(),
+    notes: (form.description || '').trim(),
+    ip: form.ip.trim(),
+    ssh_port: Number(form.ssh_port),
+    ssh_user: form.ssh_user.trim(),
+    ssh_auth_mode: form.ssh_auth_mode,
+    ssh_fingerprint: fingerprint,
+    ...(form.ssh_auth_mode === 'password' ? { ssh_password: form.ssh_password } : { ssh_key: form.ssh_key }),
+    location,
+    connection_id: form.connection_id,
+    remnawave_attach_mode: form.remnawave_attach_mode,
+    ...(attach
+      ? { remnawave_node_id: form.remnawave_node_id }
+      : {
+          config_profile_uuid: form.config_profile_uuid,
+          node_port: Number(form.node_port),
+          active_inbounds: active,
+        }),
+    domain,
+    dns_mode: domain ? form.dns_mode : 'manual',
+    cert_mode: domain ? form.cert_mode : 'none',
+  };
+}
+
+function dnsAllowsNext(domain, form, result) {
+  if (!form.use_domain) return true;
+  if (!domain) return false;
+  if (form.cert_mode !== 'auto_issue' && form.dns_mode === 'manual') return true;
+  return Boolean(result?.dns_ready && result.domain === domain && result.ip === form.ip.trim());
+}
+
+function Wizard({ onClose, onCreated, ui }) {
+  const {
+    React,
+    api,
+    Frame,
+    Button,
+    Name,
+    Access,
+    Panel,
+    Domain,
+    Select,
+    Choice,
+    Summary,
+    translate,
+    domainTools,
+  } = ui;
+  const { useEffect, useState, useRef, createElement: h } = React;
+  const t = (ru, en) => (translate === 'ru' ? ru : en);
+  const [form, set] = useState({ ...ui.defaults }),
+    [step, go] = useState('name'),
+    [busy, lock] = useState(false),
+    [error, fail] = useState('');
+  const [dns, showDNS] = useState(null),
+    [revision, refresh] = useState(0),
+    [pin, showKey] = useState(null),
+    [confirmed, confirm] = useState(false);
+  const [active, select] = useState([]),
+    [again, reload] = useState(0),
+    [catalog, save] = useState(null),
+    [connections, saveConns] = useState(null);
+  const sending = useRef(false);
+  const conn = form.connection_id,
+    attach = form.remnawave_attach_mode === 'attach_existing';
+  const domain = form.use_domain ? domainTools.NV(form.domain) : '',
+    ip = form.ip.trim(),
+    port = Number(form.ssh_port),
+    user = form.ssh_user.trim();
+  const base = '/api/v1/nodes/install/';
+  const rows = catalog?.id === conn ? catalog : null;
+  const profiles = rows?.profiles || [],
+    nodes = rows?.nodes || [];
+  const profile = profiles.find((p) => p.uuid === form.config_profile_uuid),
+    existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
+  const issue = form.use_domain && form.cert_mode === 'auto_issue';
+  const message = (e) => e?.message || String(e || t('Не удалось выполнить запрос.', 'Request failed.'));
+  const setForm = (value) => {
+    const next = typeof value === 'function' ? value(form) : value;
+    if (
+      next.connection_id !== conn ||
+      next.config_profile_uuid !== form.config_profile_uuid ||
+      next.remnawave_attach_mode !== form.remnawave_attach_mode
+    )
+      select([]);
+    if (next.ip !== form.ip || next.domain !== form.domain || next.use_domain !== form.use_domain)
+      showDNS(null);
+    if (next.ip !== form.ip || next.ssh_port !== form.ssh_port || next.ssh_user !== form.ssh_user) {
+      confirm(false);
+      showKey(null);
+    }
+    set(next);
+    fail('');
+  };
+  useEffect(() => {
+    let live = true;
+    api
+      .get('/api/v1/remnawave/connections')
+      .then((data) => {
+        if (!live) return;
+        const list = data.connections || [];
+        saveConns(list);
+        if (list.length) set((f) => ({ ...f, connection_id: f.connection_id || list[0].id }));
+      })
+      .catch((e) => {
+        if (live) {
+          saveConns([]);
+          fail(message(e));
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [again]);
+  useEffect(() => {
+    if (!conn) return;
+    let live = true;
+    save(null);
+    const suffix = '?connection_id=' + encodeURIComponent(conn);
+    api
+      .get('/api/v1/remnawave/' + (attach ? 'nodes' : 'config-profiles') + suffix)
+      .then((data) => {
+        if (!live) return;
+        const profiles = data.config_profiles || [];
+        const nodes = (data.nodes || []).map((n) => ({ ...n, remnawave_node_id: n.uuid }));
+        save({ id: conn, nodes, profiles });
+        if (!attach && profiles.length)
+          set((f) => ({
+            ...f,
+            config_profile_uuid:
+              profiles.find((p) => p.uuid === f.config_profile_uuid)?.uuid ||
+              profiles.find(ui.primary)?.uuid ||
+              profiles[0].uuid,
+          }));
+      })
+      .catch((e) => {
+        if (live) {
+          save({ id: conn });
+          fail(message(e));
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [conn, attach, again]);
+  useEffect(() => {
+    if (step !== 'dns' || !domain || !ip) return;
+    let live = true;
+    showDNS(null);
+    api
+      .post(base + 'dns', { domain, ip })
+      .then((r) => {
+        if (live) showDNS({ ...r, domain, ip });
+      })
+      .catch((e) => {
+        if (live) showDNS({ domain, ip, message: message(e) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [step, domain, ip, revision]);
+  const sshReady =
+    pin?.ip === ip && pin?.port === port && pin?.user === user && !!pin?.fingerprint && confirmed;
+  async function checkKey() {
+    if (sending.current) return;
+    sending.current = true;
+    lock(true);
+    fail('');
+    confirm(false);
+    showKey(null);
+    try {
+      const r = await api.post(base + 'host-key', { ip, ssh_port: port, ssh_user: user });
+      if (!r?.fingerprint) throw Error(t('Сервер не предоставил ключ.', 'No host key.'));
+      showKey({ fingerprint: r.fingerprint, ip, port, user });
+    } catch (e) {
+      fail(message(e));
+    } finally {
+      sending.current = false;
+      lock(false);
+    }
+  }
+  const steps = [
+    [
+      'name',
+      t('Как назовём ноду?', 'Name your node'),
+      t('От 3 до 30 символов.', '3 to 30 characters.'),
+      ui.nameOK(form.name) && form.name.trim().length >= 3 && form.name.trim().length <= 30,
+    ],
+    [
+      'access',
+      t('Как подключиться к серверу?', 'Server access'),
+      t('Вход по SSH понадобится только для установки.', 'SSH is used for installation only.'),
+      ui.ipOK(ip) &&
+        user &&
+        ui.portOK(form.ssh_port) &&
+        (form.ssh_auth_mode === 'key' ? form.ssh_key.trim() : form.ssh_password),
+    ],
+    [
+      'panel',
+      t('К какой панели привяжем ноду?', 'Select a panel'),
+      t('Выберите профиль или существующую ноду Remnawave.', 'Select a profile or existing Remnawave node.'),
+      conn && (attach ? existing : profile && ui.portOK(form.node_port) && Number(form.node_port) !== port),
+    ],
+    [
+      'domain',
+      t('Привяжем домен к ноде?', 'Add a domain?'),
+      t(
+        'Для автоматического выпуска сертификата нужен доступ к порту 80.',
+        'Automatic TLS requires port 80.',
+      ),
+      !form.use_domain || domainTools.Es(form.domain),
+    ],
+    ...(form.use_domain
+      ? [
+          [
+            'dns',
+            t('Кто настроит DNS?', 'Who will configure DNS?'),
+            t(
+              'Панель сверит опубликованные записи с IP сервера.',
+              'The panel checks published records against the server IP.',
+            ),
+            dnsAllowsNext(domain, form, dns),
+          ],
+        ]
+      : []),
+    [
+      'profile',
+      t('Какие входы использовать?', 'Choose inbounds'),
+      attach
+        ? t(
+            'Профиль и входы существующей ноды сохранятся.',
+            'The existing profile and inbounds are preserved.',
+          )
+        : t('Выберите входы профиля Remnawave для новой ноды.', 'Choose the new node’s inbounds.'),
+      attach || active.every((id) => profile?.inbounds?.some((i) => i.uuid === id)),
+    ],
+    [
+      'ssh',
+      t('Проверим ключ сервера', 'Verify the host key'),
+      t(
+        'Сверьте отпечаток с консолью хостера. До подтверждения ключа данные входа не передаются.',
+        'Compare the fingerprint with the hosting console. No credentials are sent before confirmation.',
+      ),
+      sshReady,
+    ],
+    [
+      'review',
+      t('Проверим перед запуском', 'Review installation'),
+      t('Этапы установки появятся в журнале ноды.', 'Follow progress in the node log.'),
+      true,
+    ],
+  ];
+  const index = steps.findIndex((s) => s[0] === step);
+  const valid = steps.every((s) => s[3]);
+  function move(i) {
+    if (busy || i < 0 || i >= steps.length || (i > index && !steps.slice(0, i).every((s) => s[3]))) return;
+    fail('');
+    go(steps[i][0]);
+  }
+  async function start() {
+    if (sending.current || step !== 'review' || !valid) return;
+    sending.current = true;
+    lock(true);
+    fail('');
+    try {
+      const response = await api.post(base + 'start', installation(form, domain, pin.fingerprint, active));
+      if (!response?.id || !response.recipe_id)
+        throw Error(t('Проверьте журнал ноды.', 'Check the installation log.'));
+      onCreated(response.id);
+      onClose();
+    } catch (e) {
+      fail(message(e));
+      lock(false);
+      sending.current = false;
+    }
+  }
+  const btn = (children, onClick, disabled = false, variant = 'outline') =>
+    h(Button, { type: 'button', onClick, variant, disabled: !!(disabled || busy) }, children);
+  const note = (text, role = 'status') =>
+    h(
+      'p',
+      {
+        role,
+        className:
+          role === 'alert' ? 'text-sm text-[var(--axo-status-crit)]' : 'text-sm text-[var(--axo-text-muted)]',
+      },
+      text,
+    );
+  const stack = (...parts) => h('div', { className: 'space-y-4' }, ...parts);
+  const mono = (text) =>
+    h(
+      'div',
+      {
+        className:
+          'rounded-[16px] border border-[var(--axo-border)] bg-[var(--axo-surface-2)] p-4 font-mono text-sm break-all',
+      },
+      text,
+    );
+  const check = (title, checked, change, key) =>
+    h(
+      'label',
+      { key, className: 'flex items-center gap-2 text-sm' },
+      h('input', { type: 'checkbox', checked, onChange: (e) => change(e.target.checked) }),
+      title,
+    );
+  const input = { form, setForm };
+  const retry = btn(t('Повторить', 'Retry'), () => {
+    fail('');
+    reload((v) => v + 1);
+  });
+  let body;
+  switch (step) {
+    case 'name':
+      body = h(Name, input);
+      break;
+    case 'access':
+      body = h(Access, input);
+      break;
+    case 'panel':
+      body = stack(
+        connections?.length > 1 &&
+          h(Select, {
+            ariaLabel: 'Remnawave',
+            value: conn,
+            options: connections.map((c) => ({ value: c.id, label: c.name })),
+            onChange: (id) =>
+              setForm({ ...form, connection_id: id, config_profile_uuid: '', remnawave_node_id: '' }),
+          }),
+        h(Panel, {
+          ...input,
+          connections: connections || [],
+          remnawaveNodes: nodes,
+          configProfiles: profiles,
+          loading: !rows,
+        }),
+        !!connections &&
+          (!connections.length || (rows && !(attach ? nodes : profiles).length)) &&
+          stack(
+            note(
+              t(
+                'Список пуст. Проверьте подключение к Remnawave.',
+                'Empty list. Check the Remnawave connection.',
+              ),
+              'alert',
+            ),
+            retry,
+          ),
+        !attach &&
+          Number(form.node_port) === port &&
+          note(
+            t('Порты SSH и Remnanode должны различаться.', 'Use different ports for SSH and Remnanode.'),
+            'alert',
+          ),
+      );
+      break;
+    case 'domain':
+      body = h(Domain, input);
+      break;
+    case 'dns':
+      body = stack(
+        h(Choice, {
+          title: t('Да, домен в Cloudflare', 'My domain is on Cloudflare'),
+          selected: form.dns_mode === 'cloudflare_auto',
+          hint: t(
+            'Проверить существующую запись DNS only. Панель не меняет зону.',
+            'Check an existing DNS-only record. No zone edits.',
+          ),
+          onSelect: () => setForm({ ...form, dns_mode: 'cloudflare_auto' }),
+        }),
+        h(Choice, {
+          title: t('Нет, пропишу сам', 'Configure manually'),
+          selected: form.dns_mode === 'manual',
+          hint: t('Можно использовать любого DNS-провайдера.', 'Use any DNS provider.'),
+          onSelect: () => setForm({ ...form, dns_mode: 'manual' }),
+        }),
+        mono([domain, ip.includes(':') ? 'AAAA' : 'A', ip].join('   ')),
+        !dns
+          ? note(t('Проверяем DNS…', 'Checking DNS…'))
+          : dns.dns_ready
+            ? note(t('Запись подтверждена сервером панели.', 'Record verified by the panel.'))
+            : stack(
+                note(dns.message, 'alert'),
+                dns.dns_addresses?.length ? mono(dns.dns_addresses.join(', ')) : null,
+              ),
+        btn(t('Проверить DNS ещё раз', 'Recheck DNS'), () => refresh((v) => v + 1), !dns),
+        issue &&
+          note(
+            t(
+              'После подключения агента сертификат будет выпущен через HTTP-01.',
+              'TLS will use HTTP-01 after agent enrollment.',
+            ),
+          ),
+      );
+      break;
+    case 'profile':
+      body = stack(
+        h('strong', null, attach ? existing?.name : profile?.name),
+        ...(!attach
+          ? (profile?.inbounds || []).map((i) =>
+              check(
+                i.tag + (i.port ? ' · ' + i.port : ''),
+                active.includes(i.uuid),
+                (on) => select((prev) => (on ? [...prev, i.uuid] : prev.filter((x) => x !== i.uuid))),
+                i.uuid,
+              ),
+            )
+          : []),
+        !attach &&
+          !active.length &&
+          note(
+            t(
+              'Входы не выбраны. Их можно назначить позже в Flow.',
+              'No inbounds selected. You can assign them later in Flow.',
+            ),
+          ),
+        note(
+          t(
+            'Дополнительные службы, защита и оптимизация настраиваются отдельно в карточке ноды.',
+            'Configure optional services, security and tuning separately in the node card.',
+          ),
+        ),
+      );
+      break;
+    case 'ssh':
+      body = stack(
+        mono(user + '@' + ip + ' · ' + port),
+        btn(t('Проверить ключ SSH', 'Check SSH host key'), checkKey),
+        pin &&
+          stack(
+            mono(pin.fingerprint),
+            check(t('Отпечаток совпадает', 'Fingerprint matches'), confirmed, confirm),
+          ),
+      );
+      break;
+    case 'review': {
+      const values = [
+        [t('Имя', 'Name'), form.name],
+        ['SSH', user + '@' + ip + ' · ' + port],
+        [t('Ключ SSH', 'SSH key'), pin?.fingerprint],
+        ['Remnawave', connections?.find((c) => c.id === conn)?.name],
+        [t('Нода', 'Node'), attach ? existing?.name : t('Новая', 'New') + ' · ' + form.node_port],
+        ...(!attach
+          ? [
+              [t('Профиль', 'Profile'), profile?.name],
+              [
+                t('Входы', 'Inbounds'),
+                profile?.inbounds
+                  ?.filter((i) => active.includes(i.uuid))
+                  .map((i) => i.tag)
+                  .join(', ') || '—',
+              ],
+            ]
+          : []),
+        ...(domain
+          ? [
+              [t('Домен', 'Domain'), domain],
+              ['DNS', form.dns_mode === 'manual' ? t('Вручную', 'Manual') : 'Cloudflare'],
+              [
+                'TLS',
+                {
+                  auto_issue: t('Выпустить автоматически', 'Issue automatically'),
+                  install_later: t('Позже', 'Later'),
+                  existing: t('Существующий', 'Existing'),
+                  none: t('Без TLS', 'No TLS'),
+                }[form.cert_mode],
+              ],
+            ]
+          : []),
+      ];
+      body = stack(
+        h(Summary, { rows: values.map(([label, value], i) => ({ label, value, id: String(i) })) }),
+        note(
+          attach
+            ? t(
+                'Установим только агент Axottle. Службу Remnanode не переустанавливаем.',
+                'Install Axottle Agent and keep the existing Remnanode service.',
+              )
+            : t(
+                'Установим агент Axottle, Docker и Remnanode. Новая нода начнёт работу в резерве.',
+                'Install Axottle Agent, Docker and Remnanode. The node starts in standby.',
+              ),
+        ),
+        note(
+          t('Пароль и приватный ключ SSH не сохраняются.', 'SSH passwords and private keys are not saved.'),
+        ),
+      );
+      break;
+    }
+  }
+  return h(
+    Frame,
+    {
+      open: true,
+      onClose: () => {
+        if (!busy) onClose();
+      },
+      busy,
+      mascot: ui.mascot,
+      title: t('Добавить ноду', 'Add node'),
+      steps: steps.map(([id, label, hint]) => ({ id, label, heading: label, hint })),
+      step,
+      onStep: (id) => move(steps.findIndex((s) => s[0] === id)),
+      footer: h(
+        'div',
+        { className: 'flex w-full items-center justify-end gap-2' },
+        btn(index ? t('Назад', 'Back') : t('Отмена', 'Cancel'), () => (index ? move(index - 1) : onClose())),
+        step === 'review'
+          ? btn(
+              busy ? t('Подключаемся…', 'Connecting…') : t('Запустить установку', 'Start installation'),
+              start,
+              !valid,
+              'primary',
+            )
+          : btn(t('Продолжить', 'Continue'), () => move(index + 1), !steps[index][3], 'primary'),
+      ),
+    },
+    h(
+      'form',
+      {
+        onSubmit: (e) => {
+          e.preventDefault();
+          if (step !== 'review') move(index + 1);
+        },
+      },
+      h('fieldset', { disabled: busy, className: 'space-y-4' }, body, error && note(error, 'alert')),
+    ),
+  );
+}
+
+function migrate(root, dest) {
+  prepareExport(root, dest, {
+    required: 'new/nodes.html',
+    removed: [],
+    inputs: {
+      nodes: [
+        '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
+        'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',
+      ],
+    },
+    transform(name, source) {
+      const i = source.indexOf('function _0x18c87e('),
+        j = source.indexOf('function _0x4ecd87(', i);
+      if (i < 0 || j <= i) throw Error('Missing node wizard');
+      // Keep the installed panel's dialog, inputs, validation, visual tokens and routing.
+      const adapter = `function _0x18c87e(props){
+    const translate=_0x47620e.s().lang;
+    if(!props.open)return null;
+    return _0x4222c4.createElement(Wizard,{...props,ui:{translate,mascot:_0x1b4f19.q.installing,React:_0x4222c4,api:_0x70dab7.FH,Frame:_0x38b4b3.I,Button:_0x29aa5f.$,Name:_0x52216e,Access:_0x2e74ae,Panel:_0x3198de,Domain:_0x1b6927,Select:_0x138651.l,Choice:_0x5d7b40.d,Summary:_0x38b4b3.c,defaults:_0x34b6ba,primary:_0x58126d,nameOK:_0xd4e328,portOK:_0x11210a,ipOK:_0x320ccc,domainTools:_0x2b3b04}})
+   }`;
+      source = source
+        .replace(
+          "_0x441b6b[_0x40fcd0(0x6f1)](_0x4fb729,'node.create.nameHint',_0x441b6b[_0x40fcd0(0x9d6)])",
+          "(_0x58f2ea==='ru'?'Латиница, цифры и дефис.':'Letters, numbers and hyphens.')",
+        )
+        .replace(
+          '_0x441b6b[_0x32d589(0x6b2)](_0x7d1f33,_0x441b6b[_0x32d589(0xb18)],_0x441b6b[_0x32d589(0x9d8)])',
+          "_0x23635d('Ключ без парольной фразы. Используется однократно и не сохраняется.','Use a key without a passphrase. It is not saved.')",
+        );
+      const out =
+        source.slice(0, i) + [installation, dnsAllowsNext, Wizard, adapter].join('\n') + source.slice(j);
+      new vm.Script(out);
+      return out;
+    },
+    forbidden: /(?!)/,
+  });
+}
+if (require.main === module) migrate(...process.argv.slice(2));
+module.exports = { migrate, installation, dnsAllowsNext };
