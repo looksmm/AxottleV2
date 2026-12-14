@@ -16,7 +16,7 @@ const abuseInventory = `SELECT n.id,n.project_id,coalesce(a.id,''),coalesce(a.li
  EXISTS(SELECT FROM node_suppressions s WHERE s.node_id=n.id AND s.state='active' AND s.revoked_at IS NULL
  AND s.suppress_abuse AND (s.expires_at IS NULL OR s.expires_at>now())),
  m.latest,coalesce(m.peak,0),coalesce(m.mean,0),coalesce(m.full_window,false),
- t.status,t.finished_at,t.result_json
+ t.status,t.received_at,t.result_json
  FROM nodes n
  LEFT JOIN LATERAL (SELECT id,status='online' AND last_heartbeat_at>now()-interval '120 seconds' live,
  capabilities_json->>'can_read_conntrack_table'='true' capable FROM agents WHERE node_id=n.id AND role='node'
@@ -30,10 +30,13 @@ const abuseInventory = `SELECT n.id,n.project_id,coalesce(a.id,''),coalesce(a.li
  WHERE node_id=n.id AND agent_id=a.id AND ts BETWEEN now()-interval '300 seconds' AND now()+interval '20 seconds'
  AND net_rx_bps BETWEEN 0 AND 1e13 AND net_tx_bps BETWEEN 0 AND 1e13) x WINDOW w AS(ORDER BY ts)) samples
  ) m ON true
- LEFT JOIN LATERAL (SELECT status,finished_at,result_json FROM agent_tasks
+ -- finished_at is supplied by the node. Bound freshness by the time Core
+ -- created the job and accepted the result, regardless of node clock skew.
+ LEFT JOIN LATERAL (SELECT status,updated_at AS received_at,result_json FROM agent_tasks
  WHERE node_id=n.id AND agent_id=a.id AND kind='conntrack.snapshot' AND created_by='axottle-abuse'
- AND created_at>now()-make_interval(secs=>$1*2+45) AND finished_at IS NOT NULL AND finished_at<=now()+interval '30 seconds' AND finished_at>=now()-make_interval(secs=>$1*2+30)
- ORDER BY finished_at DESC LIMIT 1)t ON true
+ AND created_at>now()-make_interval(secs=>$1*2+45) AND finished_at IS NOT NULL
+ AND updated_at BETWEEN now()-make_interval(secs=>$1*2+30) AND now()+interval '30 seconds'
+ ORDER BY created_at DESC,updated_at DESC LIMIT 1)t ON true
  WHERE n.status='active' AND n.management_mode='axottle_managed' ORDER BY n.id`
 
 type abuseNode struct {
@@ -71,10 +74,10 @@ func collectAbuse(ctx context.Context, tx *sql.Tx, run *abuseRun, p abusePolicy)
 	defer rows.Close()
 	for rows.Next() {
 		var n abuseNode
-		var latest, finished sql.NullTime
+		var latest, received sql.NullTime
 		var status sql.NullString
 		var metrics []byte
-		if e = rows.Scan(&n.ID, &n.Project, &n.Agent, &n.Online, &n.Capable, &n.Paused, &latest, &n.Peak, &n.Mean, &n.Window, &status, &finished, &metrics); e != nil {
+		if e = rows.Scan(&n.ID, &n.Project, &n.Agent, &n.Online, &n.Capable, &n.Paused, &latest, &n.Peak, &n.Mean, &n.Window, &status, &received, &metrics); e != nil {
 			return e
 		}
 		n.Rates = n.Online && !n.Paused && latest.Valid && run.At.Sub(latest.Time) <= 75*time.Second
@@ -92,7 +95,7 @@ func collectAbuse(ctx context.Context, tx *sql.Tx, run *abuseRun, p abusePolicy)
 			n.Snapshot = "offline"
 		case !n.Capable:
 			n.Snapshot = "unsupported"
-		case !finished.Valid:
+		case !received.Valid:
 			n.Snapshot = "waiting"
 		case status.String != "succeeded":
 			n.Snapshot = "failed"
@@ -217,11 +220,14 @@ func (p *AgentPlane) abuseCycle(ctx context.Context) error {
 			}
 		}
 		if policy.Connections && n.Online && !n.Paused && n.Capable {
+			// Only our own snapshot can satisfy this check. Expired leases
+			// are picked up by leaseNextTask, so don't enqueue a duplicate.
 			res, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,created_by)
  SELECT $1,$2,$3,'conntrack.snapshot','{"reason":"anti-abuse"}','axottle-abuse'
- WHERE NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND (
- status='pending' OR (status IN ('leased','running') AND coalesce(lease_expires_at,updated_at+interval '15 minutes')>now())
- OR (kind='conntrack.snapshot' AND created_by='axottle-abuse' AND created_at>=now()-make_interval(secs=>$4-1))))`, randomHex(16), n.ID, n.Agent, policy.Interval)
+ WHERE NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND kind='conntrack.snapshot'
+ AND created_by='axottle-abuse' AND (status IN ('pending','leased')
+ OR (status='running' AND coalesce(lease_expires_at,updated_at+interval '15 minutes')>now())
+ OR created_at>=now()-make_interval(secs=>$4-1)))`, randomHex(16), n.ID, n.Agent, policy.Interval)
 			if err != nil {
 				return err
 			}

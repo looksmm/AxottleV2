@@ -685,12 +685,18 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 		p.notifyTaskDone(id)
 		return nil, nil
 	}
+	// A lost poll response leaves a committed lease. Only short read-only
+	// monitoring jobs can safely retry before the next one-minute sample.
 	_, err = tx.ExecContext(ctx, `
 		UPDATE agent_tasks
 		SET status = 'leased',
 		    agent_id = $2,
 		    leased_at = now(),
-		    lease_expires_at = now() + interval '5 minutes',
+		    lease_expires_at = now() + CASE
+		        WHEN created_by = 'axottle-abuse' AND kind = 'conntrack.snapshot' THEN interval '30 seconds'
+		        WHEN created_by = 'axottle-watch' AND kind IN ('listener.inspect','warp.status') THEN interval '30 seconds'
+		        ELSE interval '5 minutes'
+		    END,
 		    started_at = COALESCE(started_at, now()),
 		    updated_at = now()
 		WHERE id = $1`, id, ident.ID)
