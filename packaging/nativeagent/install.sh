@@ -33,13 +33,31 @@ if [[ ! -d "$base" && ( -e "$state/state.json" || -e "$cfg/source-policy.json" )
 fi
 install -d -m 0755 "$base" "$base/releases"
 work=$(mktemp -d "$base/.install-XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+# Only the wizard receives stage codes. The installed update driver and
+# manual enrollment keep their original exit codes and download paths.
+bundle=""
+if [[ $mode == install ]]; then bundle=${AXE_BUNDLE:-}; fi
+unset AXE_BUNDLE
+stage_code=1
+cleanup(){
+ local rc=$?
+ rm -rf -- "$work"
+ if [[ -n $bundle && $rc != 0 ]]; then exit "$stage_code"; fi
+ exit "$rc"
+}
+trap cleanup EXIT
 exec 8>"$base/install.lock"; flock -n 8 || { echo 'Another Agent installation is running.' >&2; exit 1; }
 key="$work/release.pub"
 cat > "$key" <<'KEY'
 @PUBLIC_KEY@
 KEY
-fetch(){ curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 8 --max-time 150 --max-filesize "${3:-65536}" -o "$2" "$1"; }
+fetch(){
+ if [[ -n $bundle ]]; then
+  cp -- "$bundle/${1##*/}" "$2"
+  return
+ fi
+ curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 8 --max-time 150 --max-filesize "${3:-65536}" -o "$2" "$1"
+}
 read_link(){ if [[ -L "$base/$1" ]]; then readlink "$base/$1"; elif [[ -e "$base/$1" ]]; then return 1; fi; }
 valid_release(){ [[ $1 =~ ^releases/flow-[1-9][0-9]{0,5}$ && -x "$base/$1/axottle-agent" && -f "$base/$1/SHA256" ]]; }
 switch_link(){ ln -s "$2" "$work/link"; mv -Tf "$work/link" "$base/$1"; }
@@ -98,6 +116,7 @@ else
   [[ -n "$current" ]] || { echo 'Agent is not installed.' >&2;exit 1; };manifest="$repo/latest/download"
   if [[ -n "$tag_request" ]];then manifest="$repo/download/$tag_request";fi
  fi
+ stage_code=51
  fetch "$manifest/fork-manifest.json" "$work/manifest"
  tag=$(python3 - "$work/manifest" <<'PYTAG'
 import json,sys
@@ -121,6 +140,7 @@ PY
  [[ -z "$tag_request" || $tag_request == "flow-$sequence" ]] || exit 1
  target="releases/flow-$sequence"
  if [[ -n "$current" && ${current##*-} -gt $sequence ]];then echo 'Use explicit rollback to select an older release.' >&2;exit 1; fi
+ stage_code=52
  if ! valid_release "$target"; then
   [[ ! -e "$base/$target" ]] || { echo 'Incomplete existing release.' >&2; exit 1; }
   stage="$work/stage";mkdir "$stage"
@@ -160,11 +180,18 @@ UNIT
    printf '%s' "$AXE_SITES" | base64 -d > "$work/sites.json";extra+=(--sites "$work/sites.json")
   fi
   if [[ -f "$cfg/agent.env" ]] && ! grep -Fxq "AXE_URL=${AXE_URL%/}" "$cfg/agent.env";then echo 'Prior enrollment uses another panel.' >&2;exit 1;fi
+  if [[ -n $bundle ]]; then
+   # Retry the read-only request only. Never replay the enrollment POST.
+   stage_code=53
+   curl --proto '=https' -fsS --retry 5 --retry-all-errors --connect-timeout 8 --max-time 12 --retry-max-time 90 --max-filesize 65536 -o /dev/null "${AXE_URL%/}/api/v1/core/status"
+  fi
+  stage_code=54
   printf '%s' "$invitation" | "$base/$target/axottle-agent" enroll-native --panel "$AXE_URL" --node "$AXE_NODE_ID" "${extra[@]}"
   unset invitation
   printf 'AXE_URL=%s\n' "${AXE_URL%/}" > "$work/env"; install -m 0600 "$work/env" "$cfg/agent.env"
  fi
 fi
+stage_code=55
 if [[ $current != "$target" ]];then
  printf '%s %s\n' "$target" "${current:-none}" > "$work/pending"; mv -T "$work/pending" "$base/pending"
  switch_link current "$target"
@@ -184,6 +211,7 @@ if [[ $mode == install ]];then
  # The local driver can only move to an artifact signed by the fork or to a previously installed release.
  if [[ -f "${BASH_SOURCE[0]}" ]];then install -m 0700 "${BASH_SOURCE[0]}" "$work/driver";mv -T "$work/driver" "$base/install.sh";fi
 fi
+stage_code=56
 # Schedule updates outside the restricted permissions of the diagnostics timer.
 cat > "$work/update.service" <<'UPDATE'
 [Unit]

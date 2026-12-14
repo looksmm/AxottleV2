@@ -139,24 +139,24 @@ func (s *nodeInstaller) connect(ctx context.Context, q setupSSH, preview bool) (
 const sshReadiness = `set -eu
 [ "$(id -u)" = 0 ] || exit 40
 test -d /run/systemd/system || exit 41
-case "$(uname -sm)" in "Linux x86_64"|"Linux aarch64") ;; *) exit 42;; esac
-for cmd in curl python3 openssl sha256sum flock systemctl; do command -v "$cmd" >/dev/null || exit 43; done
+case "$(uname -sm)" in "Linux x86_64") arch=amd64;; "Linux aarch64") arch=arm64;; *) exit 42;; esac
+for cmd in tar curl python3 openssl sha256sum flock systemctl; do command -v "$cmd" >/dev/null || exit 43; done
 test ! -e /var/lib/axottle-agent/state.json && test ! -e /etc/axottle-agent/source-policy.json || exit 44
 `
 
 // Read the invitation on stdin. The installer must run from a real file to
-// persist its update driver. Only the public, version-pinned script goes there.
+// persist its update driver. The archive only contains public release files.
 const sshBootstrap = `set -eu; umask 077
 IFS= read -r AXE_URL
 IFS= read -r AXE_NODE_ID
 IFS= read -r AXE_TOKEN
-file=$(mktemp)
-trap 'rm -f -- "$file"' EXIT
-cat > "$file"
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+tar -xf - -C "$dir" || exit 50
 export AXE_URL AXE_NODE_ID AXE_TOKEN
-bash "$file"`
+AXE_BUNDLE="$dir" bash "$dir/install.sh"`
 
-func setupRun(ctx context.Context, client *ssh.Client, user, command string, stdin io.Reader) error {
+func setupRun(ctx context.Context, client *ssh.Client, user, command string, stdin io.Reader, stdout io.Writer) error {
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
 	session, err := client.NewSession()
@@ -165,6 +165,7 @@ func setupRun(ctx context.Context, client *ssh.Client, user, command string, std
 	}
 	defer session.Close()
 	session.Stdin = stdin
+	session.Stdout = stdout
 	// Both commands are fixed programs. Never interpolate login data or
 	// addresses into the remote command, nor persist arbitrary server output.
 	prefix := "/bin/bash -c "
@@ -174,40 +175,92 @@ func setupRun(ctx context.Context, client *ssh.Client, user, command string, std
 	return session.Run(prefix + "'" + strings.ReplaceAll(command, "'", "'\\''") + "'")
 }
 
-func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) error {
+// SSH stdout is untrusted. Keep only the last few bytes of the architecture
+// probe, never the output of the installer or its environment.
+type setupArch [6]byte
+
+func (a *setupArch) Write(p []byte) (int, error) {
+	n := len(p)
+	if n > len(a) {
+		p = p[n-len(a):]
+	}
+	copy(a[:], a[len(p):])
+	copy(a[len(a)-len(p):], p)
+	return n, nil
+}
+
+func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	command := sshReadiness
 	if q.Mode == "create_new" {
 		command += "test ! -e /opt/remnanode/.env && test ! -e /opt/remnanode/docker-compose.yml || exit 45\n"
 	}
-	err := setupRun(ctx, client, q.User, command, nil)
+	var arch setupArch
+	err := setupRun(ctx, client, q.User, command+"echo \"$arch\"\n", nil, &arch)
 	if err == nil {
-		return nil
+		switch string(arch[:]) {
+		case "amd64\n", "arm64\n":
+			return string(arch[:5]), nil
+		}
+		return "", errors.New("Не удалось определить архитектуру сервера.")
 	}
 	var e *ssh.ExitError
 	if errors.As(err, &e) {
 		switch e.ExitStatus() {
 		case 41, 42:
-			return errors.New("Нужен Linux с systemd на amd64 или arm64.")
+			return "", errors.New("Нужен Linux с systemd на amd64 или arm64.")
 		case 43:
-			return errors.New("На сервере нужны curl, python3, openssl, sha256sum, flock и systemctl.")
+			return "", errors.New("На сервере нужны tar, curl, python3, openssl, sha256sum, flock и systemctl.")
 		case 44:
-			return errors.New("Сервер уже зарегистрирован. Проверьте существующую ноду.")
+			return "", errors.New("Сервер уже зарегистрирован. Проверьте существующую ноду.")
 		case 45:
-			return errors.New("На сервере есть Remnanode. Выберите привязку существующей ноды.")
+			return "", errors.New("На сервере есть Remnanode. Выберите привязку существующей ноды.")
 		}
 	}
-	return errors.New("SSH подключён, но проверка сервера не прошла. Нужен root или sudo без пароля.")
+	return "", errors.New("SSH подключён, но проверка сервера не прошла. Нужен root или sudo без пароля.")
 }
 
 func (j *setupJob) bootstrap(ctx context.Context) error {
 	defer j.client.Close()
-	data := io.MultiReader(strings.NewReader(fmt.Sprintf("%s\n%s\n%s\n", j.api.install.origin, j.node, j.ticket)), strings.NewReader(j.api.install.script))
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
-	if setupRun(ctx, j.client, j.q.User, sshBootstrap, data) != nil {
-		return errors.New("Установщик агента завершился с ошибкой. Проверьте доступ сервера к GitHub и HTTPS панели, а также журнал axottle-agent.")
+	archive, err := j.api.install.bundle(ctx, j.arch)
+	if err != nil {
+		return err
 	}
-	return nil
+	data := io.MultiReader(strings.NewReader(fmt.Sprintf("%s\n%s\n%s\n", j.api.install.origin, j.node, j.ticket)), archive)
+	err = setupRun(ctx, j.client, j.q.User, sshBootstrap, data, nil)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return errors.New("Истекло время установки агента по SSH. Проверьте регистрацию перед повтором.")
+	}
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) {
+		return errors.New("Соединение SSH прервалось при установке агента. Проверьте журнал axottle-agent на сервере.")
+	}
+	return setupExit(exit.ExitStatus())
+}
+
+// Only fixed exit codes cross the SSH boundary. Raw logs may contain credentials.
+func setupExit(code int) error {
+	switch code {
+	case 50:
+		return errors.New("Нода не смогла распаковать архив агента. Проверьте tar и свободное место во временном каталоге.")
+	case 51:
+		return errors.New("Нода отклонила подпись или версию манифеста агента.")
+	case 52:
+		return errors.New("Проверка файлов агента на ноде не прошла. Проверьте место на диске и права запуска в /opt.")
+	case 53:
+		return errors.New("С ноды нет связи с панелью по HTTPS. Проверьте DNS, исходящий TCP/443 и сертификат панели.")
+	case 54:
+		return errors.New("Панель не подтвердила регистрацию агента. Проверьте доступ к /agent/v1/enroll и состояние приглашения.")
+	case 55:
+		return errors.New("Агент не подтвердил запуск. Проверьте systemctl status axottle-agent и журнал службы.")
+	case 56:
+		return errors.New("Агент подключён, но установка служебных инструментов не завершилась. Проверьте журнал на ноде.")
+	}
+	return fmt.Errorf("Установщик агента завершился с кодом %d. Проверьте каталог /opt/axottle-looksmm/native и службу axottle-agent.", code)
 }

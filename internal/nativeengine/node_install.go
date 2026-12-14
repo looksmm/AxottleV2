@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -14,20 +15,25 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/looksmm/axottle/packaging/nativeagent"
 	"golang.org/x/crypto/ssh"
 )
 
 type nodeInstaller struct {
-	ctx            context.Context
-	origin, script string
-	dial           func(context.Context, string, string) (net.Conn, error)
-	lookup         func(context.Context, string) ([]string, error)
-	slots          chan struct{}
-	rw             *http.Client
+	ctx    context.Context
+	origin string
+	bundle func(context.Context, string) (io.Reader, error)
+	dial   func(context.Context, string, string) (net.Conn, error)
+	lookup func(context.Context, string) ([]string, error)
+	slots  chan struct{}
+	rw     *http.Client
 }
 
-func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, script string) {
-	a.install = &nodeInstaller{ctx: ctx, origin: strings.TrimSuffix(origin, "/"), script: script,
+func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revision string) {
+	if nativeagent.Script(build, revision) == "" {
+		return
+	}
+	a.install = &nodeInstaller{ctx: ctx, origin: strings.TrimSuffix(origin, "/"), bundle: nativeagent.SSHBundle(build, revision),
 		dial: (&net.Dialer{}).DialContext, lookup: net.DefaultResolver.LookupHost, slots: make(chan struct{}, 4),
 		rw: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	// A live SSH session cannot survive a Core restart. Close interrupted runs,
@@ -146,7 +152,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		fail(400, "Проверьте порт и пользователя SSH.")
 		return
 	}
-	if !installOrigin.MatchString(s.origin) || s.script == "" {
+	if !installOrigin.MatchString(s.origin) || s.bundle == nil {
 		fail(503, "Для установки нужен подписанный релиз и HTTPS-адрес AXOTTLE_PUBLIC_URL на Core.")
 		return
 	}
@@ -195,7 +201,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		fail(422, err.Error())
 		return
 	}
-	if err = checkSSH(ctx, client, q); err != nil {
+	if job.arch, err = checkSSH(ctx, client, q); err != nil {
 		client.Close()
 		fail(422, err.Error())
 		return
@@ -246,7 +252,7 @@ type setupJob struct {
 	op                                   *Operator
 	q                                    setupRequest
 	project, recipe, node, agent, ticket string
-	panel, token                         string
+	panel, token, arch                   string
 	dns                                  setupDNS
 	client                               *ssh.Client
 }
@@ -337,7 +343,8 @@ func (j *setupJob) reserve(ctx context.Context) error {
 		}
 	}
 	// No form, password, private key or invitation is written to the recipe.
-	if _, e = tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by) VALUES($1,$2,'native_ssh','running',$3)`, j.recipe, j.node, j.op.Username); e != nil {
+	params, _ := json.Marshal(map[string]any{"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
+	if _, e = tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,'native_ssh','running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params)); e != nil {
 		return e
 	}
 	for i, step := range j.steps() {

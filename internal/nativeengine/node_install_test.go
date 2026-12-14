@@ -1,6 +1,7 @@
 package nativeengine
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -13,6 +14,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -111,6 +114,8 @@ func setupTestSSH(t *testing.T, s *nodeInstaller, script chan<- string, authCall
 					raw, _ := io.ReadAll(link)
 					if len(raw) > 0 {
 						script <- string(raw)
+					} else {
+						io.WriteString(link, "x86 login banner\namd64\n")
 					}
 					link.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
 					link.Close()
@@ -182,9 +187,15 @@ func TestNodeInstallPostgres(t *testing.T) {
  INSERT INTO nodes(id,project_id,name,ip,domain,status)VALUES('former','p','RU-6','5.6.7.8','ru6.example.org','removed');`, sha256.Sum256([]byte("setup-test")), rw.URL))
 	agent := NewAgentPlane(db, nil)
 	api := NewAPIPlane(db, agent)
-	api.StartNodeInstalls(t.Context(), "https://panel.example.org", "pinned-script")
+	api.StartNodeInstalls(t.Context(), "https://panel.example.org", "146", strings.Repeat("a", 40))
 	s := api.install
 	s.rw = rw.Client()
+	s.bundle = func(ctx context.Context, arch string) (io.Reader, error) {
+		if arch != "amd64" {
+			return nil, errors.New("wrong architecture")
+		}
+		return strings.NewReader("pinned-script\nraw-bundle"), nil
+	}
 	var calls atomic.Int32
 	script := make(chan string, 1)
 	pin := setupTestSSH(t, s, script, &calls)
@@ -232,12 +243,40 @@ func TestNodeInstallPostgres(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("unexpected SSH login")
 	}
+	// Failed downloads must revoke an unused invitation, keep only the safe
+	// selection and allow a fresh attempt without a second node row.
+	original := s.bundle
+	var attempt atomic.Int32
+	s.bundle = func(ctx context.Context, arch string) (io.Reader, error) {
+		if attempt.Add(1) == 1 {
+			return nil, errors.New("release unavailable")
+		}
+		return original(ctx, arch)
+	}
+	failed := call("POST", base+"start", q, 202)
+	var revoked bool
+	for i := 0; i < 100; i++ {
+		err := db.QueryRow(`SELECT t.revoked_at IS NOT NULL AND t.used_at IS NULL AND r.status='failed' AND r.error='release unavailable' FROM agent_enrollment_tokens t JOIN node_install_recipes r ON r.id=t.id WHERE r.id=$1`, failed["recipe_id"]).Scan(&revoked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if revoked {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !revoked {
+		t.Fatal("failed download left invitation active")
+	}
 	start := call("POST", base+"start", q, 202)
+	if start["id"] != failed["id"] || start["recipe_id"] == failed["recipe_id"] {
+		t.Fatal("retry failed")
+	}
 	node := start["id"].(string)
 	select {
 	case wire := <-script:
-		parts := strings.Split(wire, "\n")
-		if len(parts) != 4 || parts[0] != "https://panel.example.org" || parts[1] != node || parts[3] != "pinned-script" || !enrollTokenRe.MatchString(parts[2]) {
+		parts := strings.SplitN(wire, "\n", 4)
+		if len(parts) != 4 || parts[0] != "https://panel.example.org" || parts[1] != node || parts[3] != "pinned-script\nraw-bundle" || !enrollTokenRe.MatchString(parts[2]) {
 			t.Fatal("invalid bootstrap")
 		}
 		invitation := map[string]any{"enrollment_token": parts[2]}
@@ -267,7 +306,7 @@ func TestNodeInstallPostgres(t *testing.T) {
 	}
 	var status, msg string
 	for i := 0; i < 100; i++ {
-		if err := db.QueryRow("SELECT status,coalesce(error,'') FROM node_install_recipes WHERE node_id=$1", node).Scan(&status, &msg); err != nil {
+		if err := db.QueryRow("SELECT status,coalesce(error,'') FROM node_install_recipes WHERE id=$1", start["recipe_id"]).Scan(&status, &msg); err != nil {
 			t.Fatal(err)
 		}
 		if status != "running" {
@@ -275,10 +314,13 @@ func TestNodeInstallPostgres(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if status != "success" || created.Load() != 1 || calls.Load() != 1 {
+	if status != "success" || created.Load() != 1 || calls.Load() != 2 {
 		t.Fatal(status, msg)
 	}
 	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM node_install_recipes WHERE node_id=$1 AND status='success' AND params->'active_inbounds'='["in"]'::jsonb AND params->>'config_profile_uuid'='profile'`, node).Scan(&count); err != nil || count != 1 {
+		t.Fatal("missing selection", err)
+	}
 	if err := db.QueryRow(`SELECT count(*) FROM nodes n JOIN node_domains d ON d.node_id=n.id WHERE n.id=$1 AND n.management_mode='axottle_managed' AND n.remnawave_node_id='registered' AND d.dns_ready AND d.cert_not_after>now() AND coalesce(n.ssh_key_encrypted,'')=''`, node).Scan(&count); err != nil || count != 1 {
 		t.Fatal("node missing", err)
 	}
@@ -301,5 +343,45 @@ func TestSetupPanelURL(t *testing.T) {
 	}
 	if setupPanelURL("http://example.com:8080", "example.com:8080") {
 		t.Fatal("nonlocal proxy")
+	}
+}
+
+func TestSSHBundleTransport(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	tmp := t.TempDir()
+	var input bytes.Buffer
+	input.WriteString("https://panel.example.org\nnode\naxe_temp\n")
+	w := tar.NewWriter(&input)
+	for name, text := range map[string]string{
+		"install.sh": `set -eu
+test "$AXE_TOKEN" = axe_temp
+test "$AXE_NODE_ID" = node
+test "$AXE_URL" = https://panel.example.org
+test "$(cat "$AXE_BUNDLE/test")" = sample
+! grep -q axe_temp "$AXE_BUNDLE/test"
+exit 53`,
+		"test": "sample",
+	} {
+		if err := w.WriteHeader(&tar.Header{Name: name, Size: int64(len(text)), Mode: 0600}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", "-c", sshBootstrap)
+	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	cmd.Stdin = &input
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != 53 || !strings.Contains(setupExit(exit.ExitCode()).Error(), "HTTPS") {
+		t.Fatal("lost stage code", err)
+	}
+	if files, err := os.ReadDir(tmp); err != nil || len(files) != 0 {
+		t.Fatal("archive left on disk", err)
 	}
 }

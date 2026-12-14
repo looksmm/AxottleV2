@@ -128,7 +128,8 @@ func New(cfg Config) (*Server, error) {
 		s.apiPlane.Secrets = cfg.Secrets
 		s.apiPlane.HasEngine = s.engine != nil
 		if s.engine == nil {
-			s.apiPlane.StartNodeInstalls(mCtx, os.Getenv("AXOTTLE_PUBLIC_URL"), nativeagent.Script(flowtools.AgentBuild()))
+			build, revision := flowtools.AgentBuild()
+			s.apiPlane.StartNodeInstalls(mCtx, os.Getenv("AXOTTLE_PUBLIC_URL"), build, revision)
 			s.apiPlane.StartFranchises(mCtx)
 			s.apiPlane.StatusPages.Start(mCtx)
 			geoassets.StartClientUpdates(mCtx, s.database)

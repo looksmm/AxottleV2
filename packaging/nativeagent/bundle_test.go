@@ -1,0 +1,105 @@
+package nativeagent
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestSSHBundle(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+	rev := strings.Repeat("a", 40)
+	files := map[string][]byte{"looksmm-agent-linux-amd64": []byte("amd64\x00\n"), "looksmm-agent-linux-arm64": []byte("arm64"), "looksmm-node-tools.sh": []byte("tools")}
+	digest := func(name string) string { return fmt.Sprintf("%x", sha256.Sum256(files[name])) }
+	raw, _ := json.Marshal(map[string]any{"sequence": 146, "commit": rev, "repository": "looksmm/axottle", "native_agent": map[string]string{
+		"version": "looksmm-" + rev[:12], "amd64": digest("looksmm-agent-linux-amd64"), "arm64": digest("looksmm-agent-linux-arm64"), "tools": digest("looksmm-node-tools.sh")}})
+	hash := sha256.Sum256(raw)
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["fork-manifest.json"], files["fork-manifest.sig"] = raw, sig
+	var calls atomic.Int32
+	fetch := func(ctx context.Context, path string, limit int64) ([]byte, error) {
+		calls.Add(1)
+		name, ok := strings.CutPrefix(path, "flow-146/")
+		if !ok || files[name] == nil {
+			return nil, errors.New("private upstream error")
+		}
+		return files[name], nil
+	}
+	src := bundleSource("146", rev, pub, fetch)
+	if _, err := src(t.Context(), "../../other"); err == nil || calls.Load() != 0 {
+		t.Fatal("untrusted path")
+	}
+	for _, arch := range []string{"amd64", "amd64", "arm64", "arm64"} {
+		reader, err := src(t.Context(), arch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := tar.NewReader(reader)
+		for _, want := range []string{"install.sh", "fork-manifest.json", "fork-manifest.sig", "looksmm-agent-linux-" + arch, "looksmm-node-tools.sh"} {
+			h, err := tr.Next()
+			if err != nil || h.Name != want || h.Mode != 0600 || h.Typeflag != tar.TypeReg {
+				t.Fatal(h, err)
+			}
+			data, err := io.ReadAll(tr)
+			expected := files[want]
+			if want == "install.sh" {
+				expected = []byte(Script("146", rev))
+			}
+			if err != nil || !bytes.Equal(expected, data) {
+				t.Fatal(want)
+			}
+		}
+		if _, err = tr.Next(); err != io.EOF {
+			t.Fatal("unexpected file")
+		}
+	}
+	if calls.Load() != 8 {
+		t.Fatal("cache missed", calls.Load())
+	}
+	for _, name := range []string{"fork-manifest.sig", "fork-manifest.json", "looksmm-agent-linux-amd64", "looksmm-node-tools.sh"} {
+		src := bundleSource("146", rev, pub, fetch)
+		saved := files[name]
+		files[name] = []byte("tampered")
+		if r, err := src(t.Context(), "amd64"); r != nil || err == nil {
+			t.Fatal("accepted", name)
+		}
+		files[name] = saved
+		if _, err := src(t.Context(), "amd64"); err != nil {
+			t.Fatal("cached invalid data", err)
+		}
+	}
+	if _, err := bundleSource("146", strings.Repeat("b", 40), pub, fetch)(t.Context(), "amd64"); err == nil {
+		t.Fatal("unmatched commit")
+	}
+	if _, err := bundleSource("146", rev, "bad key", fetch)(t.Context(), "amd64"); err == nil {
+		t.Fatal("invalid public key")
+	}
+	delete(files, "fork-manifest.json")
+	if _, err := bundleSource("146", rev, pub, fetch)(t.Context(), "amd64"); err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "fork-manifest.json") {
+		t.Fatal(err)
+	}
+}
