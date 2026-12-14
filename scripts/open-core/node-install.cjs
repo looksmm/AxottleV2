@@ -80,6 +80,9 @@ function Wizard({ onClose, onCreated, ui }) {
     [again, reload] = useState(0),
     [catalog, save] = useState(null),
     [connections, saveConns] = useState(null);
+  const [standby, setStandby] = useState([]),
+    [resume, setResume] = useState(null),
+    [listError, setListError] = useState(false);
   const sending = useRef(false);
   const conn = form.connection_id,
     attach = form.remnawave_attach_mode === 'attach_existing';
@@ -179,6 +182,37 @@ function Wizard({ onClose, onCreated, ui }) {
       live = false;
     };
   }, [step, domain, ip, revision]);
+  useEffect(() => {
+    let live = true;
+    setListError(false);
+    api
+      .post(base + 'standby', {})
+      .then((r) => {
+        if (live) setStandby(r.nodes || []);
+      })
+      .catch((e) => {
+        if (live && e?.status !== 403) setListError(true);
+      });
+    return () => {
+      live = false;
+    };
+  }, [again]);
+  function register(n) {
+    if (!n.online || busy) return;
+    setResume(n);
+    setForm({
+      ...ui.defaults,
+      name: n.name,
+      ip: n.ip,
+      connection_id: n.connection_id,
+      config_profile_uuid: n.config_profile_uuid,
+      node_port: String(n.node_port),
+      remnawave_attach_mode: 'create_new',
+      use_domain: false,
+    });
+    select([]);
+    go('profile');
+  }
   const sshReady =
     pin?.ip === ip && pin?.port === port && pin?.user === user && !!pin?.fingerprint && confirmed;
   async function checkKey() {
@@ -252,7 +286,10 @@ function Wizard({ onClose, onCreated, ui }) {
             'The existing profile and inbounds are preserved.',
           )
         : t('Выберите входы профиля Remnawave для новой ноды.', 'Choose the new node’s inbounds.'),
-      attach || active.every((id) => profile?.inbounds?.some((i) => i.uuid === id)),
+      attach ||
+        (!!profile &&
+          (!resume || active.length > 0) &&
+          active.every((id) => profile.inbounds?.some((i) => i.uuid === id))),
     ],
     [
       'ssh',
@@ -269,7 +306,7 @@ function Wizard({ onClose, onCreated, ui }) {
       t('Этапы установки появятся в журнале ноды.', 'Follow progress in the node log.'),
       true,
     ],
-  ];
+  ].filter(([id]) => !resume || id === 'profile' || id === 'review');
   const index = steps.findIndex((s) => s[0] === step);
   const valid = steps.every((s) => s[3]);
   function move(i) {
@@ -283,7 +320,13 @@ function Wizard({ onClose, onCreated, ui }) {
     lock(true);
     fail('');
     try {
-      const response = await api.post(base + 'start', installation(form, domain, pin.fingerprint, active));
+      const response = resume
+        ? await api.post(base + 'register', {
+            id: resume.id,
+            config_profile_uuid: profile.uuid,
+            active_inbounds: active,
+          })
+        : await api.post(base + 'start', installation(form, domain, pin.fingerprint, active));
       if (!response?.id || !response.recipe_id)
         throw Error(t('Проверьте журнал ноды.', 'Check the installation log.'));
       onCreated(response.id);
@@ -331,7 +374,37 @@ function Wizard({ onClose, onCreated, ui }) {
   let body;
   switch (step) {
     case 'name':
-      body = h(Name, input);
+      body = stack(
+        !!standby.length &&
+          stack(
+            h('strong', null, t('Завершить регистрацию в Remnawave', 'Complete Remnawave registration')),
+            note(
+              t(
+                'Для нод в резерве достаточно выбрать профиль и входы. Повторный вход по SSH не нужен.',
+                'Choose a profile and inbounds for a standby node. No SSH login is required.',
+              ),
+            ),
+            ...standby.map((n) =>
+              h(
+                'div',
+                { key: n.id },
+                btn(
+                  n.name + ' · ' + n.ip + (n.online ? '' : t(' · Агент не на связи', ' · Agent offline')),
+                  () => register(n),
+                  !n.online,
+                ),
+              ),
+            ),
+            standby.some((n) => !n.online) && retry,
+            h('strong', null, t('Новая нода', 'New node')),
+          ),
+        listError &&
+          stack(
+            note(t('Не удалось получить резервные ноды.', 'Could not load standby nodes.'), 'alert'),
+            retry,
+          ),
+        h(Name, input),
+      );
       break;
     case 'access':
       body = h(Access, input);
@@ -414,7 +487,21 @@ function Wizard({ onClose, onCreated, ui }) {
       break;
     case 'profile':
       body = stack(
-        h('strong', null, attach ? existing?.name : profile?.name),
+        resume
+          ? stack(
+              h('strong', null, resume.name + ' · ' + resume.ip),
+              !rows
+                ? note(t('Загрузка профилей…', 'Loading profiles…'))
+                : profiles.length
+                  ? h(Select, {
+                      ariaLabel: t('Профиль', 'Profile'),
+                      value: form.config_profile_uuid,
+                      options: profiles.map((p) => ({ value: p.uuid, label: p.name })),
+                      onChange: (id) => setForm({ ...form, config_profile_uuid: id }),
+                    })
+                  : stack(note(t('Нет доступных профилей.', 'No profiles available.'), 'alert'), retry),
+            )
+          : h('strong', null, attach ? existing?.name : profile?.name),
         ...(!attach
           ? (profile?.inbounds || []).map((i) =>
               check(
@@ -428,11 +515,14 @@ function Wizard({ onClose, onCreated, ui }) {
         !attach &&
           !active.length &&
           note(
-            t(
-              'Входы не выбраны. Их можно назначить позже в Flow.',
-              'No inbounds selected. You can assign them later in Flow.',
-            ),
+            resume
+              ? t('Для регистрации выберите хотя бы один вход.', 'Choose at least one inbound to register.')
+              : t(
+                  'Нода останется в резерве Axottle. Чтобы зарегистрировать её в Remnawave, откройте «Добавить ноду» и выберите её в списке резерва.',
+                  'The node will stay in Axottle standby. Open Add node and select the standby node to register it in Remnawave.',
+                ),
           ),
+
         note(
           t(
             'Дополнительные службы, защита и оптимизация настраиваются отдельно в карточке ноды.',
@@ -455,10 +545,21 @@ function Wizard({ onClose, onCreated, ui }) {
     case 'review': {
       const values = [
         [t('Имя', 'Name'), form.name],
-        ['SSH', user + '@' + ip + ' · ' + port],
-        [t('Ключ SSH', 'SSH key'), pin?.fingerprint],
+        ...(resume
+          ? [['IP', resume.ip]]
+          : [
+              ['SSH', user + '@' + ip + ' · ' + port],
+              [t('Ключ SSH', 'SSH key'), pin?.fingerprint],
+            ]),
         ['Remnawave', connections?.find((c) => c.id === conn)?.name],
-        [t('Нода', 'Node'), attach ? existing?.name : t('Новая', 'New') + ' · ' + form.node_port],
+        [
+          t('Нода', 'Node'),
+          resume
+            ? t('Из резерва', 'Standby') + ' · ' + resume.node_port
+            : attach
+              ? existing?.name
+              : t('Новая', 'New') + ' · ' + form.node_port,
+        ],
         ...(!attach
           ? [
               [t('Профиль', 'Profile'), profile?.name],
@@ -490,19 +591,30 @@ function Wizard({ onClose, onCreated, ui }) {
       body = stack(
         h(Summary, { rows: values.map(([label, value], i) => ({ label, value, id: String(i) })) }),
         note(
-          attach
+          resume
             ? t(
-                'Установим только агент Axottle. Службу Remnanode не переустанавливаем.',
-                'Install Axottle Agent and keep the existing Remnanode service.',
+                'Remnawave зарегистрирует ноду и запустит выбранные входы. Службы не переустанавливаются.',
+                'Register the node and start the selected inbounds without reinstalling services.',
               )
-            : t(
-                'Установим агент Axottle, Docker и Remnanode. Новая нода начнёт работу в резерве.',
-                'Install Axottle Agent, Docker and Remnanode. The node starts in standby.',
-              ),
+            : !attach && !active.length
+              ? t(
+                  'Установим агент и Remnanode. Регистрацию в Remnawave отложим до выбора входов.',
+                  'Install the agent and Remnanode. Remnawave registration waits for your inbound selection.',
+                )
+              : attach
+                ? t(
+                    'Установим только агент Axottle. Службу Remnanode не переустанавливаем.',
+                    'Install Axottle Agent and keep the existing Remnanode service.',
+                  )
+                : t(
+                    'Установим агент Axottle, Docker и Remnanode. Новая нода начнёт работу в резерве.',
+                    'Install Axottle Agent, Docker and Remnanode. The node starts in standby.',
+                  ),
         ),
-        note(
-          t('Пароль и приватный ключ SSH не сохраняются.', 'SSH passwords and private keys are not saved.'),
-        ),
+        !resume &&
+          note(
+            t('Пароль и приватный ключ SSH не сохраняются.', 'SSH passwords and private keys are not saved.'),
+          ),
       );
       break;
     }
@@ -516,7 +628,7 @@ function Wizard({ onClose, onCreated, ui }) {
       },
       busy,
       mascot: ui.mascot,
-      title: t('Добавить ноду', 'Add node'),
+      title: resume ? t('Регистрация в Remnawave', 'Remnawave registration') : t('Добавить ноду', 'Add node'),
       steps: steps.map(([id, label, hint]) => ({ id, label, heading: label, hint })),
       step,
       onStep: (id) => move(steps.findIndex((s) => s[0] === id)),
@@ -526,7 +638,11 @@ function Wizard({ onClose, onCreated, ui }) {
         btn(index ? t('Назад', 'Back') : t('Отмена', 'Cancel'), () => (index ? move(index - 1) : onClose())),
         step === 'review'
           ? btn(
-              busy ? t('Подключаемся…', 'Connecting…') : t('Запустить установку', 'Start installation'),
+              busy
+                ? t('Подключаемся…', 'Connecting…')
+                : resume
+                  ? t('Зарегистрировать ноду', 'Register node')
+                  : t('Запустить установку', 'Start installation'),
               start,
               !valid,
               'primary',
@@ -548,17 +664,21 @@ function Wizard({ onClose, onCreated, ui }) {
 }
 
 function migrate(root, dest) {
+  const current = '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
-      nodes: [
-        '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
-        'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',
-      ],
+      nodes: installed
+        ? [current, 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        : [
+            '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
+            'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',
+          ],
     },
     transform(name, source) {
-      const i = source.indexOf('function _0x18c87e('),
+      const i = source.indexOf(installed ? 'function installation(' : 'function _0x18c87e('),
         j = source.indexOf('function _0x4ecd87(', i);
       if (i < 0 || j <= i) throw Error('Missing node wizard');
       // Keep the installed panel's dialog, inputs, validation, visual tokens and routing.

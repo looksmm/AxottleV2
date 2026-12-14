@@ -56,7 +56,7 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 	_, _ = a.db.ExecContext(ctx, `
  WITH stale AS (
  UPDATE node_install_recipes SET status='failed',finished_at=now(),updated_at=now(),error='Установка прервана. Проверьте регистрацию агента перед повтором.'
- WHERE mode='native_ssh' AND status='running' AND updated_at < now()-interval '16 minutes'
+ WHERE mode IN ('native_ssh','register_standby') AND status='running' AND updated_at < now()-interval '16 minutes'
  RETURNING id)
  UPDATE node_install_steps SET status=CASE WHEN status='pending' THEN 'skipped' ELSE 'failed' END,finished_at=now()
  WHERE recipe_id IN (SELECT id FROM stale) AND status IN ('pending','running')`)
@@ -136,6 +136,10 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	s := a.install
 	if s == nil || a.agents == nil {
 		fail(503, "Служба установки недоступна.")
+		return
+	}
+	if action == "standby" || action == "register" {
+		a.handleStandby(w, r, op, pid, action)
 		return
 	}
 	var q setupRequest
@@ -248,6 +252,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 }
 
 type setupJob struct {
+	registration                         bool
 	api                                  *APIPlane
 	op                                   *Operator
 	q                                    setupRequest
@@ -267,7 +272,16 @@ type setupStep struct {
 	do          func(context.Context) error
 }
 
+func (j *setupJob) deferred() bool {
+	return j.q.Mode == "create_new" && len(j.q.Inbounds) == 0
+}
+
 func (j *setupJob) steps() []setupStep {
+	verify := setupStep{"remnawave.verify_online", "Проверка подключения Remnawave", j.verifyRemote}
+	create := setupStep{"remnawave.create_node", "Создание ноды в выбранном профиле", j.createRemote}
+	if j.registration {
+		return []setupStep{create, verify}
+	}
 	steps := []setupStep{
 		{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
 		{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat},
@@ -276,10 +290,12 @@ func (j *setupJob) steps() []setupStep {
 		steps = append(steps, setupStep{"cert.auto_issue", "Выпуск сертификата через HTTP-01", j.issue})
 	}
 	if j.q.Mode == "create_new" {
-		steps = append(steps, setupStep{"remnanode.install", "Установка Remnanode", j.remnaInstall},
-			setupStep{"remnawave.create_node", "Создание ноды в выбранном профиле", j.createRemote})
+		if j.deferred() {
+			return append(steps, setupStep{"remnanode.install", "Установка Remnanode в резерв. Регистрация в Remnawave отложена до выбора входов", j.remnaInstall})
+		}
+		steps = append(steps, setupStep{"remnanode.install", "Установка Remnanode", j.remnaInstall}, create)
 	}
-	return append(steps, setupStep{"remnawave.verify_online", "Проверка подключения Remnawave", j.verifyRemote})
+	return append(steps, verify)
 }
 
 var errSetupConflict = errors.New("Эта нода уже добавлена или устанавливается. Проверьте её карточку и журнал установки.")
@@ -336,21 +352,16 @@ func (j *setupJob) reserve(ctx context.Context) error {
 	if q.Domain != "" {
 		ips, _ := json.Marshal(j.dns.Addresses)
 		_, e = tx.ExecContext(ctx, `INSERT INTO node_domains(id,node_id,domain,managed,dns_mode,cert_mode,dns_ready,dns_addresses,dns_last_error,dns_checked_at)
-  SELECT $1,$2,$3,true,$4,$5,$6,$7::jsonb,$8,now() WHERE NOT EXISTS(SELECT 1 FROM node_domains WHERE node_id=$2 AND lower(domain)=$3)`,
+  VALUES($1,$2,$3,true,$4,$5,$6,$7::jsonb,$8,now())
+  ON CONFLICT (node_id,domain) DO UPDATE SET dns_ready=EXCLUDED.dns_ready,dns_addresses=EXCLUDED.dns_addresses,
+  dns_last_error=EXCLUDED.dns_last_error,dns_checked_at=EXCLUDED.dns_checked_at,updated_at=now()`,
 			randomHex(16), j.node, q.Domain, q.DNS, q.Cert, j.dns.Ready, string(ips), j.dns.Message)
 		if e != nil {
 			return e
 		}
 	}
-	// No form, password, private key or invitation is written to the recipe.
-	params, _ := json.Marshal(map[string]any{"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
-	if _, e = tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,'native_ssh','running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params)); e != nil {
+	if e = j.recordSetup(ctx, tx, "native_ssh"); e != nil {
 		return e
-	}
-	for i, step := range j.steps() {
-		if _, e = tx.ExecContext(ctx, `INSERT INTO node_install_steps(id,recipe_id,step_order,type,title)VALUES($1,$2,$3,$4,$5)`, randomHex(16), j.recipe, i+1, step.kind, step.title); e != nil {
-			return e
-		}
 	}
 	j.ticket = "axe_" + randomHex(24)
 	sum := sha256.Sum256([]byte(j.ticket))
@@ -363,10 +374,29 @@ func (j *setupJob) reserve(ctx context.Context) error {
 	return tx.Commit()
 }
 
+func (j *setupJob) recordSetup(ctx context.Context, tx *sql.Tx, mode string) error {
+	q := j.q
+	// No form, password, private key or invitation is written to the recipe.
+	params, _ := json.Marshal(map[string]any{
+		"deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
+		"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
+	if _, e := tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,$5,'running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params), mode); e != nil {
+		return e
+	}
+	for i, step := range j.steps() {
+		if _, e := tx.ExecContext(ctx, `INSERT INTO node_install_steps(id,recipe_id,step_order,type,title)VALUES($1,$2,$3,$4,$5)`, randomHex(16), j.recipe, i+1, step.kind, step.title); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
 func (j *setupJob) run() {
 	ctx, cancel := context.WithTimeout(j.api.install.ctx, 32*time.Minute)
 	defer cancel()
-	defer j.client.Close()
+	if j.client != nil {
+		defer j.client.Close()
+	}
 	status, msg := "success", ""
 	for i, step := range j.steps() {
 		result, err := j.api.db.ExecContext(ctx, `
@@ -398,7 +428,11 @@ func (j *setupJob) run() {
 	_, _ = j.api.db.ExecContext(done, `UPDATE agent_enrollment_tokens SET revoked_at=now() WHERE id=$1 AND used_at IS NULL`, j.recipe)
 	_, _ = j.api.db.ExecContext(done, `UPDATE node_install_steps SET status=CASE WHEN status='pending' THEN 'skipped' ELSE 'failed' END,finished_at=now() WHERE recipe_id=$1 AND status IN ('pending','running')`, j.recipe)
 	_, _ = j.api.db.ExecContext(done, `UPDATE node_install_recipes SET status=$2,error=$3,finished_at=now(),updated_at=now() WHERE id=$1`, j.recipe, status, msg)
-	j.api.recordAudit(done, j.op, "node.install.finish", "node", j.node, j.q.Name, "Установка по SSH", status == "success")
+	summary := "Установка по SSH"
+	if j.registration {
+		summary = "Регистрация резервной ноды в Remnawave"
+	}
+	j.api.recordAudit(done, j.op, "node.install.finish", "node", j.node, j.q.Name, summary, status == "success")
 }
 
 func oneSetupRow(r sql.Result) bool { n, err := r.RowsAffected(); return err == nil && n == 1 }
@@ -469,8 +503,18 @@ func (j *setupJob) issue(ctx context.Context) error {
 	if e != nil || strField(res, "domain") != j.q.Domain || !expiry.After(time.Now()) || res["test"] == true {
 		return errors.New("Агент не подтвердил действующий сертификат домена.")
 	}
-	_, e = j.api.db.ExecContext(ctx, `UPDATE node_domains SET cert_not_after=$3,cert_checked_at=now(),cert_issuer='Let''s Encrypt',cert_last_error='',updated_at=now() WHERE node_id=$1 AND domain=$2`, j.node, j.q.Domain, expiry)
+	// The primary node card and the domain list read different columns.
+	tx, e := j.api.db.BeginTx(ctx, nil)
 	if e != nil {
+		return errors.New("Сертификат выпущен. Обновите статус домена в карточке.")
+	}
+	defer tx.Rollback()
+	result, e := tx.ExecContext(ctx, `UPDATE nodes SET cert_not_after=$3,cert_checked_at=now(),cert_issuer='Let''s Encrypt',cert_last_error='',cert_days_left=$4,updated_at=now() WHERE id=$1 AND domain=$2 AND project_id=$5 AND status='active'`, j.node, j.q.Domain, expiry, int(time.Until(expiry).Hours()/24), j.project)
+	if e != nil || !oneSetupRow(result) {
+		return errors.New("Сертификат выпущен. Проверьте основной домен ноды.")
+	}
+	result, e = tx.ExecContext(ctx, `UPDATE node_domains SET cert_not_after=$3,cert_checked_at=now(),cert_issuer='Let''s Encrypt',cert_last_error='',updated_at=now() WHERE node_id=$1 AND domain=$2`, j.node, j.q.Domain, expiry)
+	if e != nil || !oneSetupRow(result) || tx.Commit() != nil {
 		return errors.New("Сертификат выпущен. Обновите статус домена в карточке.")
 	}
 	return nil

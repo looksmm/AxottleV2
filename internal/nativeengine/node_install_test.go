@@ -140,10 +140,24 @@ func TestInstallSSHKeyMismatch(t *testing.T) {
 }
 
 func TestNodeInstallPostgres(t *testing.T) {
+	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, false) })
+	t.Run("standby", func(t *testing.T) { checkNodeInstall(t, true) })
+}
+func checkNodeInstall(t *testing.T, standby bool) {
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("node_install_recipes node_install_steps node_domains node_current_status remnawave_connections agent_enrollment_tokens admins admin_projects admin_totp sessions") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
+	// Production creates the primary domain row in an AFTER INSERT trigger
+	// before the wizard can save the results of its DNS lookup.
+	exec(`CREATE FUNCTION init_install_domain() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+  IF coalesce(NEW.domain,'')<>'' THEN
+   INSERT INTO node_domains(id,node_id,domain)VALUES('primary-'||NEW.id,NEW.id,lower(NEW.domain));
+  END IF;
+  RETURN NEW;
+ END $$;
+ CREATE TRIGGER primary_setup_domain AFTER INSERT ON nodes FOR EACH ROW EXECUTE FUNCTION init_install_domain();`)
 	var created atomic.Int32
 	rw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer remna-test" {
@@ -229,6 +243,9 @@ func TestNodeInstallPostgres(t *testing.T) {
 		return doc
 	}
 	q := setupRequest{setupSSH: setupSSH{IP: "1.2.3.4", Port: 22, User: "root", Auth: "password", Password: "sample-pass", Fingerprint: pin}, Name: "RU-6", Domain: "ru6.example.org", DNS: "manual", Cert: "auto_issue", Mode: "create_new", Conn: "c", Profile: "profile", NodePort: 3000, Inbounds: []string{"in"}, Location: map[string]string{"country_code": "RU"}}
+	if standby {
+		q.Inbounds = nil
+	}
 	base := "/api/v1/nodes/install/"
 	if call("POST", base+"dns", q, 200)["dns_ready"] != true {
 		t.Fatal("dns")
@@ -304,24 +321,66 @@ func TestNodeInstallPostgres(t *testing.T) {
 		}
 		call("POST", "/agent/v1/tasks/"+task["id"].(string)+"/result", map[string]any{"status": "succeeded", "result": res}, 200)
 	}
-	var status, msg string
-	for i := 0; i < 100; i++ {
-		if err := db.QueryRow("SELECT status,coalesce(error,'') FROM node_install_recipes WHERE id=$1", start["recipe_id"]).Scan(&status, &msg); err != nil {
-			t.Fatal(err)
+	waitRecipe := func(id any) {
+		t.Helper()
+		var status, msg string
+		for i := 0; i < 100; i++ {
+			if err := db.QueryRow("SELECT status,coalesce(error,'') FROM node_install_recipes WHERE id=$1", id).Scan(&status, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if status != "running" {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-		if status != "running" {
-			break
+		if status != "success" {
+			t.Fatal(status, msg)
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	if status != "success" || created.Load() != 1 || calls.Load() != 2 {
-		t.Fatal(status, msg)
+	waitRecipe(start["recipe_id"])
+	if standby {
+		if created.Load() != 0 {
+			t.Fatal("empty registration posted")
+		}
+		list := func() []any { return call("POST", base+"standby", map[string]string{}, 200)["nodes"].([]any) }
+		if l := list(); len(l) != 1 || l[0].(map[string]any)["id"] != node {
+			t.Fatal("missing standby", l)
+		}
+		body := map[string]any{"id": node, "config_profile_uuid": "profile", "active_inbounds": []string{}}
+		call("POST", base+"register", body, 400)
+		body["active_inbounds"] = []string{"invalid"}
+		call("POST", base+"register", body, 422)
+		body["active_inbounds"] = []string{"in"}
+		body["id"] = "other"
+		call("POST", base+"register", body, 409)
+		body["id"] = node
+		exec("UPDATE nodes SET project_id='other' WHERE name='RU-6'")
+		if len(list()) != 0 {
+			t.Fatal("cross-project listing")
+		}
+		call("POST", base+"register", body, 409)
+		exec("UPDATE nodes SET project_id='p' WHERE name='RU-6'")
+		exec(`UPDATE admins SET permissions='["nodes.create","nodes.operate","nodes.view","remnawave.manage"]' WHERE id='admin'`)
+		call("POST", base+"register", body, 403)
+		exec(`UPDATE admins SET permissions='["*"]' WHERE id='admin'`)
+		exec("UPDATE agents SET last_heartbeat_at=now()-interval '10 minutes'")
+		call("POST", base+"register", body, 409)
+		exec("UPDATE agents SET last_heartbeat_at=now()")
+		res := call("POST", base+"register", body, 202)
+		call("POST", base+"register", body, 409)
+		waitRecipe(res["recipe_id"])
+		if len(list()) != 0 || res["id"] != node {
+			t.Fatal("registration pending after success")
+		}
+	}
+	if created.Load() != 1 || calls.Load() != 2 {
+		t.Fatal("unexpected SSH or registration count")
 	}
 	var count int
 	if err := db.QueryRow(`SELECT count(*) FROM node_install_recipes WHERE node_id=$1 AND status='success' AND params->'active_inbounds'='["in"]'::jsonb AND params->>'config_profile_uuid'='profile'`, node).Scan(&count); err != nil || count != 1 {
 		t.Fatal("missing selection", err)
 	}
-	if err := db.QueryRow(`SELECT count(*) FROM nodes n JOIN node_domains d ON d.node_id=n.id WHERE n.id=$1 AND n.management_mode='axottle_managed' AND n.remnawave_node_id='registered' AND d.dns_ready AND d.cert_not_after>now() AND coalesce(n.ssh_key_encrypted,'')=''`, node).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow(`SELECT count(*) FROM nodes n JOIN node_domains d ON d.node_id=n.id WHERE n.id=$1 AND n.management_mode='axottle_managed' AND n.remnawave_node_id='registered' AND d.dns_ready AND d.cert_not_after>now() AND n.cert_not_after=d.cert_not_after AND coalesce(n.ssh_key_encrypted,'')=''`, node).Scan(&count); err != nil || count != 1 {
 		t.Fatal("node missing", err)
 	}
 	for _, table := range strings.Fields("node_install_recipes node_install_steps agent_tasks audit_log nodes") {

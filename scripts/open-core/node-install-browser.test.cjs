@@ -33,7 +33,8 @@ test(
     const seen = [],
       err = [];
     let ready = false,
-      sent;
+      sent,
+      registered;
     page.on('pageerror', (e) => {
       err.push(e.message);
     });
@@ -56,6 +57,20 @@ test(
               { name: 'Primary config', uuid: 'profile', inbounds: [{ uuid: 'in', tag: 'One' }] },
             ],
           },
+          '/api/v1/nodes/install/standby': {
+            nodes: [
+              {
+                id: 'standby',
+                name: 'RU-test',
+                ip: '1.2.3.4',
+                node_port: 3000,
+                connection_id: 'c',
+                config_profile_uuid: 'profile',
+                online: true,
+              },
+            ],
+          },
+          '/api/v1/nodes/install/register': { id: 'standby', recipe_id: 'next' },
           '/api/v1/nodes/install/dns': {
             dns_ready: ready,
             dns_addresses: [ready ? '192.0.2.1' : '1.1.1.1'],
@@ -75,6 +90,7 @@ test(
           },
           '/api/v1/core/status': { status: 'ok', native_engine: true },
         };
+        if (k.endsWith('/install/register')) registered = r.request().postDataJSON();
         if (k.endsWith('/install/start')) sent = r.request().postDataJSON();
         return r.fulfill({ json: fixtures[k] || {} });
       }
@@ -125,8 +141,28 @@ test(
       assert.equal(err.length, 0);
       assert.deepEqual(
         seen.filter((x) => x.startsWith('/api/v1/nodes/install/')).map((x) => x.split('/').pop()),
-        ['dns', 'dns', 'host-key', 'start'],
+        ['standby', 'dns', 'dns', 'host-key', 'start'],
       );
+      await page.goto('https://test.invalid/new/nodes');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await click('Добавить ноду');
+      await click('RU-test · 1.2.3.4');
+      await page.getByText('Для регистрации выберите хотя бы один вход.').waitFor();
+      assert(await page.getByText('Продолжить', { exact: true }).last().isDisabled());
+      await click('One');
+      await next();
+      await Promise.all([
+        page.waitForRequest((r) => r.url().endsWith('/install/register')),
+        click('Зарегистрировать ноду'),
+      ]);
+      assert.deepEqual(registered, {
+        id: 'standby',
+        config_profile_uuid: 'profile',
+        active_inbounds: ['in'],
+      });
+      assert.equal(seen.filter((x) => x.endsWith('/host-key')).length, 1);
+      assert.equal(seen.filter((x) => x.endsWith('/register')).length, 1);
+      assert.equal(err.length, 0);
     } finally {
       await b.close();
     }

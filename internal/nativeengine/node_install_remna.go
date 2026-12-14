@@ -151,6 +151,9 @@ func (j *setupJob) remnaInstall(ctx context.Context) error {
 }
 
 func (j *setupJob) createRemote(ctx context.Context) error {
+	if len(j.q.Inbounds) == 0 {
+		return errors.New("Для регистрации в Remnawave выберите хотя бы один вход.")
+	}
 	q := j.q
 	payload := map[string]any{"name": q.Name, "address": q.IP, "port": q.NodePort,
 		"configProfile": map[string]any{"activeConfigProfileUuid": q.Profile, "activeInbounds": q.Inbounds}}
@@ -164,7 +167,7 @@ func (j *setupJob) createRemote(ctx context.Context) error {
 	if !agentIDPattern.MatchString(n.UUID) || normalizeIPStr(n.Address) != q.IP || n.Port != q.NodePort {
 		return errors.New("Сверьте созданную ноду в Remnawave перед повтором.")
 	}
-	result, e := j.api.db.ExecContext(ctx, `UPDATE nodes SET remnawave_node_id=$3,updated_at=now() WHERE id=$1 AND project_id=$2 AND status='active' AND connection_id=$4 AND remnawave_node_id IS NULL`, j.node, j.project, n.UUID, q.Conn)
+	result, e := j.api.db.ExecContext(ctx, `UPDATE nodes SET remnawave_node_id=$3,config_profile_uuid=$5,updated_at=now() WHERE id=$1 AND project_id=$2 AND status='active' AND connection_id=$4 AND remnawave_node_id IS NULL`, j.node, j.project, n.UUID, q.Conn, q.Profile)
 	if e != nil || !oneSetupRow(result) {
 		return errors.New("Нода уже создана в Remnawave. Проверьте привязку в карточке.")
 	}
