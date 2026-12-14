@@ -8,7 +8,8 @@ dest=/usr/local/lib/axottle-fork
 state=/var/lib/axottle-fork
 drop=/etc/systemd/system/axottle.service.d/80-signed-core.conf
 [ ! -e "$drop" ] && [ ! -e "$state/current" ] || { echo "channel already installed" >&2; exit 1; }
-[ "$(runuser -u axottle -- /opt/axottle/bin/axottle version)" = v2.0.5 ]
+[ -r "$state/ui-static/index.html" ] || { echo "Install the local UI export in $state/ui-static first." >&2; exit 1; }
+[ -f /etc/axottle/axottle.env ] && id axottle >/dev/null
 case "$(uname -m)" in x86_64) arch=amd64;; aarch64) arch=arm64;; *) exit 2;; esac
 openssl dgst -sha256 -verify "$here/release.pub" -signature "$1/fork-manifest.sig" "$1/fork-manifest.json"
 seq=$(python3 - "$1" "$arch" <<'PY'
@@ -53,22 +54,7 @@ RandomizedDelaySec=1min
 [Install]
 WantedBy=timers.target
 UNIT
-# Cover native CLI invocations as well as requests from the service. Unmounting
-# restores the original vendor file; the package on disk is never overwritten.
-mount_unit=opt-axottle-installer-upgrade.sh.mount
-cat > "/etc/systemd/system/$mount_unit" <<UNIT
-[Unit]
-Description=Pin Axottle panel upgrades to the signed fork channel
-[Mount]
-What=$dest/upgrade.sh
-Where=/opt/axottle/installer/upgrade.sh
-Type=none
-Options=bind,ro
-UNIT
 cat > "$drop" <<UNIT
-[Unit]
-Requires=$mount_unit
-After=$mount_unit
 [Service]
 ExecStart=
 ExecStart=$dest/start.sh
@@ -78,7 +64,6 @@ if systemctl restart axottle.service && python3 -c 'import sys;sys.path.insert(0
     systemctl enable --now axottle-fork-apply.path axottle-fork-check.timer
 else
     rm -f "$drop" "$state/current"
-    systemctl stop "$mount_unit" || true
     systemctl daemon-reload
     systemctl restart axottle.service
     echo "Bootstrap failed readiness. Restored original service." >&2

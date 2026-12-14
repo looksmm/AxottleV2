@@ -37,7 +37,6 @@ import (
 	"github.com/looksmm/axottle/internal/version"
 	"github.com/looksmm/axottle/packaging/agentupdates"
 	"github.com/looksmm/axottle/packaging/nativeagent"
-	"github.com/looksmm/axottle/packaging/siterecovery"
 )
 
 type Config struct {
@@ -380,7 +379,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.proxy.ServeHTTP(w, request)
 		return
 	}
-	if r.URL.Path == "/install/looksmm-agent.sh" {
+	if r.URL.Path == "/install/looksmm-agent.sh" || r.URL.Path == "/install/axottle-agent.sh" {
 		build, commit := flowtools.AgentBuild()
 		nativeagent.Serve(w, r, build, commit)
 		return
@@ -709,14 +708,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		}).ServeHTTP(w, request)
-		return
-	}
-	if request.Method == "GET" && request.URL.Path == "/install/axottle-agent.sh" {
-		request.Header.Set("Accept-Encoding", "identity")
-		request.Header.Del("If-None-Match")
-		request.Header.Del("If-Modified-Since")
-		request.Header.Del("Range")
-		s.engine.ProjectedProxy(siterecovery.Installer).ServeHTTP(w, request)
 		return
 	}
 	if existing := nodediag.ExistingNode(request); existing != "" {

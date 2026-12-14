@@ -2,7 +2,7 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Making the complex simple." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.4</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.5</strong></a></p>
 <p align="center"><strong>Making the complex simple.</strong></p>
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/source-runtime.md">Build the independent runtime</a></p>
 
@@ -87,7 +87,7 @@ On a Linux server (amd64 or arm64) with `curl`. Run as root or use an account wi
 curl -fsSL https://raw.githubusercontent.com/looksmm/axottle/main/install.sh | bash
 ```
 
-This command attaches the signed fork channel to an existing Axottle v2.0.5 installation. On a fresh machine, supply the separately distributed signed runtime archive and base installer using `--artifact`. See the [installation and release guide](packaging/fork/README.md) and [fork releases](https://github.com/looksmm/axottle/releases).
+This command checks or attaches the signed release channel on a configured panel with a local UI export, database and systemd service. For a fresh server see [Build the independent runtime](docs/source-runtime.md).
 
 ## Documentation
 

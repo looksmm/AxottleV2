@@ -289,7 +289,11 @@ function opsAgentPanel(box,node) {
       const date=pkg.release_date.split('-').reverse().join('.');
       opsText(body,'Релиз форка · '+pkg.version+' от '+date+(installed&&compare===-1&&fresh?' · актуален':''));
       const own=/^looksmm-[0-9a-f]{12}$/.test(p.runtime_version||'');
-      opsText(body,(own?'Agent из исходников looksmm':'Базовый Axottle Agent')+' · '+(p.runtime_version||'версия неизвестна'));
+      opsText(body,(own?'Агент looksmm':'Требуется установка агента looksmm')+' · '+(p.runtime_version||'версия неизвестна'));
+      if(p.files){
+        opsText(body,'Файлы на ноде · '+opsDate(p.files.at)+' · сборок '+p.files.releases+(p.files.legacy_dir?' · остался старый каталог':''));
+        opsText(body,'SHA-256 процесса · '+p.files.sha256);
+      }
       const actions=opsActions(body);
       opsButton(actions,'Проверить обновления',show);
       if(own&&p.source_available&&p.source_available!==p.runtime_version){
@@ -299,14 +303,8 @@ function opsAgentPanel(box,node) {
       opsLink(actions,'Релиз на GitHub','https://github.com/looksmm/axottle/releases/tag/'+pkg.tag);
       const decision=fleetDecision(p),pending=decision.pending;
       if(pending)opsText(body,decision.label);
-      else if(installed&&fresh&&newer){
-        opsButton(actions,'Установить '+pkg.version,async()=>{
-          await opsWrite(path,'PUT',{agent:p.agent,manager_target:pkg.version,installed_manager:p.installed_manager});
-          if(live())await show();
-        });
-      }
-      if(!installed||p.warp_hook===false||p.region_check===false){
-        const labelText=installed&&p.warp_hook===false?'Установить обработчик запуска WARP':installed?'Установить проверку региона':'Установить пакет форка на эту ноду';
+      if(own&&(!installed||p.warp_hook===false||p.region_check===false||(newer&&p.source_available===p.runtime_version))){
+        const labelText=newer?'Обновить пакет диагностики':installed&&p.warp_hook===false?'Установить обработчик запуска WARP':installed?'Установить проверку региона':'Установить пакет форка на эту ноду';
         const d=element('details'),label=element('summary',labelText,diagStyle);d.append(label);body.append(d);
         opsText(d,'Один раз выполните в консоли выбранной ноды от root. После установки нода сообщит версию панели.');
         if(!/^[a-f0-9]{64}$/.test(p.installer_sha256))throw Error('Нет контрольной суммы установщика.');
@@ -314,31 +312,12 @@ function opsAgentPanel(box,node) {
         d.append(element('code',command,'break-all text-[12px]'));
         opsButton(d,'Скопировать команду',async b=>{await navigator.clipboard.writeText(command);b.textContent='Скопировано';});
       }
-      opsButton(actions,p.enabled?'Выключить автообновления':'Включить автообновления',async()=>{
+      if(own)opsButton(actions,p.enabled?'Выключить автообновления':'Включить автообновления',async()=>{
         await opsWrite(path,'PUT',{agent:p.agent,expected:p.enabled,enabled:!p.enabled});
         if(live())await show();
       });
       const states={busy:'агент занят',restored:'восстановлена предыдущая версия',failed:'ошибка установки',disk_space:'недостаточно места',integrity:'не совпала контрольная сумма',previous_failure:'предыдущая установка не удалась',unverified_local:'версия бинарника не подтверждена',network_error:'ошибка связи с источником обновлений',manager_staged:'обновление установлено, ждём запуска новой версии'};
       opsText(body,'Автообновления '+(p.enabled?'включены':'выключены')+' для этой ноды.'+(p.enabled&&!installed?' Для запуска нужен пакет форка.':'')+(states[p.helper_state]?' '+states[p.helper_state]+'.':''));
-      if(!own&&p.runtime_version&&p.runtime_version!==pkg.runtime){
-        const target=pkg.runtime,base='nodes/'+encodeURIComponent(node)+'/agent';
-        const d=element('details');d.append(element('summary','Базовый агент Axottle · совместимая версия '+target,diagStyle));body.append(d);
-        const runtime=async()=>{
-          const [a,r,j]=await Promise.all([opsGet(base),opsGet('agent/releases/latest'),opsGet(base+'/update-jobs?limit=10')]);
-          if(a.agent?.node_id!==node||r.version!==target)return 'Для выбранной версии базового агента требуется проверка совместимости.';
-          return opsMayUpdate(a.agent,r,j.jobs===null?[]:j.jobs);
-        };
-        opsButton(d,'Проверить базовый агент',async b=>{
-          const reason=await runtime();if(!live()||!b.isConnected)return;
-          if(reason){opsText(d,reason);return;}
-          b.remove();opsButton(d,'Установить базовый агент '+target,async()=>{
-            const changed=await runtime();if(changed)throw Error(changed);
-            if(!live())return;
-            await opsWrite(base+'/update','POST',{version:target,force_downgrade:false});
-            if(live())await show();
-          });
-        });
-      }
       for(const d of body.querySelectorAll('details'))d.open=openSections.includes(d.firstElementChild?.textContent);
       box.dataset.packageReady='true';
       const nextDelay=pending||p.source_target?20000:60000;
@@ -357,6 +336,15 @@ function opsAgentPanel(box,node) {
   opsText(body,'Получаем версии…');void show();
 }
 function fleetDecision(p,now=Date.now()){
+  if(p.package?.runtime==='looksmm'){
+    if(!/^looksmm-[a-f0-9]{12}$/.test(p.runtime_version||''))return {label:'Требуется установка агента looksmm',install:false};
+    if(p.runtime_version===p.source_available)return {label:'Версия подтверждена нодой',install:false};
+    if(!p.source_available)return {label:'Нет подписанной версии',install:false};
+    if(p.source_target===p.source_available&&p.helper_state!=='restored'&&p.helper_state!=='failed')return {label:'Ожидаем подтверждение ноды',pending:true,install:false};
+    const age=now-Date.parse(p.last_poll);
+    if(!(age>=-60000&&age<35*60000))return {label:'Планировщик не отвечает',install:false};
+    return {label:'Доступен агент '+p.source_available,install:true};
+  }
   const target=opsVersion(p.package?.version),installed=opsVersion(p.installed_manager);
   if(!target)throw Error('Не удалось определить версию релиза looksmm.');
   if(!installed)return {label:'Требуется установка пакета',install:false};
@@ -468,7 +456,7 @@ function openFleetPackages(trigger,openNative){
             const decision=draw(row,p,n);
             if(mode==='install'&&requested.has(n.id)&&decision.install){
               sent=true;
-              const receipt=await opsWrite(path,'PUT',{agent:p.agent,manager_target:p.package.version,installed_manager:p.installed_manager});
+              const receipt=await opsWrite(path,'PUT',{agent:p.agent,source_target:p.source_available});
               if(!live())return;
               draw(row,receipt,n);
             }

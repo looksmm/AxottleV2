@@ -1,6 +1,3 @@
-import hashlib
-import io
-import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,116 +5,41 @@ from unittest.mock import patch
 import update as u
 
 
-class Schedule(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
-        self.binary = root / 'agent'
-        self.binary.write_bytes(b'old')
-        self.bin_hash = hashlib.sha256(b'new').hexdigest()
-        self.start_fail = False
-        self.calls = []
-        self.on = True
-        self.active = True
-        self.current = 'v1.0.0'
-        self.next = 'v1.1.0'
-        def repo(tag):
-            v = self.next if tag is None else tag
-            content = b'new' if tag is None else b'old'
-            return v,hashlib.sha256(content).hexdigest(),'https://github.com/example',len(content)
-        def control(op,*args,**kwargs):
-            self.calls.append(op)
-            if op=='stop':self.active=False
-            if op=='start':self.active = not (self.start_fail and self.binary.read_bytes()==b'new')
-        def policy(*args,**kw):
-            return {'enabled':self.on,'baseline':self.current}
-        for name,value in {
-            'LOCAL':root,'BINARY':self.binary,'ARCH':'amd64','identity':lambda:('https://panel',{'panel'},'proof'),
-            'document':policy,'release':repo,'download':lambda *a:io.BytesIO(b'new'),
-            'running_binary':lambda:self.active,'verify_process':lambda:self.active,'system':control,
-            'native_busy':lambda:False
-        }.items():
-            m=patch.object(u,name,value);m.start();self.addCleanup(m.stop)
-        # Match the ownership check for Linux root even on the developer's Mac.
-        original=Path.lstat
-        def lstat(path):
-            result=original(path)
-            if path!=self.binary:return result
-            from types import SimpleNamespace
-            return SimpleNamespace(st_mode=result.st_mode,st_uid=0)
-        m=patch.object(Path,'lstat',lstat);m.start();self.addCleanup(m.stop)
-    def test_selected_upgrade(self):
-        self.assertEqual(u.run(),'updated')
-        self.assertEqual(self.binary.read_bytes(),b'new')
-        self.assertEqual(json.loads((u.LOCAL/'version.json').read_text()),self.next)
-        self.assertEqual(self.calls,['stop','start'])
-    def test_rollback(self):
-        self.start_fail=True
-        self.assertEqual(u.run(),'restored')
-        self.assertTrue(self.active)
-        self.assertEqual(self.binary.read_bytes(),b'old')
-        self.assertFalse((u.LOCAL/'pending.json').exists())
-        with self.assertRaises(RuntimeError):u.run()
-    def test_disabled_never_starts_download(self):
-        self.on=False
-        with patch.object(u,'release',side_effect=AssertionError):
-            self.assertEqual(u.run(),'disabled')
-        self.assertEqual(self.calls,[])
-    def test_wrong_digest_and_downgrade(self):
-        with patch.object(u,'download',return_value=io.BytesIO(b'bad')),self.assertRaises(u.ScheduleError):u.run()
-        self.next='v0.9.9'
-        with self.assertRaises(RuntimeError):u.run()
-        self.assertEqual(self.calls,[])
-    def test_disable_while_downloading(self):
-        with patch.object(u,'document',side_effect=[{'enabled':True,'baseline':self.current},{'enabled':False}]):
-            u.run()
-        self.assertEqual(self.calls,[])
+import retention
 
 
-class ManagerPackage(unittest.TestCase):
-    def test_default_runtime_is_pinned_by_the_fork(self):
-        arch='amd64'
-        link='https://github.com/'+u.REPO+'/releases/download/'+u.RUNTIME+'/axottle-agent-linux-'+arch
-        artifact={'name':'axottle-agent-linux-'+arch,'browser_download_url':link,
-                  'digest':'sha256:'+u.RUNTIME_SHA256[arch],'size':123456}
-        released={'tag_name':u.RUNTIME,'prerelease':False,'draft':False,'assets':[artifact]}
-        with patch.object(u,'ARCH',arch),patch.object(u,'document',return_value=released) as fetch:
-            self.assertEqual(u.release(None)[1],u.RUNTIME_SHA256[arch])
-            fetch.assert_called_once_with(u.API+'tags/'+u.RUNTIME,u.GITHUB)
-            artifact['digest']='sha256:'+'1'*64
-            with self.assertRaises(u.ScheduleError):u.release(None)
+class NativeTools(unittest.TestCase):
+    def test_signed_bundle(self):
+        self.assertEqual(u.REGION_WORKER_SHA, u.digest(Path(u.__file__).with_name("region.py")))
+        self.assertEqual(u.RUNTIME, 'looksmm')
+        self.assertNotIn('Axottle/axottle-agent-releases', Path(u.__file__).read_text())
 
-    def test_requires_fork_signature_version_and_current_node_consent(self):
-        import subprocess
+    def test_retention(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d)
-            script=root/'update.py'
-            script.write_bytes(b'old')
-            major, minor, patch_version = u.version(u.MANAGER_VERSION)
-            target=f'{major}.{minor}.{patch_version+1}'
-            policy={'manager_target':target,'manager_tag':'flow-12'}
-            key=root/'test.key'
-            pub=root/'test.pub'
-            subprocess.run(['openssl','genrsa','-out',str(key),'2048'],check=True,capture_output=True)
-            subprocess.run(['openssl','rsa','-in',str(key),'-pubout','-out',str(pub)],check=True,capture_output=True)
-            candidate=f"MANAGER_VERSION = '{target}'\n".encode()
-            signature=subprocess.run(['openssl','dgst','-sha256','-sign',str(key)],input=candidate,check=True,capture_output=True).stdout
-            payload={'body':candidate}
-            def fetch(url,hosts):
-                return io.BytesIO(signature if url.endswith('.sig') else payload['body'])
-            with patch.object(u,'__file__',str(script)),patch.object(u,'PUBLIC_KEY',str(pub)),patch.object(u,'download',fetch),patch.object(u,'identity',return_value=('url',{},'proof')):
-                payload['body']+=b'# modified'
-                with self.assertRaises(subprocess.CalledProcessError):u.update_manager(policy)
-                self.assertEqual(script.read_bytes(),b'old')
-                payload['body']=candidate
-                with self.assertRaises(ValueError):u.update_manager({**policy,'manager_target':f'{major}.{minor}.{patch_version+2}'})
-                with patch.object(u,'document',return_value={}):
-                    self.assertFalse(u.update_manager(policy))
-                self.assertEqual(script.read_bytes(),b'old')
-                with patch.object(u,'document',return_value=policy):
-                    self.assertTrue(u.update_manager(policy))
-                self.assertEqual(script.read_bytes(),candidate)
+            base = Path(d)
+            root = base / 'releases'
+            root.mkdir()
+            for n in range(1, 8):
+                r = root / ('flow-%d' % n)
+                r.mkdir()
+                for name in retention.FILES:
+                    (r / name).write_text('looksmm-' + 'a'*12)
+                for name, md in [('axottle-agent','SHA256'), ('node-tools.sh','TOOLS_SHA256')]:
+                    (r / md).write_text(u.digest(r / name))
+            (base / 'current').symlink_to('releases/flow-6')
+            (base / 'previous').symlink_to('releases/flow-5')
+            (root / 'flow-4/extra').touch()
+            (root / 'flow-3/SHA256').write_text('bad')
+            (root / 'flow-8').symlink_to(root / 'flow-1')
+            live = {root / 'flow-6/axottle-agent', root / 'flow-2/axottle-agent'}
+            (base / 'pending').touch()
+            retention.prune(base, live)
+            self.assertTrue((root / 'flow-1').exists())
+            (base / 'pending').unlink()
+            retention.prune(base, set())
+            self.assertTrue((root / 'flow-1').exists())
+            retention.prune(base, live)
+            self.assertEqual({p.name for p in root.iterdir()}, {'flow-%d' % n for n in range(2, 9)})
 
 
 class WarpInterface(unittest.TestCase):

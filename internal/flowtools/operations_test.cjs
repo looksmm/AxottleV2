@@ -67,3 +67,11 @@ test('fresh install command binds the invitation and site to the selected node',
   for(const name of ['other','ge4;evil'])assert.throws(()=>sandbox.sourceInstallCommand('https://panel.example',name,r,site));
   assert.throws(()=>sandbox.sourceInstallCommand('https://panel.example','ge4',r,{...site,node_id:'elsewhere'}));
 });
+
+test('native fleet offers a signed agent order only to a reporting native node',()=>{
+  const now=Date.now(),p={package:{runtime:'looksmm'},runtime_version:'looksmm-bbbbbbbbbbbb',source_available:'looksmm-aaaaaaaaaaaa',last_poll:new Date(now).toISOString()};
+  assert.equal(sandbox.fleetDecision(p,now).install,true);
+  assert.equal(sandbox.fleetDecision({...p,runtime_version:'v1.3.23'},now).install,false);
+  assert.equal(sandbox.fleetDecision({...p,source_target:p.source_available},now).pending,true);
+  assert.equal(sandbox.fleetDecision({...p,runtime_version:p.source_available},now).install,false);
+});

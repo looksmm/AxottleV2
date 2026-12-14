@@ -213,7 +213,7 @@ def poll():
     identity = json.loads((update.STATE / 'state.json').read_text())
     aid = identity.get('agent_id') or identity['id']
     url = endpoint.split('/agent-policy/v1/')[0] + '/agent-policy/v1/region/' + aid
-    headers = {'Authorization': 'Bearer ' + identity['auth_token'], 'Content-Type': 'application/json'}
+    headers = {'User-Agent': 'Axottle-node-diagnostics/1', 'Authorization': 'Bearer ' + identity['auth_token'], 'Content-Type': 'application/json'}
     client = build_opener(NoRedirect)
     try:
         poll_reality(client, url.replace('/v1/region/', '/v1/local-reality/'), headers)

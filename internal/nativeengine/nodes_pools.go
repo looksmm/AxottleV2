@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -1903,16 +1904,7 @@ func (a *APIPlane) handleCreateNodeEnrollmentToken(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to issue enrollment token"})
 		return
 	}
-	scheme := "https"
-	if r.TLS == nil && !strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
-		scheme = "http"
-	}
-	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = r.Host
-	}
-	panelURL := scheme + "://" + host
-	cmd := "curl -fsSL " + panelURL + "/install/axottle-agent.sh | AXE_URL=" + panelURL + " AXE_TOKEN=" + rawTok + " AXE_ROLE=node bash"
+	cmd := nodeInstallCommand(r, nodeID, rawTok)
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id":               tokID,
@@ -1922,6 +1914,19 @@ func (a *APIPlane) handleCreateNodeEnrollmentToken(w http.ResponseWriter, r *htt
 		"expires_at":       expires,
 		"install_command":  cmd,
 	})
+}
+
+// Download to a file so the installer can persist its own signed update driver.
+var enrollmentHost = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
+
+func nodeInstallCommand(r *http.Request, nodeID, token string) string {
+	host := r.Host
+	if !enrollmentHost.MatchString(host) || !agentIDPattern.MatchString(nodeID) || !enrollTokenRe.MatchString(token) {
+		return ""
+	}
+	panel := "https://" + host
+	return `(set -eu; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl --proto =https --proto-redir =https -fsSLo "$f" ` + panel +
+		"/install/looksmm-agent.sh; AXE_URL=" + panel + " AXE_NODE_ID=" + nodeID + " AXE_TOKEN=" + token + ` bash "$f")`
 }
 
 func hasKey(m map[string]any, key string) bool {

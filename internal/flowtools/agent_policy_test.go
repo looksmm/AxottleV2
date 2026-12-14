@@ -13,6 +13,10 @@ import (
 )
 
 func TestAgentOptInIsBoundToOneEnrollment(t *testing.T) {
+	before, commit := Build, version.Commit
+	Build = "146"
+	version.Commit = strings.Repeat("a", 40)
+	t.Cleanup(func() { Build = before; version.Commit = commit })
 	store := &AgentPolicies{Dir: t.TempDir()}
 	read := func(r *http.Request, path string, out any) int {
 		var item any
@@ -24,7 +28,7 @@ func TestAgentOptInIsBoundToOneEnrollment(t *testing.T) {
 			if r.Header.Get("X-Axottle-Project") != "project" {
 				return 403
 			}
-			item = map[string]any{"agent": map[string]string{"id": "ag_" + node, "node_id": node, "auth_token_prefix": "testprefix12", "agent_version": "v1.3.23"}}
+			item = map[string]any{"agent": map[string]string{"id": "ag_" + node, "node_id": node, "auth_token_prefix": "testprefix12", "agent_version": "looksmm-bbbbbbbbbbbb"}}
 		default:
 			return 404
 		}
@@ -67,7 +71,7 @@ func TestAgentOptInIsBoundToOneEnrollment(t *testing.T) {
 	if _, d := req("GET", public, "", "", ""); d["enabled"] != false {
 		t.Fatal("unauthenticated poll")
 	}
-	if _, d := req("GET", public, "", "", proof); d["enabled"] != true || d["baseline"] != "v1.3.23" {
+	if _, d := req("GET", public, "", "", proof); d["enabled"] != false || d["source_tag"] != "flow-146" {
 		t.Fatal(d)
 	}
 	if _, d := req("GET", route+"two", "project", "", ""); d["enabled"] != false {
@@ -76,17 +80,17 @@ func TestAgentOptInIsBoundToOneEnrollment(t *testing.T) {
 	if _, d := req("GET", public+"?legacy", "", "", proof); d["enabled"] != false || d["manager_target"] != nil {
 		t.Fatal("legacy timer followed upstream", d)
 	}
-	if _, d := req("GET", public, "", "", proof); d["manager_target"] != agentupdates.Release.Version {
+	if _, d := req("GET", public, "", "", proof); d["manager_target"] != nil || d["source_version"] != availableSourceAgent() {
 		t.Fatal("fork release missing", d)
 	}
-	if _, d := req("GET", route+"one", "project", "", ""); d["installed_manager"] != "2026.12.6" || d["runtime_version"] != "v1.3.23" {
+	if _, d := req("GET", route+"one", "project", "", ""); d["installed_manager"] != "2026.12.6" || d["runtime_version"] != "looksmm-bbbbbbbbbbbb" {
 		t.Fatal("confused actual and available versions", d)
 	}
 	if c, _ := req("PUT", route+"two", "project", `{"agent":"ag_one","manager_target":"`+agentupdates.Release.Version+`","installed_manager":"2026.12.6"}`, ""); c != 409 {
 		t.Fatal("wrong enrollment")
 	}
-	if c, _ := req("PUT", route+"one", "project", `{"agent":"ag_one","manager_target":"`+agentupdates.Release.Version+`","installed_manager":"2026.12.6"}`, ""); c != 200 {
-		t.Fatal("manual update", c)
+	if c, _ := req("PUT", route+"one", "project", `{"agent":"ag_one","manager_target":"`+agentupdates.Release.Version+`","installed_manager":"2026.12.6"}`, ""); c != 409 {
+		t.Fatal("legacy updater accepted", c)
 	}
 	after := AgentPolicies{Dir: store.Dir}
 	store = &after
@@ -94,11 +98,11 @@ func TestAgentOptInIsBoundToOneEnrollment(t *testing.T) {
 		t.Fatal("lost after restart")
 	}
 	store.Revoke("other", "one")
-	if _, d := req("GET", public, "", "", proof); d["enabled"] != true {
+	if _, d := req("GET", public, "", "", proof); d["source_tag"] != "flow-146" {
 		t.Fatal("other project revoked consent")
 	}
 	store.Revoke("project", "one")
-	if _, d := req("GET", public, "", "", proof); d["enabled"] != false {
+	if _, d := req("GET", public, "", "", proof); d["enabled"] != false || d["source_tag"] != nil {
 		t.Fatal("deleted node retained consent")
 	}
 }
@@ -168,6 +172,9 @@ func TestSourceAgentUpdateGoesOnlyToSelectedEnrollment(t *testing.T) {
 		r.Header.Set("X-Axottle-Action", "flow-tools")
 		r.Header.Set("X-Axottle-Update-Proof", pollProof("ag_"+node, node, "testprefix12"))
 		r.Header.Set("X-Axottle-Manager-Version", "2026.12.12")
+		r.Header.Set("X-Axottle-Running-SHA256", strings.Repeat("c", 64))
+		r.Header.Set("X-Axottle-Release-Count", "2")
+		r.Header.Set("X-Axottle-Old-Directory", "0")
 		w := httptest.NewRecorder()
 		repo.Serve(w, r, read)
 		var out map[string]any
@@ -194,7 +201,7 @@ func TestSourceAgentUpdateGoesOnlyToSelectedEnrollment(t *testing.T) {
 		t.Fatal("unselected agent received order", b)
 	}
 	current = target
-	if c, b := req("PUT", "one", order, false); c != 200 || b["runtime_version"] != target || b["source_target"] != "" {
+	if c, b := req("PUT", "one", order, false); c != 200 || b["files"] == nil || b["runtime_version"] != target || b["source_target"] != "" {
 		t.Fatalf("already installed in the GET/PUT interval: %d %#v", c, b)
 	}
 	if _, b := req("GET", "one", "", false); b["source_target"] != "" {

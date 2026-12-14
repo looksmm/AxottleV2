@@ -12,9 +12,6 @@ import (
 	"github.com/looksmm/axottle/packaging/fork"
 )
 
-//go:embed install.sh
-var install string
-
 //go:embed update.py
 var helper string
 
@@ -46,11 +43,16 @@ var sourceSchedule string
 
 type scriptFile struct{ name, content string }
 
-func Script() string { return render(install, nil) }
+//go:embed retention.py
+var retention string
+
+func Script() string {
+	return render(sourceInstall, []scriptFile{{"source-schedule.py", sourceSchedule}})
+}
 
 // SourceScript installs the same diagnostic workers with a fork-only update policy.
 func SourceScript() string {
-	return render(sourceInstall, []scriptFile{{"source-schedule.py", sourceSchedule}})
+	return Script() + "/usr/bin/python3 -IB - <<'AXOTTLE_RETENTION' || echo 'Skipped node maintenance' >&2\n" + retention + "\nAXOTTLE_RETENTION\n"
 }
 
 func render(bootstrap string, extras []scriptFile) string {

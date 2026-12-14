@@ -81,20 +81,3 @@ if key.public_key().public_bytes(serialization.Encoding.PEM,serialization.Public
     raise ValueError("release key does not match pinned public key")
 (args.output/"fork-manifest.json").write_bytes(raw)
 (args.output/"fork-manifest.sig").write_bytes(key.sign(raw,padding.PKCS1v15(),hashes.SHA256()))
-
-if agent_release["tag"] == "flow-"+str(args.sequence):
-    (args.output/"looksmm-agent-manager.py").write_bytes(agent)
-    (args.output/"looksmm-agent-manager.py.sig").write_bytes(key.sign(agent,padding.PKCS1v15(),hashes.SHA256()))
-    (args.output/"looksmm-agent-install.sh").write_bytes(installer)
-
-    # The signed node manager pins the exact bytes it installs.
-    if ("REGION_TAG = 'flow-" + str(args.sequence) + "'").encode() in agent.splitlines():
-        worker=(agent_dir/'region.py').read_bytes()
-        if hashlib.sha256(worker).hexdigest().encode() not in agent: raise ValueError('unpinned node worker')
-        (args.output/'looksmm-region-worker.py').write_bytes(worker)
-    if ("REALITY_TAG = 'flow-" + str(args.sequence) + "'").encode() in agent.splitlines():
-        for arch in ('amd64','arm64'):
-            output=(args.output/('axottle-reality-probe-linux-'+arch)).resolve()
-            subprocess.run(['go','build','-mod=readonly','-trimpath','-buildvcs=false','-ldflags=-s -w -buildid=','-o',str(output),'.'],
-                           cwd='cmd/axottle-reality-probe',env={**os.environ,'CGO_ENABLED':'0','GOOS':'linux','GOARCH':arch},check=True)
-            if hashlib.sha256(output.read_bytes()).hexdigest().encode() not in agent: raise ValueError('unpinned probe for '+arch)

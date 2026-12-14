@@ -22,7 +22,25 @@ import (
 
 // Each policy belongs to one enrollment. Node-side readers can obtain only the
 // opt-in flag and its stable starting version, never panel or node credentials.
+type nodeFiles struct {
+	SHA256    string    `json:"sha256"`
+	Releases  int       `json:"releases"`
+	LegacyDir bool      `json:"legacy_dir"`
+	At        time.Time `json:"at"`
+}
+
+func reportedFiles(h http.Header, now time.Time) *nodeFiles {
+	digest := h.Get("X-Axottle-Running-SHA256")
+	count, err := strconv.Atoi(h.Get("X-Axottle-Release-Count"))
+	old := h.Get("X-Axottle-Old-Directory")
+	if !policyHandle.MatchString(digest) || err != nil || count < 1 || count > 999999 || (old != "0" && old != "1") {
+		return nil
+	}
+	return &nodeFiles{digest, count, old == "1", now}
+}
+
 type nodePolicy struct {
+	Files         *nodeFiles `json:"files,omitempty"`
 	SourceAttempt string     `json:"source_attempt,omitempty"`
 	SourceTarget  string     `json:"source_target,omitempty"`
 	Project       string     `json:"project"`
@@ -245,6 +263,12 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 			hook := manager != "" && r.Header.Get("X-Axottle-Warp-Hook") == "1"
 			region := manager != "" && r.Header.Get("X-Axottle-Region-Check") == "1"
 			receipt := p.recordUpdate(now, manager, state)
+			if files := reportedFiles(r.Header, now); manager != "" && files != nil &&
+				(p.Files == nil || p.Files.SHA256 != files.SHA256 || p.Files.Releases != files.Releases ||
+					p.Files.LegacyDir != files.LegacyDir || now.Sub(p.Files.At) >= 10*time.Minute) {
+				p.Files = files
+				receipt = true
+			}
 			if p.Node != "" && (legacy || receipt || region != p.RegionCheck || hook != p.WarpHook || manager != p.Installed || p.Reported == nil || now.Sub(*p.Reported) >= 10*time.Minute) {
 				p.RegionCheck = region
 				p.WarpHook = hook
@@ -257,8 +281,9 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 			}
 			s.seen[key] = nodePoll{At: now, State: state, Proof: proof, Manager: manager}
 		}
-		// Legacy timers followed upstream/latest. New timers use a runtime pinned by the fork.
-		policy := map[string]any{"enabled": p.Enabled && manager != "", "baseline": p.Baseline}
+		// Old schedulers interpret "enabled" as approval for the upstream Agent.
+		// The native scheduler consumes only an explicit signed source tag.
+		policy := map[string]any{"enabled": false}
 		if available := availableSourceAgent(); manager != "" && available != "" && (p.Enabled || p.SourceTarget == available) {
 			policy["source_version"], policy["source_tag"] = available, agentTag()
 			if p.SourceTarget == available && p.SourceAttempt != "" {
@@ -276,12 +301,6 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 			if attempt != "" {
 				policy["source_version"], policy["source_tag"], policy["source_attempt"] = availableSourceAgent(), agentTag(), attempt
 			}
-		}
-		if manager != "" && p.Requested != "" && p.RequestedTag != "" {
-			policy["manager_target"], policy["manager_tag"] = p.Requested, p.RequestedTag
-		} else if manager != "" && p.Enabled {
-			policy["manager_target"] = agentupdates.Release.Version
-			policy["manager_tag"] = agentupdates.Release.Tag
 		}
 		response(w, 200, policy)
 		return
@@ -364,27 +383,15 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 				p.SourceAttempt = strconv.FormatInt(time.Now().UnixNano(), 16)
 			}
 		} else if body.ManagerTarget != "" {
-			poll := s.seen[key]
-			if body.ManagerTarget != agentupdates.Release.Version || !stableAgent.MatchString(body.From) || body.From != poll.Manager || time.Since(poll.At) > 35*time.Minute {
-				w.WriteHeader(409)
-				return
-			}
-			if poll.Manager == body.ManagerTarget {
-				w.WriteHeader(409)
-				return
-			}
-			if p.Requested != body.ManagerTarget {
-				now := time.Now().UTC()
-				p.Requested, p.RequestedTag = body.ManagerTarget, agentupdates.Release.Tag
-				p.RequestedAt = &now
-				p.Delivery, p.DeliveryAt = "", nil
-			}
+			// A management package is part of the signed native agent release.
+			w.WriteHeader(http.StatusConflict)
+			return
 		} else {
 			if body.Expected == nil || *body.Expected != p.Enabled {
 				w.WriteHeader(409)
 				return
 			}
-			if *body.Enabled && !stableAgent.MatchString(n.Agent.Version) && !sourceAgentVersion.MatchString(n.Agent.Version) {
+			if *body.Enabled && !sourceAgentVersion.MatchString(n.Agent.Version) {
 				w.WriteHeader(422)
 				return
 			}
@@ -431,7 +438,7 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 	if requestedAt == nil && p.Requested != "" {
 		requestedAt = &p.Changed // Existing orders predate a dedicated timestamp.
 	}
-	response(w, 200, map[string]any{"source_available": availableSourceAgent(), "source_target": p.SourceTarget, "requested_at": requestedAt, "update_state": p.Delivery, "update_reported_at": p.DeliveryAt, "enabled": p.Enabled, "agent": n.Agent.ID, "changed_at": p.Changed, "last_poll": last, "helper_state": poll.State, "installed_manager": poll.Manager, "warp_hook": p.WarpHook, "region_check": p.RegionCheck, "manager_target": p.Requested, "package": agentupdates.Release, "installer_sha256": agentupdates.InstallerSHA, "runtime_version": n.Agent.Version})
+	response(w, 200, map[string]any{"files": p.Files, "source_available": availableSourceAgent(), "source_target": p.SourceTarget, "requested_at": requestedAt, "update_state": p.Delivery, "update_reported_at": p.DeliveryAt, "enabled": p.Enabled, "agent": n.Agent.ID, "changed_at": p.Changed, "last_poll": last, "helper_state": poll.State, "installed_manager": poll.Manager, "warp_hook": p.WarpHook, "region_check": p.RegionCheck, "manager_target": p.Requested, "package": agentupdates.Release, "installer_sha256": agentupdates.InstallerSHA, "runtime_version": n.Agent.Version})
 }
 
 // Retire consent when the native node or project is deleted.

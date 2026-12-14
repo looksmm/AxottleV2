@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Root-owned updater for the signed Core of looksmm/axottle. The installed Engine is a pinned dependency."""
+"""Root-owned updater for the signed Core of looksmm/axottle. The engine runs in Core."""
 import stat
 import fcntl
 import hashlib
