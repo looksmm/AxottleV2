@@ -169,7 +169,11 @@ func PublishSite(w http.ResponseWriter, r *http.Request, node string, read engin
 			http.Error(w, "Установленный шаблон изменился. Обновите список сайтов.", 409)
 			return
 		}
-		if r.Method == "POST" {
+		if s.Deployment.Metadata.LocalTLS && s.Deployment.Metadata.Status == "succeeded" && s.Deployment.Metadata.Kind == "decoy.install" && s.expectedIndex(r, read, node) != "" {
+			result.State = "local_https_verified"
+		} else if s.Deployment.Metadata.Kind == "decoy.install" && s.Deployment.Metadata.Status == "pending" {
+			result.State = "installing"
+		} else if r.Method == "POST" {
 			result = (publisher{read, post}).start(r, k, s)
 		} else {
 			publications.Lock()
@@ -297,6 +301,9 @@ func (p publisher) publish(r *http.Request, node string, s siteDeployment) publi
 		return fail("verification_failed")
 	}
 	s = verified
+	if s.Deployment.Metadata.LocalTLS {
+		return publication{State: "local_https_verified"}
+	}
 	check := waitForSiteDNS(r.Context(), func() siteAddressCheck {
 		c := discoverSiteAddresses(r, node, name, p.read)
 		k := publishKey(r, node, s)

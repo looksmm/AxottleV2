@@ -1,0 +1,8 @@
+add table inet axottle_site_local
+delete table inet axottle_site_local
+table inet axottle_site_local {
+ chain input {
+  type filter hook input priority -5; policy accept;
+  iifname != "lo" tcp dport 8443 counter drop
+ }
+}

@@ -832,6 +832,13 @@ func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
+	if kind == "decoy.install" && ident.NodeID != "" {
+		if err := finishSite(ctx, tx, ident.NodeID, taskID, status, resJSON); err != nil {
+			log.Printf("native-agent site result update failed id=%s: %v", taskID, err)
+			writeJSON(w, 503, map[string]string{"error": "site result write failed"})
+			return
+		}
+	}
 	if status == "succeeded" && kind == "netaddr.inventory" && ident.NodeID != "" {
 		if err := syncNodeIPInventory(ctx, tx, ident.NodeID, resJSON, finishedAt); err != nil {
 			var rejected inventoryRejection

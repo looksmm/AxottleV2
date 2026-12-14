@@ -34,6 +34,8 @@ type siteDeployment struct {
 			LastScheduled       string `json:"last_install_scheduled_at"`
 			Version             string `json:"active_version"`
 			Task                string `json:"last_task_id"`
+			LocalTLS            bool   `json:"local_tls"`
+			NativeIndex         string `json:"native_index_sha256"`
 			VerificationPending bool   `json:"post_install_verification_required"`
 		} `json:"metadata"`
 	} `json:"deployment"`
@@ -116,6 +118,13 @@ func (s siteDeployment) expectedIndex(r *http.Request, read engineReader, node s
 	d := s.Deployment
 	if d.Metadata.Version == "" || !id.MatchString(d.Metadata.Task) {
 		return ""
+	}
+	// A native receipt is committed with the active version after the
+	// agent has served the exact index. The digest is computed from the queued bundle.
+	if d.Metadata.Kind == "decoy.install" && d.Metadata.Status == "succeeded" && d.LastDeployed != "" {
+		if digest, err := hex.DecodeString(d.Metadata.NativeIndex); err == nil && len(digest) == sha256.Size {
+			return hex.EncodeToString(digest)
+		}
 	}
 	var v verifiedIndex
 	code := read(r, "/api/v1/nodes/"+node+"/agent/tasks/"+d.Metadata.Task, &v)

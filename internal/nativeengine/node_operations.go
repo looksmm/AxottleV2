@@ -136,7 +136,7 @@ func (a *APIPlane) handleNodeOperations(w http.ResponseWriter, r *http.Request) 
 		return true
 
 	// SelfSteal deploy via agent
-	case len(parts) == 3 && parts[1] == "selfsteal" && parts[2] == "deploy" && r.Method == http.MethodPost:
+	case (len(parts) == 2 || len(parts) == 3 && parts[2] == "deploy") && parts[1] == "selfsteal" && r.Method == http.MethodPost:
 		a.handleDeployNodeSelfsteal(w, r, nodeID)
 		return true
 	}
@@ -904,32 +904,6 @@ func (a *APIPlane) handleNodeScannerGuardAction(w http.ResponseWriter, r *http.R
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, code, map[string]any{"ok": code == http.StatusOK, "task_id": taskID, "result": res, "error": errMsg})
-}
-
-func (a *APIPlane) handleDeployNodeSelfsteal(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if !op.Can("nodes.operate") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
-		return
-	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
-		writeJSON(w, code, map[string]string{"error": "node unavailable"})
-		return
-	}
-	var req map[string]any
-	if err := decodeJSONLimit(r, &req, 256<<10); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid selfsteal deploy payload"})
-		return
-	}
-	taskID, res, errMsg, err := a.runAgentTaskSync(r.Context(), nodeID, "decoy.install", req, op.Username, 60*time.Second)
-	a.recordAudit(r.Context(), op, "selfsteal.deploy", "node", nodeID, strField(req, "domain"), "Установка SelfSteal сайта", err == nil && errMsg == "")
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": err == nil && errMsg == "", "task_id": taskID, "result": res, "error": errMsg,
-	})
 }
 
 func (a *APIPlane) handleVerifyDecoyDeployment(w http.ResponseWriter, r *http.Request, depID string) {

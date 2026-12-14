@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 9
+const directDeliveryVersion = 10
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -141,6 +141,7 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		return nil, false
 	}
 	var cached struct {
+		SiteChecks      map[string]bool     `json:"site_checks"`
 		GeoDirect       *geoassets.Policy   `json:"geo_direct"`
 		DeliveryVersion int                 `json:"delivery_version"`
 		Compiler        string              `json:"compiler"`
@@ -154,6 +155,17 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		return nil, false
 	}
 	if cached.Compiler == "direct-go" {
+		if len(cached.SiteChecks) > 0 {
+			sites, err := projectSites(ctx, db, project)
+			if err != nil || sites == nil {
+				return nil, false
+			}
+			for id, ready := range cached.SiteChecks {
+				if sites[id] != ready {
+					return nil, false
+				}
+			}
+		}
 		current, _, err := flowconfig.Load(ctx, db, flow)
 		if err != nil || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
 			return nil, false
@@ -239,6 +251,7 @@ type dcPoolMember struct {
 }
 
 type dcCompileInput struct {
+	Sites        map[string]bool
 	GeoDirect    *geoassets.Policy
 	Configurator flowconfig.Settings
 	Bundle       dcBundle
@@ -584,7 +597,8 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 		return in, false, err
 	}
 	in.Nodes = nodes
-	return in, true, nil
+	in.Sites, err = projectSites(ctx, db, project)
+	return in, true, err
 }
 
 func dcShortHash(parts ...string) string {
@@ -670,6 +684,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	entryInboundNodeIDs := map[string][]string{}
 	entryInboundBlockIDs := map[string]string{}
 	entryFingerprints := map[string]string{}
+	siteChecks := map[string]bool{}
 	entryBlockTag := map[string]string{}
 	entryDomainStrategy := "IPIfNonMatch"
 
@@ -705,6 +720,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		entryInboundBlockIDs[tag] = eb.ID
 
 		inb, fp := buildEntryInbound(tag, eb.Data, in.Nodes[activeNids[0]], in.Configurator.Fingerprint)
+		issues = append(issues, entrySiteChecks(in, activeNids, eb.ID, inb, siteChecks)...)
 		flowconfig.ConfigureXHTTPPing(inb, in.Configurator.DisableXHTTPPing)
 		entryInbounds = append(entryInbounds, inb)
 		if fp != "" {
@@ -1164,6 +1180,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"issues":                 issues,
 		"profiles":               profiles,
 		"node_members":           nodeMembers,
+		"site_checks":            siteChecks,
 		"warp_required_on_nodes": warpRequiredOnNodes,
 		"bundle_snapshot": map[string]any{
 			"name":              in.Bundle.Name,

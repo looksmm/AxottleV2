@@ -10,6 +10,7 @@ import (
 	"github.com/looksmm/axottle/internal/franchise"
 	"github.com/looksmm/axottle/internal/regionprobe"
 	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/axottle/internal/selfsteal"
 	"io"
 	"log"
 	"net/http"
@@ -423,6 +424,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/axottle-assets/operations.css" {
 		flowtools.Styles(w, r)
+		return
+	}
+	if r.URL.Path == "/selfsteal-preview/inkdown" && (r.Method == "GET" || r.Method == "HEAD") {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if r.Method == "GET" {
+			io.WriteString(w, selfsteal.Files("inkdown")["index.html"])
+		}
 		return
 	}
 	if r.URL.Path == "/axottle-assets/flow-tools.js" {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/selfsteal"
 	"net/http"
 	"regexp"
 	"strings"
@@ -997,59 +998,6 @@ func (a *APIPlane) handleGetNodeLatestRecipe(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"recipe": rec, "steps": steps})
 }
 
-func (a *APIPlane) handleGetNodeSelfsteal(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
-		writeJSON(w, code, map[string]string{"error": "node unavailable"})
-		return
-	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT id, coalesce(template_id,''), coalesce(domain,''), enabled, coalesce(deploy_status,''),
-		       coalesce(deployed_path,''), coalesce(service_type,''), coalesce(web_server,''),
-		       last_deployed_at, last_checked_at, coalesce(metadata_json::text,'{}'), created_at, updated_at
-		FROM decoy_site_deployments WHERE node_id = $1 ORDER BY created_at DESC`, nodeID)
-	deps := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var id, tid, dom, st, path, stype, ws, metaRaw string
-			var enabled bool
-			var depAt, chkAt sql.NullTime
-			var cr, up time.Time
-			if rows.Scan(&id, &tid, &dom, &enabled, &st, &path, &stype, &ws, &depAt, &chkAt, &metaRaw, &cr, &up) == nil {
-				meta := map[string]any{}
-				_ = json.Unmarshal([]byte(metaRaw), &meta)
-				item := map[string]any{
-					"id":            id,
-					"node_id":       nodeID,
-					"template_id":   tid,
-					"domain":        dom,
-					"enabled":       enabled,
-					"deploy_status": st,
-					"deployed_path": path,
-					"service_type":  stype,
-					"web_server":    ws,
-					"metadata":      meta,
-					"created_at":    cr,
-					"updated_at":    up,
-				}
-				if depAt.Valid {
-					item["last_deployed_at"] = depAt.Time
-				}
-				if chkAt.Valid {
-					item["last_checked_at"] = chkAt.Time
-				}
-				deps = append(deps, item)
-			}
-		}
-		_ = rows.Close()
-	}
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"deployments": deps, "items": deps})
-}
-
 func (a *APIPlane) handleGetNodeExistingSelfsteal(w http.ResponseWriter, r *http.Request, nodeID string) {
 	op, ok := a.requireOperator(w, r)
 	if !ok {
@@ -1069,7 +1017,7 @@ func (a *APIPlane) handleGetNodeExistingSelfsteal(w http.ResponseWriter, r *http
 	).Scan(&svc, &path, &label, &rev, &chkRev, &valid, &chkErr, &chkAt)
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	if errors.Is(err, sql.ErrNoRows) {
-		writeJSON(w, http.StatusOK, map[string]any{"existing": nil})
+		writeJSON(w, http.StatusOK, map[string]any{"existing": nil, "binding": nil})
 		return
 	}
 	if err != nil {
@@ -1089,7 +1037,7 @@ func (a *APIPlane) handleGetNodeExistingSelfsteal(w http.ResponseWriter, r *http
 	if chkAt.Valid {
 		obj["checked_at"] = chkAt.Time
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"existing": obj})
+	writeJSON(w, http.StatusOK, map[string]any{"existing": obj, "binding": obj})
 }
 
 func (a *APIPlane) handleSetNodeSuppression(w http.ResponseWriter, r *http.Request, nodeID string) {
@@ -1186,36 +1134,10 @@ func (a *APIPlane) handleListDecoyDeployments(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT d.id, d.node_id, coalesce(d.template_id,''), coalesce(d.domain,''), d.enabled,
-		       coalesce(d.deploy_status,''), coalesce(d.deployed_path,''), coalesce(d.web_server,''),
-		       d.last_deployed_at, d.last_checked_at, d.created_at, d.updated_at
-		FROM decoy_site_deployments d
-		JOIN nodes n ON n.id = d.node_id
-		WHERE ($1 = '' OR n.project_id = $1)
-		ORDER BY d.created_at DESC`, pid)
-	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var id, nid, tid, dom, st, path, ws string
-			var enabled bool
-			var depAt, chkAt sql.NullTime
-			var cr, up time.Time
-			if rows.Scan(&id, &nid, &tid, &dom, &enabled, &st, &path, &ws, &depAt, &chkAt, &cr, &up) == nil {
-				item := map[string]any{
-					"id": id, "node_id": nid, "template_id": tid, "domain": dom, "enabled": enabled,
-					"deploy_status": st, "deployed_path": path, "web_server": ws, "created_at": cr, "updated_at": up,
-				}
-				if depAt.Valid {
-					item["last_deployed_at"] = depAt.Time
-				}
-				if chkAt.Valid {
-					item["last_checked_at"] = chkAt.Time
-				}
-				list = append(list, item)
-			}
-		}
-		_ = rows.Close()
+	list, err := a.siteDeployments(r.Context(), pid, "")
+	if err != nil {
+		storageFailure(w)
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"deployments": list, "items": list})
@@ -1237,6 +1159,10 @@ func (a *APIPlane) handleListDecoyTemplates(w http.ResponseWriter, r *http.Reque
 			if rows.Scan(&id, &slug, &name, &desc, &cat, &img, &tagsRaw, &st, &order) == nil {
 				tags := []any{}
 				_ = json.Unmarshal([]byte(tagsRaw), &tags)
+				if selfsteal.Files(slug) == nil {
+					st = "disabled"
+					desc = "В этой версии нет файлов шаблона. " + desc
+				}
 				list = append(list, map[string]any{
 					"id": id, "slug": slug, "name": name, "description": desc, "category": cat,
 					"preview_image": img, "tags": tags, "status": st, "sort_order": order,

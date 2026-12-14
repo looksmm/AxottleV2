@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>Inkdown · Markdown notebook</title>
+<style>
+*{box-sizing:border-box}body{--paper:#fbfaf7;--ink:#222f2c;--rule:#dddfd7;--muted:#66736b;--green:#196550;--soft:#ecf0e9;background:var(--paper);color:var(--ink);margin:0;font:15px/1.5 system-ui,sans-serif}
+body.dark{--paper:#16241f;--ink:#ecf0eb;--muted:#a9b9af;--rule:#34443e;--soft:#243831;--green:#92d8b8;color-scheme:dark}
+main{width:min(1360px,96%);margin:auto;height:100dvh;display:flex;flex-direction:column;padding:0 2%}
+header,nav,footer,.tools{display:flex;align-items:center;gap:8px}header{padding:22px 0;justify-content:space-between}strong.brand{font: bold 27px Georgia;letter-spacing:-1px;display:flex;gap:10px;align-items:center}svg{width:34px;height:34px;color:var(--green)}
+button{font:inherit;font-weight:500;cursor:pointer;background:transparent;color:inherit;border:1px solid transparent;border-radius:8px;padding:7px 12px}
+button:hover,button[aria-pressed=true]{color:var(--green);background:var(--soft)}button:focus-visible,textarea:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+#download{background:var(--green);color:var(--paper);border-color:var(--green)}
+.tools{border-block:1px solid var(--rule);padding:9px 0;flex-wrap:wrap;font-size:14px}.tools button{padding:4px 10px}.push{margin-left:auto}
+section{display:flex;min-height:0;flex:1}
+textarea,article{overflow:auto;flex:1 1 50%;min-width:0;padding:32px clamp(14px,3vw,54px);color:inherit;line-height:1.75}
+textarea{background:none;border:0;resize:none;font:16px/1.8 ui-monospace,monospace;tab-size:2}
+article{border-left:1px solid var(--rule);font:19px/1.72 Georgia,serif;overflow-wrap:anywhere}
+article>:first-child{margin-top:0}article h1,article h2,article h3{line-height:1.25;letter-spacing:-.03em}article h1{font-size:2.1em}
+blockquote{margin:18px 0;padding-left:22px;border-left:3px solid var(--green);color:var(--green);font-style:italic}
+pre,code{background:var(--soft);border-radius:5px;font: .9em/1.5 ui-monospace,monospace;padding:.15em .35em}pre{padding:16px;white-space:pre-wrap}
+hr{border:0;border-top:1px solid var(--rule)}footer{justify-content:space-between;gap:8px;color:var(--muted);font-size:13px;border-top:1px solid var(--rule);padding:14px 0}
+[data-mode=write] article,[data-mode=read] textarea{display:none}[data-mode=read] article{max-width:780px;margin:auto;height:100%;border:0}
+@media(max-width:720px){main{width:96%}header{padding:14px 0}strong.brand{font-size:21px;gap:6px}svg{width:26px;height:26px}button{padding:6px 8px;font-size:13px}.tools{gap:3px}.tools button{padding:5px 7px}article,textarea{padding:20px 10px}button[data-view=split]{display:none}footer{font-size:11px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="currentColor"/><path d="M8 27l4-13 12-5 4 4-5 12-13 4zm1 1 9-9" fill="none" stroke="var(--paper)" stroke-width="1.8"/><circle cx="19" cy="18" r="2" fill="var(--paper)"/></svg>Inkdown</strong>
+<nav><button id="theme" aria-label="Toggle dark mode">Dark</button><button id="download">Export .md ↓</button></nav></header>
+<div class="tools" role="toolbar" aria-label="Markdown tools">
+<button data-mark="**" title="Bold"><b>B</b></button><button data-mark="*" title="Italic"><i>I</i></button><button data-line="## " title="Heading">H₂</button><button data-line="- " title="List">☷</button><button data-line="&gt; " title="Quote">❞</button>
+<button class="push" data-view="write">Write</button><button data-view="split">Split</button><button data-view="read">Preview</button>
+</div>
+<section><textarea id="editor" aria-label="Markdown text" spellcheck="true" placeholder="Start writing…"># A quiet place to write
+
+Write in **Markdown** and watch your page take shape.
+
+## A few things to try
+
+- Select a word and make it *italic*.
+- Switch to Preview to read without distractions.
+- Export your note as a Markdown file.
+
+> Start with a single sentence.</textarea><article aria-label="Rendered Markdown"></article></section>
+<footer><span id="state" role="status"></span><span id="count"></span></footer>
+</main>
+<script>
+'use strict';
+const q=s=>document.querySelector(s),text=q('textarea'),out=q('article'),key='inkdown-v1',narrow=matchMedia('(max-width:720px)');
+function read(k){try{return localStorage.getItem(k)}catch{return null}}
+function save(k,v){try{localStorage.setItem(k,v);return true}catch{return false}}
+function el(tag,str){const node=document.createElement(tag);node.textContent=str;return node}
+function inline(node,line){
+ let start=0;
+ for(const m of line.matchAll(/\*\*([^*]+)\*\*|\*([^*]+)\*|\x60([^\x60]+)\x60/g)){
+  node.append(line.slice(start,m.index),el(m[1]?'strong':m[2]?'em':'code',m[1]||m[2]||m[3]));
+  start=m.index+m[0].length;
+ }
+ node.append(line.slice(start));
+}
+function render(){
+ const raw=text.value,doc=document.createDocumentFragment();
+ let pre=null,list=null,para=null;
+ for(const line of raw.split('\n')){
+  if(line.startsWith(String.fromCharCode(96).repeat(3))){list=para=null;if(pre)pre=null;else doc.append(pre=el('pre',''));continue}
+  if(pre){pre.append(line+'\n');continue}
+  const item=line.match(/^(?:([-*])|(\d+)\.)\s+(.+)/);
+  if(item){
+   const kind=item[1]?'ul':'ol';
+   if(!list||list.localName!==kind)doc.append(list=document.createElement(kind));
+   const li=document.createElement('li');inline(li,item[3]);list.append(li);para=null;continue;
+  }
+  list=null;
+  const h=line.match(/^(#{1,6})\s+(.+)/),quote=line.match(/^>\s?(.*)/);
+  if(!line.trim()){para=null;continue}
+  if(line==='---'){doc.append(document.createElement('hr'));para=null;continue}
+  if(h||quote){const node=document.createElement(h?'h'+h[1].length:'blockquote');inline(node,h?h[2]:quote[1]);doc.append(node);para=null;continue}
+  if(!para)doc.append(para=document.createElement('p'));else para.append(' ');
+  inline(para,line);
+ }
+ out.replaceChildren(doc);
+ q('#count').textContent=(raw.trim()?raw.trim().split(/\s+/).length:0)+' words · '+raw.length+' characters';
+}
+function view(mode){
+ if(narrow.matches&&mode==='split')mode='write';
+ q('section').dataset.mode=mode;
+ document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===mode)));
+}
+function theme(dark){document.body.classList.toggle('dark',dark);q('#theme').textContent=dark?'Light':'Dark'}
+function update(){render();q('#state').textContent=save(key,text.value)?'Saved in this browser':'Export to keep your note'}
+q('.tools').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return;
+ if(b.dataset.view)return view(b.dataset.view);
+ if(q('section').dataset.mode==='read')view('write');
+ const a=text.selectionStart,z=text.selectionEnd;
+ if(b.dataset.line)text.setRangeText(b.dataset.line,text.value.lastIndexOf('\n',a-1)+1,text.value.lastIndexOf('\n',a-1)+1,'preserve');
+ else{const mark=b.dataset.mark;text.setRangeText(mark+text.value.slice(a,z)+mark,a,z);text.setSelectionRange(a+mark.length,z+mark.length)}
+ text.focus();update();
+};
+text.oninput=update;
+q('#theme').onclick=()=>{theme(!document.body.classList.contains('dark'));save(key+'-theme',q('#theme').textContent)};
+q('#download').onclick=()=>{
+ const link=document.createElement('a');link.download='note.md';
+ link.href=URL.createObjectURL(new Blob([text.value],{type:'text/markdown;charset=utf-8'}));link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+const prior=read(key);if(prior!==null)text.value=prior;
+q('#state').textContent=prior!==null?'Saved in this browser':'Your notes stay on this device';
+theme(read(key+'-theme')==='Light');view('split');render();
+narrow.addEventListener('change',()=>view('split'));
+</script></body></html>

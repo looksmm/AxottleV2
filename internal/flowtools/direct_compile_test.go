@@ -435,3 +435,32 @@ func TestDirectPoolRealityProbe(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnDomainSiteWarning(t *testing.T) {
+	for _, c := range []struct {
+		dest        string
+		ready, warn bool
+	}{
+		{"ru1.rubube.pro:443", false, true}, {"ru1.rubube.pro:8443", false, true}, {"ru1.rubube.pro:443", true, false}, {"other.example.org:443", false, false}, {"[::1]:2053", false, false},
+	} {
+		in := balancedPoolInput()
+		in.Sites = map[string]bool{"node-ru5": c.ready}
+		in.Blocks[1].Data["reality"].(map[string]any)["dest"] = c.dest
+		doc, ok, err := buildDirectCompilePlan(in)
+		if err != nil || !ok || doc["status"] != "compiled" {
+			t.Fatalf("compile: %v %v", err, doc["status"])
+		}
+		count := 0
+		for _, issue := range doc["issues"].([]map[string]any) {
+			if issue["code"] == "flow.selfsteal_missing" {
+				count++
+				if issue["severity"] != "warning" || issue["block_id"] != "entry-1" {
+					t.Fatal(issue)
+				}
+			}
+		}
+		if (count == 1) != c.warn {
+			t.Fatal(c, doc["issues"])
+		}
+	}
+}

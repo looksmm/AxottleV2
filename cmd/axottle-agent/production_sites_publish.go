@@ -112,6 +112,9 @@ func (r siteRuntime) vhost(a siteInstall, dir string) (filename, body string, cr
 	filename = siteConfigPath(r.conf, a.Domain)
 	current := filepath.Join(dir, "current")
 	body = fmt.Sprintf("server {\n    listen 127.0.0.1:8080;\n    server_name %s;\n    root %s;\n    index index.html;\n    location / { try_files $uri $uri/ /index.html =404; }\n}\n", a.Domain, current)
+	if r.tlsIP != "" {
+		body = strings.Replace(body, "    server_name", siteTLSConfig(a.Domain, r.tlsIP)+"    server_name", 1)
+	}
 	data, err := readBoundedRegularFile(filename, 256<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		if r.chooseIP != nil {
@@ -159,6 +162,10 @@ func (r siteRuntime) vhost(a siteInstall, dir string) (filename, body string, cr
 			}
 			root = true
 		}
+	}
+	if r.tlsIP != "" && !strings.Contains(text, siteTLSConfig(a.Domain, r.tlsIP)) {
+		e = errors.New("existing site does not match the managed HTTPS binding")
+		return
 	}
 	if create {
 		body = text
@@ -413,7 +420,16 @@ func (r siteRuntime) publish(ctx context.Context, task string, a siteInstall, na
 		if e := r.repair(ctx, a.Slug); e != nil {
 			return e
 		}
-		return r.probe(ctx, a.Domain, fmt.Sprintf("%x", sha256.Sum256([]byte(a.Files["index.html"]))))
+		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(a.Files["index.html"])))
+		if err := r.probe(ctx, a.Domain, digest); err != nil {
+			return err
+		}
+		if r.tlsIP != "" {
+			if err := siteIndexProbe(ctx, a.Domain, digest, "https://"+a.Domain+":8443/index.html", r.tlsIP); err != nil {
+				return fmt.Errorf("local HTTPS verification failed: %w", err)
+			}
+		}
+		return nil
 	}
 	if e = apply(); e != nil {
 		rb, stop := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
@@ -427,7 +443,7 @@ func (r siteRuntime) publish(ctx context.Context, task string, a siteInstall, na
 	if old == a.Version {
 		previous = prev
 	}
-	result := installedSite{Slug: a.Slug, Deployment: a.Deployment, Path: filepath.Join(dir, "current"), Active: a.Version, Previous: previous, Bytes: total, Files: names, Log: []string{"Nginx configuration validated", "Nginx served the expected index from the active release"}}
+	result := installedSite{LocalTLS: r.tlsIP != "", Slug: a.Slug, Deployment: a.Deployment, Path: filepath.Join(dir, "current"), Active: a.Version, Previous: previous, Bytes: total, Files: names, Log: []string{"Nginx configuration validated", "Nginx served the expected index from the active release"}}
 	// Mark versions successfully published by this Agent. Retention must leave
 	// unrelated directories in imported deployments alone.
 	if e = ensureSiteDir(filepath.Join(records, "versions"), 0700); e != nil {

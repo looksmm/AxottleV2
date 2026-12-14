@@ -291,3 +291,44 @@ func TestTemplateSwitchPreservesTLSAndRollsBackOnProbeFailure(t *testing.T) {
 		t.Fatal("unexpected template switch", string(cfg))
 	}
 }
+
+func TestGuardedLocalSite(t *testing.T) {
+	const guard = `table inet axottle_site_local {
+ chain input {
+  type filter hook input priority filter - 5; policy accept;
+  iifname != "lo" tcp dport 8443 counter drop
+ }
+ }`
+	for _, bad := range []string{"", strings.Replace(guard, "8443", "443", 1), strings.Replace(guard, "iifname", "accept iifname", 1)} {
+		if _, err := guardedSiteIP("5.6.7.8", bad); err == nil {
+			t.Fatal(bad)
+		}
+	}
+	if _, err := guardedSiteIP("5.6.7.8; listen 443", guard); err == nil {
+		t.Fatal("accepted non-IP")
+	}
+	ip, err := guardedSiteIP("5.6.7.8\n", guard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := siteRuntime{conf: conf, tlsIP: ip, chooseIP: func() (string, error) { return "127.0.0.2", nil }}
+	a := sampleSite("v1", "content")
+	name, body, create, err := r.vhost(a, "/srv/app")
+	if err != nil || !create || !strings.Contains(body, "listen 127.0.0.2:8080;") || !strings.Contains(body, "listen 5.6.7.8:8443 ssl;") || !strings.Contains(body, "/etc/letsencrypt/live/site.example.org/privkey.pem") || strings.Contains(body, "listen 443") {
+		t.Fatal(err, body)
+	}
+	if err = os.WriteFile(name, []byte(body), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, create, err = r.vhost(a, "/srv/app"); err != nil || create {
+		t.Fatal(err, create)
+	}
+	r.tlsIP = "1.2.3.4"
+	if _, _, _, err = r.vhost(a, "/srv/app"); err == nil {
+		t.Fatal("unexpected listener accepted")
+	}
+}

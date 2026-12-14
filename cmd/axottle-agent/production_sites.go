@@ -94,6 +94,7 @@ type verifiedSite struct {
 	Drift      bool              `json:"drift_detected"`
 }
 type siteInstall struct {
+	LocalTLS   bool              `json:"local_tls,omitempty"`
 	Slug       string            `json:"slug"`
 	Deployment string            `json:"deployment_id"`
 	Version    string            `json:"version"`
@@ -110,6 +111,7 @@ type siteInstall struct {
 	} `json:"metadata"`
 }
 type installedSite struct {
+	LocalTLS   bool     `json:"local_tls,omitempty"`
 	Slug       string   `json:"slug"`
 	Deployment string   `json:"deployment_id"`
 	Path       string   `json:"deployed_path"`
@@ -212,6 +214,7 @@ func snapshotSite(ctx context.Context, dir, id, slug, version string) (verifiedS
 }
 
 type siteRuntime struct {
+	tlsIP                    string
 	base, conf, previousSlug string
 	chooseIP                 func() (string, error)
 	prepare                  func(context.Context) error
@@ -234,11 +237,20 @@ func siteLocalProbe(ctx context.Context, domain, hash string) error {
 	if ip == "" {
 		return errors.New("локальный адрес сайта не найден в конфигурации Nginx")
 	}
+	return siteIndexProbe(ctx, domain, hash, "http://"+ip+":8080/index.html", "")
+}
+
+func siteIndexProbe(ctx context.Context, domain, hash, url, bind string) error {
 	transport := &http.Transport{Proxy: nil}
+	if bind != "" {
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(bind, "8443"))
+		}
+	}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for i := 0; i < 12; i++ {
-		req, e := http.NewRequestWithContext(ctx, "GET", "http://"+ip+":8080/index.html", nil)
+		req, e := http.NewRequestWithContext(ctx, "GET", url, nil)
 		if e != nil {
 			return e
 		}
@@ -346,6 +358,13 @@ func (r siteRuntime) install(ctx context.Context, t productionTask, bindings sit
 		if total > siteContentLimit || !publicAsset(n) {
 			return res, errors.New("invalid or oversized site asset")
 		}
+	}
+	if a.LocalTLS {
+		ip, err := localSiteIP(ctx)
+		if err != nil {
+			return res, err
+		}
+		r.tlsIP = ip
 	}
 	if r.prepare != nil {
 		if e := r.prepare(ctx); e != nil {

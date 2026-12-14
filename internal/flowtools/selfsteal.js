@@ -27,6 +27,7 @@ async function query(path, method, headers = {}, body, signal) {
   return r.json();
 }
 const siteLabels={
+  local_https_verified:'Агент проверил сертификат и содержимое сайта по HTTPS на локальном порту 8443.',
   verified:'отдаёт опубликованный index.html · SHA-256 совпал',
   different_content:'отдаёт другую страницу · SHA-256 отличается',
   unverified_content:'сайт ответил, контрольная сумма не подтверждена',
@@ -117,7 +118,7 @@ async function submitSiteInstall(action,input,init,send,workspace,notify){
       if(data?.binding?.service==='nginx.service'&&data.binding.valid){
         const {deployment:d}=await read(base)||{};
         const managed='/etc/nginx/conf.d/axottle-decoy-domain-'+(d?.domain||'').replaceAll('.','-')+'.conf';
-        if(d?.enabled&&d.node_id===action.node&&d.metadata?.active_version&&d.template_id&&
+        if(d?.enabled&&!d.metadata?.local_tls&&d.node_id===action.node&&d.metadata?.active_version&&d.template_id&&
           (!action.template||action.template===d.template_id)&&
           ['/etc/nginx/nginx.conf',managed].includes(data.binding.path))existing=d.template_id;
       }
