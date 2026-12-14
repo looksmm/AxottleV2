@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 10
+const directDeliveryVersion = 11
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -1137,6 +1137,11 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	preview := classifyInjectTargets(injectTopology{Relays: make([]injectRelayTarget, len(entryNodeIDs))}, previewExits, rawRules, resolvedBalancers)
 	clientTemplate := buildBalancerTemplateSummary(in.Bundle.ID, in.Configurator.Mode, preview, cfg, in.GeoDirect)
+	if in.GeoDirect == nil || in.GeoDirect.Inline() {
+		if err := geoassets.CheckClientSelectors(clientTemplate["body"]); err != nil {
+			issues = append(issues, map[string]any{"code": "flow.client_geo_selector", "severity": "error", "message": err.Error()})
+		}
+	}
 	// Include delivery in the revision even for relay-only and single-entry plans.
 
 	revBytes, _ := json.Marshal(map[string]any{

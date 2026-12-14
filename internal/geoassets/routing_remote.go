@@ -125,12 +125,18 @@ type probeResult struct {
 }
 
 func (p remotePanel) probe(ctx context.Context, username, os, want string, client *http.Client) (*probeResult, error) {
+	if want == "" {
+		return p.probeWith(ctx, username, os, "Happ", "", "AXO-GEO-", client)
+	}
 	return p.probeWith(ctx, username, os, "Happ", "routing", want, client)
 }
 func (p remotePanel) probeClient(ctx context.Context, user, os, app string, b *publication, client *http.Client) (*probeResult, error) {
 	agent := map[string]string{"happ": "Happ", "incy": "INCY", "mihomo": "mihomo", "clash": "clash", "stash": "Stash", "singbox": "sing-box", "xray": "v2rayNG"}[app]
 	if agent == "" {
 		return nil, errChanged
+	}
+	if b.Policy.Inline() && (app == "happ" || app == "incy") {
+		app = "xray"
 	}
 	header, expected := "", ""
 	switch app {
@@ -189,6 +195,10 @@ func (p remotePanel) probeWith(ctx context.Context, username, os, agent, header,
 		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		out.Matched = err == nil && bytes.Contains(data, []byte(want)) && (want == "AXO-GEO-" || bytes.Contains(data, []byte(providerTag)))
 		out.Detail = "В ответе нет признаков правил Direct. Проверьте формат подписки, приоритет правил и применение Flow."
+		if want == "AXO-GEO-" && (len(resp.Header.Values("routing")) > 0 || len(resp.Header.Values("autorouting")) > 0) && (agent == "Happ" || agent == "INCY") {
+			out.Matched = false
+			out.Detail = "В ответе остался заголовок маршрутизации."
+		}
 		if out.Matched {
 			out.Detail = "В ответе найден маркер Direct. Загрузку правил проверьте на устройстве."
 		}

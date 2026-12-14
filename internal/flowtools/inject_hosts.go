@@ -513,23 +513,18 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 
 	// Pair each local resolver with its route. No domestic DNS override
 	// should survive after a project removes a Direct rule.
-	localDNS := geo == nil || slices.Contains(geo.Domains, "geosite:private")
-	if localDNS {
+	if geo == nil {
+		defaults := geoassets.Recommended()
+		geo = &defaults
+	}
+	localDNS := geo.LocalDomains()
+	if len(localDNS) > 0 {
 		rules = append(rules, map[string]any{"type": "field", "inboundTag": []any{"local-dns"}, "outboundTag": "direct"})
 	}
 	rules = append(rules,
 		map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
 		map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
 	)
-	// Without a project policy, only private destinations and BitTorrent
-	// bypass the proxy. Push traffic follows the ordinary pool selectors.
-	if geo == nil {
-		rules = append(rules,
-			map[string]any{"type": "field", "ip": []any{"geoip:private"}, "outboundTag": "direct"},
-			map[string]any{"type": "field", "domain": []any{"geosite:private"}, "outboundTag": "direct"},
-			map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
-		)
-	}
 	if hasAI && len(topo.AIDomains) > 0 {
 		rules = append(rules, map[string]any{
 			"type":        "field",
@@ -539,17 +534,15 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 		})
 	}
 	// Keep the Flow's AI and fallback selectors ahead of project-wide Direct rules.
-	if geo != nil {
-		rules = append(rules, geo.Rules()...)
-	}
+	rules = append(rules, geo.Rules()...)
 	rules = append(rules,
 		map[string]any{"type": "field", "network": "tcp,udp", "port": "53", "outboundTag": "axo-dns-out"},
 		map[string]any{"type": "field", "network": "tcp,udp", "balancerTag": "axo-primary"},
 	)
 
 	servers := []any{map[string]any{"tag": "cloudflare-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 1000}}
-	if localDNS {
-		servers = append(servers, map[string]any{"tag": "local-dns", "address": "localhost", "domains": []any{"geosite:private"}, "skipFallback": true})
+	if len(localDNS) > 0 {
+		servers = append(servers, map[string]any{"tag": "local-dns", "address": "localhost", "domains": localDNS, "skipFallback": true})
 	}
 	servers = append(servers, map[string]any{"tag": "google-dns", "address": "https://dns.google/dns-query", "timeoutMs": 1000})
 	doc := map[string]any{
@@ -624,7 +617,7 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 			"subjectSelector":   obsSelectors,
 		}
 	}
-	if geo != nil && geo.Default {
+	if geo.Default {
 		geo.ConfigureXray(doc, true)
 	}
 	return doc
@@ -632,13 +625,11 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 
 func buildServerBalancerTemplate() map[string]any { return buildServerTemplate(nil) }
 func buildServerTemplate(geo *geoassets.Policy) map[string]any {
-	rules := []any{
-		map[string]any{"type": "field", "protocol": []any{"bittorrent"}, "outboundTag": "direct"},
-		map[string]any{"type": "field", "ip": []any{"geoip:private"}, "outboundTag": "direct"},
+	if geo == nil {
+		defaults := geoassets.Recommended()
+		geo = &defaults
 	}
-	if geo != nil {
-		rules = geo.Rules()
-	}
+	rules := geo.Rules()
 	rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"})
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
@@ -674,7 +665,7 @@ func buildServerTemplate(geo *geoassets.Policy) map[string]any {
 			"rules":          rules,
 		},
 	}
-	if geo != nil && geo.Default {
+	if geo.Default {
 		geo.ConfigureXray(doc, false)
 	}
 	return doc
@@ -698,6 +689,11 @@ func reconcileConfiguratorClientDelivery(
 	// A partial set of injected hosts invalidates the client's selectors.
 	// Reject it before changing hosts, templates or pinned overrides.
 	if mode == ConfiguratorModeInjectHosts || mode == ConfiguratorModeInjectHostsRelays {
+		if bundle.GeoDirect == nil || bundle.GeoDirect.Inline() {
+			if e := geoassets.CheckClientSelectors(clientAIDomains(topo.AIDomains)); e != nil {
+				return "", 0, e
+			}
+		}
 		if len(topo.missingBindings) > 0 {
 			return "", 0, fmt.Errorf("не найдены входы для выходов %s", strings.Join(topo.missingBindings, ", "))
 		}

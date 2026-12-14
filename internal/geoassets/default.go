@@ -74,8 +74,8 @@ func (p Policy) dns(doc object, forced []string) bool {
 	if hosts == nil {
 		hosts = object{}
 	}
-	direct := slices.DeleteFunc(slices.Clone(p.Domains), func(s string) bool { return s == "geosite:private" })
-	local := len(direct) != len(p.Domains)
+	local := p.LocalDomains()
+	direct := slices.DeleteFunc(slices.Clone(p.Domains), func(s string) bool { return slices.Contains(local, s) })
 	var servers []any
 	add := func(key, tag string, domains []string, specific bool) {
 		d := resolvers[key]
@@ -91,15 +91,15 @@ func (p Policy) dns(doc object, forced []string) bool {
 	}
 	// Explicit proxy and AI selectors take precedence over a broader Direct suffix.
 	add(p.ProxyDNS, "axo-dns", forced, false)
-	if local {
-		servers = append(servers, object{"address": "localhost", "tag": "local-dns", "domains": []string{"geosite:private"}, "skipFallback": true})
+	if len(local) > 0 {
+		servers = append(servers, object{"address": "localhost", "tag": "local-dns", "domains": local, "skipFallback": true})
 	}
 	if len(direct) > 0 {
 		add(p.DirectDNS, "axo-geo-direct-dns", direct, true)
 	}
 	add(p.FallbackDNS, "axo-dns", forced, false)
 	dns["hosts"], dns["tag"], dns["servers"], dns["disableFallbackIfMatch"] = hosts, "axo-dns", servers, true
-	return local
+	return len(local) > 0
 }
 
 // ConfigureXray is shared by the Flow compiler and the in-place updater.

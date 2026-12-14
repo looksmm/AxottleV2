@@ -74,6 +74,9 @@ func (o clientOptions) native() bool {
 	return o.has("singbox") || o.has("mihomo") || o.has("clash") || o.has("stash")
 }
 func (b publication) release() *Release {
+	if b.Policy.Inline() {
+		return &Release{Tag: InlineTag}
+	}
 	prefix := "https://github.com/" + repo + "/releases/download/" + b.Tag + "/"
 	if b.Options.Updates {
 		prefix = b.link()
@@ -226,6 +229,12 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		in.Options = *saved
 		in.Options.Origin = "https://" + host
 	}
+	if current.Policy.Inline() {
+		in.Options.Updates = false
+		if in.Action == "daily" || in.Action == "pin" {
+			return nil, errors.New("Подписки работают без геобаз.")
+		}
+	}
 	switch in.Action {
 	case "preview", "apply", "publish":
 		if b != nil {
@@ -320,7 +329,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		return nil, err
 	}
 	b = &publication{Profile: current.Profile, Skipped: skipped, Key: hex.EncodeToString(key), Options: in.Options, Version: current.Version, Tag: current.Release.Tag, Policy: current.Policy, Updated: time.Now().UTC(), Pending: true, Rules: map[string]string{}, Copies: map[string]templateRef{}}
-	if current.Policy.Default {
+	if current.Policy.Default && !current.Policy.Inline() {
 		b.HeaderUpdated = b.Updated.Unix()
 	}
 	plan := &publishPlan{}

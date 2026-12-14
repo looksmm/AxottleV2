@@ -12,7 +12,7 @@ summary{cursor:pointer;font-size:18px;font-weight:600}details[open] summary{bord
 a{display:inline-block;padding:8px 14px;border:1px solid var(--line);border-radius:14px;color:inherit;text-decoration:none;margin:4px 4px 4px 0;font-size:14px;font-weight:500}
 a.primary{background:#c91f39;color:white;border-color:transparent}a:hover{filter:brightness(.91)}footer{margin-top:24px}
 </style></head><body><main>
-<small>DIRECT · {{.Tag}}</small>
+<small>DIRECT{{if .Geo}} · {{.Tag}}{{end}}</small>
 <h1>Правила маршрутизации</h1>
 <p>Выбранные сайты и IP-адреса будут открываться напрямую с устройства, через вашего интернет-провайдера.</p>
 <p>{{if .Auto}}Сначала обновите подписку в приложении. Ниже доступны инструкции и файлы для ручной настройки.{{else}}Выберите приложение. Файлы дополняют существующую конфигурацию и не содержат серверов для подключения.{{end}}</p>

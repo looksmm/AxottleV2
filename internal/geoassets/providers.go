@@ -177,6 +177,10 @@ func compileProviders(ctx context.Context, s state) (providers, error) {
 	groups := []map[string]bool{{}, {}}
 	for _, d := range s.Policy.Domains {
 		kind, val, _ := strings.Cut(d, ":")
+		if d == RussianZones {
+			m["domain_suffix"] = append(m["domain_suffix"], "ru", "su", "xn--p1ai")
+			continue
+		}
 		switch kind {
 		case "geosite":
 			groups[0][val] = false

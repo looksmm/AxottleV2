@@ -322,7 +322,10 @@ func (b *publication) refresh(ctx context.Context, db *sql.DB, project string, p
 		next.Policy = s.Policy
 		next.Tag = s.Release.Tag
 	}
-	if next.Policy.Default && next.happ() != b.happ() {
+	if next.Policy.Inline() {
+		next.Options.Updates = false
+		next.HeaderUpdated = 0
+	} else if next.Policy.Default && next.happ() != b.happ() {
 		next.HeaderUpdated = max(b.HeaderUpdated+1, time.Now().Unix())
 	}
 	if b.Options.Detect {
@@ -334,7 +337,8 @@ func (b *publication) refresh(ctx context.Context, db *sql.DB, project string, p
 		// Both applications consume the same payload. Update the two formats
 		// in a single revision-checked replacement of responseRules.
 		for _, f := range formats {
-			if !b.Options.has(f.Key) || (f.Key != "happ" && (f.Key != "incy" || !b.Options.Inline)) {
+			refreshIncy := f.Key == "incy" && (b.Options.Inline || next.Policy.Inline())
+			if !b.Options.has(f.Key) || (f.Key != "happ" && !refreshIncy) {
 				continue
 			}
 			if len(next.happ()) > 7500 {

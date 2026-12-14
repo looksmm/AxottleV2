@@ -31,6 +31,14 @@ func (b publication) install() []installOption {
 			continue
 		}
 		item := installOption{Label: f.Label}
+		if b.Policy.Inline() && !f.native() {
+			item.Help = "Правила уже встроены в JSON. Обновите подписку в приложении."
+			if f.Key == "xray" {
+				item.File = "xray.json"
+			}
+			items = append(items, item)
+			continue
+		}
 		switch f.Key {
 		case "happ":
 			item.Help = "Для JSON-подписки обновите подписку в Happ. Профилем управляет провайдер. Ручной импорт и отключение доступны только в обычном режиме."
@@ -83,7 +91,7 @@ func Public(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	}
 	var raw []byte
 	var b publication
-	if db.QueryRowContext(r.Context(), "SELECT meta FROM core_geo_clients WHERE token=$1", token).Scan(&raw) != nil || json.Unmarshal(raw, &b) != nil || b.Key != token || !versionPattern.MatchString(b.Tag) {
+	if db.QueryRowContext(r.Context(), "SELECT meta FROM core_geo_clients WHERE token=$1", token).Scan(&raw) != nil || json.Unmarshal(raw, &b) != nil || b.Key != token || !validPolicyTag(b.Tag) || b.Policy.Inline() != (b.Tag == InlineTag) {
 		http.NotFound(w, r)
 		return
 	}
@@ -94,9 +102,9 @@ func Public(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 	case file == "":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-		_ = installPage.Execute(w, object{"Tag": b.Tag, "Apps": b.install(), "Auto": o.Detect, "Dates": o.Updates, "Geo": o.has("xray") || o.has("happ") || o.has("incy")})
+		_ = installPage.Execute(w, object{"Tag": b.Tag, "Apps": b.install(), "Auto": o.Detect, "Dates": o.Updates, "Geo": !b.Policy.Inline() && (o.has("xray") || o.has("happ") || o.has("incy"))})
 		return
-	case file == "profile.json" && o.has("incy"):
+	case file == "profile.json" && !b.Policy.Inline() && o.has("incy"):
 		data, _ = base64.StdEncoding.DecodeString(strings.TrimPrefix(b.happ(), "happ://routing/onadd/"))
 	case file == "xray.json" && o.has("xray"):
 		data, _ = json.MarshalIndent(object{"routing": object{"rules": b.Policy.Rules()}}, "", "  ")
@@ -119,7 +127,7 @@ func Public(w http.ResponseWriter, r *http.Request, db *sql.DB) {
 			}
 			data = filtered.Bytes()
 		}
-	case (file == "geoip.dat" || file == "geosite.dat") && (o.has("incy") || o.has("happ") || o.has("xray")):
+	case !b.Policy.Inline() && (file == "geoip.dat" || file == "geosite.dat") && (o.has("incy") || o.has("happ") || o.has("xray")):
 		http.Redirect(w, r, "https://github.com/"+repo+"/releases/download/"+b.Tag+"/"+file, http.StatusFound)
 		return
 	default:
@@ -168,7 +176,7 @@ func updateDue(ctx context.Context, db *sql.DB) {
 		var id string
 		var raw []byte
 		var b publication
-		if rows.Scan(&id, &raw) == nil && json.Unmarshal(raw, &b) == nil && b.Options.Updates && !b.Pending {
+		if rows.Scan(&id, &raw) == nil && json.Unmarshal(raw, &b) == nil && b.Options.Updates && !b.Pending && !b.Policy.Inline() {
 			due[id] = b
 		}
 	}

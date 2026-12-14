@@ -57,7 +57,7 @@ func TestClientsProject(t *testing.T) {
 		json.NewEncoder(w).Encode(obj{"response": obj{"uuid": "settings", "responseRules": rules}})
 	}))
 	defer server.Close()
-	db := engineFixture(t, "connection_bundles remnawave_connections secrets")
+	db := engineFixture(t, "connection_bundles flow_generated_resources remnawave_connections secrets")
 	fixtureSQL(t, db, `INSERT INTO remnawave_connections(id,project_id,name,api_url,api_token_encrypted) VALUES ('remote','project','Demo',$1,'mock')`, server.URL)
 	api := nativeengine.NewAPIPlane(db, nil)
 	var err error
@@ -305,6 +305,43 @@ func TestClientsProject(t *testing.T) {
 	version++
 	match(4)
 
+	// Retire both routing headers while preserving client detection and
+	// the unrelated fallback. Inline mode does not fetch or expose a release.
+	portable := obj{"version": version, "all_flows": true, "policy": obj{"tag": geoassets.InlineTag, "default": true, "direct_dns": "yandex", "proxy_dns": "cloudflare", "fallback_dns": "google", "domains": []string{geoassets.RussianZones, "domain:test.example"}, "ips": []string{"192.168.0.0/16"}}}
+	result = call("PUT", "", portable, 200)
+	version++
+	if result["happ"] != nil || result["clients"].(obj)["current"] != true || result["routing"].(obj)["failed"] == true {
+		t.Fatal("failed inline transition")
+	}
+	post("daily", 409)
+	public("geosite.dat", 404)
+	public("geoip.dat", 404)
+	public("profile.json", 404)
+	public("xray.json", 404) // Only Happ and INCY were selected.
+	policy, err := geoassets.Load(t.Context(), db, "project", "new-flow")
+	if err != nil || policy == nil || !policy.Inline() || !strings.Contains(public("", 200), "встроены") || strings.Contains(public("", 200), ".dat") {
+		t.Fatal("legacy assets")
+	}
+	portable["version"] = version
+	call("PUT", "", portable, 200)
+	version++
+	save["version"] = version
+	save["policy"].(obj)["default"] = true
+	delete(save, "keep_flows")
+	save["all_flows"] = true
+	call("PUT", "", save, 409)
+	mu.Lock()
+	list = rules["rules"].([]any)
+	if len(list) != 3 || writes != initial+5 || list[2].(obj)["description"] != "unrelated-private-field" {
+		t.Error("unexpected writes or rule order", writes)
+	}
+	for _, item := range list[:2] {
+		v := item.(obj)
+		if v["responseModifications"] != nil || v["responseType"] != "XRAY_JSON" {
+			t.Error("unexpected routing header", v)
+		}
+	}
+	mu.Unlock()
 	post("rollback", 200)
 	public("", 404)
 

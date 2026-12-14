@@ -29,6 +29,9 @@ var formats = []clientFormat{
 func (f clientFormat) native() bool { return f.Type != "XRAY_JSON" }
 func (f clientFormat) rule(b *publication, happ string) object {
 	rule := object{"name": "Axottle " + b.Key[:12] + " " + f.Key, "enabled": true, "operator": "AND", "responseType": f.Type, "conditions": []any{object{"headerName": "user-agent", "operator": "REGEX", "value": f.Pattern, "caseSensitive": false}}}
+	if b.Policy.Inline() && !f.native() {
+		return rule
+	}
 	mods := object{}
 	switch f.Key {
 	case "happ":
@@ -120,6 +123,23 @@ func yamlTemplate(encoded, link string, legacy bool) (string, error) {
 		return "", errTemplate
 	}
 	yamlAppend(prov, providerTag, &entry)
+	// A stock Stash template sends LAN destinations through GEOIP. Keep
+	// that exception at the same priority, even without a database.
+	for i := len(rules.Content) - 1; i >= 0; i-- {
+		x := rules.Content[i]
+		if x.Kind != yaml.ScalarNode || !strings.EqualFold(strings.TrimSpace(x.Value), "GEOIP,LAN,DIRECT") {
+			continue
+		}
+		var local []*yaml.Node
+		for _, ip := range localNetworks {
+			kind := "IP-CIDR"
+			if strings.Contains(ip, ":") {
+				kind = "IP-CIDR6"
+			}
+			local = append(local, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: kind + "," + ip + ",DIRECT,no-resolve"})
+		}
+		rules.Content = slices.Replace(rules.Content, i, i+1, local...)
+	}
 	pos := len(rules.Content)
 	for i, x := range rules.Content {
 		if x.Kind != yaml.ScalarNode {

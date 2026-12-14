@@ -25,12 +25,13 @@ type result struct {
 	ClientAuto bool             `json:"client_auto,omitempty"`
 	Routing    *routingInfo     `json:"routing,omitempty"`
 	state
-	Manage      bool         `json:"manage"`
-	Assign      bool         `json:"assign"`
-	Available   []flowOption `json:"available"`
-	Recommended Policy       `json:"recommended"`
-	Rules       []any        `json:"rules"`
-	Happ        string       `json:"happ,omitempty"`
+	Manage       bool         `json:"manage"`
+	Assign       bool         `json:"assign"`
+	Available    []flowOption `json:"available"`
+	RussianZones string       `json:"russian_zones"`
+	Recommended  Policy       `json:"recommended"`
+	Rules        []any        `json:"rules"`
+	Happ         string       `json:"happ,omitempty"`
 }
 type change struct {
 	Profile   *clientProfile `json:"profile"`
@@ -150,7 +151,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		unavailable(w)
 		return
 	}
-	res := result{state: saved, Manage: manage, Assign: assign, Available: []flowOption{}, Recommended: Recommended()}
+	res := result{state: saved, Manage: manage, Assign: assign, Available: []flowOption{}, Recommended: Recommended(), RussianZones: RussianZones}
 	if can("connection_units.view") || can("connection_units.edit") {
 		res.Available, err = options(ctx, db, project)
 		if err != nil {
@@ -287,7 +288,15 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		}
 	}
 	rel := saved.Release
-	if rel == nil || rel.Tag != input.Policy.Tag || !rel.matches(input) {
+	if input.Policy.Inline() {
+		rel = &Release{Tag: InlineTag}
+		if input.Delivery != nil {
+			input.Delivery.Updates = false
+		}
+	} else if saved.Policy.Inline() {
+		problem(w, 409, "В проекте уже отключены геобазы. Обновите страницу.")
+		return
+	} else if rel == nil || rel.Tag != input.Policy.Tag || !rel.matches(input) {
 		rel = cached(input.Policy.Tag)
 	}
 	if rel == nil || !rel.matches(input) {
@@ -405,7 +414,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	}
 	syncNow := false
 	sharedHapp := pub != nil && pub.Options.Detect && pub.Options.has("happ")
-	if !input.SaveOnly && !sharedHapp && saved.Release != nil && routing != nil && routing.Secrets != nil && saved.happ() != res.Happ {
+	if !res.Policy.Inline() && !input.SaveOnly && !sharedHapp && saved.Release != nil && routing != nil && routing.Secrets != nil && saved.happ() != res.Happ {
 		j, e := loadJournal(ctx, routing.Secrets.WithTx(tx), project)
 		if e != nil {
 			unavailable(w)
@@ -429,12 +438,8 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	if syncNow {
 		_, syncErr = routing.execute(ctx, db, project, actor, subscriptionRequest{Version: res.Version}, true)
 	}
-	if clientSync {
-		_, e := routing.clientAction(ctx, db, project, r.Host, clientRequest{Action: "sync", Version: res.Version, Link: pub.Key})
-		if e != nil {
-			syncErr = errors.Join(syncErr, e)
-		}
-	}
+	// Remove file delivery only once every managed template is usable without
+	// those files. A failed template update leaves the last publication intact.
 	if res.Templates != nil && syncErr == nil {
 		syncErr = applyTemplates(ctx, plan)
 		if syncErr == nil {
@@ -445,6 +450,12 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			} else {
 				res.Templates.Current = true
 			}
+		}
+	}
+	if clientSync && syncErr == nil {
+		_, e := routing.clientAction(ctx, db, project, r.Host, clientRequest{Action: "sync", Version: res.Version, Link: pub.Key})
+		if e != nil {
+			syncErr = errors.Join(syncErr, e)
 		}
 	}
 	res.Routing = routing.info(ctx, db, project, res.Happ, can)

@@ -46,7 +46,7 @@ func TestGeoCatalog(t *testing.T) {
 
 func TestGeoRulesAndHeader(t *testing.T) {
 	rel := &Release{Tag: "202610071030", Site: File{URL: "https://example.org/geosite.dat", Codes: []string{"private", "category-ru", "ru-available-only-inside"}}, IP: File{URL: "https://example.org/geoip.dat", Codes: []string{"private", "ru"}}}
-	p := Recommended()
+	p := Policy{Domains: []string{"geosite:private"}, IPs: []string{"geoip:private"}, Torrent: true}
 	p.Tag = rel.Tag
 	p.Domains = append(p.Domains, "  Example.Org. ", "domain:example.org", ".рф", "full:cdn.example.org")
 	p.IPs = append(p.IPs, "192.0.2.0/24", "2001:DB8::1")
@@ -139,12 +139,12 @@ func TestGeoProfileIndependentOfFlowAndRevision(t *testing.T) {
 }
 
 func TestGeoClientEditor(t *testing.T) {
-	for _, s := range []string{"Профили нод", "Управление выдачей", "Страница установки", "Заголовок Happ для ручной настройки", "Правила Xray · Direct", "Проверить выдачу клиенту", "name=\"flow\"", "active.version !== data.version"} {
+	for _, s := range []string{"client-updates", "Геобазы · Runet Freedom", "Профили нод", "Управление выдачей", "Страница установки", "Заголовок Happ для ручной настройки", "Правила Xray · Direct", "Проверить выдачу клиенту", "name=\"flow\"", "active.version !== data.version"} {
 		if bytes.Contains(editor, []byte(s)) {
 			t.Error("removed control still shipped", s)
 		}
 	}
-	for _, s := range []string{"profile-name", "domain-strategy", "IPIfNonMatch", "Сохранить и обновить"} {
+	for _, s := range []string{"Добавить .ru, .su и .рф", "domain-strategy", "IPIfNonMatch", "Сохранить и обновить"} {
 		if !bytes.Contains(editor, []byte(s)) {
 			t.Error("client profile control missing", s)
 		}
@@ -153,14 +153,14 @@ func TestGeoClientEditor(t *testing.T) {
 
 func TestGeoRegionalRulesAreOptIn(t *testing.T) {
 	p := Recommended()
-	if !slices.Equal(p.Domains, []string{"geosite:private"}) || !slices.Equal(p.IPs, []string{"geoip:private"}) {
+	if !slices.Equal(p.Domains, localNames) || !slices.Equal(p.IPs, localNetworks) {
 		t.Fatal("unexpected public Direct destinations", p)
 	}
 	rel := &Release{Tag: "202612121847", Site: File{Codes: []string{"private", "category-ru"}}, IP: File{Codes: []string{"private", "ru"}}}
 	p.Tag = rel.Tag
 	p.Domains = append(p.Domains, "geosite:category-ru", "domain:ru")
 	p.IPs = append(p.IPs, "geoip:ru")
-	if err := p.Normalize(rel); err != nil || len(p.Domains) != 3 || len(p.IPs) != 2 {
+	if err := p.Normalize(rel); err != nil || len(p.Domains) != len(localNames)+2 || len(p.IPs) != len(localNetworks)+1 {
 		t.Fatal("explicit project policy rejected", p, err)
 	}
 }

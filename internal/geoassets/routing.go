@@ -266,6 +266,9 @@ func (r *Routing) execute(ctx context.Context, db *sql.DB, project, actor string
 	if err != nil || saved.Release == nil {
 		return result, errors.New("Сохраните GeoAssets перед настройкой выдачи.")
 	}
+	if saved.Policy.Inline() && (in.Action == "apply" || automatic) {
+		return result, errors.New("Встроенные правила не требуют заголовка Happ.")
+	}
 	value := saved.happ()
 	j, err := loadJournal(ctx, r.Secrets, project)
 	if err != nil {

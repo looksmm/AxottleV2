@@ -166,6 +166,11 @@ func (p remotePanel) planTemplates(ctx context.Context, owners map[string]string
 		}
 		item.after = cloneTemplate(item.before)
 		policy.ConfigureXray(item.after, inject)
+		if policy.Inline() {
+			if err := CheckClientSelectors(item.after); err != nil {
+				return nil, fmt.Errorf("%s · %w", item.name, err)
+			}
+		}
 		plan = append(plan, item)
 	}
 	slices.SortFunc(plan, func(a, b templateUpdate) int { return strings.Compare(a.name, b.name) })

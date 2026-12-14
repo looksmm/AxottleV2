@@ -46,13 +46,16 @@ func (p *Policy) Equal(q *Policy) bool {
 // Recommended is region-neutral. Only a project's explicit policy may
 // bypass the tunnel for public domains or countries.
 func Recommended() Policy {
-	return Policy{Domains: []string{"geosite:private"}, IPs: []string{"geoip:private"}, Torrent: true}
+	return Policy{Domains: slices.Clone(localNames), IPs: slices.Clone(localNetworks), Torrent: true}
 }
 
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func normalize(v string, domains bool, rel *Release) (string, error) {
 	v = strings.ToLower(strings.TrimSpace(v))
+	if domains && rel.Tag == InlineTag && v == RussianZones {
+		return v, nil
+	}
 	prefix := "geoip:"
 	codes := rel.IP.Codes
 	if domains {
@@ -96,8 +99,13 @@ func normalize(v string, domains bool, rel *Release) (string, error) {
 	return kind + v, nil
 }
 func (p *Policy) Normalize(rel *Release) error {
-	if rel == nil || rel.Tag != p.Tag || !versionPattern.MatchString(p.Tag) {
+	if rel == nil || rel.Tag != p.Tag || !validPolicyTag(p.Tag) {
 		return errors.New("сначала проверьте выбранную версию баз")
+	}
+	if p.Inline() {
+		if err := p.validateInline(); err != nil {
+			return err
+		}
 	}
 	if p.Default {
 		if err := p.validateDNS(); err != nil {
@@ -159,6 +167,9 @@ func (p Policy) header(rel *Release, profile clientProfile) string {
 	return p.subscriptionHeader(rel, profile, 0)
 }
 func (p Policy) subscriptionHeader(rel *Release, profile clientProfile, updated int64) string {
+	if p.Inline() {
+		return ""
+	}
 	// Happ routes unmatched destinations directly if GlobalProxy is disabled.
 	data := object{
 		"Name": profile.Name, "GlobalProxy": "true", "Geoipurl": rel.IP.URL, "Geositeurl": rel.Site.URL,
@@ -237,7 +248,7 @@ func Load(ctx context.Context, db *sql.DB, project, flow string) (*Policy, error
 		return nil, err
 	}
 	var p Policy
-	if err = json.Unmarshal(raw, &p); err != nil || !versionPattern.MatchString(p.Tag) {
+	if err = json.Unmarshal(raw, &p); err != nil || !validPolicyTag(p.Tag) || p.Inline() && p.validateInline() != nil {
 		return nil, errors.New("invalid GeoAssets policy")
 	}
 	return &p, nil

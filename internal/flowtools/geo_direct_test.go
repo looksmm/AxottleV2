@@ -171,7 +171,7 @@ func TestGeoClientRoutesNoImplicitRegions(t *testing.T) {
 						torrents++
 					}
 				}
-				if strings.Contains(string(raw), "geoip:private") != c.local || torrents > 1 || (torrents == 1) != c.torrent {
+				if strings.Contains(string(raw), "192.168.0.0/16") != c.local || strings.Contains(string(raw), "geoip:") || strings.Contains(string(raw), "geosite:") || torrents > 1 || (torrents == 1) != c.torrent {
 					t.Fatal("local or BitTorrent routes changed")
 				}
 				if mode == ConfiguratorModeServerBalancer {
@@ -188,5 +188,28 @@ func TestGeoClientRoutesNoImplicitRegions(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestClientTemplateWithoutAssets(t *testing.T) {
+	for _, mode := range []string{ConfiguratorModeInjectHosts, ConfiguratorModeInjectHostsRelays, ConfiguratorModeServerBalancer} {
+		t.Run(mode, func(t *testing.T) {
+			in := balancedPoolInput()
+			in.Configurator.Mode = mode
+			p := geoassets.Recommended()
+			p.Default, p.Tag, p.Strategy = true, geoassets.InlineTag, "IPIfNonMatch"
+			p.ProxyDNS, p.FallbackDNS, p.DirectDNS = "cloudflare", "google", "yandex"
+			p.Domains = append(p.Domains, geoassets.RussianZones, "domain:sub.example.org")
+			in.GeoDirect = &p
+			plan, ok, err := buildDirectCompilePlan(in)
+			if !ok || err != nil || plan["status"] != "compiled" {
+				t.Fatal(err, plan["issues"])
+			}
+			body := plan["balancer_template"].(map[string]any)["body"]
+			b, _ := json.Marshal(body)
+			if geoassets.CheckClientSelectors(body) != nil || strings.Count(string(b), "ru|su|xn--p1ai") != 2 || strings.Count(string(b), "domain:sub.example.org") != 2 || !strings.Contains(string(b), "bittorrent") {
+				t.Fatal("routes or DNS changed")
+			}
+		})
 	}
 }
