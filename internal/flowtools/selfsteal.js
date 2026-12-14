@@ -27,7 +27,6 @@ async function query(path, method, headers = {}, body, signal) {
   return r.json();
 }
 const siteLabels={
-  local_https_verified:'Агент проверил сертификат и содержимое сайта по HTTPS на локальном порту 8443.',
   verified:'отдаёт опубликованный index.html · SHA-256 совпал',
   different_content:'отдаёт другую страницу · SHA-256 отличается',
   unverified_content:'сайт ответил, контрольная сумма не подтверждена',
@@ -38,6 +37,7 @@ const siteLabels={
   page_too_large:'страница превышает лимит проверки'
 };
 const publicationLabels = {
+  local_https_verified:'Агент проверил сертификат и содержимое сайта по HTTPS на локальном порту 8443.',
   installing:'Устанавливаем сайт…',
   checking_files:'Проверяем файлы шаблона…',
   waiting_dns:'Ждём обновления DNS. Панель повторит проверку автоматически.',
@@ -182,7 +182,7 @@ function showSite(view,result){
   if(view.install)view.install.inert=pending;
   // The upstream library describes the local stage even after HTTPS is verified.
   if(view.install){
-    view.box.toggleAttribute('data-axo-site-published',['verified','verified_origin','verification_limited'].includes(result.state));
+    view.box.toggleAttribute('data-axo-site-published',['verified','verified_origin','verification_limited','local_https_verified'].includes(result.state));
     for(const element of view.box.children){
       if(element===view.line)continue;
       if(text&&!element.hidden){element.hidden=true;element.dataset.axoLocalStage='';}
@@ -258,6 +258,14 @@ function siteRows(){
     if(!cell)continue;
     const verify=row.querySelector('button[title="Проверить"]');
     if(verify)verify.hidden=true;
+    if(row.dataset.axoSiteNative){
+      const previous=siteViews.get(cell);
+      if(previous){
+        previous.seq++;showSite(previous,{state:'idle'});
+        visibleSites.unobserve(cell);previous.line.remove();siteViews.delete(cell);
+      }
+      continue;
+    }
     if(node)siteStatus(cell,node,install);else resolveSiteRow(row,cell,install);
   }
 }

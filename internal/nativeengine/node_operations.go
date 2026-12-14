@@ -955,48 +955,6 @@ func (a *APIPlane) handleVerifyDecoyDeployment(w http.ResponseWriter, r *http.Re
 	})
 }
 
-func (a *APIPlane) handleDeleteDecoyDeployment(w http.ResponseWriter, r *http.Request, depID string) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if !op.Can("nodes.operate") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
-		return
-	}
-	var nodeID, domain, slug string
-	if err := a.db.QueryRowContext(r.Context(), `SELECT coalesce(d.node_id,''),d.domain,t.slug FROM decoy_site_deployments d JOIN decoy_site_templates t ON t.id=d.template_id WHERE d.id=$1`, depID).Scan(&nodeID, &domain, &slug); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			storageFailure(w)
-			return
-		}
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
-		return
-	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
-		writeJSON(w, code, map[string]string{"error": "node unavailable"})
-		return
-	}
-	taskID, receipt, message, taskErr := a.runAgentTaskSync(r.Context(), nodeID, "decoy.remove", map[string]any{"slug": slug, "deployment_id": depID}, op.Username, 45*time.Second)
-	_, confirmed := receipt["removed"].(bool)
-	if taskErr == nil && (!confirmed || strField(receipt, "slug") != slug || strField(receipt, "deployment_id") != depID) {
-		taskErr = errors.New("agent did not confirm removal of this deployment")
-		message = taskErr.Error()
-	}
-	if taskErr != nil {
-		a.recordAudit(r.Context(), op, "selfsteal.delete", "node", nodeID, domain, "Удаление SelfSteal сайта", false)
-		writeJSON(w, 502, map[string]any{"error": message, "task_id": taskID})
-		return
-	}
-	result, err := a.db.ExecContext(r.Context(), `DELETE FROM decoy_site_deployments WHERE id = $1`, depID)
-	if !changedRow(w, result, err) {
-		return
-	}
-	a.recordAudit(r.Context(), op, "selfsteal.delete", "node", nodeID, domain, "Удаление SelfSteal сайта", true)
-	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": depID})
-}
-
 func (a *APIPlane) recordAudit(ctx context.Context, op *Operator, action, resType, resID, resName, summary string, ok bool) {
 	if a == nil || a.db == nil {
 		return

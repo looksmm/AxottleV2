@@ -129,3 +129,29 @@ func TestWatcherIgnoresEarlierInstallAndVerification(t *testing.T) {
 		t.Fatal(result, step)
 	}
 }
+
+func TestMonitorSkipsPublicPublishForLocalTLSAndRemoval(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		var state watchState
+		d := &state.Deployment
+		d.ID, d.Node, d.Template, d.Enabled = "site", "node", "template", true
+		m := &d.Metadata
+		m.Task, m.Status, m.Kind, m.Scheduled = "task", "succeeded", "decoy.install", time.Now().Format(time.RFC3339Nano)
+		m.LocalTLS = local
+		if !local {
+			m.Removal = "remove"
+		}
+		reads := 0
+		got := monitorInstall(httptest.NewRequest("POST", "/", nil), "node", "", time.Now(), func(_ *http.Request, path string, out any) int {
+			reads++
+			if path != "/api/v1/nodes/node/selfsteal" || reads != 1 {
+				t.Fatal(path)
+			}
+			*out.(*watchState) = state
+			return 200
+		}, func(_ *http.Request, path string, _ any) int { t.Fatal(path); return 500 }, func(time.Duration) bool { return reads < 2 })
+		if got != "" || reads != 1 {
+			t.Fatal(got, reads)
+		}
+	}
+}

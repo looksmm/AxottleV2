@@ -77,3 +77,9 @@ test('port checking helpers are removed from selfsteal.js',()=>{
   assert.equal(typeof c.flowPorts,'undefined');
   assert.equal(typeof c.showPorts,'undefined');
 });
+
+test('locally verified HTTPS is a publication result, not a failed probe',()=>{
+  const text=load().siteMessage({state:'local_https_verified'});
+  assert.match(text,/проверил сертификат.*HTTPS.*8443/);
+  assert.doesNotMatch(text,/не подтвердила/);
+});

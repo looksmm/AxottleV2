@@ -172,7 +172,7 @@ func (a *APIPlane) handleGetNodeSelfsteal(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 200, map[string]any{"validation": v, "deployment": dep, "deployments": list, "items": list})
 }
 
-var errSiteBusy = errors.New("Установка на этой ноде уже запущена.")
+var errSiteBusy = errors.New("На этой ноде уже выполняется установка или удаление сайта.")
 var errSiteBundle = errors.New("Для этого шаблона нет файлов в текущей версии Axottle.")
 var errSiteChanged = errors.New("Данные ноды изменились. Повторите проверку.")
 
@@ -187,7 +187,6 @@ func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, 
 		return "", err
 	}
 	defer tx.Rollback()
-	var busy bool
 	var locked string
 	err = tx.QueryRowContext(ctx, `SELECT n.id FROM nodes n JOIN agents a ON a.node_id=n.id WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND lower(n.domain)=$3 AND n.ip=$4
  AND a.id=$5 AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' FOR UPDATE OF n`, v.Node, v.project, v.Domain, v.IP, v.agent).Scan(&locked)
@@ -197,12 +196,8 @@ func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, 
 	if err != nil {
 		return "", err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_tasks WHERE node_id=$1 AND kind IN ('decoy.install','decoy.remove') AND status IN ('pending','leased','running'))`, v.Node).Scan(&busy)
-	if err != nil {
+	if err = checkSiteQueue(ctx, tx, v.Node); err != nil {
 		return "", err
-	}
-	if busy {
-		return "", errSiteBusy
 	}
 	var id, old string
 	err = tx.QueryRowContext(ctx, `SELECT id,template_id FROM decoy_site_deployments WHERE node_id=$1 AND lower(domain)=$2 ORDER BY enabled DESC,updated_at DESC LIMIT 1 FOR UPDATE`, v.Node, v.Domain).Scan(&id, &old)
@@ -244,7 +239,7 @@ func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, 
 	}
 	meta, _ := json.Marshal(map[string]any{"last_task_id": task, "last_task_kind": "decoy.install", "last_task_status": "pending", "last_install_scheduled_at": now, "requested_template_id": template})
 	_, err = tx.ExecContext(ctx, `INSERT INTO decoy_site_deployments(id,node_id,template_id,domain,enabled,web_server,deploy_status,metadata_json)
- VALUES($1,$2,$3,$4,true,'nginx','installing',$5::jsonb) ON CONFLICT(id) DO UPDATE SET deploy_status='installing',metadata_json=decoy_site_deployments.metadata_json || excluded.metadata_json,updated_at=now()`, id, v.Node, template, v.Domain, string(meta))
+ VALUES($1,$2,$3,$4,true,'nginx','installing',$5::jsonb) ON CONFLICT(id) DO UPDATE SET deploy_status='installing',metadata_json=(decoy_site_deployments.metadata_json - 'remove_task_id' - 'remove_error') || excluded.metadata_json,updated_at=now()`, id, v.Node, template, v.Domain, string(meta))
 	if err != nil {
 		return "", err
 	}
@@ -302,7 +297,7 @@ func (a *APIPlane) handleDeployNodeSelfsteal(w http.ResponseWriter, r *http.Requ
 	case errors.Is(err, context.DeadlineExceeded):
 		writeJSON(w, 202, map[string]any{"task_id": task, "status": "installing"})
 	case err != nil:
-		writeJSON(w, 502, map[string]any{"task_id": task, "error": msg})
+		siteTaskError(w, task, msg)
 	default:
 		writeJSON(w, 200, map[string]any{"task_id": task, "ok": true, "result": res})
 	}
@@ -344,6 +339,6 @@ func finishSite(ctx context.Context, tx *sql.Tx, node, task, status, raw string)
  deployed_path=CASE WHEN $2 THEN $4 ELSE deployed_path END,
  web_server=CASE WHEN $2 THEN 'nginx' ELSE web_server END,
  last_deployed_at=CASE WHEN $2 THEN now() ELSE last_deployed_at END,
- metadata_json=(metadata_json-'requested_template_id') || $5::jsonb,updated_at=now() WHERE id=$1`, id, status == "succeeded", template, path, string(update))
+ metadata_json=(metadata_json-'requested_template_id'-'last_error'-'last_verify_error') || $5::jsonb,updated_at=now() WHERE id=$1`, id, status == "succeeded", template, path, string(update))
 	return err
 }

@@ -63,6 +63,8 @@ type watchState struct {
 		Enabled  bool
 		Metadata struct {
 			Scheduled string `json:"last_install_scheduled_at"`
+			LocalTLS  bool   `json:"local_tls"`
+			Removal   string `json:"remove_task_id"`
 			Kind      string `json:"last_task_kind"`
 			Status    string `json:"last_task_status"`
 			Task      string `json:"last_task_id"`
@@ -201,6 +203,11 @@ func monitorInstall(r *http.Request, node, taskID string, started time.Time, rea
 		}
 		d := state.Deployment
 		m := d.Metadata
+		// Local HTTPS has its own verified installation receipt. Do not start
+		// a second public verification or republish during a removal.
+		if m.Removal != "" || (m.LocalTLS && m.Status == success) {
+			return ""
+		}
 		if d.Node != node || !id.MatchString(d.ID) || !d.Enabled || d.Template == "" {
 			return ""
 		}

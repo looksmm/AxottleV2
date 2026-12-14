@@ -46,7 +46,6 @@ func TestNativeOperationResults(t *testing.T) {
  IF NEW.payload_json NOT IN ('{"slug":"example-site","deployment_id":"site"}'::jsonb,
  jsonb_build_object('slug','example-site','deployment_id','site','domain','example.test','expected_version','v1','expected_index_sha256',repeat('a',64))) THEN RAISE EXCEPTION 'verify payload'; END IF;
  NEW.result_json=jsonb_build_object('slug','example-site','deployment_id','site','active_version','v1','drift_detected',false,'local_index_sha256',repeat('a',64),'public_ok',NEW.payload_json ? 'domain');
- WHEN 'decoy.remove' THEN IF NEW.payload_json <> '{"slug":"example-site","deployment_id":"site"}'::jsonb THEN RAISE EXCEPTION 'remove payload'; END IF; NEW.result_json=jsonb_build_object('slug','example-site','deployment_id','site','removed',false);
  WHEN 'geo.sync' THEN IF NEW.payload_json->'files'->0->>'name'<>'geoip.dat' THEN RAISE EXCEPTION 'geo payload';END IF;NEW.result_json='{"files":[{"name":"geoip.dat","status":"skipped_same_hash"}]}';
  WHEN 'scanner_guard.status' THEN IF NEW.payload_json ? 'action' THEN RAISE EXCEPTION 'scanner payload'; END IF;NEW.result_json='{"state":"disabled"}';
  WHEN 'logs.tail' THEN IF NEW.payload_json <> '{"source":"docker:remnanode","lines":120}'::jsonb THEN RAISE EXCEPTION 'logs payload'; END IF;
@@ -99,14 +98,10 @@ func TestNativeOperationResults(t *testing.T) {
 	call("POST", "abuse/incidents/missing/close", "{}", 404, "error")
 	call("PATCH", "settings/general", `{"settings":{"panel.name":"Changed","panel.timezone":"unknown/zone"}}`, 400, "error")
 	call("GET", "settings/general", "", 200, `"settings":{}`)
-	fixtureSQL(t, db, `ALTER TABLE agent_tasks ADD CHECK(kind<>'decoy.remove')`)
-	call("DELETE", "decoy/deployments/site", "", 502, "error")
-	fixtureSQL(t, db, `ALTER TABLE agent_tasks DROP CONSTRAINT agent_tasks_kind_check`)
-	fixtureSQL(t, db, `CREATE FUNCTION refuse_site_delete() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'fixture failure';END$$;
- CREATE TRIGGER refuse_delete BEFORE DELETE ON decoy_site_deployments FOR EACH ROW EXECUTE FUNCTION refuse_site_delete()`)
-	call("DELETE", "decoy/deployments/site", "", 503, "error")
-	fixtureSQL(t, db, "DROP TRIGGER refuse_delete ON decoy_site_deployments")
-	call("DELETE", "decoy/deployments/site", "", 200, `"ok":true`)
+	// A disconnected agent must not receive a destructive task that could
+	// unexpectedly run on the next enrollment. Callback cases use a real
+	// AgentPlane in TestSiteRemovalPostgres.
+	call("DELETE", "decoy/deployments/site", "", 409, "агента")
 	call("DELETE", "nodes/node/domains/dom", "", 200, `"ok":true`)
 	call("DELETE", "nodes/node/domains/dom", "", 404, "error")
 	for _, tc := range []struct{ table, path, method, body string }{
