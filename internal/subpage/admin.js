@@ -12,6 +12,7 @@ axottle-subpage .preview .tools{display:flex;align-items:center;gap:12px;flex-wr
 axottle-subpage .preview iframe{display:block;margin:auto;border:1px solid var(--axo-border);border-radius:14px;width:100%;height:min(78dvh,820px);background:#f4f8fc}
 axottle-subpage .preview.mobile iframe{max-width:390px}
 
+axottle-subpage .delivery-info{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr));gap:12px;overflow-wrap:anywhere}
 axottle-subpage .split{display:grid;grid-template-columns:minmax(265px, .8fr) minmax(0,1.35fr);gap:20px;align-items:start}
 axottle-subpage .field{display:grid;gap:6px;min-width:0}
 axottle-subpage input:not([type=checkbox]),axottle-subpage select,axottle-subpage textarea{width:100%}
@@ -119,8 +120,11 @@ class Editor extends HTMLElement {
    </section>`
        : ''
    }
+   ${this.cid ? '<section class="stack" data-delivery></section>' : ''}
    ${body}</div>`;
     decoratePanel(this);
+    const delivery = this.querySelector('[data-delivery]');
+    if (delivery) this.serverStatus(delivery);
     this.querySelector('[data-refresh]').onclick = () => {
       if (this.leave()) this.load(this.cid, this.pid);
     };
@@ -136,6 +140,82 @@ class Editor extends HTMLElement {
           }
           this.load(key === 'connection' ? pick.value : this.cid, key === 'connection' ? '' : pick.value);
         };
+    }
+  }
+  async serverStatus(slot, action, previous) {
+    const { signal } = this.cancel;
+    const project = this.project;
+    const connection = this.cid;
+    if (signal.aborted || workspace() !== project || !this.contains(slot)) return;
+    if (action) {
+      const prompts = {
+        install: 'Запустить службу на подготовленном сервере? DNS останется без изменений.',
+        update: 'Применить подготовленную сборку? Во время обновления возможен короткий перерыв в выдаче.',
+        move: 'Перенести выдачу на ' + previous.target + '? Это изменит DNS для всех ссылок домена.',
+        rollback: 'Вернуть выдачу на ' + previous.origin + '? Это изменит DNS для всех ссылок домена.',
+      };
+      if (['move', 'rollback'].includes(action)) {
+        const name = prompt(prompts[action] + '\nДля подтверждения введите ' + previous.domain);
+        if (name === null) return;
+        if (name.trim() !== previous.domain) {
+          this.show('Домен не совпадает. Запись DNS не изменена.', true);
+          return;
+        }
+      } else if (!confirm(prompts[action])) return;
+    }
+    const display = (content) => {
+      slot.innerHTML = content;
+      decoratePanel(slot);
+      for (const button of slot.querySelectorAll('button[data-server-action]')) {
+        button.onclick = () => this.serverStatus(slot, button.dataset.serverAction, current);
+      }
+    };
+    let current;
+    const check = '<button type="button" data-server-action="" data-icon="refresh">Проверить</button>';
+    slot.innerHTML = '<h2>Сервер выдачи</h2><p role="status">' +
+      (action ? 'Выполняется операция. Дождитесь подтверждения…' : 'Проверяем DNS, HTTPS и синхронизацию…') + '</p>';
+    try {
+      const response = await fetch('/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: connection }), {
+        method: action ? 'POST' : 'GET',
+        headers: { 'X-Axottle-Project': project, 'Content-Type': 'application/json' },
+        body: action ? JSON.stringify({ action, domain: previous.domain, revision: previous.revision }) : undefined,
+        signal, cache: 'no-store',
+      });
+      const result = await response.json().catch(() => ({}));
+      if (signal.aborted || !this.contains(slot) || project !== workspace() || connection !== this.cid) return;
+      if (!response.ok) throw Error(result.error || 'Служба не ответила. Повторите проверку.');
+      if (result.project_id !== project || result.connection_id !== connection) throw Error('Выберите подключение заново.');
+      const s = current = result.server;
+      if (!s) {
+        display(`<div class="row"><div><h2>Сервер выдачи</h2><p>Внешний сервер не подключён. Действует текущая выдача Remnawave.</p></div>
+          <a class="button" target="_blank" rel="noopener noreferrer" href="https://github.com/looksmm/axottle/blob/main/docs/subscription-page.md#сервер-выдачи">Как подключить</a></div>`);
+        return;
+      }
+      if (action === 'rollback') return this.serverStatus(slot);
+      const active = s.current === s.target;
+      const button = (op, text, disabled = false) =>
+        `<button type="button" data-server-action="${op}" ${disabled ? 'disabled' : ''}>${text}</button>`;
+      const status = s.ready ? (active ? 'Выдача активна' : 'Готов к переносу') : 'Требуется проверка';
+      display(`<div class="row"><div class="actions"><h2>Сервер выдачи</h2><span class="state ${s.ready ? 'live' : ''}">${status}</span></div>
+        <div class="actions">${check}${result.manage ? (
+          (s.installed ? button('update', 'Обновить службу') : !active ? button('install', 'Установить') : '') +
+          (active ? button('rollback', 'Вернуть на ' + esc(s.origin), !s.origin_ready) :
+            button('move', 'Перенести', !s.ready || !s.origin_ready))) : ''}</div></div>
+        <div class="delivery-info">
+          <div><small>Домен подписок</small><strong>${esc(s.domain)}</strong></div>
+          <div><small>Сейчас в DNS</small>${esc(s.current)}</div>
+          <div><small>Сервер выдачи</small>${esc(s.target)}</div>
+          <div><small>HTTPS</small>${s.https ? 'Сертификат · ' + esc(s.days) + ' дн.' : 'Нет подтверждения'}</div>
+          <div><small>Remnawave</small>${s.synced ? 'Синхронизировано · ' + esc(s.pages) : 'Нет синхронизации'}</div>
+        </div>
+        <p>Проверка с исходного сервера · ${s.checked ? (s.healthy ? 'Страница и выдача доступны' : 'Ошибка') + ' · ' + new Date(s.checked * 1000).toLocaleString('ru-RU') : 'Нет свежих данных'}</p>
+        ${s.problem ? '<p class="err">' + esc(s.problem) + '</p>' : ''}
+        ${!s.origin_ready ? '<p class="err">Проверка прежнего сервера не прошла. Изменение DNS приостановлено.</p>' : ''}
+        <p>${action === 'move' ? 'Запись DNS обновлена. Пока обновляется кэш, часть клиентов обращается к прежнему адресу. ' : ''}
+        Перенос касается всех ссылок этого домена. Домены франшиз настраиваются отдельно.</p>`);
+    } catch (e) {
+      if (!signal.aborted && this.contains(slot))
+        display(`<div class="row"><div><h2>Сервер выдачи</h2><p class="err">${esc(e.message)}</p></div>${check}</div>`);
     }
   }
   async preview() {
@@ -245,7 +325,7 @@ class Editor extends HTMLElement {
       this.show(
         'Страница «' +
           data.name +
-          '» сохранена и перечитана из Remnawave. Чтобы обновить кэш, перезапустите службу страницы подписок.',
+          '» сохранена и перечитана из Remnawave. При включённой синхронизации изменения появятся после следующей проверки.',
       );
     } catch (e) {
       if (!signal.aborted) this.show(e.message, true);

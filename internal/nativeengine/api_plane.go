@@ -192,6 +192,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		a.handleGeoDirect(w, r, strings.TrimPrefix(key, "direct/"))
 		return true
 	}
+	if p == "/api/v1/subscription-page/server" && !a.HasEngine {
+		a.subscriptionServer(w, r)
+		return true
+	}
 	if p == "/api/v1/subscription-page/remnawave" && !a.HasEngine {
 		a.handleSubscriptionPage(w, r)
 		return true

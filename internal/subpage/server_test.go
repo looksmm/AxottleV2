@@ -1,0 +1,140 @@
+package subpage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func sampleServer() Server {
+	return Server{Project: "p", Connection: "c", Target: "192.0.2.1", Origin: "192.0.2.2", Domain: "sub.example.org", Prefix: "app",
+		TargetKey: "SHA256:" + strings.Repeat("a", 43), OriginKey: "SHA256:" + strings.Repeat("b", 43), Identity: "/private/key"}
+}
+
+func TestServerInventory(t *testing.T) {
+	s := sampleServer()
+	file := filepath.Join(t.TempDir(), "inventory")
+	t.Setenv("AXOTTLE_SUBSCRIPTION_SERVER", file)
+	data, _ := json.Marshal(s)
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	v, err := LoadServer("p", "c")
+	if err != nil || v == nil || *v != s {
+		t.Fatal(err)
+	}
+	for _, x := range [][2]string{{"other", "c"}, {"p", "other"}} {
+		if v, err = LoadServer(x[0], x[1]); v != nil || err != nil {
+			t.Fatal("cross-project disclosure")
+		}
+	}
+	if err = os.Chmod(file, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = LoadServer("p", "c"); !errors.Is(err, ErrInventory) {
+		t.Fatal("accepted readable config")
+	}
+	for _, ip := range []string{"127.0.0.1", "169.254.169.254", "10.0.0.1", "public.example", s.Origin} {
+		s.Target = ip
+		if s.valid() {
+			t.Fatal("unexpected target", ip)
+		}
+	}
+}
+
+func TestServerActions(t *testing.T) {
+	s := sampleServer()
+	for _, tc := range []struct {
+		name, op                       string
+		fail, offline, stale, conflict bool
+		want                           error
+	}{
+		{"monitor", "check", false, false, false, false, nil},
+		{"new installation", "install", false, false, false, false, nil},
+		{"update", "update", false, false, false, false, nil},
+		{"cutover", "move", false, false, false, false, nil},
+		{"outage", "move", false, true, false, false, ErrNotReady},
+		{"probe failed", "move", true, false, false, false, ErrNotReady},
+		{"stale version", "move", false, false, true, false, ErrChanged},
+		{"unexpected IP", "move", false, false, false, true, ErrDNS},
+		{"rollback during outage", "rollback", false, true, false, false, nil},
+		{"arbitrary commands", "echo", false, false, false, false, ErrChanged},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := s.Origin
+			if tc.op == "rollback" {
+				current = s.Target
+			}
+			rev := s.revision(current)
+			if tc.stale {
+				rev = "old"
+			}
+			if tc.conflict {
+				current = "203.0.113.1"
+			}
+			var writes []string
+			call := func(ctx context.Context, origin bool, op string) (remoteState, error) {
+				if op != "check" && op != "status" {
+					writes = append(writes, op)
+				}
+				if origin {
+					switch op {
+					case "move":
+						current = s.Target
+					case "rollback":
+						current = s.Origin
+					case "status":
+					default:
+						t.Fatal(op)
+					}
+					return remoteState{OriginReady: true, Healthy: !tc.fail, Checked: 1, Current: current}, nil
+				}
+				if tc.offline {
+					if tc.op == "rollback" {
+						t.Fatal("rollback contacted target")
+					}
+					return remoteState{}, ErrRemote
+				}
+				return remoteState{Installed: true, HTTPS: true, Days: 2, Synced: true, Pages: 2}, nil
+			}
+			r, e := s.run(t.Context(), tc.op, rev, s.Domain, call)
+			if !errors.Is(e, tc.want) {
+				t.Fatalf("got %v want %v", e, tc.want)
+			}
+			if e != nil || tc.op == "check" {
+				if len(writes) != 0 {
+					t.Fatal(writes)
+				}
+			} else if len(writes) != 1 || writes[0] != tc.op || r.Current != current || r.Revision != s.revision(current) {
+				t.Fatal(writes, r)
+			}
+		})
+	}
+}
+
+func TestServerDoesNotPublishUnverified(t *testing.T) {
+	s := sampleServer()
+	for _, dst := range []remoteState{
+		{}, {Installed: true, HTTPS: false, Days: 60, Synced: true, Pages: 4},
+		{Installed: true, HTTPS: true, Days: 60, Synced: true},
+		{Installed: true, HTTPS: true, Days: 60, Pages: 3},
+		{Installed: true, HTTPS: true, Days: 0, Synced: true, Pages: 4},
+	} {
+		call := func(ctx context.Context, origin bool, op string) (remoteState, error) {
+			if op == "status" {
+				return remoteState{OriginReady: true, Current: s.Origin, Healthy: true, Checked: 1}, nil
+			}
+			if op != "check" {
+				t.Fatal("changed DNS")
+			}
+			return dst, nil
+		}
+		if _, e := s.run(t.Context(), "move", s.revision(s.Origin), s.Domain, call); !errors.Is(e, ErrNotReady) {
+			t.Fatal(e)
+		}
+	}
+}

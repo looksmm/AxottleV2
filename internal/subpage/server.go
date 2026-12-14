@@ -1,0 +1,256 @@
+package subpage
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// The inventory and restricted SSH key are provisioned by the host administrator.
+// No HTTP parameter can supply an address, credential, shell command or image.
+type Server struct {
+	Project, Connection, Domain, Prefix, Target, Origin, TargetKey, OriginKey, Identity string
+}
+
+type Report struct {
+	Healthy     bool   `json:"healthy"`
+	Checked     int64  `json:"checked"`
+	Domain      string `json:"domain"`
+	Prefix      string `json:"prefix"`
+	Target      string `json:"target"`
+	Origin      string `json:"origin"`
+	Current     string `json:"current"`
+	Revision    string `json:"revision"`
+	Installed   bool   `json:"installed"`
+	Ready       bool   `json:"ready"`
+	HTTPS       bool   `json:"https"`
+	OriginReady bool   `json:"origin_ready"`
+	Synced      bool   `json:"synced"`
+	Pages       int    `json:"pages"`
+	Days        int    `json:"days"`
+	Problem     string `json:"problem,omitempty"`
+}
+
+type remoteState struct {
+	Healthy                                          bool
+	Checked                                          int64
+	Domain, Target, Origin, Prefix, Current, Problem string
+	Installed, HTTPS, Synced, OriginReady            bool
+	Pages, Days                                      int
+}
+
+type remoteCall func(context.Context, bool, string) (remoteState, error)
+
+var (
+	ErrInventory = errors.New("Проверьте параметры сервера выдачи на Core.")
+	ErrChanged   = errors.New("Настройки сервера или запись DNS изменились. Повторите проверку.")
+	ErrNotReady  = errors.New("Сервер не прошёл проверку. DNS остался без изменений.")
+	ErrRemote    = errors.New("Нет подтверждения от службы выдачи. Проверьте подключение и текущее состояние.")
+	ErrDNS       = errors.New("Нет подтверждения от менеджера DNS. Проверьте текущую запись перед повтором.")
+	fingerprint  = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
+	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	urlPrefix    = regexp.MustCompile(`^[a-zA-Z0-9_-]{0,100}$`)
+)
+
+func privateFile(path string) ([]byte, error) {
+	st, e := os.Lstat(path)
+	if e != nil || !filepath.IsAbs(path) || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Size() > 16384 {
+		return nil, ErrInventory
+	}
+	return os.ReadFile(path)
+}
+
+func LoadServer(project, connection string) (*Server, error) {
+	path := os.Getenv("AXOTTLE_SUBSCRIPTION_SERVER")
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := privateFile(path)
+	var s Server
+	if err != nil || json.Unmarshal(raw, &s) != nil || !s.valid() {
+		return nil, ErrInventory
+	}
+	if s.Project != project || s.Connection != connection {
+		return nil, nil
+	}
+	return &s, nil
+}
+
+func (s Server) valid() bool {
+	if s.Project == "" || s.Connection == "" || len(s.Domain) > 253 || !strings.Contains(s.Domain, ".") || !urlPrefix.MatchString(s.Prefix) || s.Target == s.Origin || !filepath.IsAbs(s.Identity) || !fingerprint.MatchString(s.TargetKey) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
+		return false
+	}
+	for _, label := range strings.Split(s.Domain, ".") {
+		if !dnsLabel.MatchString(label) {
+			return false
+		}
+	}
+	for _, ip := range []string{s.Target, s.Origin} {
+		a, err := netip.ParseAddr(ip)
+		if err != nil || !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() {
+			return false
+		}
+	}
+	return true
+}
+
+func (s Server) call(ctx context.Context, origin bool, op string) (remoteState, error) {
+	var out remoteState
+	host, key := s.Target, s.TargetKey
+	if origin {
+		host, key = s.Origin, s.OriginKey
+	}
+	raw, err := privateFile(s.Identity)
+	if err != nil {
+		return out, ErrInventory
+	}
+	signer, err := ssh.ParsePrivateKey(raw)
+	if err != nil {
+		return out, ErrInventory
+	}
+	cfg := &ssh.ClientConfig{User: "root", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyAlgorithms: []string{ssh.KeyAlgoED25519}, HostKeyCallback: func(_ string, _ net.Addr, p ssh.PublicKey) error {
+		if ssh.FingerprintSHA256(p) != key {
+			return ErrInventory
+		}
+		return nil
+	}}
+	addr := net.JoinHostPort(host, "22")
+	conn, err := (&net.Dialer{Timeout: 4 * time.Second}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return out, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(18 * time.Second)
+	if op == "install" || op == "update" {
+		deadline = time.Now().Add(105 * time.Second)
+	}
+	if op == "move" || op == "rollback" {
+		deadline = time.Now().Add(65 * time.Second)
+	}
+	if err = conn.SetDeadline(deadline); err != nil {
+		return out, err
+	}
+	link, ch, req, err := ssh.NewClientConn(conn, addr, cfg)
+	if err != nil {
+		return out, err
+	}
+	client := ssh.NewClient(link, ch, req)
+	defer client.Close()
+	session, err := client.NewSession()
+	if err != nil {
+		return out, err
+	}
+	defer session.Close()
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		return out, err
+	}
+	if err = session.Start(op); err != nil {
+		return out, err
+	}
+	msg, err := io.ReadAll(io.LimitReader(stdout, 4097))
+	if err != nil || len(msg) > 4096 || session.Wait() != nil || json.Unmarshal(msg, &out) != nil ||
+		out.Domain != s.Domain || out.Target != s.Target || out.Origin != s.Origin || out.Prefix != s.Prefix {
+		return remoteState{}, ErrRemote
+	}
+	return out, nil
+}
+
+func (s Server) revision(current string) string {
+	raw, _ := json.Marshal(s)
+	sum := sha256.Sum256(append(raw, current...))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s Server) Run(ctx context.Context, action, rev, domain string) (Report, error) {
+	return s.run(ctx, action, rev, domain, s.call)
+}
+
+func (s Server) run(ctx context.Context, action, rev, domain string, call remoteCall) (Report, error) {
+	r := Report{Domain: s.Domain, Target: s.Target, Origin: s.Origin, Prefix: s.Prefix}
+	switch action {
+	case "check", "install", "update", "move", "rollback":
+	default:
+		return r, ErrChanged
+	}
+	origin, err := call(ctx, true, "status")
+	if err != nil || (origin.Current != s.Origin && origin.Current != s.Target) {
+		return r, ErrDNS
+	}
+	r.Current = origin.Current
+	r.OriginReady = origin.OriginReady
+	r.Healthy, r.Checked = origin.Healthy, origin.Checked
+	r.Revision = s.revision(r.Current)
+	if action != "check" && (rev != r.Revision || domain != s.Domain) {
+		return r, ErrChanged
+	}
+	if action == "move" && r.Current != s.Origin || action == "rollback" && r.Current != s.Target || action == "install" && r.Current == s.Target {
+		return r, ErrChanged
+	}
+	// Returning to the original host must also work during a target outage.
+	if action != "rollback" {
+		op := "check"
+		if action == "install" || action == "update" {
+			op = action
+		}
+		dst, e := call(ctx, false, op)
+		if e != nil {
+			if op != "check" {
+				return r, ErrRemote
+			}
+			r.Problem = ErrRemote.Error()
+		} else {
+			r.Installed, r.HTTPS, r.Synced, r.Pages, r.Days = dst.Installed, dst.HTTPS, dst.Synced, dst.Pages, dst.Days
+			r.Ready = r.Installed && r.HTTPS && r.Days >= 1 && r.Synced && r.Pages > 0 && dst.Problem == "" && r.Healthy && r.Checked > 0
+			switch {
+			case dst.Problem == "busy":
+				r.Problem = "Выполняется другое действие. Повторите проверку позже."
+			case dst.Problem != "":
+				r.Problem = "Ошибка службы выдачи. Проверьте Docker и параметры подключения."
+			case !r.Installed:
+				r.Problem = "Служба выдачи ещё не запущена."
+			case !r.HTTPS || r.Days < 1:
+				r.Problem = "Проверьте HTTPS, срок сертификата и файлы «Горизонта»."
+			case !r.Synced || r.Pages < 1:
+				r.Problem = "Ожидается синхронизация страниц Remnawave."
+			case r.Checked == 0:
+				r.Problem = "Нет свежего результата внешней проверки. Проверьте таймер на исходном сервере."
+			case !r.Healthy:
+				r.Problem = "Не прошла внешняя проверка страницы или обновления подписки."
+			}
+		}
+		if action != "move" {
+			return r, nil
+		}
+		if !r.Ready || !r.OriginReady {
+			return r, ErrNotReady
+		}
+	} else if !r.OriginReady {
+		return r, ErrNotReady
+	}
+	want := s.Target
+	if action == "rollback" {
+		want = s.Origin
+	}
+	result, err := call(ctx, true, action)
+	if err != nil || result.Current != want {
+		return r, ErrDNS
+	}
+	r.Current = want
+	r.Revision = s.revision(want)
+	return r, nil
+}

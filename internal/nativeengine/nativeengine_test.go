@@ -146,6 +146,8 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		wantHandled  bool
 	}{
 		{http.MethodGet, "/api/v1/auth/me", true},
+		{http.MethodGet, "/api/v1/subscription-page/server", true},
+		{http.MethodPost, "/api/v1/subscription-page/server", true},
 		{http.MethodGet, "/api/v1/subscription-page/remnawave", true},
 		{http.MethodPut, "/api/v1/subscription-page/remnawave", true},
 		{http.MethodGet, "/api/v1/subscription-page/horizon/page", false},

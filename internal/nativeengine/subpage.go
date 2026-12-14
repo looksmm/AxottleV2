@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/looksmm/axottle/internal/remnapage"
 	"github.com/looksmm/axottle/internal/subpage"
@@ -150,3 +151,84 @@ func (a *APIPlane) handleSubscriptionPage(w http.ResponseWriter, r *http.Request
 }
 
 type pageWriteLocks [16]sync.Mutex
+
+var serverChange sync.Mutex
+
+func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	op, ok := a.requireOperator(w, r)
+	if !ok {
+		return
+	}
+	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
+	pid, cid := r.Header.Get("X-Axottle-Project"), r.URL.Query().Get("connection_id")
+	manage := op.Can("subscription_page.deploy") && op.Can("remnawave.manage") && op.Can("nodes.operate") && op.Can("settings.manage")
+	if pid == "" || !op.allowsResource(r, pid) || !op.Can("subscription_page.view") || r.Method != "GET" && !manage {
+		fail(403, "Недостаточно прав для управления сервером выдачи.")
+		return
+	}
+	if r.Method != "GET" && r.Method != "POST" {
+		w.Header().Set("Allow", "GET, POST")
+		fail(405, "Неверный метод.")
+		return
+	}
+	var exists bool
+	if cid == "" || a.db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT FROM remnawave_connections WHERE project_id=$1 AND id=$2)", pid, cid).Scan(&exists) != nil || !exists {
+		fail(404, "Подключение проекта не найдено.")
+		return
+	}
+	cfg, err := subpage.LoadServer(pid, cid)
+	if err != nil {
+		fail(503, err.Error())
+		return
+	}
+	result := map[string]any{"project_id": pid, "connection_id": cid, "manage": manage, "server": nil}
+	if cfg == nil {
+		if r.Method != "GET" {
+			fail(404, "Сервер выдачи не настроен.")
+			return
+		}
+		writeJSON(w, 200, result)
+		return
+	}
+	var in struct{ Action, Revision, Domain string }
+	if r.Method == "POST" {
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&in) != nil || decoder.Decode(new(any)) != io.EOF || in.Revision == "" || in.Domain != cfg.Domain {
+			fail(400, "Проверьте домен и версию настроек.")
+			return
+		}
+		switch in.Action {
+		case "install", "update", "move", "rollback":
+		default:
+			fail(400, "Неизвестное действие.")
+			return
+		}
+		if !serverChange.TryLock() {
+			fail(409, "Уже выполняется изменение сервера выдачи.")
+			return
+		}
+		defer serverChange.Unlock()
+	} else {
+		in.Action = "check"
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 130*time.Second)
+	defer cancel()
+	report, err := cfg.Run(ctx, in.Action, in.Revision, in.Domain)
+	if r.Method == "POST" {
+		audit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer done()
+		a.recordAudit(audit, op, "subscription_server."+in.Action, "remnawave_connection", cid, cfg.Domain, "Сервер выдачи "+cfg.Target, err == nil && (in.Action == "rollback" || report.Ready))
+	}
+	if err != nil {
+		status := 502
+		if errors.Is(err, subpage.ErrChanged) || errors.Is(err, subpage.ErrNotReady) {
+			status = 409
+		}
+		fail(status, err.Error())
+		return
+	}
+	result["server"] = report
+	writeJSON(w, 200, result)
+}
