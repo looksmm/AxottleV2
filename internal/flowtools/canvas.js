@@ -166,7 +166,9 @@ function describeNodeIssue(list) {
   const nodes=[title.firstChild,description.firstChild,action.lastChild];
   if(nodes.some(n=>n?.nodeType!==Node.TEXT_NODE))return;
   const fields=Object.fromEntries([...list.querySelectorAll('dt')].map(dt=>[dt.textContent.trim(),dt.nextElementSibling?.textContent]));
-  const copy=nodeRealityCopy(fields);
+  const copy=fields.code==='flow.cascade_ipv6_unavailable'
+    ? ['IPv6 для каскада недоступен',fields.message || 'Для выбранного маршрута нужен публичный IPv6 на обеих нодах.','Обновите адреса в карточке ноды и пересоберите план.']
+    : nodeRealityCopy(fields);
   observer.observe(list,{childList:true,subtree:true,characterData:true});
   if(!copy && !realityLabels.has(nodes[0]))return;
   nodes.forEach((n,i)=>{

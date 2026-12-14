@@ -227,6 +227,7 @@ type nodeMeta struct {
 	Name            string
 	IP              string
 	IPv6            string
+	otherIPv6       []string
 	Domain          string
 	RemnawaveNodeID string
 }
@@ -522,6 +523,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if err != nil {
 		return true, fmt.Errorf("load nodes: %w", err)
 	}
+	bindings, err := transitBindings(entryProfile, nodesByID)
+	if err != nil {
+		return true, err
+	}
 	connID, apiURL, apiToken, err := s.loadRemnawaveConnection(ctx, s.Database, project)
 	if err != nil {
 		return true, fmt.Errorf("load remnawave connection: %w", err)
@@ -673,7 +678,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 
 	// 1b. Ensure UFW on every referenced transit node allows traffic from every entry node
 	//     (and Anywhere when directClientAccess / inject_hosts mode is enabled).
-	if err := s.ensureSharedTransitUFW(r, read, entryProfile, entryOutbounds, nodesByID, directClientAccess); err != nil {
+	if err := s.ensureSharedTransitUFW(r, read, entryProfile, entryOutbounds, bindings, nodesByID, directClientAccess); err != nil {
 		return true, err
 	}
 
@@ -793,7 +798,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				"queryStrategy": "UseIP",
 			},
 			"inbounds":  []any{rawInbound},
-			"outbounds": entryOutbounds,
+			"outbounds": entryTransitOutbounds(entryOutbounds, bindings[entryNodeID]),
 			"routing": map[string]any{
 				"domainStrategy": "IPIfNonMatch",
 				"rules":          nodeRules,
@@ -1234,24 +1239,15 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 		}
 
 		nm := nodes[targetNodeID]
-		// Preserve IPv6 cascade dialing when sendThrough is an IPv6 address (or when the
-		// compiled outbound explicitly dials an IPv6 literal) so Xray connects over IPv6
-		// while keeping realitySettings.serverName as the node's TLS SNI domain.
-		sendThrough := stringVal(o["sendThrough"])
-		wantIPv6 := false
-		if sendThrough != "" {
-			if stIP, pErr := netip.ParseAddr(strings.TrimSpace(sendThrough)); pErr == nil && stIP.Is6() {
-				wantIPv6 = true
+		// Keep a selected secondary address and use the domain only for TLS SNI.
+		addr := cascadeIPv6(stringVal(vnext["address"]))
+		if addr != "" || cascadeIPv6(stringVal(o["sendThrough"])) != "" {
+			if addr == "" {
+				addr = cascadeIPv6(nm.IPv6)
 			}
-		}
-		if curAddr := stringVal(vnext["address"]); curAddr != "" {
-			if curIP, pErr := netip.ParseAddr(strings.TrimSpace(curAddr)); pErr == nil && curIP.Is6() {
-				wantIPv6 = true
+			if !nm.hasIPv6(addr) {
+				return nil, nil, nil, nil, fmt.Errorf("выбранный IPv6 недоступен на ноде %s", nm.Name)
 			}
-		}
-		addr := ""
-		if wantIPv6 && nm.IPv6 != "" {
-			addr = nm.IPv6
 		}
 		if addr == "" {
 			addr = nm.Domain
@@ -2227,10 +2223,9 @@ func loadProjectNodes(ctx context.Context, db *sql.DB, project string) (map[stri
 	rows, err := db.QueryContext(ctx, `
 		SELECT n.id, coalesce(n.name,''), coalesce(n.ip,''), coalesce(n.domain,''), coalesce(n.remnawave_node_id,''),
 		       coalesce((
-		         SELECT i.ip FROM node_ips i
+		         SELECT string_agg(i.ip, ',' ORDER BY i.is_primary DESC, i.last_seen_at DESC, i.ip) FROM node_ips i
 		         WHERE i.node_id = n.id AND i.family = 'v6' AND i.present = true AND coalesce(i.standby, false) = false
 		           AND (i.ip LIKE '2%' OR i.ip LIKE '3%')
-		         ORDER BY i.is_primary DESC, i.last_seen_at DESC LIMIT 1
 		       ), '')
 		FROM nodes n WHERE n.project_id=$1 AND n.status <> 'removed'`, project)
 	if err != nil {
@@ -2240,11 +2235,22 @@ func loadProjectNodes(ctx context.Context, db *sql.DB, project string) (map[stri
 	out := map[string]nodeMeta{}
 	for rows.Next() {
 		var n nodeMeta
-		if rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.RemnawaveNodeID, &n.IPv6) == nil {
-			out[n.ID] = n
+		var ips string
+		if err := rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.RemnawaveNodeID, &ips); err != nil {
+			return nil, err
 		}
+		for raw := range strings.SplitSeq(ips, ",") {
+			if addr := cascadeIPv6(raw); addr != "" {
+				if n.IPv6 == "" {
+					n.IPv6 = addr
+				} else {
+					n.otherIPv6 = append(n.otherIPv6, addr)
+				}
+			}
+		}
+		out[n.ID] = n
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *LocalReality) loadRemnawaveConnection(ctx context.Context, db *sql.DB, project string) (connID, apiURL, token string, err error) {
@@ -3013,18 +3019,11 @@ func isPortOpenAnywhereInUFW(ctx context.Context, db *sql.DB, nodeID string, por
 	return false
 }
 
-func (s *LocalReality) ensureSharedTransitUFW(r *http.Request, read Reader, entryProfile *compiledProfile, entryOutbounds []any, nodes map[string]nodeMeta, openAnywhere bool) error {
+func (s *LocalReality) ensureSharedTransitUFW(r *http.Request, read Reader, entryProfile *compiledProfile, entryOutbounds []any, bindings map[string]map[string]string, nodes map[string]nodeMeta, openAnywhere bool) error {
 	if s == nil || s.Database == nil || entryProfile == nil {
 		return nil
 	}
 	ctx := r.Context()
-	// Collect candidate source IPs from entry nodes (public IPv4 + any outbound sendThrough IPv6).
-	var entryIPs []string
-	for _, enID := range entryProfile.NodeIDs {
-		if nm, ok := nodes[enID]; ok && nm.IP != "" && !slices.Contains(entryIPs, nm.IP) {
-			entryIPs = append(entryIPs, nm.IP)
-		}
-	}
 	type targetPair struct {
 		nodeID string
 		port   int
@@ -3050,12 +3049,14 @@ func (s *LocalReality) ensureSharedTransitUFW(r *http.Request, read Reader, entr
 		if port <= 0 {
 			continue
 		}
-		st, _ := o["sendThrough"].(string)
 		for _, tid := range nids {
 			key := targetPair{nodeID: tid, port: port}
-			srcs := append([]string(nil), entryIPs...)
-			if st != "" && !slices.Contains(srcs, st) {
-				srcs = append(srcs, st)
+			srcs := []string{}
+			for _, id := range entryProfile.NodeIDs {
+				ip := firstNonEmpty(bindings[id][tag], stringVal(o["sendThrough"]), nodes[id].IP)
+				if ip != "" {
+					srcs = append(srcs, ip)
+				}
 			}
 			for _, ip := range srcs {
 				if !slices.Contains(need[key], ip) {
@@ -3091,14 +3092,14 @@ func (s *LocalReality) ensureSharedTransitUFW(r *http.Request, read Reader, entr
 			}
 			continue
 		}
-		if isPortOpenInUFW(ctx, s.Database, pair.nodeID, pair.port, srcs) {
-			continue
-		}
 		if s.PostTask == nil || len(srcs) == 0 {
 			continue
 		}
 		// Open port on transit node for each source IP via agent ufw.apply_rule.
 		for _, src := range srcs {
+			if isPortOpenInUFW(ctx, s.Database, pair.nodeID, pair.port, []string{src}) {
+				continue
+			}
 			ip, err := netip.ParseAddr(strings.TrimSpace(src))
 			if err != nil || !ip.IsGlobalUnicast() || ip.IsPrivate() {
 				continue

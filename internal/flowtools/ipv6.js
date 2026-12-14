@@ -67,8 +67,8 @@ function openTransitEditor(trigger, flow, edge = '') {
 
     summaryBar.append(
       element('span', 'Связей: ' + (sum.total || bridges.length), 'axo-geo-pill axo-geo-pill-muted'),
-      element('span', 'По IPv6: ' + (sum.ipv6_enabled || 0), 'axo-geo-pill ' + ((sum.ipv6_enabled || 0) > 0 ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted')),
-      element('span', 'По IPv4: ' + (sum.ipv4_only || 0), 'axo-geo-pill axo-geo-pill-muted')
+      element('span', 'Выбран IPv6: ' + (sum.ipv6_enabled || 0), 'axo-geo-pill ' + ((sum.ipv6_enabled || 0) > 0 ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted')),
+      element('span', 'Выбран IPv4: ' + (sum.ipv4_only || 0), 'axo-geo-pill axo-geo-pill-muted')
     );
 
     if (!bridges.length) {
@@ -98,7 +98,7 @@ function openTransitEditor(trigger, flow, edge = '') {
       if (br.port) {
         meta.append(element('span', 'TCP ' + br.port, 'axo-geo-pill axo-geo-pill-muted'));
       }
-      meta.append(element('span', br.ipv6_enabled ? 'IPv6 включён' : 'IPv4', 'axo-geo-pill ' + (br.ipv6_enabled ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted')));
+      meta.append(element('span', br.ipv6_enabled ? (br.issue ? 'IPv6 недоступен' : 'Выбран IPv6') : 'IPv4', 'axo-geo-pill ' + (br.ipv6_enabled && !br.issue ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted')));
 
       const toggleBtn = flowButton(br.ipv6_enabled ? 'Вернуть IPv4' : 'Включить IPv6', br.ipv6_enabled ? 'outline' : 'primary');
       toggleBtn.type = 'button';
@@ -109,7 +109,7 @@ function openTransitEditor(trigger, flow, edge = '') {
 
       const controls = element('div', '', 'axo-transit-row-controls');
       const currentAddr = br.current_address || br.current_listen || 'по умолчанию';
-      controls.append(element('span', 'Текущий адрес: ' + currentAddr, 'axo-transit-row-sub'));
+      controls.append(element('span', 'Адрес в настройках: ' + currentAddr, 'axo-transit-row-sub'));
 
       if (Array.isArray(br.available_ipv6) && br.available_ipv6.length > 1) {
         const sel = element('select', '', 'xj-select');

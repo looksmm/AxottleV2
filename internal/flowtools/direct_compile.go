@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 8
+const directDeliveryVersion = 9
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -885,7 +885,18 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			memberOutTag := fmt.Sprintf("transit-member-%s-%s", dcPrefix12(blk.ID), dcShortHash(in.Bundle.ID, "member", ex.compositeID, ex.nodeID))
 			transitInTag := fmt.Sprintf("transit-%s-%s", dcPrefix12(blk.ID), dcShortHash(in.Bundle.ID, "inbound", ex.compositeID, ex.nodeID))
 
-			outObj, inbObj, fp := buildTransitPair(memberOutTag, transitInTag, ex.data, node, in.Configurator.Fingerprint)
+			dial, dialErr := transitDialIPv6(ex.data, node)
+			if dialErr == nil && dial != "" {
+				for _, id := range entryNodeIDs {
+					if _, dialErr = transitSourceIPv6(in.Nodes[id], ""); dialErr != nil {
+						break
+					}
+				}
+			}
+			if dialErr != nil {
+				issues = append(issues, map[string]any{"code": "flow.cascade_ipv6_unavailable", "severity": "error", "block_id": ex.compositeID, "message": dialErr.Error()})
+			}
+			outObj, inbObj, fp := buildTransitPair(memberOutTag, transitInTag, ex.data, node, in.Configurator.Fingerprint, dial)
 			entryOutbounds = append(entryOutbounds, outObj)
 			entryOutboundNodeIDs[memberOutTag] = []string{ex.nodeID}
 			entryOutboundBlockIDs[memberOutTag] = ex.compositeID
@@ -1294,7 +1305,7 @@ func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override 
 	}, firstNonEmpty(override, fp)
 }
 
-func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, node nodeMeta, override string) (map[string]any, map[string]any, string) {
+func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, node nodeMeta, override, dial string) (map[string]any, map[string]any, string) {
 	port := 2053
 	listen := ""
 	sendThrough := ""
@@ -1309,17 +1320,6 @@ func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, no
 		}
 		if st := strings.TrimSpace(stringVal(adv["sendThrough"])); st != "" {
 			sendThrough = st
-		}
-	}
-	if tv1, _ := data["axottle_transit_v1"].(map[string]any); tv1 != nil {
-		if p := intVal(tv1["port"]); p > 0 {
-			port = p
-		}
-		if l := strings.TrimSpace(stringVal(tv1["listen"])); l != "" {
-			listen = l
-		}
-		if v, ok := tv1["v6only"].(bool); ok && v {
-			v6only = true
 		}
 	}
 	if so, _ := data["sockopt"].(map[string]any); so != nil {
@@ -1337,6 +1337,9 @@ func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, no
 		} else {
 			listen = "0.0.0.0"
 		}
+	}
+	if dial != "" && cascadeIPv6(listen) != "" && !node.hasIPv6(cascadeIPv6(listen)) {
+		listen = dial
 	}
 	if strings.Contains(listen, ":") && listen != "::" {
 		v6only = true
@@ -1436,7 +1439,7 @@ func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, no
 		"settings": map[string]any{
 			"vnext": []map[string]any{
 				{
-					"address": "<auto>",
+					"address": firstNonEmpty(dial, "<auto>"),
 					"port":    port,
 					"users":   []map[string]any{outUser},
 				},
