@@ -367,7 +367,10 @@ func (p realityPlan) directLoopbacks() []localSelection {
 			}
 			for _, node := range nodes {
 				t := localSelection{Node: node, Block: pr.Block[in.Tag], Target: target}
-				if p.Compiler == "direct-go" && pr.Role == "transit" && p.Configurator.Mode == ConfiguratorModeInjectHosts &&
+				// The exit is shared across delivery modes. Another Flow can
+				// have added client listeners to a relay-only node, moving its
+				// WARP hop. Verify the pair here and the live chain at probe time.
+				if p.Compiler == "direct-go" && pr.Role == "transit" &&
 					pr.Body.exitPair(in, t, pr.Nodes, pr.Block) {
 					t.mergedPort = in.Port
 				}

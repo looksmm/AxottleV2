@@ -12,8 +12,13 @@ import (
 // compiler, the per-node merge and the actual generated routing rules.
 func pairedExit(t *testing.T) (realityPlan, []byte) {
 	t.Helper()
+	return pairedExitMode(t, ConfiguratorModeInjectHosts)
+}
+
+func pairedExitMode(t *testing.T, mode string) (realityPlan, []byte) {
+	t.Helper()
 	in := balancedPoolInput()
-	in.Configurator.Mode = ConfiguratorModeInjectHosts
+	in.Configurator.Mode = mode
 	in.Bundle.ID, in.Bundle.ProjectID, in.Bundle.DraftVersionID = "flow", "project", "draft"
 	doc, supported, err := buildDirectCompilePlan(in)
 	if !supported || err != nil {
@@ -25,7 +30,7 @@ func pairedExit(t *testing.T) (realityPlan, []byte) {
 	if err != nil || json.Unmarshal(buf, &p) != nil || json.Unmarshal(buf, &parsed) != nil {
 		t.Fatal("invalid draft")
 	}
-	body, _, _, _, err := buildPerExitNodeConfig("node-ne1", in.Nodes["node-ne1"], &parsed.Profiles[1], nil, nil, "11111111-2222-4333-8444-555555555555", true, extractEntryClientTransport(&parsed.Profiles[0]))
+	body, _, _, _, err := buildPerExitNodeConfig("node-ne1", in.Nodes["node-ne1"], &parsed.Profiles[1], nil, nil, "11111111-2222-4333-8444-555555555555", mode == ConfiguratorModeInjectHosts, extractEntryClientTransport(&parsed.Profiles[0]))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +39,36 @@ func pairedExit(t *testing.T) (realityPlan, []byte) {
 		t.Fatal(err)
 	}
 	return p, raw
+}
+
+func TestSharedExitAcrossDeliveryModes(t *testing.T) {
+	_, shared := pairedExit(t)
+	var active realityListeners
+	if err := json.Unmarshal(shared, &active); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{ConfiguratorModeInjectHostsRelays, ConfiguratorModeServerBalancer} {
+		t.Run(mode, func(t *testing.T) {
+			p, original := pairedExitMode(t, mode)
+			targets := p.directLoopbacks()
+			if p.Configurator.Mode != mode || len(targets) != 1 || targets[0].mergedPort != 2053 {
+				t.Fatalf("shared exit was not resolved for %s: %+v", p.Configurator.Mode, targets)
+			}
+			check := targets[0]
+			if check.Target.Address != "[::1]:2053" || active.mergedExitTarget(check.mergedPort, check.Target.SNI) != "127.0.0.1:12053" {
+				t.Fatal("expected a logical loopback and an independent physical target")
+			}
+			var separate realityListeners
+			if err := json.Unmarshal(original, &separate); err != nil || separate.mergedExitTarget(check.mergedPort, check.Target.SNI) != "" {
+				t.Fatal("a standalone relay pair must keep its configured target", err)
+			}
+			now := time.Now()
+			plan := compiledPlanDoc{localPlan: &p, CheckedLocal: now}
+			if len(plan.directRechecks(now)) != 1 {
+				t.Fatal("Apply skipped a fresh but shared exit")
+			}
+		})
+	}
 }
 
 func TestMergedExitTarget(t *testing.T) {
@@ -102,6 +137,25 @@ func TestMergedExitAgentCheck(t *testing.T) {
 	req := httptest.NewRequest("POST", "https://panel.test/api/v1/connection-units/flow/compile", nil)
 	req.Header.Set("X-Axottle-Project", "project")
 	req.Header.Set("Content-Type", "application/json")
+	for _, mode := range []string{ConfiguratorModeInjectHostsRelays, ConfiguratorModeServerBalancer} {
+		t.Run(mode, func(t *testing.T) {
+			relay, _ := pairedExitMode(t, mode)
+			s := LocalReality{Database: db}
+			var auth testPreflight
+			now := time.Now()
+			plan := compiledPlanDoc{localPlan: &relay, CheckedLocal: now}
+			for _, targets := range [][]localSelection{relay.directLoopbacks(), plan.directRechecks(now)} {
+				done := make(chan []nodeResult, 1)
+				go func() { done <- s.checkDirectTargets(req.WithContext(t.Context()), auth.read, relay, targets) }()
+				job := answerNode(t, &s, "node-ne1", "ready")
+				got := <-done
+				if len(got) != 1 || got[0].state != "ready" || job.Address != "127.0.0.1:12053" ||
+					job.Fingerprint != "firefox" || got[0].target.configuredTarget != "[::1]:2053" || targets[0].Target.Address != "[::1]:2053" {
+					t.Fatalf("wrong check for %s: %+v %+v", mode, job, got)
+				}
+			}
+		})
+	}
 	targets := p.directLoopbacks()
 	for _, state := range []string{"ready", "listener_missing", "tls_failed"} {
 		t.Run(state, func(t *testing.T) {
