@@ -154,7 +154,7 @@ func TestCloudflareProxyRecovery(t *testing.T) {
 			w := newWarpRecovery(p, dir)
 			p.warpRecovery = w
 			var checks, via, repair int
-			w.proxy = func(ctx context.Context) (uint16, bool) {
+			w.proxy = func(ctx context.Context) (uint16, bool, int) {
 				checks++
 				s := proxyState{Mode: "proxy", Status: "Connected", Port: 40000}
 				switch tc {
@@ -171,7 +171,8 @@ func TestCloudflareProxyRecovery(t *testing.T) {
 						s.Status = "Disconnected"
 					}
 				}
-				return proxyRecoveryPort(0, s)
+				port, connected := proxyRecoveryPort(0, s)
+				return port, connected, 0
 			}
 			w.run = func(ctx context.Context, cmd string, args ...string) (string, bool) {
 				switch cmd {
@@ -256,7 +257,15 @@ func TestOwnedProxyWithLegacySettings(t *testing.T) {
 		{proxyState{Mode: "warp"}, true, "Connected", 0, false},
 		{proxyState{Mode: "proxy", Port: 40001}, true, "Connected", 0, false},
 	} {
-		port, active := ownedRecoveryProxy(0, tc.state, func(p uint16) bool { return p == 40000 && tc.owned }, func() string { return tc.cli })
+		port, active, pid := ownedRecoveryProxy(0, tc.state, func(p uint16) int {
+			if p == 40000 && tc.owned {
+				return 21
+			}
+			return 0
+		}, func() string { return tc.cli })
+		if (pid > 0) != (tc.cli == "" && tc.owned) {
+			t.Fatal("incorrect unconfirmed process")
+		}
 		if port != tc.port || active != tc.active {
 			t.Fatalf("unexpected recovery authorization %#v", tc)
 		}
@@ -272,5 +281,93 @@ func TestWarpDefaultFailsClosedForCorruptReceipt(t *testing.T) {
 	}
 	if newWarpRecovery(p, dir).state.Enabled {
 		t.Fatal("corrupt preference enabled recovery")
+	}
+}
+
+func TestLegacyProxyRecoveryRequiresConfirmedProcess(t *testing.T) {
+	ctx := t.Context()
+	w := newWarpRecovery(nativePolicy{nodeServices: true, agentID: "demo", WarpControl: &warpControl{Backend: "cloudflare_proxy"}}, t.TempDir())
+	pid := 345
+	replaceDuringTrace := false
+	w.proxy = func(ctx context.Context) (uint16, bool, int) { return 40000, false, pid }
+	online := false
+	repairs := 0
+	w.run = func(ctx context.Context, cmd string, args ...string) (string, bool) {
+		switch cmd {
+		case "curl":
+			if slices.Contains(args, "*") {
+				return "warp=off", true
+			}
+			if !slices.Contains(args, "127.0.0.1:40000") {
+				t.Fatal("unbound trace")
+			}
+			if replaceDuringTrace {
+				pid++
+			}
+			return "warp=on", online
+		case "systemctl":
+			if !slices.Equal(args, []string{"try-restart", "--", "warp-svc.service"}) {
+				t.Fatal(args)
+			}
+			repairs++
+			online = true
+			return "", true
+		default:
+			t.Fatal(cmd)
+		}
+		return "", false
+	}
+	now := time.Now().UTC()
+	tick := func() { now = now.Add(time.Minute); w.check(ctx, now) }
+	active := func() bool {
+		r := warpReport{Installed: true, Backend: "cloudflare_proxy", proxyPort: 40000}
+		w.report(ctx, &r)
+		return r.Recovery != nil && r.Recovery.Monitoring != nil && *r.Recovery.Monitoring
+	}
+	tick()
+	tick()
+	if repairs != 0 || active() {
+		t.Fatal("CLI failure alone authorized repair")
+	}
+	online = true
+	replaceDuringTrace = true
+	if active() {
+		t.Fatal("process changed during trace")
+	}
+	replaceDuringTrace = false
+	if !active() {
+		t.Fatal("owned healthy proxy not monitored")
+	}
+	online = false
+	tick()
+	pid++
+	tick()
+	tick()
+	if active() || repairs != 0 {
+		t.Fatal("new process inherited authorization")
+	}
+	online = true
+	tick()
+	if !active() {
+		t.Fatal("expected healthy observation")
+	}
+	online = false
+	tick()
+	pid = 0
+	tick()
+	if repairs != 0 || active() {
+		t.Fatal("manual stop")
+	}
+	pid = 777
+	online = true
+	tick()
+	online = false
+	tick()
+	if repairs != 0 {
+		t.Fatal("premature restart")
+	}
+	tick()
+	if repairs != 1 || w.state.LastSuccess == nil {
+		t.Fatal("stale verified proxy did not recover")
 	}
 }

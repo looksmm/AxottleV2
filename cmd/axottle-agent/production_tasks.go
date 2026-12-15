@@ -202,6 +202,7 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.failed = ""
+			w.verifiedPID = 0
 		}
 		if t.Kind == "warp.install" {
 			result.Result, err = installNativeWarp(ctx, policy.WarpControl, t.Payload)

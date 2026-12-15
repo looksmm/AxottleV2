@@ -34,13 +34,14 @@ type warpRecoveryState struct {
 }
 
 type warpRecovery struct {
-	mu      sync.Mutex
-	state   warpRecoveryState
-	path    string
-	run     func(context.Context, string, ...string) (string, bool)
-	managed func(string) bool
-	proxy   func(context.Context) (uint16, bool)
-	failed  string
+	mu          sync.Mutex
+	state       warpRecoveryState
+	path        string
+	run         func(context.Context, string, ...string) (string, bool)
+	managed     func(string) bool
+	proxy       func(context.Context) (uint16, bool, int)
+	verifiedPID int
+	failed      string
 }
 
 func newWarpRecovery(p nativePolicy, dir string) *warpRecovery {
@@ -77,26 +78,27 @@ func newWarpRecovery(p nativePolicy, dir string) *warpRecovery {
 
 // Only the enrolled, consumer loopback proxy is eligible. A stopped service,
 // another port, full-device mode and centrally managed clients are off limits.
-func (c warpControl) recoveryProxy(ctx context.Context) (uint16, bool) {
+func (c warpControl) recoveryProxy(ctx context.Context) (uint16, bool, int) {
 	path := warpCLIPath()
 	if path == "" {
-		return 0, false
+		return 0, false, 0
 	}
 	if c.Backend == "auto" {
 		if _, err := os.Lstat("/etc/wireguard/warp.conf"); !errors.Is(err, os.ErrNotExist) {
-			return 0, false
+			return 0, false, 0
 		}
 	}
 	if _, err := os.Lstat("/var/lib/cloudflare-warp/mdm.xml"); !errors.Is(err, os.ErrNotExist) {
-		return 0, false
+		return 0, false, 0
 	}
 	state, err := c.proxyState(ctx, path)
 	if err == nil {
-		return proxyRecoveryPort(c.ProxyPort, state)
+		port, active := proxyRecoveryPort(c.ProxyPort, state)
+		return port, active, 0
 	}
 	// Older CLI versions cannot always serialize effective settings. Use
 	// the same strictly owned loopback listener as the install verifier.
-	return ownedRecoveryProxy(c.ProxyPort, state, func(port uint16) bool { return warpOwnsProxy(ctx, port) }, func() string {
+	return ownedRecoveryProxy(c.ProxyPort, state, func(port uint16) int { return warpProxyPID(ctx, port) }, func() string {
 		if value := cliState(ctx, path, c.AcceptTerms); value != "" {
 			return value
 		}
@@ -109,15 +111,25 @@ func (c warpControl) recoveryProxy(ctx context.Context) (uint16, bool) {
 	})
 }
 
-func ownedRecoveryProxy(port uint16, state proxyState, owns func(uint16) bool, status func() string) (uint16, bool) {
+func ownedRecoveryProxy(port uint16, state proxyState, owner func(uint16) int, status func() string) (uint16, bool, int) {
 	if port == 0 {
 		port = 40000
 	}
-	if state.Missing || (state.Mode != "" && state.Mode != "proxy") || (state.Port != 0 && state.Port != port) || !owns(port) {
-		return 0, false
+	if state.Missing || (state.Mode != "" && state.Mode != "proxy") || (state.Port != 0 && state.Port != port) {
+		return 0, false, 0
 	}
-	// A failed CLI read is never permission to start a disconnected client.
-	return port, status() == "Connected"
+	pid := owner(port)
+	if pid <= 0 {
+		return 0, false, 0
+	}
+	switch status() {
+	case "Connected":
+		return port, true, 0
+	case "Disconnected", "Connecting", "Disconnecting":
+		return port, false, 0
+	default:
+		return port, false, pid
+	}
 }
 
 func proxyRecoveryPort(port uint16, state proxyState) (uint16, bool) {
@@ -130,11 +142,30 @@ func proxyRecoveryPort(port uint16, state proxyState) (uint16, bool) {
 	return port, state.Status == "Connected"
 }
 
+// A CLI with no status needs a successful bound trace from this exact service
+// process. Never persist proof across restarts or carry it across a stop.
 func (w *warpRecovery) proxyStatus(ctx context.Context) (uint16, bool) {
 	if w.proxy == nil {
 		return 0, false
 	}
-	return w.proxy(ctx)
+	port, connected, unknownPID := w.proxy(ctx)
+	if unknownPID <= 0 || port == 0 || !w.state.Enabled {
+		w.verifiedPID = 0
+		return port, connected
+	}
+	if unknownPID != w.verifiedPID {
+		w.verifiedPID = 0
+		w.failed = ""
+		v, ok := warpTrace(ctx, warpEnvironment{run: w.run}, localSOCKS("127.0.0.1", port))
+		if ok && (v == "on" || v == "plus") {
+			// Check both sides of the request. A replaced service has to
+			// complete a fresh trace before its first repair.
+			if current, _, pid := w.proxy(ctx); current == port && pid == unknownPID {
+				w.verifiedPID = unknownPID
+			}
+		}
+	}
+	return port, w.verifiedPID == unknownPID
 }
 
 // A configured local port may be necessary for a firewall rule or another peer.
@@ -180,6 +211,7 @@ func (w *warpRecovery) configure(ctx context.Context, raw []byte) (warpRecoveryS
 		return warpRecoveryStatus{}, err
 	}
 	w.failed = ""
+	w.verifiedPID = 0
 	return s.warpRecoveryStatus, nil
 }
 
@@ -270,7 +302,7 @@ func (w *warpRecovery) check(ctx context.Context, now time.Time) {
 		}
 	} else {
 		port, connected := w.proxyStatus(ctx)
-		if !connected || port == 0 {
+		if port == 0 || !connected {
 			return
 		}
 		verify = func() bool {
@@ -280,7 +312,7 @@ func (w *warpRecovery) check(ctx context.Context, now time.Time) {
 		if verify() || ctx.Err() != nil {
 			return
 		}
-		key := "proxy:" + strconv.Itoa(int(port))
+		key := "proxy:" + strconv.Itoa(int(port)) + ":" + strconv.Itoa(w.verifiedPID)
 		if prior != key {
 			w.failed = key
 			return
@@ -289,10 +321,12 @@ func (w *warpRecovery) check(ctx context.Context, now time.Time) {
 		if v, ok := warpTrace(ctx, env, []string{"--noproxy", "*"}); !ok || v != "off" {
 			return
 		}
-		if p, stillConnected := w.proxyStatus(ctx); !stillConnected || p != port || verify() {
+		pid := w.verifiedPID
+		if p, stillConnected := w.proxyStatus(ctx); !stillConnected || p != port || w.verifiedPID != pid || verify() {
 			return
 		}
 		repair = func() bool {
+			w.verifiedPID = 0
 			_, ok := w.run(ctx, "systemctl", "try-restart", "--", "warp-svc.service")
 			return ok
 		}

@@ -158,9 +158,16 @@ func (c warpControl) registrationKey(ctx context.Context, path string, port uint
 	return fmt.Sprintf("%d:%x", port, sha256.Sum256([]byte(account.ID)))
 }
 func warpOwnsProxy(ctx context.Context, port uint16) bool {
+	return warpProxyPID(ctx, port) > 0
+}
+
+func warpProxyPID(ctx context.Context, port uint16) int {
 	raw, ok := nodeStatusCommand(ctx, "systemctl", "show", "--property=MainPID", "--value", "--", "warp-svc.service")
 	pid, err := strconv.Atoi(strings.TrimSpace(raw))
-	return ok && err == nil && pid > 0 && networkstatus.OwnsLoopbackTCP(ctx, port, pid)
+	if ok && err == nil && pid > 0 && networkstatus.OwnsLoopbackTCP(ctx, port, pid) {
+		return pid
+	}
+	return 0
 }
 
 func (a warpInstallRequest) verified(ctx context.Context, c *warpControl) bool {
