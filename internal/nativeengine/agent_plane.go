@@ -451,6 +451,16 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		var project string
 		err = tx.QueryRowContext(ctx, `SELECT project_id FROM nodes WHERE id=$1 AND status='active'
 			AND management_mode IN ('managed','axottle_managed') AND coalesce(project_id,'')<>''`, nodeID.String).Scan(&project)
+		// During attach the import stays unmanaged until its first heartbeat.
+		// Only the wizard's own single-use invitation can opt it in.
+		if errors.Is(err, sql.ErrNoRows) && tokenKind == "single" {
+			err = tx.QueryRowContext(ctx, `SELECT n.project_id FROM nodes n
+ JOIN node_install_recipes r ON r.node_id=n.id
+ JOIN agent_enrollment_tokens t ON t.id=r.id AND t.node_id=n.id AND t.project_id=n.project_id
+ WHERE n.id=$1 AND r.id=$2 AND n.status='imported' AND n.management_mode='unmanaged'
+ AND n.project_id<>'' AND r.mode='native_ssh' AND r.status='running'
+ AND r.params->>'remnawave_attach_mode'='attach_existing'`, nodeID.String, tokenID).Scan(&project)
+		}
 		if err == nil {
 			err = p.RegisterNative(project, nodeID.String, agentID, authPrefix, req.AgentVersion)
 		}
@@ -662,7 +672,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 			SELECT id, kind, payload_json::text
 			FROM agent_tasks
 			WHERE remnawave_connection_id = $1
-			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now()))
+			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install'))
 			ORDER BY created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED`
@@ -672,7 +682,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 			SELECT id, kind, payload_json::text
 			FROM agent_tasks
 			WHERE node_id = $1
-			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now()))
+			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install'))
 			ORDER BY created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED`

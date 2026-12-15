@@ -537,6 +537,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		http:  &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 
+	if err := rw.inspectBindings(ctx, s.Database, project, connID, nodesByID, entryProfile, transitProfile); err != nil {
+		response(w, http.StatusConflict, map[string]string{"code": "flow.profile_conflict", "message": err.Error()})
+		return true, nil
+	}
 	// Validate the assigned squad before changing any remote resources.
 	squadRefs, err := rw.listSquadRefs(ctx)
 	if err != nil {
@@ -706,48 +710,13 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, err
 		}
 		tag, _ := rawInbound["tag"].(string)
-		// Inspect current node binding in Remnawave FIRST so we know whether this node
-		// already has an Axottle-managed profile (entry OR exit!) and which Xray ports
-		// it already owns before finalizing entryPort and REALITY targets.
-		rwNode, err := rw.getNode(ctx, nm.RemnawaveNodeID)
-		if err != nil {
-			return true, fmt.Errorf("remnawave get node %s: %w", nm.Name, err)
-		}
-
-		var profileUUID, profileName, inboundUUID string
-		reuseExistingEntry := false
-		var liveProf remnaConfigProfile
-		if rwNode.ConfigProfile.ActiveConfigProfileUUID != "" {
-			if p, gErr := rw.getConfigProfile(ctx, rwNode.ConfigProfile.ActiveConfigProfileUUID); gErr == nil {
-				if isAxottleManagedProfileName(p.Name) {
-					reuseExistingEntry = true
-					liveProf = p
-				}
-			}
-		}
-		if !reuseExistingEntry && len(activeTransit[entryNodeID]) > 0 {
-			exitProfName := "axottle-exit-" + sanitizeProfileSuffix(nm.Name, entryNodeID)
-			if exUUID, _ := rw.findConfigProfileByName(ctx, exitProfName); exUUID != "" {
-				if p, gErr := rw.getConfigProfile(ctx, exUUID); gErr == nil {
-					reuseExistingEntry = true
-					liveProf = p
-				}
-			}
-		}
-
-		var existingProfCfg map[string]any
-		if reuseExistingEntry {
-			existingProfCfg = liveProf.Config
-		} else {
+		guard := rw.bindings[entryNodeID]
+		liveProf := guard.live
+		profileName := liveProf.Name
+		if liveProf.UUID == "" {
 			profileName = "axottle-entry-" + sanitizeProfileSuffix(nm.Name, entryNodeID)
-			if existingUUID, _ := rw.findConfigProfileByName(ctx, profileName); existingUUID != "" {
-				if existingProf, gErr := rw.getConfigProfile(ctx, existingUUID); gErr == nil {
-					liveProf = existingProf
-					existingProfCfg = existingProf.Config
-				}
-			}
 		}
-
+		existingProfCfg := liveProf.Config
 		// Restore user's intended port from draft (e.g. 443) if Engine bumped it (e.g. 1443),
 		// then verify via config signals + live agent listener.inspect that entryPort is not
 		// already occupied by a non-Xray process (e.g. nginx SelfSteal on exit nodes like PO-1).
@@ -814,89 +783,29 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 		}
 
-		activeTag := tag
-		if reuseExistingEntry {
-			profileUUID = liveProf.UUID
-			profileName = liveProf.Name
-			merged, sharedTag, err := mergeEntryWithPing(liveProf.Config, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
-			if err != nil {
-				return true, fmt.Errorf("merge shared entry config on %s: %w", nm.Name, err)
-			}
-			activeTag = sharedTag
-			if err := validateNoPlaceholders(merged); err != nil {
-				return true, fmt.Errorf("конфиг для %s содержит незаполненный плейсхолдер: %w", nm.Name, err)
-			}
-			updatedProf, err := rw.patchConfigProfile(ctx, profileUUID, merged)
-			if err != nil {
-				return true, fmt.Errorf("remnawave patch profile %s: %w", profileName, err)
-			}
-			inboundUUID = findInboundUUID(updatedProf.Inbounds, activeTag)
-			if inboundUUID == "" {
-				if reread, rErr := rw.getConfigProfile(ctx, profileUUID); rErr == nil {
-					inboundUUID = findInboundUUID(reread.Inbounds, activeTag)
-					updatedProf = reread
-				}
-			}
-			if inboundUUID == "" {
-				return true, fmt.Errorf("Remnawave не вернул UUID для входа %s", activeTag)
-			}
-			// Keep all active inbounds from the merged profile on this node.
-			activeIDs := make([]string, 0, len(updatedProf.Inbounds)+1)
-			for _, in := range updatedProf.Inbounds {
-				if in.UUID != "" && !slices.Contains(activeIDs, in.UUID) {
-					activeIDs = append(activeIDs, in.UUID)
-				}
-			}
-			if !slices.Contains(activeIDs, inboundUUID) {
-				activeIDs = append(activeIDs, inboundUUID)
-			}
-			if err := rw.patchNodeProfile(ctx, nm.RemnawaveNodeID, profileUUID, activeIDs); err != nil {
-				return true, fmt.Errorf("remnawave bind node %s: %w", nm.Name, err)
-			}
-		} else {
-			// Fresh Axottle entry node profile: axottle-entry-<NODE_NAME>.
-			profileName = "axottle-entry-" + sanitizeProfileSuffix(nm.Name, entryNodeID)
-			existingUUID := liveProf.UUID
-			baseCfg := existingProfCfg
-			merged, sharedTag, err := mergeEntryWithPing(baseCfg, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
-			if err != nil {
-				return true, fmt.Errorf("build entry config on %s: %w", nm.Name, err)
-			}
-			activeTag = sharedTag
-			if err := validateNoPlaceholders(merged); err != nil {
-				return true, fmt.Errorf("конфиг для %s содержит незаполненный плейсхолдер: %w", nm.Name, err)
-			}
-			var profResp remnaConfigProfile
-			if existingUUID != "" {
-				profResp, err = rw.patchConfigProfile(ctx, existingUUID, merged)
-			} else {
-				profResp, err = rw.createConfigProfile(ctx, profileName, merged)
-			}
-			if err != nil {
-				return true, fmt.Errorf("remnawave save entry profile %s: %w", profileName, err)
-			}
-			profileUUID = profResp.UUID
-			inboundUUID = findInboundUUID(profResp.Inbounds, activeTag)
-			if inboundUUID == "" {
-				if reread, rErr := rw.getConfigProfile(ctx, profileUUID); rErr == nil {
-					inboundUUID = findInboundUUID(reread.Inbounds, activeTag)
-					profResp = reread
-				}
-			}
-			if inboundUUID == "" {
-				return true, fmt.Errorf("Remnawave не вернул UUID для входа %s", activeTag)
-			}
-			activeIDs := make([]string, 0, len(profResp.Inbounds)+1)
-			for _, in := range profResp.Inbounds {
-				if in.UUID != "" && !slices.Contains(activeIDs, in.UUID) {
-					activeIDs = append(activeIDs, in.UUID)
-				}
-			}
-			if !slices.Contains(activeIDs, inboundUUID) {
-				activeIDs = append(activeIDs, inboundUUID)
-			}
-			if err := rw.patchNodeProfile(ctx, nm.RemnawaveNodeID, profileUUID, activeIDs); err != nil {
-				return true, fmt.Errorf("remnawave bind node %s: %w", nm.Name, err)
+		merged, activeTag, err := mergeEntryWithPing(existingProfCfg, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
+		if err != nil {
+			return true, fmt.Errorf("merge entry on %s: %w", nm.Name, err)
+		}
+		if err := validateNoPlaceholders(merged); err != nil {
+			return true, fmt.Errorf("конфиг для %s содержит незаполненный плейсхолдер: %w", nm.Name, err)
+		}
+		saved, err := rw.saveBoundProfile(ctx, guard, profileName, merged)
+		if err != nil {
+			return true, fmt.Errorf("remnawave save entry on %s: %w", nm.Name, err)
+		}
+		profileUUID := saved.UUID
+		inboundUUID := findInboundUUID(saved.Inbounds, activeTag)
+		if inboundUUID == "" || !slices.Contains(inboundIDs(guard.node), inboundUUID) {
+			return true, fmt.Errorf("Remnawave не подтвердил активный вход %s", activeTag)
+		}
+		// On a shared port the first deployed listener owns the credentials, path
+		// and local REALITY target. Persist the actual listener for this node.
+		for _, item := range sliceAny(merged["inbounds"]) {
+			if active := cloneMap(item); active != nil && stringVal(active["tag"]) == activeTag {
+				rawInbound = active
+				nodeFragment["inbounds"] = []any{active}
+				break
 			}
 		}
 
@@ -1044,7 +953,18 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	// Monitoring is auxiliary. A transient failure must not turn a committed
 	// deployment into an Apply error or encourage retrying host writes.
 	healthCtx, cancelHealth := context.WithTimeout(ctx, 10*time.Second)
-	if err := syncHealthEntries(healthCtx, s.Database, rw, connID, pushed); err != nil {
+	healthEntries := slices.Clone(pushed)
+	if directClientAccess {
+		for _, ex := range topo.PrimaryExits {
+			healthEntries = append(healthEntries, pushedEntry{InboundUUID: ex.InboundUUID})
+		}
+		if len(topo.AIDomains) > 0 {
+			for _, ex := range topo.AIExits {
+				healthEntries = append(healthEntries, pushedEntry{InboundUUID: ex.InboundUUID})
+			}
+		}
+	}
+	if err := syncHealthEntries(healthCtx, s.Database, rw, connID, healthEntries); err != nil {
 		log.Printf("health entry sync failed for applied flow=%s version=%d", flow, newVersionNum)
 	}
 	cancelHealth()
@@ -2564,9 +2484,10 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 // ---------- Remnawave API client ----------
 
 type remnawaveClient struct {
-	base  string
-	token string
-	http  *http.Client
+	bindings map[string]*profileGuard
+	base     string
+	token    string
+	http     *http.Client
 }
 
 type remnaInboundRef struct {
@@ -2657,24 +2578,6 @@ func (c *remnawaveClient) getConfigProfile(ctx context.Context, uuid string) (re
 	var p remnaConfigProfile
 	err := c.call(ctx, http.MethodGet, "/config-profiles/"+url.PathEscape(uuid), nil, &p)
 	return p, err
-}
-
-func (c *remnawaveClient) findConfigProfileByName(ctx context.Context, name string) (string, error) {
-	var res struct {
-		ConfigProfiles []struct {
-			UUID string `json:"uuid"`
-			Name string `json:"name"`
-		} `json:"configProfiles"`
-	}
-	if err := c.call(ctx, http.MethodGet, "/config-profiles", nil, &res); err != nil {
-		return "", err
-	}
-	for _, p := range res.ConfigProfiles {
-		if p.Name == name {
-			return p.UUID, nil
-		}
-	}
-	return "", nil
 }
 
 func (c *remnawaveClient) createConfigProfile(ctx context.Context, name string, config map[string]any) (remnaConfigProfile, error) {
@@ -3694,27 +3597,11 @@ func ensureExitNodeProfiles(ctx context.Context, rw *remnawaveClient, transitPro
 			return nil, nil, fmt.Errorf("транзитная нода %s не привязана к Remnawave", nodeID)
 		}
 		profileName := "axottle-exit-" + sanitizeProfileSuffix(nm.Name, nodeID)
-		var existingCfg map[string]any
-		existingUUID := ""
-		// Reuse the node's active Axottle-managed profile if one is already attached
-		// (e.g. axottle-entry-<NODE> or axottle-exit-<NODE>) so applying a transit Flow
-		// never detaches standalone entry-* Flows hosted on the same physical node!
-		if rwNode, nErr := rw.getNode(ctx, nm.RemnawaveNodeID); nErr == nil && rwNode.ConfigProfile.ActiveConfigProfileUUID != "" {
-			if activeProf, gErr := rw.getConfigProfile(ctx, rwNode.ConfigProfile.ActiveConfigProfileUUID); gErr == nil && isAxottleManagedProfileName(activeProf.Name) {
-				existingUUID = activeProf.UUID
-				profileName = activeProf.Name
-				existingCfg = activeProf.Config
-			}
+		guard := rw.bindings[nodeID]
+		existingCfg := guard.live.Config
+		if guard.live.UUID != "" {
+			profileName = guard.live.Name
 		}
-		if existingUUID == "" {
-			existingUUID, _ = rw.findConfigProfileByName(ctx, profileName)
-			if existingUUID != "" {
-				if prof, gErr := rw.getConfigProfile(ctx, existingUUID); gErr == nil {
-					existingCfg = prof.Config
-				}
-			}
-		}
-
 		exitCfg, activeList, inTags, outTags, err := buildPerExitNodeConfig(nodeID, nm, transitProfile, existingCfg, existingActive[nodeID], transitClientUUID, directClientAccess, clientTransport)
 		if err != nil {
 			return nil, nil, fmt.Errorf("build exit config for %s: %w", nm.Name, err)
@@ -3723,31 +3610,9 @@ func ensureExitNodeProfiles(ctx context.Context, rw *remnawaveClient, transitPro
 			return nil, nil, fmt.Errorf("конфиг выхода %s содержит плейсхолдер: %w", nm.Name, err)
 		}
 
-		var profResp remnaConfigProfile
-		if existingUUID != "" {
-			profResp, err = rw.patchConfigProfile(ctx, existingUUID, exitCfg)
-		} else {
-			profResp, err = rw.createConfigProfile(ctx, profileName, exitCfg)
-		}
+		profResp, err := rw.saveBoundProfile(ctx, guard, profileName, exitCfg)
 		if err != nil {
 			return nil, nil, fmt.Errorf("remnawave save exit profile %s: %w", profileName, err)
-		}
-		if len(profResp.Inbounds) == 0 {
-			if reread, rErr := rw.getConfigProfile(ctx, profResp.UUID); rErr == nil {
-				profResp = reread
-			}
-		}
-		activeIDs := make([]string, 0, len(profResp.Inbounds))
-		for _, in := range profResp.Inbounds {
-			if in.UUID != "" && !slices.Contains(activeIDs, in.UUID) {
-				activeIDs = append(activeIDs, in.UUID)
-			}
-		}
-		if len(activeIDs) == 0 {
-			return nil, nil, fmt.Errorf("Remnawave не вернул inbounds для выхода %s", profileName)
-		}
-		if err := rw.patchNodeProfile(ctx, nm.RemnawaveNodeID, profResp.UUID, activeIDs); err != nil {
-			return nil, nil, fmt.Errorf("remnawave bind exit node %s: %w", nm.Name, err)
 		}
 		for i := range activeList {
 			activeList[i].ProfileUUID = profResp.UUID

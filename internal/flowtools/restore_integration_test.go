@@ -78,6 +78,9 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	var observedPort atomic.Int32
 	var hostPositionNow atomic.Int32
 	var mutations atomic.Int32
+	var manual atomic.Bool
+	var assigned atomic.Pointer[remnaConfigProfile]
+	var saved remnaConfigProfile
 	var disconnect atomic.Pointer[context.CancelFunc]
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -89,19 +92,44 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			result = map[string]any{"internalSquads": []map[string]string{{"uuid": "selected"}, {"uuid": "other"}}}
 		case "GET /api/internal-squads/selected":
 			result = map[string]any{"uuid": "selected", "inbounds": []map[string]string{{"uuid": "inbound"}}}
-		case "GET /api/config-profiles", "GET /api/nodes/remote", "PATCH /api/nodes", "GET /api/subscription-templates", "PATCH /api/subscription-templates":
+		case "GET /api/nodes/remote":
+			n := remnaNode{UUID: "remote"}
+			n.ConfigProfile.ActiveInbounds = []remnaInboundRef{}
+			if prior := assigned.Load(); prior != nil {
+				n.ConfigProfile.ActiveConfigProfileUUID = prior.UUID
+				n.ConfigProfile.ActiveInbounds = prior.Inbounds
+			}
+			if manual.Load() {
+				n.ConfigProfile.ActiveConfigProfileUUID = "legacy"
+				n.ConfigProfile.ActiveInbounds = []remnaInboundRef{{"in", "legacy"}}
+			}
+			result = n
+		case "PATCH /api/nodes":
+			copy := saved
+			assigned.Store(&copy)
+		case "GET /api/config-profiles/profile":
+			result = saved
+		case "GET /api/config-profiles", "GET /api/subscription-templates", "PATCH /api/subscription-templates":
 		case "POST /api/subscription-templates":
 			result = map[string]any{"uuid": "template"}
-		case "POST /api/config-profiles":
+		case "POST /api/config-profiles", "PATCH /api/config-profiles":
 			var input struct {
-				Config struct{ Inbounds []struct{ Tag string } }
+				Config map[string]any
 			}
-			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(input.Config.Inbounds) != 1 {
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || len(sliceAny(input.Config["inbounds"])) < 1 {
 				t.Errorf("profile %v", err)
 				w.WriteHeader(400)
 				return
 			}
-			result = map[string]any{"uuid": "profile", "inbounds": []map[string]string{{"uuid": "inbound", "tag": input.Config.Inbounds[0].Tag}}}
+			saved = remnaConfigProfile{UUID: "profile", Name: "axottle-entry-test", Config: input.Config}
+			for i, item := range sliceAny(input.Config["inbounds"]) {
+				id := "inbound"
+				if i > 0 {
+					id += fmt.Sprint(i)
+				}
+				saved.Inbounds = append(saved.Inbounds, remnaInboundRef{id, stringVal(cloneMap(item)["tag"])})
+			}
+			result = saved
 		case "GET /api/hosts":
 			result = []any{}
 			if pos := hostPositionNow.Load(); pos != 0 {
@@ -167,6 +195,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	defer mock.Close()
 	fixtureSQL(t, db, `INSERT INTO remnawave_connections(id,name,api_url,api_token_encrypted,project_id) VALUES('conn','local',$1,'fixture','project')`, mock.URL)
 	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip,domain,remnawave_node_id) VALUES('node','project','Entry','192.0.2.1','entry.example','remote');
+ UPDATE nodes SET connection_id='conn',management_mode='axottle_managed',status='active' WHERE id='node';
  INSERT INTO connection_bundles(id,name,project_id,draft_version_id,active_version_id) VALUES('flow','Fixture','project','draft','active');
  INSERT INTO flow_graphs(id,bundle_id,version_id) VALUES('graph','flow','draft');
  INSERT INTO flow_compile_plans(id,bundle_id,version_id,summary_json) VALUES('obsolete','flow','draft','{"id":"obsolete"}')`)
@@ -248,6 +277,14 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			}
 			payload, _ = json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
 		}
+		manual.Store(true)
+		beforeConflict := mutations.Load()
+		w = httptest.NewRecorder()
+		service.SharedTransitApply(w, fixtureRequest("POST", root+"apply", string(payload)), read, http.NotFoundHandler())
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "flow.profile_conflict") || mutations.Load() != beforeConflict {
+			t.Fatal("unprotected manual profile", w.Code, w.Body.String())
+		}
+		manual.Store(false)
 		for _, failure := range []struct{ table, column, message string }{
 			{"axottle_flow_configurator", "mode", "read flow configurator"},
 			{"node_config_contributions", "body_fragment_json", "load active transit inbounds"},

@@ -20,7 +20,7 @@ type entryBinding struct {
 }
 
 type flow struct {
-	entries                                                     []entryBinding
+	entries, exits                                              []entryBinding
 	id, version, node, host, profile, inbound, address          string
 	port                                                        int
 	connection, base, stored, squad, squadName, username, short string
@@ -60,14 +60,32 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 	// Only the first relay has a public host in injectHosts mode. Additional
 	// entries must belong to this same applied revision and connection.
 	entries, err := db.QueryContext(ctx, `SELECT b.id,b.active_version_id,n.connection_id,n.id,r.resource_id,
- coalesce(nullif(n.domain,''),n.ip::text,''),c.inbound_tags_json->>0,c.body_fragment_json#>>'{inbounds,0,port}'
+ coalesce(nullif(n.domain,''),n.ip::text,''),c.inbound_tags_json->>0,c.body_fragment_json#>>'{inbounds,0,port}',false
  FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.version_id=b.active_version_id
  JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id
  JOIN flow_generated_resources r ON r.bundle_id=b.id AND r.version_id=b.active_version_id
  AND r.resource_type='remnawave_config_profile' AND r.ownership='managed_by_flow_builder'
  AND r.metadata_json->>'role'='entry' AND r.metadata_json->>'node_id'=n.id AND r.metadata_json->>'connection_id'=n.connection_id
  WHERE b.project_id=$1 AND c.status='active' AND c.profile_role='entry' AND n.status='active'
- AND c.inbound_tags_json->>0<>'' AND c.body_fragment_json#>>'{inbounds,0,port}' ~ '^[0-9]{1,5}$'`, project)
+ AND c.inbound_tags_json->>0<>'' AND c.body_fragment_json#>>'{inbounds,0,port}' ~ '^[0-9]{1,5}$'
+ UNION ALL
+ SELECT DISTINCT b.id,b.active_version_id,n.connection_id,n.id,r.resource_id,
+ coalesce(nullif(n.domain,''),n.ip::text,''),client->>'tag',listener->>'port',true
+ FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.version_id=b.active_version_id
+ JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id
+ JOIN flow_generated_resources r ON r.bundle_id=b.id AND r.version_id=b.active_version_id
+ AND r.resource_type='remnawave_config_profile' AND r.ownership='managed_by_flow_builder'
+ AND r.metadata_json->>'role'='transit' AND r.metadata_json->>'node_id'=n.id
+ AND coalesce(r.metadata_json->>'connection_id',n.connection_id)=n.connection_id
+ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(c.body_fragment_json->'inbounds')='array'
+ THEN c.body_fragment_json->'inbounds' ELSE '[]' END) client
+ CROSS JOIN LATERAL jsonb_array_elements(c.body_fragment_json->'inbounds') listener
+ WHERE b.project_id=$1 AND c.status='active' AND c.profile_role='transit' AND n.status='active'
+ AND c.inbound_tags_json ? (client->>'tag') AND c.inbound_tags_json ? (listener->>'tag')
+ AND client->>'tag' ~ '^exit-.+-[0-9]{1,5}-client-xhttp-.+$'
+ AND listener->>'port' ~ '^[0-9]{1,5}$'
+ AND listener->>'tag' LIKE 'exit-%' AND position('-client-' in listener->>'tag')=0
+ AND (client->>'tag') LIKE ('%-'||(listener->>'port')||'-client-xhttp-%')`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -75,13 +93,18 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 	for entries.Next() {
 		var f flow
 		var b entryBinding
-		if err := entries.Scan(&f.id, &f.version, &f.connection, &b.node, &b.profile, &b.address, &b.tag, &b.port); err != nil {
+		var direct bool
+		if err := entries.Scan(&f.id, &f.version, &f.connection, &b.node, &b.profile, &b.address, &b.tag, &b.port, &direct); err != nil {
 			return nil, err
 		}
 		for i := range flows {
 			current := &flows[i]
-			if current.id == f.id && current.version == f.version && current.connection == f.connection && b.node != current.node {
-				current.entries = append(current.entries, b)
+			if current.id == f.id && current.version == f.version && current.connection == f.connection {
+				if direct {
+					current.exits = append(current.exits, b)
+				} else if b.node != current.node {
+					current.entries = append(current.entries, b)
+				}
 			}
 		}
 	}
@@ -144,7 +167,7 @@ func run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, b
 		stats.OK += counts["healthy"]
 		stats.Failed += counts["critical"]
 		stats.Pending += counts["unknown"]
-		fmt.Printf("flow=%d checked=%d ok=%d failed=%d unknown=%d direct_excluded=%d\n", index+1, len(results), counts["healthy"], counts["critical"], counts["unknown"], p.direct)
+		fmt.Printf("flow=%d checked=%d ok=%d failed=%d unknown=%d direct_paths=%d\n", index+1, len(results), counts["healthy"], counts["critical"], counts["unknown"], p.direct)
 		incomplete = incomplete || counts["unknown"] > 0
 		if !dry {
 			if err := record(ctx, db, project, f, started, results, p.direct, overall, counts, ttl); err != nil {
@@ -210,7 +233,7 @@ func record(ctx context.Context, db *sql.DB, project string, f flow, started tim
 			return err
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"source": "axottle_xray", "active_revision": f.version, "ttl_seconds": int(ttl.Seconds()), "routes": counts, "entry_checks": results, "direct_excluded": direct})
+	payload, _ := json.Marshal(map[string]any{"source": "axottle_xray", "active_revision": f.version, "ttl_seconds": int(ttl.Seconds()), "routes": counts, "entry_checks": results, "direct_paths": direct, "direct_excluded": 0})
 	cause, message := "", ""
 	if counts["critical"] > 0 {
 		cause, message = "tunnel_https", "Проверка HTTPS через Xray не прошла."

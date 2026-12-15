@@ -17,8 +17,9 @@ import (
 func probeFlows(parent context.Context, args []string) error {
 	dry := len(args) == 1 && args[0] == "--dry-run"
 	scheduled := len(args) == 1 && args[0] == "--scheduled"
-	if len(args) != 0 && !dry && !scheduled {
-		return errors.New("usage: flow-probe [--dry-run|--scheduled]")
+	access := len(args) == 1 && (args[0] == "--check-access" || args[0] == "--sync-access")
+	if len(args) != 0 && !dry && !scheduled && !access {
+		return errors.New("usage: flow-probe [--dry-run|--scheduled|--check-access|--sync-access]")
 	}
 	ctx, cancel := context.WithTimeout(parent, 210*time.Second)
 	defer cancel()
@@ -49,6 +50,9 @@ func probeFlows(parent context.Context, args []string) error {
 	vault, err := secretstore.New(db, key, legacy...)
 	if err != nil {
 		return errors.New("cannot open secret store")
+	}
+	if access {
+		return flowprobe.SyncAccess(ctx, db, vault, project, args[0] == "--sync-access")
 	}
 	if scheduled {
 		return flowprobe.Scheduled(ctx, db, vault, project, binary)

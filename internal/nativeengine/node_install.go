@@ -53,6 +53,16 @@ func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revisio
 }
 
 func (a *APIPlane) expireInstalls(ctx context.Context) {
+	// A lost completion must not leave a permanent running task, nor trigger
+	// a second destructive install. Allow late reports well beyond SSH setup.
+	_, _ = a.db.ExecContext(ctx, `UPDATE agent_tasks t SET status='failed',
+ error_message='Срок установки истёк без подтверждения агента. Проверьте Remnanode перед повтором.',
+ finished_at=now(),updated_at=now(),lease_expires_at=NULL
+ FROM nodes n JOIN agents a ON a.node_id=n.id
+ WHERE n.id=t.node_id AND a.id=t.agent_id AND a.role='node' AND n.status='active'
+ AND n.management_mode='axottle_managed' AND a.status='online' AND a.last_heartbeat_at>now()-interval '5 minutes'
+ AND t.kind='remnanode.install' AND t.status IN ('running','leased') AND t.finished_at IS NULL
+ AND t.lease_expires_at<now()-interval '30 minutes' AND t.updated_at<now()-interval '30 minutes'`)
 	_, _ = a.db.ExecContext(ctx, `
  WITH stale AS (
  UPDATE node_install_recipes SET status='failed',finished_at=now(),updated_at=now(),error='Установка прервана. Проверьте регистрацию агента перед повтором.'

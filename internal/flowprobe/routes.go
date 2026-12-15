@@ -53,6 +53,7 @@ type catalog struct {
 	profiles map[string]profile
 }
 type route struct {
+	inbound  string
 	node     string
 	name     string
 	outbound map[string]any
@@ -167,7 +168,7 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		public := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
 		// Whitelist transport fields. In particular do not inherit sockopt,
 		// downloadSettings, DNS, local listeners or proxy chaining.
-		return route{name: name, address: h.Address, outbound: map[string]any{
+		return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 			"protocol": "vless",
 			"settings": map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
 			"streamSettings": map[string]any{"network": "xhttp", "security": "reality",
@@ -186,7 +187,12 @@ func (c *catalog) relay(ctx context.Context, f flow, main, h host, name string) 
 	if h.Address == main.Address && h.Port == main.Port && h.Inbound == main.Inbound {
 		return c.dial(ctx, h, name)
 	}
-	for _, entry := range f.entries {
+	return c.bound(ctx, f.entries, h, name)
+}
+
+func (c *catalog) bound(ctx context.Context, entries []entryBinding, h host, name string) route {
+	changed := route{name: name, problem: "entry_changed"}
+	for _, entry := range entries {
 		if h.Address != entry.address || h.Port != entry.port || h.Inbound.ConfigProfileUUID != entry.profile {
 			continue
 		}
@@ -204,8 +210,9 @@ func (c *catalog) relay(ctx context.Context, f flow, main, h host, name string) 
 	return changed
 }
 
-// Follow only builder-owned selectors of this flow's bound template. Direct
-// branches use different inbounds and are outside the entry probe's scope.
+// Follow only builder-owned selectors of this flow's bound template.
+// Direct exits must match the applied client tag and external port, never
+// an arbitrary hidden host or the private port behind the REALITY listener.
 func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 	bad := func(reason string) plan { return plan{routes: []route{{name: "entry", problem: reason}}} }
 	var main host
@@ -254,18 +261,23 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 			if !match || !h.IsHidden || !suffix.MatchString(tail) {
 				continue
 			}
-			if strings.HasSuffix(part, "d_") {
-				result.direct++
-				continue
-			}
 			count++
 			name := part + tail
-			result.routes = append(result.routes, c.relay(ctx, f, main, h, name))
+			if strings.HasSuffix(part, "d_") {
+				result.direct++
+				r := route{name: name, problem: "entry_changed"}
+				if h.VlessRouteID == 0 {
+					r = c.bound(ctx, f.exits, h, name)
+				}
+				result.routes = append(result.routes, r)
+			} else {
+				result.routes = append(result.routes, c.relay(ctx, f, main, h, name))
+			}
 			if len(result.routes) > 32 {
 				return bad("too_many")
 			}
 		}
-		if count == 0 && strings.HasSuffix(part, "r_") {
+		if count == 0 {
 			result.routes = append(result.routes, route{name: part, problem: "route_missing"})
 		}
 	}

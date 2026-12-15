@@ -586,6 +586,17 @@ func (a *APIPlane) saveRemnawaveNodes(ctx context.Context, projectID, connID str
 				return 0, err
 			}
 		}
+		// Keep the card aligned with the assigned profile. Partial snapshots
+		// and unclaimed imports must never overwrite a local selection.
+		cfg, _ := m["configProfile"].(map[string]any)
+		if profile := strings.TrimSpace(strField(cfg, "activeConfigProfileUuid")); profile != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET config_profile_uuid=$4,updated_at=now()
+ WHERE project_id=$1 AND connection_id=$2 AND remnawave_node_id=$3 AND status='active'
+ AND management_mode='axottle_managed' AND config_profile_uuid IS DISTINCT FROM $4
+ AND $4::text ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'`, projectID, connID, rwUUID, profile); err != nil {
+				return 0, err
+			}
+		}
 		seen = append(seen, rwUUID)
 		_, err = tx.ExecContext(ctx, `
 			UPDATE node_current_status ncs

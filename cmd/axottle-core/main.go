@@ -46,7 +46,7 @@ func run() error {
 		return nil
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h" || os.Args[1] == "help") {
-		fmt.Println("Usage: axottle serve | version | telegram-import | franchise-gate | franchise-manager | franchise-bind DOMAIN REVISION | flow-probe [--dry-run] | migrate | status | doctor | tui | logs | admin")
+		fmt.Println("Usage: axottle serve | version | telegram-import | franchise-gate | franchise-manager | franchise-bind DOMAIN REVISION | flow-probe [--dry-run|--scheduled|--check-access|--sync-access] | migrate | status | doctor | tui | logs | admin")
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

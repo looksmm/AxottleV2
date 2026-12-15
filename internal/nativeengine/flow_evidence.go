@@ -122,6 +122,7 @@ func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending b
 		Version  string       `json:"active_revision"`
 		Checks   []entryCheck `json:"entry_checks"`
 		Excluded int          `json:"direct_excluded"`
+		Direct   int          `json:"direct_paths"`
 	}
 	if json.Unmarshal(raw, &snapshot) != nil || snapshot.Source != "axottle_xray" || active == "" || snapshot.Version != active || pending || !at.Valid || at.Time.Before(since.Time) || time.Until(at.Time) > time.Minute || len(snapshot.Checks) == 0 {
 		return nil
@@ -148,6 +149,7 @@ func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending b
 		state, code = "unknown", "tunnel_incomplete"
 	}
 	c := cell(state, code, at, success+failed, len(snapshot.Checks))
+	c["direct_paths"] = snapshot.Direct
 	c["checks"], c["successful"], c["failed"], c["direct_excluded"] = snapshot.Checks, success, failed, snapshot.Excluded
 	return c
 }

@@ -140,10 +140,11 @@ func TestInstallSSHKeyMismatch(t *testing.T) {
 }
 
 func TestNodeInstallPostgres(t *testing.T) {
-	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, false) })
-	t.Run("standby", func(t *testing.T) { checkNodeInstall(t, true) })
+	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, false, false) })
+	t.Run("standby", func(t *testing.T) { checkNodeInstall(t, true, false) })
+	t.Run("attach", func(t *testing.T) { checkNodeInstall(t, false, true) })
 }
-func checkNodeInstall(t *testing.T, standby bool) {
+func checkNodeInstall(t *testing.T, standby, attach bool) {
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("node_install_recipes node_install_steps node_domains node_current_status remnawave_connections agent_enrollment_tokens admins admin_projects admin_totp sessions") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
@@ -165,8 +166,17 @@ func checkNodeInstall(t *testing.T, standby bool) {
 			w.WriteHeader(401)
 			return
 		}
+		if attach && r.Method != "GET" {
+			t.Error("mutation of existing node")
+			w.WriteHeader(403)
+			return
+		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/nodes":
+			if attach {
+				fmt.Fprint(w, `{"response":[{"uuid":"registered","name":"RU-6","address":"1.2.3.4","port":3000,"isConnected":true,"configProfile":{"activeConfigProfileUuid":"manualprofile","activeInbounds":[{"uuid":"manual1"},{"uuid":"manual2"}]}}]}`)
+				return
+			}
 			fmt.Fprint(w, `{"response":[]}`)
 		case "GET /api/config-profiles/profile":
 			fmt.Fprint(w, `{"response":{"uuid":"profile","inbounds":[{"uuid":"in"}]}}`)
@@ -254,13 +264,24 @@ func checkNodeInstall(t *testing.T, standby bool) {
 	if standby {
 		q.Inbounds = nil
 	}
+	if attach {
+		exec(`INSERT INTO nodes(id,project_id,name,ip,status,management_mode,connection_id,remnawave_node_id) VALUES('manual','p','RU-6','1.2.3.4','imported','unmanaged','c','registered')`)
+		q.Mode = "attach_existing"
+		q.Node = "registered"
+		q.Inbounds = nil
+		q.Profile = ""
+		q.NodePort = 0
+		q.Cert = "existing"
+	}
 	base := "/api/v1/nodes/install/"
 	if call("POST", base+"dns", q, 200)["dns_ready"] != true {
 		t.Fatal("dns")
 	}
-	addrs = []string{"1.2.3.5"}
-	call("POST", base+"start", q, 422)
-	addrs = []string{"1.2.3.4"}
+	if !attach {
+		addrs = []string{"1.2.3.5"}
+		call("POST", base+"start", q, 422)
+		addrs = []string{"1.2.3.4"}
+	}
 	q.Conn = "other"
 	call("POST", base+"start", q, 422)
 	q.Conn = "c"
@@ -316,6 +337,9 @@ func checkNodeInstall(t *testing.T, standby bool) {
 	}
 	call("POST", "/agent/v1/heartbeat", map[string]string{"version": "test"}, 200)
 	for _, kind := range []string{"cert.issue", "remnanode.install"} {
+		if attach {
+			break
+		}
 		task := call("GET", "/agent/v1/tasks/poll?wait=4", nil, 200)
 		if task["kind"] != kind {
 			t.Fatal("wrong task", task["kind"])
@@ -349,6 +373,14 @@ func checkNodeInstall(t *testing.T, standby bool) {
 		}
 	}
 	waitRecipe(start["recipe_id"])
+	if attach {
+		var ok bool
+		err := db.QueryRow(`select config_profile_uuid='manualprofile' and remnawave_node_id='registered' and status='active' and management_mode='axottle_managed' and not exists(select 1 from agent_tasks where node_id='manual') from nodes where id='manual'`).Scan(&ok)
+		if err != nil || !ok || node != "manual" || created.Load() != 0 {
+			t.Fatal("failed to preserve imported node", err)
+		}
+		return
+	}
 	if standby {
 		if created.Load() != 0 {
 			t.Fatal("empty registration posted")

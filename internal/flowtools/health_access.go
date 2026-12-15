@@ -76,3 +76,19 @@ func grantHealthEntries(ctx context.Context, rw *remnawaveClient, squad, user, s
 	}
 	return nil
 }
+
+// GrantPublishedHealth backfills the same dedicated account on upgrades.
+func GrantPublishedHealth(ctx context.Context, db *sql.DB, base, token, connection, squad string, ids []string) error {
+	var user, short string
+	err := db.QueryRowContext(ctx, `SELECT user_uuid,subscription_uuid FROM health_service_users
+ WHERE connection_id=$1 AND squad_uuid=$2 AND probe_enabled AND provision_status='ok' AND squad_name='axottle-health' AND user_username='axottle-health-probe'`, connection, squad).Scan(&user, &short)
+	if err != nil {
+		return err
+	}
+	rw := &remnawaveClient{base: base, token: token, http: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	var entries []pushedEntry
+	for _, id := range ids {
+		entries = append(entries, pushedEntry{InboundUUID: id})
+	}
+	return grantHealthEntries(ctx, rw, squad, user, short, entries)
+}

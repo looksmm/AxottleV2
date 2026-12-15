@@ -34,6 +34,10 @@ func TestManagedEntryScope(t *testing.T) {
 	other.IsHidden = true
 	direct := other
 	direct.Remark = "axo_abcd1234_d_exit"
+	direct.VlessRouteID = 0
+	direct.Address = "exit.example.org"
+	direct.Port = 2053
+	f.exits = []entryBinding{{node: "exit", profile: id, address: direct.Address, tag: "in", port: 2053}}
 	outside := other
 	outside.Remark = "axo_deadbeef_r_entry_exit"
 	extra := other
@@ -53,7 +57,19 @@ func TestManagedEntryScope(t *testing.T) {
 		return json.Unmarshal([]byte(body), out)
 	}
 	p := c.selectRoutes(context.Background(), f)
-	if len(p.routes) != 2 || p.direct != 1 || p.routes[1].problem != "" {
+	if len(p.routes) != 3 || p.direct != 1 || p.routes[1].problem != "" || p.routes[2].problem != "" || p.routes[2].node != "exit" || p.routes[2].address != direct.Address {
+		t.Fatal("wrong direct routes")
+	}
+	for _, change := range []func(*host){
+		func(h *host) { h.Port = 12053 }, func(h *host) { h.Address = "other.example.org" }, func(h *host) { h.VlessRouteID = 255 }, func(h *host) { h.Inbound.ConfigProfileUUID = user },
+	} {
+		change(&c.hosts[2])
+		if got := c.selectRoutes(t.Context(), f); len(got.routes) != 3 || got.routes[2].problem != "entry_changed" || got.routes[2].outbound != nil {
+			t.Fatal("unbound direct route")
+		}
+		c.hosts[2] = direct
+	}
+	if p.routes[2].name != "d_exit" {
 		t.Fatal("wrong routes")
 	}
 	b, err := xrayConfig(p.routes[1], "203.0.113.1", 1080, "random")
@@ -87,6 +103,14 @@ func TestManagedEntryScope(t *testing.T) {
 		t.Fatal("unowned inbound")
 	}
 	c.allowed[id] = false
+	if got, e := c.missingInbounds(t.Context(), f); e != nil || len(got) != 1 || got[0] != id || c.allowed[id] {
+		t.Fatal("proposal must be unique and read-only", got, e)
+	}
+	f.exits[0].tag = "different"
+	if _, e := c.missingInbounds(t.Context(), f); e == nil {
+		t.Fatal("unowned direct target")
+	}
+	f.exits[0].tag = "in"
 	if got := c.selectRoutes(context.Background(), f); len(got.routes) != 1 || got.routes[0].problem != "no_access" {
 		t.Fatal("missing account access")
 	}
