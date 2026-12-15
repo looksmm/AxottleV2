@@ -133,7 +133,7 @@ func TestIncidents(t *testing.T) {
 	}{
 		{"partial", false}, {"cached", false}, {"closed", false}, {"unreachable", true}, {"provider_error", true}, {"cached", true}, {"ok", false},
 	} {
-		r = r.update(10000+int64(i*300), 5, issue(step.code))
+		r = r.update(10000+int64(i*300), 5, Lab, issue(step.code))
 		if r.Alert != step.alert {
 			t.Fatal(step.code, r)
 		}
@@ -144,6 +144,23 @@ func TestIncidents(t *testing.T) {
 		}
 	}
 }
+func TestIWTSYFirstFreshIncident(t *testing.T) {
+	var r Reading
+	for i, step := range []struct {
+		status string
+		alert  bool
+	}{
+		{"cached", false}, {"partial", true}, {"provider_error", true}, {"cached", true},
+		{"ok", false}, {"closed", true}, {"ok", false}, {"unreachable", true},
+	} {
+		at := int64(100000 + i*21600)
+		r = r.update(at, 360, IW, issue(step.status))
+		if r.Alert != step.alert || r.Next != at+21600 {
+			t.Fatal(step, r)
+		}
+	}
+}
+
 func TestStorageAndSchedule(t *testing.T) {
 	url := os.Getenv("TEST_ENGINE_DATABASE_URL")
 	if url == "" {
@@ -180,6 +197,10 @@ func TestStorageAndSchedule(t *testing.T) {
 	calls := 0
 	svc := Service{DB: db, Vault: v, http: fakeLab(t, &calls, ops, balance, `{"ok":true,"result":{"results":[{"operator":"mts","tcp_ok":true}]}}`)}
 	ctx := context.Background()
+	defaults, e := load(ctx, db, "a", IW, false)
+	if e != nil || defaults.Policy.Enabled || defaults.Policy.Interval != 360 || defaults.Policy.Consent {
+		t.Fatal("unexpected IWTSY defaults", e)
+	}
 	u := Update{Kind: Lab, Project: "a", Revision: "initial", Key: mockKey, Policy: &Policy{Interval: 10, Daily: 1, Targets: []Target{{"n", "11.22.33.44", 443}}, Enabled: true}}
 	if e := svc.Update(ctx, "a", "test", u); e != ErrInvalid {
 		t.Fatal("missing consent")

@@ -90,18 +90,23 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 		var batch []notice
 		for _, change := range changes {
 			p := change.p
-			if change.recovery {
-				// Pre-migration receipts had exactly one destination.
-				if p.Reached == nil && p.Delivered {
-					p.Reached = map[string]bool{recipients[0].ID(): true}
-				}
-				if !p.Reached[id] {
-					continue
-				}
-			} else if p.Reached[id] {
+			// Pre-migration receipts had exactly one destination.
+			if p.Reached == nil && p.Delivered {
+				p.Reached = map[string]bool{recipients[0].ID(): true}
+			}
+			if change.recovery && !p.Reached[id] {
 				continue
 			}
-			line := []rune(change.text)
+			body := change.text
+			if change.iwtsy != nil {
+				body = change.iwtsy.message(p, id, body)
+				if body == "" {
+					continue
+				}
+			} else if !change.recovery && p.Reached[id] {
+				continue
+			}
+			line := []rune(body)
 			line = line[:min(len(line), 500)]
 			if len([]rune(text))+len(line) > 3400 {
 				break
@@ -144,11 +149,15 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 			p := change.p
 			if change.recovery {
 				delete(p.Reached, id)
+				delete(p.IWTSY, id)
 			} else {
 				if p.Reached == nil {
 					p.Reached = map[string]bool{}
 				}
 				p.Reached[id] = true
+				if change.iwtsy != nil {
+					p.rememberIWTSY(id, change.iwtsy.percent())
+				}
 			}
 		}
 	}
@@ -170,6 +179,7 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 				p.Confirmed = false
 				p.Sample = ""
 				p.Reached = nil
+				p.IWTSY = nil
 			}
 		}
 	}
@@ -234,14 +244,14 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 			s.Database = &problem{Incident: Incident{Since: now}}
 		}
 		if !s.Database.notified() && now.Sub(s.Database.Since) >= 2*time.Minute {
-			notices = append(notices, notice{s.Database, "⚠️ Панель · нет данных мониторинга более двух минут", false})
+			notices = append(notices, notice{p: s.Database, text: "⚠️ Панель · нет данных мониторинга более двух минут"})
 		}
 	} else {
 		if dry {
 			return summary, nil
 		}
 		if s.Database != nil && s.Database.notified() {
-			notices = append(notices, notice{s.Database, "✅ Панель · сбор данных восстановлен", true})
+			notices = append(notices, notice{p: s.Database, text: "✅ Панель · сбор данных восстановлен", recovery: true})
 		} else {
 			s.Database = nil
 		}

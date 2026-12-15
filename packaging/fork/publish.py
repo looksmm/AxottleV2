@@ -57,6 +57,12 @@ tools=subprocess.check_output(['go','run','./cmd/axottle-agent-package','node-to
 (args.output/'looksmm-node-tools.sh').write_bytes(tools)
 native['tools']=hashlib.sha256(tools).hexdigest()
 manifest['native_agent']=native
+manifest['watch']={}
+for arch in ('amd64','arm64'):
+    binary=args.output/('axottle-watch-linux-'+arch)
+    subprocess.run(['go','build','-mod=readonly','-trimpath','-ldflags','-s -w','-o',str(binary),'./cmd/axottle-watch'],
+                   env={**os.environ,'CGO_ENABLED':'0','GOOS':'linux','GOARCH':arch},check=True)
+    manifest['watch'][arch]=hashlib.sha256(binary.read_bytes()).hexdigest()
 frontend=subprocess.check_output(["go","run","./cmd/axottle-subscription-page"])
 (args.output/"subscription-page-horizon.tar.gz").write_bytes(frontend)
 manifest["subscription_page_sha256"]=hashlib.sha256(frontend).hexdigest()

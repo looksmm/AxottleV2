@@ -32,6 +32,9 @@ type State struct {
 }
 type problem struct {
 	Reached map[string]bool `json:",omitempty"`
+	// Each Telegram chat/topic can have a different last successful delivery.
+	IWTSY       map[string]int `json:",omitempty"`
+	LastHealthy int            `json:",omitempty"`
 	Incident
 	Sample, Change, ChangeSample string
 	Confirmed, Delivered         bool
@@ -43,6 +46,7 @@ type notice struct {
 	p        *problem
 	text     string
 	recovery bool
+	iwtsy    *iwtsySample
 }
 
 func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (Snapshot, []notice) {
@@ -100,7 +104,7 @@ func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (
 		if !c.Failed {
 			healthy[c.Key] = true
 			if p != nil && p.notified() && !muted {
-				notices = append(notices, notice{p, "✅ " + short(n.Name) + " · проверка снова проходит\nПрежняя проблема — " + p.Title, true})
+				notices = append(notices, notice{p: p, text: "✅ " + short(n.Name) + " · проверка снова проходит\nПрежняя проблема — " + p.Title, recovery: true})
 			} else {
 				delete(entries, c.Key)
 			}
@@ -129,7 +133,7 @@ func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (
 		p.Change, p.ChangeSample = "", ""
 		p.Title = c.Title
 		if p.Confirmed && !p.Delivered && !muted {
-			notices = append(notices, notice{p, "⚠️ " + short(n.Name) + " · " + p.Title, false})
+			notices = append(notices, notice{p: p, text: "⚠️ " + short(n.Name) + " · " + p.Title})
 		}
 	}
 	if healthy["services"] && healthy["telemetry"] {

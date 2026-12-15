@@ -195,7 +195,7 @@ func (s Service) execute(ctx context.Context, j *job) Result {
 	}
 	return s.http.lab(ctx, string(key), ip, j.Port, func(w window) string { return s.reserve(ctx, j, w) })
 }
-func (r Reading) update(at int64, interval int, res Result) Reading {
+func (r Reading) update(at int64, interval int, kind string, res Result) Reading {
 	r.Result = res
 	r.At = at
 	r.Next = at + int64(interval)*60
@@ -208,7 +208,7 @@ func (r Reading) update(at int64, interval int, res Result) Reading {
 			r.Failures = 0
 		}
 		r.Failures++
-		r.Alert = r.Alert || r.Failures >= 2
+		r.Alert = kind == IW || r.Alert || r.Failures >= 2
 	default:
 		// Unavailable provider data cannot confirm either downtime or recovery.
 		r.Failures = 0
@@ -235,7 +235,7 @@ func (s Service) finish(ctx context.Context, j *job, result Result) error {
 	if p.Revision == j.Revision || leaseRevision == j.Revision {
 		now := time.Now().UTC()
 		at := now.Unix()
-		r := p.Readings[j.key()].update(at, p.Policy.Interval, result)
+		r := p.Readings[j.key()].update(at, p.Policy.Interval, p.Kind, result)
 		p.Account = j.Account
 		p.AccountAt = j.AccountAt
 		p.Reason = ""

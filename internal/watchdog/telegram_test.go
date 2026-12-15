@@ -77,7 +77,7 @@ func TestTelegramRotationAndRetries(t *testing.T) {
 	p := &problem{}
 	s.Database = p
 	now := time.Now()
-	changes := []notice{{p, "hello", false}}
+	changes := []notice{{p: p, text: "hello"}}
 	if m.deliver(ctx, &s, now, changes, "") == nil || p.Delivered || !p.notified() {
 		t.Fatal("missed partial failure")
 	}

@@ -39,7 +39,7 @@ func (s *State) abuseNotices(ctx context.Context, db *sql.DB) ([]notice, bool) {
 			s.Abuse[id] = p
 		}
 		if !p.Delivered {
-			out = append(out, notice{p, "⚠️ Anti-abuse · " + short(name) + "\n" + summary, false})
+			out = append(out, notice{p: p, text: "⚠️ Anti-abuse · " + short(name) + "\n" + summary})
 		}
 	}
 	if rows.Err() != nil {

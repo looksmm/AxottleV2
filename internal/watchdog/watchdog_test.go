@@ -145,7 +145,7 @@ func TestTelegramSafeRetry(t *testing.T) {
 	now := time.Now()
 	s := &State{}
 	p := &problem{}
-	changes := []notice{{p, "hello", false}}
+	changes := []notice{{p: p, text: "hello"}}
 	calls := 0
 	http.DefaultTransport = transport(func(r *http.Request) (*http.Response, error) {
 		calls++

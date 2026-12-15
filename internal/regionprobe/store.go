@@ -124,7 +124,7 @@ func load(ctx context.Context, db reader, project, kind string, lock bool) (reco
 	if errors.Is(err, sql.ErrNoRows) {
 		p.Revision = "initial"
 		p.Readings = map[string]Reading{}
-		p.Policy = Policy{Interval: 30, Telegram: true, Targets: []Target{}}
+		p.Policy = Policy{Interval: 360, Telegram: true, Targets: []Target{}}
 		if kind == Lab {
 			p.Policy.Interval = 120
 			p.Policy.Daily = 20
