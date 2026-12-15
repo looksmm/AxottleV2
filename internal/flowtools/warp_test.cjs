@@ -51,7 +51,7 @@ test('explains WARP API block clearly in Russian',()=>{
   assert.match(msg,/РКН/);
 });
 
-test('WARP recovery follows confirmed enrollment and native WireGuard only',()=>{
+test('WARP recovery follows confirmed enrollment on WireGuard and Cloudflare Proxy',()=>{
   const sample={node_id:'n1',agent_id:'a',kind:'warp.status',status:'succeeded',finished_at:'2026-12-15T10:00:00Z',
     result:{backend:'native_wireguard',installed:true,recovery:{enabled:false}}};
   const set={...sample,kind:'warp.recovery.set',finished_at:'2026-12-15T10:01:00Z',result:{enabled:true}};
@@ -61,7 +61,8 @@ test('WARP recovery follows confirmed enrollment and native WireGuard only',()=>
   assert.equal(view([{...set,status:'pending'},sample]).pending,true);
   assert.equal(view([{...set,status:'failed'},sample]).state.enabled,false);
   assert.equal(view([{...set,node_id:'other'},sample]).state.enabled,false);
-  assert.equal(view([{...sample,result:{...sample.result,backend:'cloudflare_proxy'}}]),null);
+  assert.equal(view([{...sample,result:{...sample.result,backend:'cloudflare_proxy'}}]).backend,'cloudflare_proxy');
+  assert.equal(view([set,{...sample,result:{...sample.result,backend:'cloudflare_proxy',recovery:undefined}}]),null);
   assert.equal(view([{...sample,result:{...sample.result,recovery:undefined}}]),null);
 });
 test('recovery waits for its own task, checks readback and never resends',async()=>{

@@ -47,6 +47,7 @@ type AgentIdentity struct {
 type AgentPlane struct {
 	db              *sql.DB
 	onTaskCompleted TaskCompletedHook
+	RegisterNative  func(project, node, id, prefix, version string) error
 
 	mu        sync.RWMutex
 	authCache map[[32]byte]AgentIdentity
@@ -444,6 +445,20 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				updated_at = now()`, nodeID.String)
 	}
 
+	// SSH setup promotes "managed" to "axottle_managed" after the first
+	// heartbeat. Register the signed update channel before the first poll.
+	if role == "node" && p.RegisterNative != nil {
+		var project string
+		err = tx.QueryRowContext(ctx, `SELECT project_id FROM nodes WHERE id=$1 AND status='active'
+			AND management_mode IN ('managed','axottle_managed') AND coalesce(project_id,'')<>''`, nodeID.String).Scan(&project)
+		if err == nil {
+			err = p.RegisterNative(project, nodeID.String, agentID, authPrefix, req.AgentVersion)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "cannot initialize agent update policy"})
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to commit enrollment"})
 		return

@@ -12,6 +12,53 @@ import (
 	"github.com/looksmm/axottle/packaging/agentupdates"
 )
 
+func TestNativeEnrollmentDefaultAndManualOverride(t *testing.T) {
+	before, commit := Build, version.Commit
+	Build, version.Commit = "157", strings.Repeat("a", 40)
+	t.Cleanup(func() { Build, version.Commit = before, commit })
+	s := &AgentPolicies{Dir: t.TempDir()}
+	register := func(v string) {
+		t.Helper()
+		if err := s.RegisterNative("p", "node", "ag_one", "testprefix12", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := enrollmentHandle("ag_one", "node", "testprefix12")
+	poll := func() any {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/agent-policy/v1/"+key, nil)
+		r.Header.Set("X-Axottle-Update-Proof", pollProof("ag_one", "node", "testprefix12"))
+		r.Header.Set("X-Axottle-Manager-Version", "2026.12.12")
+		s.Serve(w, r, nil)
+		var response map[string]any
+		if json.Unmarshal(w.Body.Bytes(), &response) != nil || response["enabled"] != false {
+			t.Fatal("unsafe legacy response")
+		}
+		return response["source_tag"]
+	}
+	register("v2.0.5")
+	if poll() != nil {
+		t.Fatal("legacy registration")
+	}
+	register("looksmm-aaaaaaaaaaaa")
+	if poll() != "flow-157" {
+		t.Fatal("first poll without opening card")
+	}
+	p, err := s.load(key)
+	if err != nil || !p.Enabled {
+		t.Fatal("registration missing")
+	}
+	p.Enabled = false
+	if err := s.store(key, p); err != nil {
+		t.Fatal(err)
+	}
+	s = &AgentPolicies{Dir: s.Dir}
+	register("looksmm-aaaaaaaaaaaa")
+	if poll() != nil {
+		t.Fatal("forgot manual opt-out")
+	}
+}
+
 func TestAgentOptInIsBoundToOneEnrollment(t *testing.T) {
 	before, commit := Build, version.Commit
 	Build = "146"

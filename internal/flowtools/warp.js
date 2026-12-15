@@ -98,12 +98,12 @@ function warpRecoveryView(tasks,node) {
   )).sort((a,b)=>Date.parse(b.finished_at||b.created_at)-Date.parse(a.finished_at||a.created_at));
   const status=relevant.find(t=>t.kind==='warp.status');
   const current=status?.result;
-  if(current?.backend!=='native_wireguard'||!current.installed)return null;
+  if(!['native_wireguard','cloudflare_proxy'].includes(current?.backend)||!current.installed||typeof current.recovery?.enabled!=='boolean')return null;
   const change=relevant.find(t=>t.kind==='warp.recovery.set'&&(!status.agent_id||t.agent_id===status.agent_id||!t.agent_id));
   const updated=change?.status==='succeeded'&&Date.parse(change.finished_at)>=Date.parse(status.finished_at);
   const state=updated?change.result:current.recovery;
   if(typeof state?.enabled!=='boolean')return null;
-  return {state,pending:!!change&&!['succeeded','failed','expired','timed_out','cancelled','canceled'].includes(change.status)};
+  return {state,backend:current.backend,pending:!!change&&!['succeeded','failed','expired','timed_out','cancelled','canceled'].includes(change.status)};
 }
 async function setWarpRecovery(node,enabled,live) {
   const path='nodes/'+encodeURIComponent(node)+'/agent/tasks';
@@ -114,7 +114,7 @@ async function setWarpRecovery(node,enabled,live) {
     if(!id||job.id!==id||job.kind!==kind||job.node_id!==node)throw Error('Агент не подтвердил задачу WARP.');
     if(job.status==='succeeded'&&job.result?.enabled===enabled)return;
     if(!['pending','queued','assigned','running','leased','dispatched','sent','processing','claimed','in_progress'].includes(job.status))
-      throw Error('Настройка не подтверждена. Проверьте версию агента и установленный режим WireGuard.');
+      throw Error('Настройка не подтверждена. Проверьте версию агента и режим WARP.');
     await pause(1500);
     if(!live())return;
     job=await opsGet(path+'/'+encodeURIComponent(id));
@@ -126,7 +126,10 @@ function drawWarpRecovery(box,node,view,save) {
   const row=opsActions(box);
   row.append(element('strong','Автовосстановление WARP · '+(pending?'Ожидаем агента':state.enabled?'Включено':'Выключено')));
   if(!pending)opsButton(row,state.enabled?'Выключить':'Включить',()=>save(!state.enabled));
-  opsText(box,'Если WireGuard не получает подтверждения три минуты и две проверки HTTPS подряд не проходят, агент обновляет локальный UDP-порт. Между попытками проходит минимум 10 минут. Остановленный вручную туннель остаётся выключенным.');
+  const action=view.backend==='cloudflare_proxy'
+    ? 'Если Cloudflare Proxy подключён, но две проверки HTTPS подряд не проходят, агент проверяет Cloudflare напрямую. Если сбой только у прокси, агент перезапускает службу WARP.'
+    : 'Если WireGuard не получает подтверждения три минуты и две проверки HTTPS подряд не проходят, агент обновляет локальный UDP-порт.';
+  opsText(box,action+' Между попытками проходит минимум 10 минут. Остановленный вручную туннель остаётся выключенным.');
   if(state.last_attempt){
     opsText(box,(state.last_success===state.last_attempt?'Выход подтверждён после восстановления · ':'Последняя попытка без подтверждения · ')+opsDate(state.last_attempt));
   }

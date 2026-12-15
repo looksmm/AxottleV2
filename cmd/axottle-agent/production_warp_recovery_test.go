@@ -64,14 +64,10 @@ func TestRecoverStaleWarp(t *testing.T) {
 				return "", false
 			}
 			tctx := t.Context()
-			w.check(tctx, now)
-			if shows != 0 || sets != 0 {
-				t.Fatal("active before opt-in")
+			if !w.state.Enabled {
+				t.Fatal("missing recovery default")
 			}
-			task := productionTask{Kind: "warp.recovery.set", Payload: json.RawMessage(`{"enabled":true}`)}
-			if got := executeProductionTask(tctx, task, p); got.Status != "succeeded" {
-				t.Fatal(got.Error)
-			}
+			w.proxy = nil
 			if tc == "unmanaged" {
 				w.managed = func(string) bool { return false }
 			}
@@ -101,7 +97,7 @@ func TestRecoverStaleWarp(t *testing.T) {
 				t.Fatal("restart lost cooldown")
 			}
 			var r = warpReport{Interface: "warp", Installed: true, Backend: "native_wireguard"}
-			reload.report(&r)
+			reload.report(tctx, &r)
 			b, _ := json.Marshal(r)
 			if r.Recovery == nil || !r.Recovery.Enabled || strings.Contains(string(b), "test") {
 				t.Fatal("public recovery report")
@@ -110,8 +106,11 @@ func TestRecoverStaleWarp(t *testing.T) {
 			if newWarpRecovery(p, dir).state.Enabled {
 				t.Fatal("carried permission across reenrollment")
 			}
-			if _, err := reload.configure([]byte(`{"enabled":false}`)); err != nil {
+			if _, err := reload.configure(tctx, []byte(`{"enabled":false}`)); err != nil {
 				t.Fatal(err)
+			}
+			if newWarpRecovery(p, dir).state.Enabled {
+				t.Fatal("lost manual disable after restart")
 			}
 			reload.check(tctx, now.Add(time.Hour))
 			reload.check(tctx, now.Add(2*time.Hour))
@@ -124,7 +123,7 @@ func TestRecoverStaleWarp(t *testing.T) {
 
 func TestWarpRecoveryBoundToPolicy(t *testing.T) {
 	dir := t.TempDir()
-	for _, p := range []nativePolicy{{}, {WarpControl: &warpControl{Backend: "auto"}}, {agentID: "node", nodeServices: true, WarpControl: &warpControl{Backend: "cloudflare_proxy"}}, {agentID: "node", nodeServices: true, WarpControl: &warpControl{Backend: "native_wireguard", Interface: "../x"}}} {
+	for _, p := range []nativePolicy{{}, {WarpControl: &warpControl{Backend: "auto"}}, {agentID: "node", nodeServices: true, WarpControl: &warpControl{Backend: "cloudflare_proxy", Interface: "wrong"}}, {agentID: "node", nodeServices: true, WarpControl: &warpControl{Backend: "native_wireguard", Interface: "../x"}}} {
 		if newWarpRecovery(p, dir) != nil {
 			t.Fatal("ambiguous registration")
 		}
@@ -134,12 +133,122 @@ func TestWarpRecoveryBoundToPolicy(t *testing.T) {
 	}
 	w := newWarpRecovery(nativePolicy{nodeServices: true, agentID: "node", WarpControl: &warpControl{Backend: "auto"}}, dir)
 	w.managed = func(string) bool { return false }
+	w.proxy = nil
 	for _, input := range []string{`{"enabled":true}`, `{}`, `{"enabled":null}`, `{"enabled":false,"interface":"other"}`} {
-		if _, e := w.configure([]byte(input)); e == nil {
+		if _, e := w.configure(t.Context(), []byte(input)); e == nil {
 			t.Fatal(input)
 		}
 	}
 	if _, err := os.Stat(w.path); !os.IsNotExist(err) {
 		t.Fatal("unexpected state")
+	}
+}
+
+func TestCloudflareProxyRecovery(t *testing.T) {
+	for _, tc := range []string{"stalled", "wrong-mode", "wrong-port", "missing-registration", "manual-stop", "stopped-during-check", "healthy", "temporary", "upstream", "recovered", "wrong-route"} {
+		t.Run(tc, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := t.Context()
+			now := time.Now().UTC()
+			p := nativePolicy{agentID: "ag_demo", nodeServices: true, WarpControl: &warpControl{Backend: "cloudflare_proxy"}}
+			w := newWarpRecovery(p, dir)
+			p.warpRecovery = w
+			var checks, via, repair int
+			w.proxy = func(ctx context.Context) (uint16, bool) {
+				checks++
+				s := proxyState{Mode: "proxy", Status: "Connected", Port: 40000}
+				switch tc {
+				case "wrong-mode":
+					s.Mode = "warp"
+				case "missing-registration":
+					s.Missing = true
+				case "wrong-port":
+					s.Port++
+				case "manual-stop":
+					s.Status = "Disconnected"
+				case "stopped-during-check":
+					if checks >= 3 {
+						s.Status = "Disconnected"
+					}
+				}
+				return proxyRecoveryPort(0, s)
+			}
+			w.run = func(ctx context.Context, cmd string, args ...string) (string, bool) {
+				switch cmd {
+				case "curl":
+					if slices.Contains(args, "--socks5-hostname") {
+						via++
+						if !slices.Contains(args, "127.0.0.1:40000") {
+							t.Fatal("wrong proxy")
+						}
+						if repair != 0 || tc == "healthy" || tc == "temporary" && via == 2 || tc == "recovered" && via == 3 {
+							return "warp=plus\n", true
+						}
+						return "", false
+					}
+					if !slices.Contains(args, "*") {
+						t.Fatal("missing direct check")
+					}
+					if tc == "wrong-route" {
+						return "warp=on", true
+					}
+					return "warp=off", tc != "upstream"
+				case "systemctl":
+					if !slices.Equal(args, []string{"try-restart", "--", "warp-svc.service"}) {
+						t.Fatal(args)
+					}
+					repair++
+					return "", true
+				}
+				t.Fatal(cmd)
+				return "", false
+			}
+			w.check(ctx, now)
+			if repair != 0 {
+				t.Fatal("one miss triggered restart")
+			}
+			w.check(ctx, now.Add(time.Minute))
+			if tc != "stalled" {
+				if repair != 0 {
+					t.Fatal("unsuitable proxy restarted")
+				}
+				return
+			}
+			if repair != 1 || w.state.LastSuccess == nil || w.state.LastAttempt == nil {
+				t.Fatal("restart or confirmation missing")
+			}
+			w.check(ctx, now.Add(4*time.Minute))
+			if repair != 1 || via != 4 {
+				t.Fatal("cooldown")
+			}
+			r := warpReport{Backend: "cloudflare_proxy", Installed: true, proxyPort: 40001}
+			w.report(ctx, &r)
+			if r.Recovery != nil {
+				t.Fatal("another port received control")
+			}
+			r.proxyPort = 40000
+			w.report(ctx, &r)
+			if r.Recovery == nil || !r.Recovery.Enabled {
+				t.Fatal("missing proxy report")
+			}
+			for _, enabled := range []bool{false, true} {
+				args, _ := json.Marshal(map[string]bool{"enabled": enabled})
+				if result := executeProductionTask(ctx, productionTask{Kind: "warp.recovery.set", Payload: args}, p); result.Status != "succeeded" || newWarpRecovery(p, dir).state.Enabled != enabled {
+					t.Fatal("lost preference")
+				}
+			}
+		})
+	}
+}
+
+func TestWarpDefaultFailsClosedForCorruptReceipt(t *testing.T) {
+	dir := t.TempDir()
+	p := nativePolicy{agentID: "ag_x", nodeServices: true, WarpControl: &warpControl{Backend: "auto"}}
+	w := newWarpRecovery(p, dir)
+	if err := os.WriteFile(w.path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if newWarpRecovery(p, dir).state.Enabled {
+		t.Fatal("corrupt preference enabled recovery")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -13,7 +14,7 @@ import (
 )
 
 // A healthy wg-quick unit can keep sending UDP after the peer stops replying.
-// Only touch the ephemeral socket on an explicitly enabled, managed interface.
+// Only touch the ephemeral socket on a managed interface.
 const (
 	warpStale    = 3 * time.Minute
 	warpCooldown = 10 * time.Minute
@@ -37,12 +38,13 @@ type warpRecovery struct {
 	path    string
 	run     func(context.Context, string, ...string) (string, bool)
 	managed func(string) bool
-	failed  bool
+	proxy   func(context.Context) (uint16, bool)
+	failed  string
 }
 
 func newWarpRecovery(p nativePolicy, dir string) *warpRecovery {
 	c := p.WarpControl
-	if !p.nodeServices || p.agentID == "" || c == nil || c.Backend == "cloudflare_proxy" {
+	if !p.nodeServices || p.agentID == "" || c == nil {
 		return nil
 	}
 	name := c.Interface
@@ -56,11 +58,59 @@ func newWarpRecovery(p nativePolicy, dir string) *warpRecovery {
 		state: warpRecoveryState{Agent: p.agentID, Interface: name},
 		path:  filepath.Join(dir, "warp-recovery.json"), run: nodeStatusCommand, managed: dynamicWarp,
 	}
+	if c.Backend == "cloudflare_proxy" {
+		w.managed = func(string) bool { return false }
+	}
+	if c.Backend != "native_wireguard" {
+		w.proxy = c.recoveryProxy
+	}
 	var saved warpRecoveryState
-	if raw, err := privateNativeFile(w.path); err == nil && json.Unmarshal(raw, &saved) == nil && saved.Agent == p.agentID && saved.Interface == name {
+	if raw, err := privateNativeFile(w.path); errors.Is(err, os.ErrNotExist) {
+		// Only absence means default. Invalid or foreign state fails closed.
+		w.state.Enabled = true
+	} else if err == nil && json.Unmarshal(raw, &saved) == nil && saved.Agent == p.agentID && saved.Interface == name {
 		w.state = saved
 	}
 	return w
+}
+
+// Only the enrolled, consumer loopback proxy is eligible. A stopped service,
+// another port, full-device mode and centrally managed clients are off limits.
+func (c warpControl) recoveryProxy(ctx context.Context) (uint16, bool) {
+	path := warpCLIPath()
+	if path == "" {
+		return 0, false
+	}
+	if c.Backend == "auto" {
+		if _, err := os.Lstat("/etc/wireguard/warp.conf"); !errors.Is(err, os.ErrNotExist) {
+			return 0, false
+		}
+	}
+	if _, err := os.Lstat("/var/lib/cloudflare-warp/mdm.xml"); !errors.Is(err, os.ErrNotExist) {
+		return 0, false
+	}
+	state, err := c.proxyState(ctx, path)
+	if err != nil {
+		return 0, false
+	}
+	return proxyRecoveryPort(c.ProxyPort, state)
+}
+
+func proxyRecoveryPort(port uint16, state proxyState) (uint16, bool) {
+	if port == 0 {
+		port = 40000
+	}
+	if state.Missing || state.Mode != "proxy" || state.Port != port {
+		return 0, false
+	}
+	return port, state.Status == "Connected"
+}
+
+func (w *warpRecovery) proxyStatus(ctx context.Context) (uint16, bool) {
+	if w.proxy == nil {
+		return 0, false
+	}
+	return w.proxy(ctx)
 }
 
 // A configured local port may be necessary for a firewall rule or another peer.
@@ -86,7 +136,7 @@ func (w *warpRecovery) save(s warpRecoveryState) error {
 	return nil
 }
 
-func (w *warpRecovery) configure(raw []byte) (warpRecoveryStatus, error) {
+func (w *warpRecovery) configure(ctx context.Context, raw []byte) (warpRecoveryStatus, error) {
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
@@ -97,26 +147,38 @@ func (w *warpRecovery) configure(raw []byte) (warpRecoveryStatus, error) {
 	defer w.mu.Unlock()
 	s := w.state
 	if *req.Enabled && !w.managed(s.Interface) {
-		return warpRecoveryStatus{}, errors.New("для восстановления нужен управляемый WireGuard с автоматическим портом")
+		if port, _ := w.proxyStatus(ctx); port == 0 {
+			return warpRecoveryStatus{}, errors.New("нужен управляемый WireGuard с автоматическим портом или локальный Cloudflare Proxy")
+		}
 	}
 	s.Enabled = *req.Enabled
 	if err := w.save(s); err != nil {
 		return warpRecoveryStatus{}, err
 	}
-	w.failed = false
+	w.failed = ""
 	return s.warpRecoveryStatus, nil
 }
 
-func (w *warpRecovery) report(r *warpReport) {
-	if w == nil || r.Backend != "native_wireguard" || !r.Installed {
+func (w *warpRecovery) report(ctx context.Context, r *warpReport) {
+	if w == nil || !r.Installed {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if r.Interface == w.state.Interface && (w.state.Enabled || w.managed(r.Interface)) {
-		status := w.state.warpRecoveryStatus
-		r.Recovery = &status
+	switch r.Backend {
+	case "native_wireguard":
+		if r.Interface != w.state.Interface || !w.managed(r.Interface) {
+			return
+		}
+	case "cloudflare_proxy":
+		if p, _ := w.proxyStatus(ctx); p == 0 || p != r.proxyPort {
+			return
+		}
+	default:
+		return
 	}
+	status := w.state.warpRecoveryStatus
+	r.Recovery = &status
 }
 
 func (w *warpRecovery) start(ctx context.Context) {
@@ -158,23 +220,57 @@ func (w *warpRecovery) check(ctx context.Context, now time.Time) {
 	defer w.mu.Unlock()
 	s := w.state
 	prior := w.failed
-	w.failed = false
-	if !s.Enabled || (s.LastAttempt != nil && now.Sub(*s.LastAttempt) < warpCooldown) || !w.managed(s.Interface) {
+	w.failed = ""
+	if !s.Enabled || (s.LastAttempt != nil && now.Sub(*s.LastAttempt) < warpCooldown) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 22*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	env := warpEnvironment{run: w.run}
-	if !staleWarp(ctx, env, s.Interface, now) || verifiedWarp(ctx, env, s.Interface) || ctx.Err() != nil {
-		return
+	verify := func() bool { return verifiedWarp(ctx, env, s.Interface) }
+	repair := func() bool { _, ok := w.run(ctx, "wg", "set", s.Interface, "listen-port", "0"); return ok }
+	if w.managed(s.Interface) {
+		if !staleWarp(ctx, env, s.Interface, now) || verify() || ctx.Err() != nil {
+			return
+		}
+		if prior != "wg" {
+			w.failed = "wg"
+			return
+		}
+		// A handshake can arrive during the HTTPS check.
+		if !w.managed(s.Interface) || !staleWarp(ctx, env, s.Interface, now) {
+			return
+		}
+	} else {
+		port, connected := w.proxyStatus(ctx)
+		if !connected || port == 0 {
+			return
+		}
+		verify = func() bool {
+			v, ok := warpTrace(ctx, env, localSOCKS("127.0.0.1", port))
+			return ok && (v == "on" || v == "plus")
+		}
+		if verify() || ctx.Err() != nil {
+			return
+		}
+		key := "proxy:" + strconv.Itoa(int(port))
+		if prior != key {
+			w.failed = key
+			return
+		}
+		// A general outage or failed diagnostic endpoint is not a proxy fault.
+		if v, ok := warpTrace(ctx, env, []string{"--noproxy", "*"}); !ok || v != "off" {
+			return
+		}
+		if p, stillConnected := w.proxyStatus(ctx); !stillConnected || p != port || verify() {
+			return
+		}
+		repair = func() bool {
+			_, ok := w.run(ctx, "systemctl", "try-restart", "--", "warp-svc.service")
+			return ok
+		}
 	}
-	if !prior {
-		w.failed = true
-		return
-	}
-	// A handshake can arrive during the HTTPS check. Respect a manual stop
-	// and confirm local eligibility again immediately before the change.
-	if !w.managed(s.Interface) || !staleWarp(ctx, env, s.Interface, now) || ctx.Err() != nil {
+	if ctx.Err() != nil {
 		return
 	}
 	s.LastAttempt = &now
@@ -182,17 +278,17 @@ func (w *warpRecovery) check(ctx context.Context, now time.Time) {
 		log.Print("WARP recovery: cannot persist cooldown")
 		return
 	}
-	if _, ok := w.run(ctx, "wg", "set", s.Interface, "listen-port", "0"); !ok {
-		log.Print("WARP recovery: UDP socket change failed")
+	if !repair() {
+		log.Print("WARP recovery: local repair failed")
 		return
 	}
 	for i := 0; i < 3 && ctx.Err() == nil; i++ {
-		if verifiedWarp(ctx, env, s.Interface) {
+		if verify() {
 			s.LastSuccess = &now
 			if err := w.save(s); err != nil {
 				log.Print("WARP recovery: cannot persist confirmation")
 			}
-			log.Print("WARP recovery: tunnel verified after UDP socket refresh")
+			log.Print("WARP recovery: tunnel verified")
 			return
 		}
 		if i < 2 {
@@ -203,5 +299,5 @@ func (w *warpRecovery) check(ctx context.Context, now time.Time) {
 			}
 		}
 	}
-	log.Print("WARP recovery: tunnel still unverified after UDP socket refresh")
+	log.Print("WARP recovery: tunnel still unverified after local repair")
 }

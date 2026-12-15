@@ -36,6 +36,7 @@ type psiphonStatus struct {
 }
 
 type warpReport struct {
+	proxyPort uint16
 	Recovery  *warpRecoveryStatus `json:"recovery,omitempty"`
 	Installed bool                `json:"installed"`
 	Backend   string              `json:"backend"`
@@ -142,7 +143,7 @@ func inspectWarp(ctx context.Context, o warpOptions, env warpEnvironment) (warpR
 			backend = "native_wireguard"
 		}
 	}
-	r := warpReport{Backend: backend, Interface: o.Interface, Installed: cli != ""}
+	r := warpReport{Backend: backend, Interface: o.Interface, Installed: cli != "", proxyPort: o.ProxyPort}
 	if backend == "native_wireguard" {
 		r.Installed = wg
 	}

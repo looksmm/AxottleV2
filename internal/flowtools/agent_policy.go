@@ -20,8 +20,8 @@ import (
 	"github.com/looksmm/axottle/packaging/agentupdates"
 )
 
-// Each policy belongs to one enrollment. Node-side readers can obtain only the
-// opt-in flag and its stable starting version, never panel or node credentials.
+// Each policy belongs to one enrollment. Only a signed native release target
+// is returned to the scheduler, never panel or node credentials.
 type nodeFiles struct {
 	SHA256    string    `json:"sha256"`
 	Releases  int       `json:"releases"`
@@ -113,6 +113,32 @@ func pollProof(id, node, prefix string) string {
 	return hex.EncodeToString(h[:])
 }
 func (s *AgentPolicies) Release() (string, string) { return availableSourceAgent(), agentTag() }
+
+// RegisterNative runs before a managed agent receives its credential. Never
+// override an existing switch, a staged rollout or a one-time update.
+func (s *AgentPolicies) RegisterNative(project, node, id, prefix, version string) error {
+	if !sourceAgentVersion.MatchString(version) {
+		return nil
+	}
+	if !identifier.MatchString(project) || !identifier.MatchString(node) || !identifier.MatchString(id) || len(prefix) != 12 {
+		return errors.New("invalid native enrollment")
+	}
+	key := enrollmentHandle(id, node, prefix)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, err := s.load(key)
+	if err != nil {
+		return err
+	}
+	if prev.Node != "" {
+		if prev.Project != project || prev.Node != node {
+			return errors.New("agent registration changed")
+		}
+		return nil
+	}
+	return s.store(key, nodePolicy{Project: project, Node: node, Proof: pollProof(id, node, prefix),
+		Enabled: true, Baseline: version, Changed: time.Now().UTC()})
+}
 
 // RegisterRollout binds an existing registration to its schedule without
 // enabling automatic updates. The database, not this file, holds the order.

@@ -200,6 +200,14 @@ func checkNodeInstall(t *testing.T, standby bool) {
  INSERT INTO remnawave_connections(id,project_id,name,api_url,api_token_encrypted)VALUES('c','p','test','%s/api','remna-test');
  INSERT INTO nodes(id,project_id,name,ip,domain,status)VALUES('former','p','RU-6','5.6.7.8','ru6.example.org','removed');`, sha256.Sum256([]byte("setup-test")), rw.URL))
 	agent := NewAgentPlane(db, nil)
+	var registeredID, registeredPrefix string
+	agent.RegisterNative = func(project, id, agentID, prefix, version string) error {
+		if project != "p" || id == "" || version != "looksmm-aaaaaaaaaaaa" {
+			t.Fatal("wrong native enrollment scope")
+		}
+		registeredID, registeredPrefix = agentID, prefix
+		return nil
+	}
 	api := NewAPIPlane(db, agent)
 	api.StartNodeInstalls(t.Context(), "https://panel.example.org", "146", strings.Repeat("a", 40))
 	s := api.install
@@ -296,9 +304,12 @@ func checkNodeInstall(t *testing.T, standby bool) {
 		if len(parts) != 4 || parts[0] != "https://panel.example.org" || parts[1] != node || parts[3] != "pinned-script\nraw-bundle" || !enrollTokenRe.MatchString(parts[2]) {
 			t.Fatal("invalid bootstrap")
 		}
-		invitation := map[string]any{"enrollment_token": parts[2]}
+		invitation := map[string]any{"enrollment_token": parts[2], "agent_version": "looksmm-aaaaaaaaaaaa"}
 		registered := call("POST", "/agent/v1/enroll", invitation, 200)
 		auth = registered["auth_token"].(string)
+		if registeredID != registered["agent_id"] || registeredPrefix != auth[:12] {
+			t.Fatal("missing initial policy")
+		}
 		call("POST", "/agent/v1/enroll", invitation, 401)
 	case <-time.After(4 * time.Second):
 		t.Fatal("missing SSH bootstrap")
