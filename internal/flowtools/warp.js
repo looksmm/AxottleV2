@@ -44,7 +44,11 @@ async function waitWarpStatus(send,init,where,wait=pause,now=Date.now){
   if(typeof id!=='string'||!/^tk_[\w-]{1,100}$/.test(id)||!valid())return warpReply(false,null,'Агент не подтвердил номер проверки WARP.');
   const until=now()+55000;
   while(now()<until){
-    if(task.status==='succeeded'&&task.result&&typeof task.result.installed==='boolean')return warpReply(true,task.result,'');
+    if(task.status==='succeeded'&&task.result&&typeof task.result.installed==='boolean'){
+      if(typeof document!=='undefined'&&location.pathname.replace(/\/$/,'')==='/new/nodes/'+where.node)
+        document.querySelector('[data-ops-kind=warp]')?.dispatchEvent(new Event('axottle-warp-reviewed'));
+      return warpReply(true,task.result,'');
+    }
     if(!['queued','pending','running','leased','dispatched','assigned','in_progress','sent','processing','claimed'].includes(task.status))
       return warpReply(false,task.result||null,warpCause(task.error_message||'')||'Проверка WARP завершилась без подтверждения. Задача '+id+'.');
     await wait(1600);
@@ -86,21 +90,73 @@ function warpInstallSummary(tasks,node){
   if(install.payload?.with_psiphon&&result?.psiphon?.installed===false)parts.push('Psiphon пока не установлен.');
   return {pending:false,text:parts.join(' '),trace:/did not pass Cloudflare trace verification/i.test(install.error_message||'')};
 }
+// Display only state confirmed by the selected node. A pending toggle and
+// the last successful status can arrive in either order.
+function warpRecoveryView(tasks,node) {
+  const relevant=tasks.filter(t=>t.node_id===node&&(
+    t.kind==='warp.recovery.set'||(t.kind==='warp.status'&&!t.payload?.inspect_only&&t.status==='succeeded')
+  )).sort((a,b)=>Date.parse(b.finished_at||b.created_at)-Date.parse(a.finished_at||a.created_at));
+  const status=relevant.find(t=>t.kind==='warp.status');
+  const current=status?.result;
+  if(current?.backend!=='native_wireguard'||!current.installed)return null;
+  const change=relevant.find(t=>t.kind==='warp.recovery.set'&&(!status.agent_id||t.agent_id===status.agent_id||!t.agent_id));
+  const updated=change?.status==='succeeded'&&Date.parse(change.finished_at)>=Date.parse(status.finished_at);
+  const state=updated?change.result:current.recovery;
+  if(typeof state?.enabled!=='boolean')return null;
+  return {state,pending:!!change&&!['succeeded','failed','expired','timed_out','cancelled','canceled'].includes(change.status)};
+}
+async function setWarpRecovery(node,enabled,live) {
+  const path='nodes/'+encodeURIComponent(node)+'/agent/tasks';
+  const kind='warp.recovery.set';
+  let job=await opsWrite(path,'POST',{kind,payload:{enabled}});
+  const id=job?.id;
+  for(let i=0;i<32&&live();i++){
+    if(!id||job.id!==id||job.kind!==kind||job.node_id!==node)throw Error('Агент не подтвердил задачу WARP.');
+    if(job.status==='succeeded'&&job.result?.enabled===enabled)return;
+    if(!['pending','queued','assigned','running','leased','dispatched','sent','processing','claimed','in_progress'].includes(job.status))
+      throw Error('Настройка не подтверждена. Проверьте версию агента и установленный режим WireGuard.');
+    await pause(1500);
+    if(!live())return;
+    job=await opsGet(path+'/'+encodeURIComponent(id));
+  }
+  if(live())throw Error('Агент ещё не подтвердил настройку. Обновите статус WARP.');
+}
+function drawWarpRecovery(box,node,view,save) {
+  const {state,pending}=view;
+  const row=opsActions(box);
+  row.append(element('strong','Автовосстановление WARP · '+(pending?'Ожидаем агента':state.enabled?'Включено':'Выключено')));
+  if(!pending)opsButton(row,state.enabled?'Выключить':'Включить',()=>save(!state.enabled));
+  opsText(box,'Если WireGuard не получает подтверждения три минуты и две проверки HTTPS подряд не проходят, агент обновляет локальный UDP-порт. Между попытками проходит минимум 10 минут. Остановленный вручную туннель остаётся выключенным.');
+  if(state.last_attempt){
+    opsText(box,(state.last_success===state.last_attempt?'Выход подтверждён после восстановления · ':'Последняя попытка без подтверждения · ')+opsDate(state.last_attempt));
+  }
+}
 function mountWarpHistory(container,node){
   const title=[...container.querySelectorAll('div')].find(e=>!e.childElementCount&&e.textContent.trim()==='WARP');
   const card=title?.closest('div[class*="rounded-"]');
   if(!card||!card.textContent.includes('Cloudflare WARP'))return;
   opsMount(card,'warp:'+node,box=>{
-    const live=opsScope(box);let generation=0,timer;
+    const live=opsScope(box);let generation=0,timer,saving=false;
     box.hidden=true;box.setAttribute('role','status');
+    async function save(enabled){
+      if(!live()||saving)return;
+      saving=true;clearTimeout(timer);generation++;
+      try{await setWarpRecovery(node,enabled,live);}
+      finally{saving=false;}
+      if(live())await read();
+    }
     async function read(){
+      if(saving||!live())return;
       clearTimeout(timer);
       const seq=++generation;
       try{
         const data=await opsGet('nodes/'+encodeURIComponent(node)+'/agent/tasks?limit=80');
         if(!live()||seq!==generation)return;
         const summary=warpInstallSummary(data.tasks||[],node);
-        box.replaceChildren();box.hidden=!summary;
+        const view=warpRecoveryView(data.tasks||[],node);
+        box.replaceChildren();box.hidden=!summary&&!view;
+        if(view)drawWarpRecovery(box,node,view,save);
+        if(view||summary?.pending)timer=setTimeout(()=>{if(live())void read();},view?.pending||summary?.pending?8000:60000);
         if(!summary)return;
         opsText(box,summary.text);
         if(summary.trace){
@@ -108,7 +164,6 @@ function mountWarpHistory(container,node){
           const tab=[...document.querySelectorAll('main [role=tab]')].find(t=>t.textContent.trim()==='Установка');
           if(tab)opsButton(opsActions(box),'Открыть установку агента',()=>tab.click());
         }
-        if(summary.pending)timer=setTimeout(()=>{if(live())void read();},8000);
       }catch{if(live()&&seq===generation){box.replaceChildren();box.hidden=true;}}
     }
     box.addEventListener('axottle-warp-reviewed',()=>{if(live())void read();});

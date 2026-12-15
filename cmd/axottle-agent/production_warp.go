@@ -36,13 +36,14 @@ type psiphonStatus struct {
 }
 
 type warpReport struct {
-	Installed bool          `json:"installed"`
-	Backend   string        `json:"backend"`
-	Interface string        `json:"interface,omitempty"`
-	Status    string        `json:"status,omitempty"`
-	Human     string        `json:"human,omitempty"`
-	Output    string        `json:"output,omitempty"`
-	Psiphon   psiphonStatus `json:"psiphon"`
+	Recovery  *warpRecoveryStatus `json:"recovery,omitempty"`
+	Installed bool                `json:"installed"`
+	Backend   string              `json:"backend"`
+	Interface string              `json:"interface,omitempty"`
+	Status    string              `json:"status,omitempty"`
+	Human     string              `json:"human,omitempty"`
+	Output    string              `json:"output,omitempty"`
+	Psiphon   psiphonStatus       `json:"psiphon"`
 }
 
 // Programs are fixed by the caller. The only variable network target is an
@@ -171,7 +172,7 @@ func inspectWarp(ctx context.Context, o warpOptions, env warpEnvironment) (warpR
 		r.Status, r.Human, r.Output = "connected", "Connected", "warp="+trace
 		return r, nil
 	}
-	r.Status, r.Human = "unverified", "Unverified"
+	r.Status, r.Human = "unverified", "Выход через WARP не подтверждён"
 	if backend == "cloudflare_proxy" {
 		status, ok := env.run(ctx, cli, "status")
 		if ok {

@@ -195,12 +195,26 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 		}
 	case "listener.inspect":
 		result.Result, err = networkstatus.InspectNativeListeners(ctx, t.Payload)
-	case "warp.install":
-		result.Result, err = installNativeWarp(ctx, policy.WarpControl, t.Payload)
-	case "warp.connect", "warp.disconnect":
-		result.Result, err = controlNativeWarp(ctx, policy.WarpControl, t)
+	case "warp.recovery.set":
+		result.Result, err = policy.warpRecovery.configure(t.Payload)
+	case "warp.install", "warp.connect", "warp.disconnect":
+		if w := policy.warpRecovery; w != nil {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.failed = false
+		}
+		if t.Kind == "warp.install" {
+			result.Result, err = installNativeWarp(ctx, policy.WarpControl, t.Payload)
+		} else {
+			result.Result, err = controlNativeWarp(ctx, policy.WarpControl, t)
+		}
 	case "warp.status":
-		result.Result, err = productionWarp(ctx, t.Payload)
+		var report warpReport
+		report, err = productionWarp(ctx, t.Payload)
+		if err == nil {
+			policy.warpRecovery.report(&report)
+		}
+		result.Result = report
 	case "fail2ban.preview", "fail2ban.ban_ip", "fail2ban.unban_ip", "fail2ban.set_jail_param", "fail2ban.service_action", "crowdsec.preview", "crowdsec.service_action", "ufw.delete_rule", "ufw.set_policy", "ufw.service_action":
 		result.Result, err = nodeSecurityAction(ctx, policy, t)
 	case "ufw.preview", "ufw.apply_rule":

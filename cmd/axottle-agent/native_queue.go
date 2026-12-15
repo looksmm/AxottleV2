@@ -23,6 +23,7 @@ var nativeTaskID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
 // Only capabilities explicitly assigned at registration can change local state.
 type nativePolicy struct {
+	warpRecovery       *warpRecovery
 	AllowNodePackages  *bool `json:"allow_node_packages,omitempty"`
 	nodeServices       bool
 	manageNodePackages bool

@@ -203,6 +203,10 @@ func runEnrolledNative(ctx context.Context, args []string) error {
 		p.publishMetrics = func(ctx context.Context) error { return sampleNativeMetrics(ctx, c, origin, s.Token) }
 	}
 	if p.nodeServices {
+		p.warpRecovery = newWarpRecovery(p.nativePolicy, filepath.Dir(*statePath))
+		if p.warpRecovery != nil {
+			workers.Go(func() { p.warpRecovery.start(ctx) })
+		}
 		workers.Go(func() { watchHA(ctx) })
 		workers.Go(func() { recoverNodeQoS(ctx, p.nativePolicy) })
 	}

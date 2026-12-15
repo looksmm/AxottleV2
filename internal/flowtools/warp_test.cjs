@@ -50,3 +50,33 @@ test('explains WARP API block clearly in Russian',()=>{
   assert.match(msg,/api\.cloudflareclient\.com/);
   assert.match(msg,/РКН/);
 });
+
+test('WARP recovery follows confirmed enrollment and native WireGuard only',()=>{
+  const sample={node_id:'n1',agent_id:'a',kind:'warp.status',status:'succeeded',finished_at:'2026-12-15T10:00:00Z',
+    result:{backend:'native_wireguard',installed:true,recovery:{enabled:false}}};
+  const set={...sample,kind:'warp.recovery.set',finished_at:'2026-12-15T10:01:00Z',result:{enabled:true}};
+  const view=(tasks)=>lib.warpRecoveryView(tasks,'n1');
+  assert.equal(view([set,sample]).state.enabled,true);
+  assert.equal(view([{...set,agent_id:'other'},sample]).state.enabled,false);
+  assert.equal(view([{...set,status:'pending'},sample]).pending,true);
+  assert.equal(view([{...set,status:'failed'},sample]).state.enabled,false);
+  assert.equal(view([{...set,node_id:'other'},sample]).state.enabled,false);
+  assert.equal(view([{...sample,result:{...sample.result,backend:'cloudflare_proxy'}}]),null);
+  assert.equal(view([{...sample,result:{...sample.result,recovery:undefined}}]),null);
+});
+test('recovery waits for its own task, checks readback and never resends',async()=>{
+  for(const actual of [true,false]){
+    let count=0;
+    const job={id:'tk_one',kind:'warp.recovery.set',node_id:'n1',status:'pending'};
+    lib.opsWrite=async(p,m,b)=>{
+      assert.equal(p,'nodes/n1/agent/tasks');assert.equal(m,'POST');
+      assert.deepEqual(JSON.parse(JSON.stringify(b)),{kind:job.kind,payload:{enabled:true}});
+      count++;return job;
+    };
+    lib.pause=async()=>{};
+    lib.opsGet=async p=>{assert.equal(p,'nodes/n1/agent/tasks/tk_one');return {...job,status:'succeeded',result:{enabled:actual}};};
+    const run=lib.setWarpRecovery('n1',true,()=>true);
+    if(actual)await run;else await assert.rejects(run,/не подтверждена/);
+    assert.equal(count,1);
+  }
+});

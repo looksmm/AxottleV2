@@ -94,20 +94,24 @@ func (c warpControl) selectBackend(request string, proxy, wg bool) (*warpControl
 	return &c, nil
 }
 func managedWireGuard(name string) bool {
+	_, ok := managedWireGuardConfig(name)
+	return ok
+}
+func managedWireGuardConfig(name string) (string, bool) {
 	path := filepath.Join("/etc/wireguard", name+".conf")
 	info, e := os.Lstat(path)
 	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 65536 {
-		return false
+		return "", false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || st.Uid != 0 {
-		return false
+		return "", false
 	}
 	raw, e := privateNativeFile(path)
 	if e != nil {
-		return false
+		return "", false
 	}
-	return managedWGConfig(string(raw))
+	return string(raw), managedWGConfig(string(raw))
 }
 func managedWGConfig(raw string) bool {
 	marker, off, inInterface := false, false, false
@@ -229,7 +233,15 @@ func controlNativeWarp(ctx context.Context, c *warpControl, t productionTask) (m
 		if connect {
 			op = "start"
 		}
-		action = func() bool { _, ok := nodeStatusCommand(ctx, "systemctl", op, "--", unit); return ok }
+		action = func() bool {
+			// Starting an already active oneshot leaves a stalled socket in place.
+			if connect && dynamicWarp(c.Interface) && staleWarp(ctx, warpEnvironment{run: nodeStatusCommand}, c.Interface, time.Now()) {
+				_, ok := nodeStatusCommand(ctx, "wg", "set", c.Interface, "listen-port", "0")
+				return ok
+			}
+			_, ok := nodeStatusCommand(ctx, "systemctl", op, "--", unit)
+			return ok
+		}
 		reached = func() bool {
 			if !connect {
 				state, ok := nodeStatusCommand(ctx, "systemctl", "show", "--property=ActiveState", "--value", "--", unit)
@@ -244,8 +256,7 @@ func controlNativeWarp(ctx context.Context, c *warpControl, t productionTask) (m
 				}
 				return true
 			}
-			trace, ok := warpTrace(ctx, warpEnvironment{run: nodeStatusCommand}, []string{"--noproxy", "*", "--interface", "if!" + c.Interface})
-			return ok && (trace == "on" || trace == "plus")
+			return verifiedWarp(ctx, warpEnvironment{run: nodeStatusCommand}, c.Interface)
 		}
 	}
 	done := map[string]any{"ok": true, "output": ""}
