@@ -68,6 +68,24 @@ func TestManagedEntryScope(t *testing.T) {
 	if !strings.Contains(string(b), routeUser(user, 255)) || !strings.Contains(string(b), "127.0.0.1") {
 		t.Fatal("incorrect route")
 	}
+	// Secondary entry must match a deployed profile, address, port and active tag.
+	alt := other
+	alt.Address = "second.example.org"
+	alt.Inbound.ConfigProfileUUID = user
+	if got := c.relay(t.Context(), f, h, alt, "reserve"); got.problem != "entry_changed" {
+		t.Fatal("unowned profile")
+	}
+	f.entries = []entryBinding{{node: "second", profile: user, tag: "in", address: alt.Address, port: alt.Port}}
+	prof := c.profiles[id]
+	prof.UUID = user
+	c.profiles[user] = prof
+	if got := c.relay(t.Context(), f, h, alt, "reserve"); got.problem != "" || got.node != "second" || got.address != alt.Address {
+		t.Fatal("valid secondary relay rejected", got.problem)
+	}
+	f.entries[0].tag = "different"
+	if got := c.relay(t.Context(), f, h, alt, "reserve"); got.problem != "entry_changed" {
+		t.Fatal("unowned inbound")
+	}
 	c.allowed[id] = false
 	if got := c.selectRoutes(context.Background(), f); len(got.routes) != 1 || got.routes[0].problem != "no_access" {
 		t.Fatal("missing account access")

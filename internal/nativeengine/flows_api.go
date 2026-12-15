@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/looksmm/axottle/internal/flowconfig"
 )
 
 func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
@@ -247,10 +249,7 @@ func (a *APIPlane) handleCreateFlow(w http.ResponseWriter, r *http.Request) {
 	graphID := randomHex(16)
 	gwID := randomHex(16)
 	inetID := randomHex(16)
-	balBytes, _ := json.Marshal(req.BalancerSettings)
-	if len(balBytes) == 0 || string(balBytes) == "null" {
-		balBytes = []byte("{}")
-	}
+	balBytes := flowconfig.BalancerJSON(req.BalancerSettings, true)
 	display := strings.TrimSpace(req.DisplayName)
 	if display == "" {
 		display = strings.TrimSpace(req.Name)
@@ -346,8 +345,7 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 	}
 	var balRaw string
 	if b, ok := body["balancer_settings"].(map[string]any); ok {
-		raw, _ := json.Marshal(b)
-		balRaw = string(raw)
+		balRaw = string(flowconfig.BalancerJSON(b, false))
 	}
 	_, err = a.db.ExecContext(r.Context(), `
 		UPDATE connection_bundles

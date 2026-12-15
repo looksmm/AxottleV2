@@ -15,6 +15,7 @@ import (
 )
 
 type result struct {
+	node    string
 	Name    string `json:"name"`
 	Status  string `json:"status"`
 	Code    string `json:"code,omitempty"`

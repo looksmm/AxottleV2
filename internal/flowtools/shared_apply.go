@@ -1041,6 +1041,14 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		return true, fmt.Errorf("commit apply state: %w", err)
 	}
 
+	// Monitoring is auxiliary. A transient failure must not turn a committed
+	// deployment into an Apply error or encourage retrying host writes.
+	healthCtx, cancelHealth := context.WithTimeout(ctx, 10*time.Second)
+	if err := syncHealthEntries(healthCtx, s.Database, rw, connID, pushed); err != nil {
+		log.Printf("health entry sync failed for applied flow=%s version=%d", flow, newVersionNum)
+	}
+	cancelHealth()
+
 	log.Printf("shared-transit apply succeeded: flow=%s mode=%s version=%d (%s) entries=%d hidden=%d tpl=%s elapsed=%s",
 		flow, configMode, newVersionNum, newVersionID, len(pushed), hiddenCount, templateUUID, time.Since(started).Round(time.Millisecond))
 
@@ -1873,7 +1881,8 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 // A one-member group has no load to distribute. Keep the listener usable
 // across transient RTT spikes even before the first measurement.
 func poolStrategy(strategy map[string]any, members int) map[string]any {
-	if members == 1 && stringVal(strategy["type"]) == "leastLoad" {
+	kind := stringVal(strategy["type"])
+	if kind == "leastPing" || (members == 1 && kind == "leastLoad") {
 		return map[string]any{"type": "leastPing"}
 	}
 	return cloneMap(strategy)

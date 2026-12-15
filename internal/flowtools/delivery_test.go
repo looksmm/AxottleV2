@@ -13,6 +13,54 @@ import (
 	"github.com/looksmm/axottle/internal/nativeengine"
 )
 
+func TestLeastPingAcrossDelivery(t *testing.T) {
+	in := balancedPoolInput()
+	in.Bundle.BalancerSettings["strategy"] = map[string]any{"type": "leastPing", "settings": map[string]any{"expected": 2, "maxRTT": "1s"}}
+	for _, mode := range []string{ConfiguratorModeInjectHosts, ConfiguratorModeInjectHostsRelays, ConfiguratorModeServerBalancer} {
+		in.Configurator.Mode = mode
+		doc, ok, err := buildDirectCompilePlan(in)
+		if !ok || err != nil || doc["status"] != "compiled" {
+			t.Fatal(mode, err)
+		}
+		raw, _ := json.Marshal(doc)
+		var plan compiledPlanDoc
+		if err := json.Unmarshal(raw, &plan); err != nil {
+			t.Fatal(err)
+		}
+		check := func(body map[string]any, count int) {
+			t.Helper()
+			obs := body["burstObservatory"].(map[string]any)
+			probes := sliceStrings(obs["subjectSelector"])
+			if obs["pingConfig"].(map[string]any)["timeout"] != "3s" {
+				t.Fatal("probe timeout changed")
+			}
+			bals := sliceAny(body["routing"].(map[string]any)["balancers"])
+			if len(bals) != count {
+				t.Fatal(mode, "balancers", len(bals))
+			}
+			for _, val := range bals {
+				b := val.(map[string]any)
+				if !reflect.DeepEqual(b["strategy"], map[string]any{"type": "leastPing"}) {
+					t.Fatalf("%s stale strategy %v", mode, b)
+				}
+				for _, selector := range sliceStrings(b["selector"]) {
+					if !slices.Contains(probes, selector) {
+						t.Fatalf("%s missing probe %s in %v", mode, selector, probes)
+					}
+				}
+			}
+		}
+		check(plan.Profiles[0].Body, 2)
+		if mode != ConfiguratorModeServerBalancer {
+			count := 2
+			if mode == ConfiguratorModeInjectHosts {
+				count = 4
+			}
+			check(doc["balancer_template"].(map[string]any)["body"].(map[string]any), count)
+		}
+	}
+}
+
 func TestClientTemplatePreviewAndApply(t *testing.T) {
 	testTemplateDelivery(t, nil)
 }
@@ -222,7 +270,21 @@ func TestProjectDeliveryPresets(t *testing.T) {
 			t.Fatalf("not restored: %s", key)
 		}
 	}
+	fixtureSQL(t, db, `UPDATE connection_bundles SET status='applied',work_state='applied',
+ balancer_settings_json=jsonb_set(balancer_settings_json,'{strategy}','{"type":"leastLoad","settings":{"maxRTT":"2s"}}') WHERE id='b'`)
+	switched := call("b", "project", `{"preset":{"action":"least_ping"}}`, 200)
+	for _, key := range []string{"mode", "fingerprint", "disable_xhttp_ping", "balancer_settings"} {
+		if !reflect.DeepEqual(switched[key], saved[key]) {
+			t.Fatal("strategy-only switch", key, switched[key])
+		}
+	}
+	if err := db.QueryRow("SELECT status='ready_to_apply' AND work_state='dirty' FROM connection_bundles WHERE id='b'").Scan(&dirty); err != nil || !dirty {
+		t.Fatal("strategy change was not marked dirty", err)
+	}
 	recommended := call("b", "project", `{"preset":{"action":"recommend"}}`, 200)
+	if !reflect.DeepEqual(recommended["balancer_settings"].(map[string]any)["strategy"], map[string]any{"type": "leastPing"}) {
+		t.Fatal("wrong recommendation")
+	}
 	if recommended["disable_xhttp_ping"] != false || recommended["mode"] != "inject_hosts" || recommended["fingerprint"] != "firefox" || !reflect.DeepEqual(recommended["balancer_settings"], recommended["recommended"].(map[string]any)["balancer_settings"]) {
 		t.Fatal("incomplete recommendation")
 	}

@@ -14,7 +14,13 @@ import (
 	"github.com/looksmm/axottle/internal/secretstore"
 )
 
+type entryBinding struct {
+	node, profile, address, tag string
+	port                        int
+}
+
 type flow struct {
+	entries                                                     []entryBinding
 	id, version, node, host, profile, inbound, address          string
 	port                                                        int
 	connection, base, stored, squad, squadName, username, short string
@@ -45,7 +51,41 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 		}
 		flows = append(flows, f)
 	}
-	return flows, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(flows) == 0 {
+		return flows, nil
+	}
+	// Only the first relay has a public host in injectHosts mode. Additional
+	// entries must belong to this same applied revision and connection.
+	entries, err := db.QueryContext(ctx, `SELECT b.id,b.active_version_id,n.connection_id,n.id,r.resource_id,
+ coalesce(nullif(n.domain,''),n.ip::text,''),c.inbound_tags_json->>0,c.body_fragment_json#>>'{inbounds,0,port}'
+ FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.version_id=b.active_version_id
+ JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id
+ JOIN flow_generated_resources r ON r.bundle_id=b.id AND r.version_id=b.active_version_id
+ AND r.resource_type='remnawave_config_profile' AND r.ownership='managed_by_flow_builder'
+ AND r.metadata_json->>'role'='entry' AND r.metadata_json->>'node_id'=n.id AND r.metadata_json->>'connection_id'=n.connection_id
+ WHERE b.project_id=$1 AND c.status='active' AND c.profile_role='entry' AND n.status='active'
+ AND c.inbound_tags_json->>0<>'' AND c.body_fragment_json#>>'{inbounds,0,port}' ~ '^[0-9]{1,5}$'`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer entries.Close()
+	for entries.Next() {
+		var f flow
+		var b entryBinding
+		if err := entries.Scan(&f.id, &f.version, &f.connection, &b.node, &b.profile, &b.address, &b.tag, &b.port); err != nil {
+			return nil, err
+		}
+		for i := range flows {
+			current := &flows[i]
+			if current.id == f.id && current.version == f.version && current.connection == f.connection && b.node != current.node {
+				current.entries = append(current.entries, b)
+			}
+		}
+	}
+	return flows, entries.Err()
 }
 
 func Run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, binary string, dry bool) error {
@@ -88,7 +128,7 @@ func run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, b
 		sem := make(chan struct{}, 3)
 		for i, r := range p.routes {
 			sem <- struct{}{}
-			wg.Go(func() { defer func() { <-sem }(); results[i] = check(ctx, binary, r) })
+			wg.Go(func() { defer func() { <-sem }(); results[i] = check(ctx, binary, r); results[i].node = r.node })
 		}
 		wg.Wait()
 		if ctx.Err() != nil {
@@ -165,7 +205,7 @@ func record(ctx context.Context, db *sql.DB, project string, f flow, started tim
 	for _, res := range results {
 		detail, _ := json.Marshal(map[string]string{"source": "axottle_xray", "active_revision": f.version, "path": res.Name})
 		_, err = tx.ExecContext(ctx, `INSERT INTO synthetic_probes(connection_unit_id,node_id,probe_level,probe_type,target,status,latency_ms,error_code,details_json,checked_at)
- VALUES($1,$2,'level_4_route_synthetic_probe','connection_path',$3,$4,nullif($5::int,0),$6,$7,$8)`, f.id, f.node, target, res.Status, res.Latency, res.Code, detail, started)
+ VALUES($1,$2,'level_4_route_synthetic_probe','connection_path',$3,$4,nullif($5::int,0),$6,$7,$8)`, f.id, first(res.node, f.node), target, res.Status, res.Latency, res.Code, detail, started)
 		if err != nil {
 			return err
 		}

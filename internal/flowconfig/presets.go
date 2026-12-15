@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -28,9 +29,25 @@ var recommended = preset{
 	Settings: Settings{Mode: ConfiguratorModeInjectHosts, Fingerprint: "firefox"},
 	Name:     "Прямые выходы с резервом через РФ",
 	Balancer: json.RawMessage(`{
-   "strategy":{"type":"leastLoad","settings":{"expected":2,"maxRTT":"3s","tolerance":0.5}},
+   "strategy":{"type":"leastPing"},
    "pingConfig":{"destination":"https://www.gstatic.com/generate_204","httpMethod":"HEAD","interval":"15s","timeout":"5s","sampling":3}
  }`),
+}
+
+// BalancerJSON gives new Flows an explicit strategy, independent of pool defaults.
+// Keep custom probes and any deliberately selected alternative strategy.
+func BalancerJSON(settings map[string]any, creating bool) json.RawMessage {
+	if creating && len(settings) == 0 {
+		return slices.Clone(recommended.Balancer)
+	}
+	strategy, _ := settings["strategy"].(map[string]any)
+	kind, _ := strategy["type"].(string)
+	if kind == "leastPing" || (creating && kind == "") {
+		settings = maps.Clone(settings)
+		settings["strategy"] = map[string]any{"type": "leastPing"}
+	}
+	raw, _ := json.Marshal(settings)
+	return raw
 }
 
 var (
@@ -60,7 +77,7 @@ func listPresets(ctx context.Context, db *sql.DB, project string) ([]preset, err
 
 func changePreset(ctx context.Context, db *sql.DB, project, flow string, req presetRequest) error {
 	name := strings.TrimSpace(req.Name)
-	if req.Action != "recommend" && (name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0) {
+	if req.Action != "recommend" && req.Action != "least_ping" && (name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0) {
 		return errPresetInvalid
 	}
 	if err := Ensure(ctx, db); err != nil {
@@ -111,6 +128,19 @@ func changePreset(ctx context.Context, db *sql.DB, project, flow string, req pre
 		}
 		if n, _ := result.RowsAffected(); n == 0 {
 			return errPresetMissing
+		}
+	case "least_ping":
+		var settings map[string]json.RawMessage
+		if json.Unmarshal(bal, &settings) != nil || settings == nil {
+			return errInvalid
+		}
+		settings["strategy"] = json.RawMessage(`{"type":"leastPing"}`)
+		bal, err = json.Marshal(settings)
+		if err != nil {
+			return err
+		}
+		if _, _, err = saveLocked(ctx, tx, flow, nil, nil, nil, bal); err != nil {
+			return err
 		}
 	case "apply", "recommend":
 		p := recommended

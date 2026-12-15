@@ -56,7 +56,7 @@ function mountConfiguratorMode(flow) {
 }
 
 function cfgPresetSummary(preset) {
-  const b=preset.balancer_settings||{}, st=b.strategy||{}, settings=st.settings||{}, ping=b.pingConfig||{};
+  const b=preset.balancer_settings||{}, st=b.strategy||{}, settings=st.type==='leastLoad'?(st.settings||{}):{}, ping=b.pingConfig||{};
   return [
     cfgDefaults.find(m=>m.id===preset.mode)?.title||preset.mode,
     preset.fingerprint||'отпечаток блоков',st.type||'стратегия пула',
@@ -80,9 +80,12 @@ function cfgPresetEditor(root,save) {
   recommend.addEventListener('click',()=>save({preset:{action:'recommend'}}));
   const suggested=element('p','','xj-muted');
   heading.append(element('strong','Рекомендованные настройки'),suggested);
-  rec.append(heading,recommend);
+  const pingOnly=flowButton('Сменить только стратегию на leastPing','outline','md');
+  pingOnly.dataset.preset='least_ping';
+  pingOnly.addEventListener('click',()=>save({preset:{action:'least_ping'}}));
+  rec.append(heading,recommend,pingOnly);
   const current=element('p','','xj-muted');
-  const prompt=element('p','Шаблон запоминает сохранённые настройки сборки этого Flow. Сначала сохраните изменения на вкладках. Выбор рекомендаций или шаблона перезагрузит редактор. Для публикации пересоберите и примените план.','xj-muted');
+  const prompt=element('p','Шаблон запоминает сохранённые настройки сборки этого Flow. Сначала сохраните изменения на вкладках. При смене стратегии, выборе рекомендаций или шаблона редактор перезагрузится. Для публикации пересоберите и примените план.','xj-muted');
   const createRow=element('div','','axo-cfg-preset-row');
   const createLabel=element('label','','xj-field'), name=element('input','','xj-input');
   name.placeholder='Название шаблона';
@@ -115,7 +118,7 @@ function cfgPresetEditor(root,save) {
   function refresh(){
     const preset=list.find(p=>p.name===select.value);
     preview.textContent=preset?cfgPresetSummary(preset):'';
-    recommend.disabled=name.disabled=busy;
+    recommend.disabled=pingOnly.disabled=name.disabled=busy;
     create.disabled=busy||!name.value.trim();
     select.disabled=busy||!list.length;
     row.hidden=!list.length;
@@ -130,6 +133,7 @@ function cfgPresetEditor(root,save) {
       const selected=request?.action==='create'?request.name:select.value;
       if(request?.action==='create')name.value='';
       list=d.presets||[];
+      pingOnly.hidden=d.balancer_settings?.strategy?.type==='leastPing';
       suggested.textContent=cfgPresetSummary(d.recommended);
       current.textContent='Сохранено в Flow · '+cfgPresetSummary(d);
       select.replaceChildren();
@@ -246,7 +250,7 @@ async function configuratorEditor(box, flow) {
       if (Array.isArray(d.modes) && d.modes.length) modes = d.modes;
       if(d.recommended)presetUI?.render(d,change.preset);
       const action=change.preset?.action;
-      if(action==='apply'||action==='recommend'){
+      if(action==='apply'||action==='recommend'||action==='least_ping'){
         // The native React form owns its own copy of balancer_settings.
         // Re-read it before the next manual save can undo this selection.
         say('Настройки сохранены. Обновляем редактор…');

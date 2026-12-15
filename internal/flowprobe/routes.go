@@ -53,6 +53,7 @@ type catalog struct {
 	profiles map[string]profile
 }
 type route struct {
+	node     string
 	name     string
 	outbound map[string]any
 	address  string
@@ -177,6 +178,32 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 	return skip("inbound_missing")
 }
 
+func (c *catalog) relay(ctx context.Context, f flow, main, h host, name string) route {
+	changed := route{name: name, problem: "entry_changed"}
+	if h.VlessRouteID <= 0 || h.VlessRouteID > 65535 {
+		return changed
+	}
+	if h.Address == main.Address && h.Port == main.Port && h.Inbound == main.Inbound {
+		return c.dial(ctx, h, name)
+	}
+	for _, entry := range f.entries {
+		if h.Address != entry.address || h.Port != entry.port || h.Inbound.ConfigProfileUUID != entry.profile {
+			continue
+		}
+		// dial builds a config only. Verify the applied tag before passing it
+		// to the Xray worker, even if the account has other inbounds enabled.
+		r := c.dial(ctx, h, name)
+		r.node = entry.node
+		if r.problem != "" {
+			return r
+		}
+		if slices.Contains(c.profiles[entry.profile].Inbounds, ref{UUID: h.Inbound.ConfigProfileInboundUUID, Tag: entry.tag}) {
+			return r
+		}
+	}
+	return changed
+}
+
 // Follow only builder-owned selectors of this flow's bound template. Direct
 // branches use different inbounds and are outside the entry probe's scope.
 func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
@@ -233,11 +260,7 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 			}
 			count++
 			name := part + tail
-			if h.Address != main.Address || h.Port != main.Port || h.Inbound != main.Inbound || h.VlessRouteID == 0 {
-				result.routes = append(result.routes, route{name: name, problem: "entry_changed"})
-				continue
-			}
-			result.routes = append(result.routes, c.dial(ctx, h, name))
+			result.routes = append(result.routes, c.relay(ctx, f, main, h, name))
 			if len(result.routes) > 32 {
 				return bad("too_many")
 			}

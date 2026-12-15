@@ -82,7 +82,7 @@ test('one click applies a whole preset, saving and deleting do not publish or re
   let reloads=0;
   const data={mode:'server_balancer',fingerprint:'',presets:[],recommended:{
     mode:'inject_hosts',fingerprint:'firefox',
-    balancer_settings:{strategy:{type:'leastLoad',settings:{expected:2,maxRTT:'3s',tolerance:0.5}},
+    balancer_settings:{strategy:{type:'leastPing'},
       pingConfig:{httpMethod:'HEAD',sampling:3,timeout:'5s',interval:'15s',destination:'https://test.example/path'}}
   }};
   function element(tag,text=''){
@@ -99,6 +99,7 @@ test('one click applies a whole preset, saving and deleting do not publish or re
       if(opt.method==='PUT'){
         const {preset:p}=JSON.parse(opt.body);
         requests.push(p);
+        if(p.action==='least_ping')data.balancer_settings={strategy:{type:'leastPing'}};
         if(p.action==='create')data.presets.push({...data.recommended,name:p.name});
         if(p.action==='delete')data.presets=[];
         if(['recommend','apply'].includes(p.action))Object.assign(data,data.recommended);
@@ -122,13 +123,16 @@ test('one click applies a whole preset, saving and deleting do not publish or re
   await click('create');
   assert.equal(reloads,0);
   assert.equal(input.value,'');
-  assert.ok(all(root).some(n=>n.textContent.includes('leastLoad')&&n.textContent.includes('15s')&&n.textContent.includes('firefox')));
+  assert.ok(all(root).some(n=>n.textContent.includes('leastPing')&&n.textContent.includes('15s')&&n.textContent.includes('firefox')));
+  await click('least_ping');
+  assert.equal(all(root).find(e=>e.dataset.preset==='least_ping').hidden,true);
+  assert.deepEqual(requests.splice(1),[{action:'least_ping'}]);
   await click('apply');
   await click('update');
   await click('delete');
-  assert.equal(reloads,1);
-  await click('recommend');
   assert.equal(reloads,2);
+  await click('recommend');
+  assert.equal(reloads,3);
   assert.deepEqual(requests,['create','apply','update','delete'].map(action=>({action,name:'Мой набор'})).concat({action:'recommend'}));
 });
 
