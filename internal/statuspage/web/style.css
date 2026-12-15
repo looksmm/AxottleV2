@@ -442,8 +442,39 @@ body:not([data-state='0']) .scenery:after {
 .RU {
   background: linear-gradient(to bottom, #fff 33.33%, #2454a2 33.33% 66.66%, #ce3446 66.66%);
 }
-i.gap {
-  background: repeating-linear-gradient(45deg, var(--bar), var(--bar) 3px, var(--lost) 3px, var(--lost) 6px);
+#range {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.bars i {
+  overflow: hidden;
+}
+.bars i.before {
+  background: linear-gradient(transparent 46%, var(--line) 46% 54%, transparent 54%);
+}
+.bars svg {
+  display: block;
+  fill: var(--lost);
+}
+.breakdown {
+  list-style: none;
+  padding: 0;
+  margin: 14px 0 0;
+  font-size: 13px;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+.breakdown li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px 12px;
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+.breakdown span {
+  color: var(--muted);
 }
 .about {
   font-size: 13px;

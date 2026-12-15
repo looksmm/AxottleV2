@@ -56,6 +56,11 @@ Bypass CDN caching for `/` and `/api/status`. Leave the loopback port private.
   browser requests. Country cards combine all managed nodes for that code.
   Up requires fresh monitoring data for every node, healthy services and
   recent listener checks. An unrelated queue warning alone is ignored.
+  With Watch path checks, peer-only failures stay in Watch when a fresh
+  panel HTTPS or Xray measurement confirms service. A confirmed failure of
+  either primary check marks partial availability. Both must fail completely
+  to mark the node down on path evidence alone. Reapply `install.sql` on
+  upgrades to 1.1.22 and restart the updated standalone binary if used.
   Confirmed faults on a subset count as partial failures. A missing
   heartbeat or stale monitoring data alone yields unknown. These are
   infrastructure checks, not a complete VPN client connection test.
@@ -65,7 +70,8 @@ Bypass CDN caching for `/` and `/api/status`. Leave the loopback port private.
   Browser alerts require permission and an open tab.
 * Daily buckets use Moscow time. The percentage is the share of successful
   samples out of known results for the selected period, starting at 60
-  known results. A day without measurements is grey. The archive retains
+  known results. Dates before monitoring began are omitted. Grey marks the
+  share of missing measurements. The archive retains
   90 daily buckets and up to 512 incidents, preserving open incidents.
   Keep `/var/lib/axottle-status/history.json` across upgrades.
 * For updates, test with `go test -race ./cmd/axottle-status`, install the

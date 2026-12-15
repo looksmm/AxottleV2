@@ -44,24 +44,47 @@ function badge(s) {
 }
 const sign = (k) =>
   `<span class="sign ${{ check: 'good', issue: 'bad', off: 'stale' }[k]}">${ico(k, 32)}</span>`;
-function stats(c) {
+// Align all visible components to the same Moscow dates. Days before
+// monitoring began are outside the series, not missing measurements.
+function timeline() {
+  const first = snapshot?.items
+    .map((c) => c.days[0]?.date)
+    .filter(Boolean)
+    .sort()[0];
+  if (!first) return [];
+  const end = stale ? Date.now() : Date.parse(snapshot.updated);
+  return Array.from({ length: period }, (_, i) => end - (period - i - 1) * 86400000).filter(
+    (t) => day(t) >= first,
+  );
+}
+function stats(c, days) {
   const dates = new Map(c.days.map((d) => [d.date, d]));
   let bars = '',
     total = 0,
     passed = 0,
-    observed = 0;
-  const ref = stale ? Date.now() : Date.parse(snapshot.updated);
-  for (let i = period - 1; i >= 0; i--) {
-    const t = ref - i * 86400000,
-      d = dates.get(day(t));
+    missed = 0,
+    details = '';
+  for (const t of days) {
+    const key = day(t),
+      d = dates.get(key);
+    if (!d && (!c.days.length || key < c.days[0].date)) {
+      bars += `<i class="before" title="${date(t)} · наблюдение ещё не началось"></i>`;
+      continue;
+    }
     const samples = d ? d.ok + d.failed : 0;
-    const gap = d?.missing || (i === 0 && stale);
-    const cls = d?.failed ? 'fail' : !samples ? 'missing' : gap ? 'gap' : '';
-    const text = d?.failed ? 'были перебои' : !samples ? 'нет данных' : gap ? 'есть пропуски' : 'без сбоев';
-    bars += `<i class="${cls}" title="${date(t)} · ${text}"></i>`;
+    const missing = d?.missing || 0;
+    const cls = d?.failed ? 'fail' : !samples ? 'missing' : '';
+    const text = samples ? `Успешно ${d.ok} · Сбои ${d.failed} · Пропуски ${missing}` : 'Нет данных';
+    const lost =
+      missing && samples
+        ? `<svg width="100%" height="100%"><rect width="100%" height="${(100 * missing) / (samples + missing)}%"/></svg>`
+        : '';
+    bars += `<i class="${cls}" title="${date(t)} · ${text}">${lost}</i>`;
+    if (missing || d?.failed || !samples)
+      details = `<li><b>${date(t)}</b><span>${text}</span></li>` + details;
     total += samples;
     passed += d?.ok || 0;
-    if (samples) observed++;
+    missed += missing;
   }
   const value =
     total < 60
@@ -72,13 +95,14 @@ function stats(c) {
   return {
     value,
     total,
-    observed,
-    bars: `<span class="bars len${period}" aria-hidden="true">${bars}</span>`,
+    missed,
+    details,
+    bars: `<span class="bars${days.length > 45 ? ' len90' : ''}" aria-hidden="true">${bars}</span>`,
   };
 }
-function row(c) {
+function row(c, days) {
   const k = c.key,
-    r = stats(c);
+    r = stats(c, days);
   const icon =
     k === 'subscription'
       ? `<span class="service-icon">${ico('link', 18)}</span>`
@@ -201,13 +225,20 @@ function render() {
   document
     .querySelectorAll('[data-period]')
     .forEach((x) => x.setAttribute('aria-pressed', String(+x.dataset.period === period)));
+  const days = timeline();
+  const range = $('#range');
+  range.hidden = days.length === 0 || days.length === period;
+  range.textContent = range.hidden
+    ? ''
+    : `Наблюдаем с ${date(days[0])} · пока собрано ${days.length} из ${period} дней`;
   let list = '';
   for (const [name, subset] of [
     ['Локации', items.filter((c) => c.key !== 'subscription')],
     ['Сервисы', items.filter((c) => c.key === 'subscription')],
   ]) {
     if (subset.length)
-      list += `<div class="category ${list ? 'sep' : ''}">${name}</div>` + subset.map(row).join('');
+      list +=
+        `<div class="category ${list ? 'sep' : ''}">${name}</div>` + subset.map((c) => row(c, days)).join('');
   }
   const focus = document.activeElement?.dataset.pop;
   $('#items').innerHTML = list || '<p class="hint">Связь с мониторингом временно недоступна.</p>';
@@ -237,7 +268,7 @@ function popup(k) {
   } else if (k === 'about') {
     title = 'Как устроены проверки';
     body = `<p>Раз в минуту обновляем сводку. ${snapshot?.detailed === false ? 'Для локаций проверяем связь с агентами. Это не подтверждает подключение через VPN.' : 'Для локаций проверяем связь с агентами, состояние служб и сетевые входы. Проверки входов проводятся отдельно, раз в несколько минут.'}</p>
-  <div class="detail">Зелёные деления означают успешные проверки, оранжевые — перебои, серые — отсутствие данных. Полосатым отмечен день с пропусками.</div>
+  <div class="detail">Зелёный цвет означает, что сбоев не зафиксировано. Оранжевый отмечает день с перебоями. Серая часть деления показывает долю пропущенных проверок. Точные числа доступны по нажатию на строку.</div>
   <p>Процент показывает долю успешных проверок за выбранный период. Пропуски не учитываем. До накопления 60 проверок показываем прочерк.</p>
   <p>Если данные перестают поступать, показываем это отдельно. Отсутствие данных само по себе не подтверждает сбой.</p>`;
   } else {
@@ -247,10 +278,12 @@ function popup(k) {
       return;
     }
     title = nameOf(k);
-    const r = stats(c);
+    const days = timeline(),
+      r = stats(c, days);
     body = `<p>${source(c)}</p><div class="d-head">${badge(statusOf(c))}<b>${r.value}</b></div>${r.bars}
-    <div class="d-foot"><span>За ${period} дней</span><span>Сегодня</span></div>
-    <div class="detail">Проверок с результатом — ${r.total}. Дней с данными — ${r.observed} из ${period}.${r.total < 60 ? ' Процент появится после 60 проверок.' : ''}</div>`;
+    <div class="d-foot"><span>${days.length > 1 ? date(days[0]) : ''}</span><span>Сегодня</span></div>
+    <div class="detail">Проверок с результатом — ${r.total}. Пропущено — ${r.missed}.${r.total < 60 ? ' Процент появится после 60 проверок.' : ''}</div>
+    ${r.details ? `<ul class="breakdown">${r.details}</ul>` : ''}`;
     if (['down', 'partial'].includes(statusOf(c)) && c.key !== 'subscription') {
       const good = snapshot.items.filter((x) => x.key !== 'subscription' && statusOf(x) === 'up');
       if (good.length)
@@ -280,7 +313,17 @@ async function refresh() {
     if (
       !Array.isArray(next.items) ||
       !Number.isFinite(Date.parse(next.updated)) ||
-      next.items.some((c) => !known(c.key) || !Object.hasOwn(colors, c.state) || !Array.isArray(c.days))
+      next.items.some(
+        (c) =>
+          !known(c.key) ||
+          !Object.hasOwn(colors, c.state) ||
+          !Array.isArray(c.days) ||
+          c.days.some(
+            (d) =>
+              !/^\d{4}-\d\d-\d\d$/.test(d.date) ||
+              ![d.ok, d.failed, d.missing].every((n) => Number.isSafeInteger(n) && n >= 0),
+          ),
+      )
     )
       throw Error();
     const delta = serverTime - Date.parse(next.updated);

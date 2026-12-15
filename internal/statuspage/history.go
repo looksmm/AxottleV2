@@ -55,14 +55,18 @@ type history struct {
 
 func dayKey(t time.Time) string { return t.In(moscow).Format(time.DateOnly) }
 
-func (c *component) add(t time.Time, s status) {
+func (c *component) bucket(t time.Time) *day {
 	today := dayKey(t)
 	if len(c.Days) == 0 || c.Days[len(c.Days)-1].Date != today {
 		c.Days = append(c.Days, day{Date: today})
 		cutoff := dayKey(t.AddDate(0, 0, 1-historyDays))
 		c.Days = slices.DeleteFunc(c.Days, func(d day) bool { return d.Date < cutoff })
 	}
-	d := &c.Days[len(c.Days)-1]
+	return &c.Days[len(c.Days)-1]
+}
+
+func (c *component) add(t time.Time, s status) {
+	d := c.bucket(t)
 	switch s {
 	case up:
 		d.OK++
@@ -97,12 +101,22 @@ func (h *history) record(t time.Time, keys []string, states sample) {
 		if s != up && s != down && s != partial {
 			s = unknown
 		}
-		if !h.Updated.IsZero() && !h.Updated.Add(time.Minute).Equal(t) && len(c.Days) > 0 {
-			// Mark gaps with a missing sample on both boundaries. Days with no samples
-			// remain empty and are never counted as healthy.
-			c.add(h.Updated.Add(time.Minute), unknown)
-			if dayKey(h.Updated.Add(time.Minute)) != dayKey(t.Add(-time.Minute)) {
-				c.add(t.Add(-time.Minute), unknown)
+		if !h.Updated.IsZero() && len(c.Days) > 0 {
+			// Count missed minutes by Moscow day, including gaps across
+			// midnight. Never invent samples before this component was added.
+			local := t.In(moscow)
+			first := time.Date(local.Year(), local.Month(), local.Day()+1-historyDays, 0, 0, 0, 0, moscow)
+			from := h.Updated.Add(time.Minute).In(moscow)
+			if from.Before(first) {
+				from = first
+			}
+			for from.Before(t) {
+				end := time.Date(from.Year(), from.Month(), from.Day()+1, 0, 0, 0, 0, moscow)
+				if end.After(t) {
+					end = t
+				}
+				c.bucket(from).Missing += int(end.Sub(from) / time.Minute)
+				from = end
 			}
 		}
 		c.add(t, s)

@@ -18,14 +18,42 @@ SELECT upper(n.country_code) AS country, s.checked_at,
     OR jsonb_array_length(j.result_json->'targets')=0
     OR EXISTS (SELECT FROM jsonb_array_elements(j.result_json->'targets') t
        WHERE t->>'supported' IS DISTINCT FROM 'true' OR t->>'free' IS DISTINCT FROM 'false') THEN 'unknown'
-  -- An unrelated overdue administrative task alone is not a traffic failure.
-  WHEN s.health='healthy' OR (s.health='degraded' AND jsonb_array_length(s.incidents)>0
-    AND NOT EXISTS (SELECT FROM jsonb_array_elements(s.incidents) i WHERE i->>'key' IS DISTINCT FROM 'queue')) THEN 'up'
+  WHEN s.health='healthy' THEN 'up'
+  -- Read only confirmed incidents. A failed direction from a peer belongs
+  -- to Watch, not to the availability of the entire destination country.
+  WHEN s.health='degraded' AND jsonb_array_length(s.incidents)>0
+    AND NOT EXISTS (SELECT FROM jsonb_array_elements(s.incidents) i
+                    WHERE coalesce(i->>'key','') NOT IN ('queue','availability')) THEN
+    CASE
+      WHEN NOT s.incidents @> '[{"key":"availability"}]' THEN 'up'
+      WHEN paths.outages=2 THEN 'down'
+      WHEN paths.disrupted THEN 'partial'
+      WHEN paths.unresolved THEN 'unknown'
+      WHEN paths.reachable THEN 'up'
+      ELSE 'unknown'
+    END
   ELSE 'unknown'
  END AS state
 FROM axottle_watch.managed m
 JOIN public.nodes n ON n.id=m.id
 LEFT JOIN axottle_watch.snapshot s ON s.node_id=m.id
+LEFT JOIN LATERAL (
+ SELECT count(*) FILTER (WHERE fresh AND alarm AND r->>'ok'='0') AS outages,
+        bool_or(fresh AND alarm) AS disrupted,
+        bool_or(NOT fresh AND alarm) AS unresolved,
+        bool_or(fresh AND r->>'code'='ok') AS reachable
+ FROM (
+   SELECT r, r @> '{"alarm":true}' AS alarm,
+          NOT r @> '{"stale":true}' AND coalesce(r->>'total','0') <> '0' AS fresh
+   FROM public.system_settings a
+   CROSS JOIN LATERAL (VALUES (a.value_json#>'{sources,core}'),(a.value_json#>'{sources,xray}')) v(r)
+   WHERE a.key='availability.v1.'||n.id
+     AND a.value_json->>'project'=n.project_id AND a.value_json->>'agent'=m.agent_id
+     AND a.value_json->>'ip'=coalesce(n.ip::text,'')
+     AND a.value_json->>'host'=lower(trim(trailing '.' from coalesce(n.domain,'')))
+     AND a.updated_at BETWEEN now()-interval '3 minutes' AND now()+interval '10 seconds'
+ ) readings
+) paths ON s.incidents @> '[{"key":"availability"}]'
 LEFT JOIN LATERAL (
  SELECT a.status,a.created_at,a.result_json FROM public.agent_tasks a
  WHERE a.node_id=m.id AND a.agent_id=m.agent_id AND a.kind='listener.inspect'

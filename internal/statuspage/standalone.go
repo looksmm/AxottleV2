@@ -106,6 +106,9 @@ func aggregate(states []status) status {
 			ok++
 		case down:
 			bad++
+		case partial:
+			// A confirmed subset of routes has failed on this node.
+			return partial
 		}
 	}
 	switch {

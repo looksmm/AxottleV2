@@ -21,10 +21,23 @@ func TestRegionState(t *testing.T) {
 		{nil, unknown}, {[]status{up, up}, up}, {[]status{up, unknown}, unknown},
 		{[]status{up, down}, partial}, {[]status{down, unknown}, partial},
 		{[]status{down, down}, down}, {[]status{"invalid"}, unknown},
+		{[]status{partial}, partial}, {[]status{partial, down}, partial},
+		{[]status{up, partial}, partial},
 	} {
 		if got := aggregate(tc.nodes); got != tc.want {
 			t.Errorf("%v: got %q want %q", tc.nodes, got, tc.want)
 		}
+	}
+}
+
+func TestMissingMinutes(t *testing.T) {
+	var h history
+	start := time.Date(2026, 12, 12, 20, 57, 0, 0, time.UTC)
+	h.record(start, []string{"DE"}, sample{"DE": up})
+	h.record(start.Add(24*time.Hour+6*time.Minute), []string{"DE", "PL"}, sample{"DE": up, "PL": up})
+	want := []day{{Date: "2026-12-12", OK: 1, Missing: 2}, {Date: "2026-12-13", Missing: 1440}, {Date: "2026-12-14", OK: 1, Missing: 3}}
+	if !reflect.DeepEqual(h.Items[0].Days, want) || len(h.Items[1].Days) != 1 || h.Items[1].Days[0].Missing != 0 || len(h.Events) != 0 {
+		t.Fatal(h)
 	}
 }
 
@@ -61,7 +74,9 @@ func TestRegionHistory(t *testing.T) {
 		t.Fatal(err, restored)
 	}
 	restored.record(start.AddDate(0, 0, 95), keys, sample{"PL": up})
-	if len(restored.Events) != 0 || len(restored.Items[0].Days) != 1 || restored.Items[0].Days[0].Missing == 0 {
+	if len(restored.Events) != 0 || len(restored.Items[0].Days) != historyDays ||
+		restored.Items[0].Days[0].Missing != 1440 ||
+		restored.Items[0].Days[historyDays-1] != (day{Date: "2027-03-17", OK: 1, Missing: 1439}) {
 		t.Fatal(restored)
 	}
 	if err = os.WriteFile(path, []byte("{"), 0600); err != nil {
