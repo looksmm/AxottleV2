@@ -3,6 +3,7 @@ package flowtools
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -27,7 +28,7 @@ func syncHealthEntries(ctx context.Context, db *sql.DB, rw *remnawaveClient, con
 func grantHealthEntries(ctx context.Context, rw *remnawaveClient, squad, user, short string, entries []pushedEntry) error {
 	const name = "axottle-health"
 	invalid := errors.New("не удалось подтвердить отдельный сквад мониторинга и его пользователя")
-	if !remnaUUID.MatchString(squad) || !remnaUUID.MatchString(user) || short == "" {
+	if !remnaUUID.MatchString(squad) || user == "" || short == "" {
 		return invalid
 	}
 	a := transitAccess{name: name, squad: squad}
@@ -48,6 +49,7 @@ func grantHealthEntries(ctx context.Context, rw *remnawaveClient, squad, user, s
 		return nil
 	}
 	var u struct {
+		ID                                json.Number
 		UUID, Username, ShortUUID, Status string
 		ExpireAt                          time.Time
 		ActiveInternalSquads              []remnaSquadRef
@@ -55,7 +57,10 @@ func grantHealthEntries(ctx context.Context, rw *remnawaveClient, squad, user, s
 	if err := rw.call(ctx, http.MethodGet, "/users/by-username/axottle-health-probe", nil, &u); err != nil {
 		return err
 	}
-	if u.UUID != user || u.Username != "axottle-health-probe" || u.ShortUUID != short || u.Status != "ACTIVE" || !u.ExpireAt.After(time.Now()) || !slices.Contains(u.ActiveInternalSquads, remnaSquadRef{UUID: squad, Name: name}) {
+	// Older installations stored Remnawave's numeric ID in user_uuid.
+	id, err := u.ID.Int64()
+	identity := remnaUUID.MatchString(user) && u.UUID == user || err == nil && id > 0 && u.ID.String() == user
+	if !identity || u.Username != "axottle-health-probe" || u.ShortUUID != short || u.Status != "ACTIVE" || !u.ExpireAt.After(time.Now()) || !slices.Contains(u.ActiveInternalSquads, remnaSquadRef{UUID: squad, Name: name}) {
 		return invalid
 	}
 	// A PATCH replaces the entire list. Preserve existing access and abort on drift.

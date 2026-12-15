@@ -11,7 +11,7 @@ import (
 
 func TestHealthEntrySync(t *testing.T) {
 	const next = "11111111-2222-4333-8444-333333333333"
-	for _, tc := range []string{"add", "foreign", "shared", "changed", "ignored"} {
+	for _, tc := range []string{"add", "numeric", "wrong-id", "foreign", "shared", "changed", "ignored"} {
 		t.Run(tc, func(t *testing.T) {
 			var reads, writes atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +32,7 @@ func TestHealthEntrySync(t *testing.T) {
 					if tc == "foreign" {
 						user = next
 					}
-					reply = map[string]any{"uuid": user, "username": "axottle-health-probe", "shortUuid": "short", "status": "ACTIVE", "expireAt": "2099-01-01T00:00:00Z", "activeInternalSquads": []remnaSquadRef{{UUID: testServiceSquad, Name: "axottle-health"}}}
+					reply = map[string]any{"id": 12345, "uuid": user, "username": "axottle-health-probe", "shortUuid": "short", "status": "ACTIVE", "expireAt": "2099-01-01T00:00:00Z", "activeInternalSquads": []remnaSquadRef{{UUID: testServiceSquad, Name: "axottle-health"}}}
 				case "PATCH /api/internal-squads":
 					var req struct {
 						UUID     string
@@ -48,10 +48,17 @@ func TestHealthEntrySync(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"response": reply})
 			}))
 			defer srv.Close()
-			sync := func() error {
-				return grantHealthEntries(t.Context(), &remnawaveClient{base: srv.URL, http: srv.Client()}, testServiceSquad, testServiceID, "short", []pushedEntry{{InboundUUID: next}, {InboundUUID: next}})
+			saved := testServiceID
+			if tc == "numeric" {
+				saved = "12345"
 			}
-			if err := sync(); tc == "add" {
+			if tc == "wrong-id" {
+				saved = "12346"
+			}
+			sync := func() error {
+				return grantHealthEntries(t.Context(), &remnawaveClient{base: srv.URL, http: srv.Client()}, testServiceSquad, saved, "short", []pushedEntry{{InboundUUID: next}, {InboundUUID: next}})
+			}
+			if err := sync(); tc == "add" || tc == "numeric" {
 				if err != nil || sync() != nil || writes.Load() != 1 {
 					t.Fatal("not idempotent", err)
 				}
