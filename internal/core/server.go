@@ -69,6 +69,7 @@ type Server struct {
 	localReality      flowtools.LocalReality
 	listenerWorkers   nodediag.ListenerWorkers
 	agentPolicies     flowtools.AgentPolicies
+	agentReleases     http.Handler
 	pointJSON         *pointjson.Service
 	database          *sql.DB
 	agentPlane        *nativeengine.AgentPlane
@@ -90,6 +91,7 @@ func New(cfg Config) (*Server, error) {
 		dataDir = "./data"
 	}
 	s.agentPolicies.Dir = filepath.Join(dataDir, "fork-agent-policies")
+	s.agentReleases = nativeagent.ReleaseFiles(flowtools.AgentBuild())
 	var err error
 	s.trustedProxies, err = parseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
@@ -381,6 +383,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.config.SourceEngine {
 		s.proxy.ServeHTTP(w, request)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, nativeagent.ReleasePath) && s.agentReleases != nil {
+		s.agentReleases.ServeHTTP(w, r)
 		return
 	}
 	if r.URL.Path == "/install/looksmm-agent.sh" || r.URL.Path == "/install/axottle-agent.sh" {

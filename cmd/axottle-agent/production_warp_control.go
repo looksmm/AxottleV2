@@ -200,6 +200,13 @@ func controlNativeWarp(ctx context.Context, c *warpControl, t productionTask) (m
 		}
 		state, err := c.proxyState(ctx, cli)
 		if err != nil {
+			// A healthy owned proxy is already at the requested state. Do
+			// not issue any control command without the effective settings.
+			if connect && (state.Mode == "" || state.Mode == "proxy") && (state.Port == 0 || state.Port == port) && warpOwnsProxy(ctx, port) {
+				if v, ok := warpTrace(ctx, warpEnvironment{run: nodeStatusCommand}, localSOCKS("127.0.0.1", port)); ok && (v == "on" || v == "plus") {
+					return map[string]any{"ok": true, "output": ""}, nil
+				}
+			}
 			return nil, err
 		}
 		if state.Mode != "proxy" || state.Port != port {

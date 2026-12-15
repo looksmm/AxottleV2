@@ -2,9 +2,61 @@ package nativeagent
 
 import (
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestUpdateDriverMirror(t *testing.T) {
+	driver := UpdateDriver()
+	if strings.Contains(driver, "@SEQUENCE@") || !strings.Contains(driver, "BEGIN PUBLIC KEY") {
+		t.Fatal("unbound signer")
+	}
+	for _, script := range []string{driver, Script("158", strings.Repeat("a", 40))} {
+		cmd := exec.Command("bash", "-n")
+		cmd.Stdin = strings.NewReader(script)
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := t.TempDir()
+	start, end := strings.Index(driver, "mirror=\"\""), strings.Index(driver, "read_link(){")
+	if start < 0 || end <= start {
+		t.Fatal("missing fetch")
+	}
+	for _, tc := range []struct{ origin, mode, expect string }{
+		{"https://example.test", "online", "M"},
+		{"https://example.test/", "offline", "MG"},
+		{"http://example.test", "online", "G"},
+		{"https://example.test/other", "online", "G"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "agent.env"), []byte("AXE_URL="+tc.origin+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		pre := `set -eu
+mode=--update
+bundle=''
+tag_request=flow-158
+repo=https://github.com/looksmm/axottle/releases
+arch=amd64
+cfg=$1
+network=$2
+curl(){
+ case "${!#}" in
+ https://example.test/install/agent-releases/flow-158/amd64/fork-manifest.json) printf M; test "$network" = online ;;
+ https://github.com/looksmm/axottle/releases/download/flow-158/fork-manifest.json) printf G ;;
+ *) exit 88 ;;
+ esac
+}
+`
+		cmd := exec.Command("bash", "-c", pre+driver[start:end]+"\nfetch \"$repo/download/$tag_request/fork-manifest.json\" out\n", "test", dir, tc.mode)
+		if out, err := cmd.CombinedOutput(); err != nil || string(out) != tc.expect {
+			t.Fatalf("mirror %v %s", err, out)
+		}
+	}
+}
 
 func TestServePinnedInstaller(t *testing.T) {
 	rev := strings.Repeat("a", 40)

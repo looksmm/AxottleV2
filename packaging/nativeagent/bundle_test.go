@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -79,6 +80,38 @@ func TestSSHBundle(t *testing.T) {
 	}
 	if calls.Load() != 8 {
 		t.Fatal("cache missed", calls.Load())
+	}
+	mirror := releaseFiles("146", src)
+	for _, arch := range []string{"amd64", "arm64"} {
+		for _, name := range []string{"looksmm-agent-linux-" + arch, "looksmm-node-tools.sh", "fork-manifest.json", "fork-manifest.sig"} {
+			url := ReleasePath + "flow-146/" + arch + "/" + name
+			w := httptest.NewRecorder()
+			mirror.ServeHTTP(w, httptest.NewRequest("GET", url, nil))
+			if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), files[name]) {
+				t.Fatal("altered file", name)
+			}
+			w = httptest.NewRecorder()
+			mirror.ServeHTTP(w, httptest.NewRequest("HEAD", url, nil))
+			if w.Code != 200 || w.Body.Len() != 0 || w.Header().Get("Content-Length") == "" {
+				t.Fatal("invalid headers")
+			}
+		}
+	}
+	for _, path := range []string{"flow-146/amd64/install.sh", "flow-145/amd64/fork-manifest.json", "flow-146/arm64/looksmm-agent-linux-amd64", "flow-146/amd64/../fork-manifest.sig", "flow-146/other/fork-manifest.json", "flow-146/amd64/fork-manifest.json?tag=x"} {
+		w := httptest.NewRecorder()
+		mirror.ServeHTTP(w, httptest.NewRequest("GET", ReleasePath+path, nil))
+		if w.Code != 404 {
+			t.Fatal(path)
+		}
+	}
+	if calls.Load() != 8 {
+		t.Fatal("unexpected mirror fetch")
+	}
+	bad := releaseFiles("146", bundleSource("146", rev, "bad key", fetch))
+	w := httptest.NewRecorder()
+	bad.ServeHTTP(w, httptest.NewRequest("GET", ReleasePath+"flow-146/amd64/fork-manifest.json", nil))
+	if w.Code != 503 || bytes.Contains(w.Body.Bytes(), raw) {
+		t.Fatal("exposed unsigned content")
 	}
 	for _, name := range []string{"fork-manifest.sig", "fork-manifest.json", "looksmm-agent-linux-amd64", "looksmm-node-tools.sh"} {
 		src := bundleSource("146", rev, pub, fetch)

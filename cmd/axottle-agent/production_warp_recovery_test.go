@@ -228,7 +228,7 @@ func TestCloudflareProxyRecovery(t *testing.T) {
 			}
 			r.proxyPort = 40000
 			w.report(ctx, &r)
-			if r.Recovery == nil || !r.Recovery.Enabled {
+			if r.Recovery == nil || !r.Recovery.Enabled || r.Recovery.Monitoring == nil || !*r.Recovery.Monitoring {
 				t.Fatal("missing proxy report")
 			}
 			for _, enabled := range []bool{false, true} {
@@ -238,6 +238,28 @@ func TestCloudflareProxyRecovery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOwnedProxyWithLegacySettings(t *testing.T) {
+	for _, tc := range []struct {
+		state  proxyState
+		owned  bool
+		cli    string
+		port   uint16
+		active bool
+	}{
+		{proxyState{}, true, "Connected", 40000, true},
+		{proxyState{}, false, "Connected", 0, false},
+		{proxyState{}, true, "Disconnected", 40000, false},
+		{proxyState{}, true, "", 40000, false},
+		{proxyState{Mode: "warp"}, true, "Connected", 0, false},
+		{proxyState{Mode: "proxy", Port: 40001}, true, "Connected", 0, false},
+	} {
+		port, active := ownedRecoveryProxy(0, tc.state, func(p uint16) bool { return p == 40000 && tc.owned }, func() string { return tc.cli })
+		if port != tc.port || active != tc.active {
+			t.Fatalf("unexpected recovery authorization %#v", tc)
+		}
 	}
 }
 

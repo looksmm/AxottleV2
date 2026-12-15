@@ -6,6 +6,7 @@ invitation=${AXE_TOKEN:-}
 unset AXE_TOKEN
 [[ $EUID = 0 ]] || { echo "Run the node installer as root." >&2; exit 1; }
 mode=${1:-install}
+if [[ $mode == install && @SEQUENCE@ == 0 ]]; then echo "Use a pinned installer to enroll a node." >&2; exit 2; fi
 order=${2:-}
 tag_request=""
 if [[ -n "$order" ]]; then
@@ -51,12 +52,27 @@ key="$work/release.pub"
 cat > "$key" <<'KEY'
 @PUBLIC_KEY@
 KEY
+# Only orders from the enrolled panel can select the local release mirror.
+# No credentials are sent. The pinned key and digest checks below apply to
+# both sources, including the first update after a missed release.
+mirror=""
+if [[ $mode == --update && -n $tag_request && -f "$cfg/agent.env" ]]; then
+ origin=$(sed -n 's/^AXE_URL=//p' "$cfg/agent.env")
+ if [[ $origin =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/?$ ]]; then
+  mirror="${origin%/}/install/agent-releases/$tag_request/$arch"
+ fi
+fi
 fetch(){
  if [[ -n $bundle ]]; then
   cp -- "$bundle/${1##*/}" "$2"
   return
  fi
- curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 8 --max-time 150 --max-filesize "${3:-65536}" -o "$2" "$1"
+ if [[ -n $mirror && $1 == "$repo/download/$tag_request/"* ]]; then
+  if curl -q --proto '=https' -fsS --connect-timeout 8 --max-time 120 --max-filesize "${3:-65536}" -o "$2" "$mirror/${1##*/}"; then
+   return
+  fi
+ fi
+ curl -q --proto '=https' --proto-redir '=https' -fsSL --retry 2 --connect-timeout 8 --max-time 150 --max-filesize "${3:-65536}" -o "$2" "$1"
 }
 read_link(){ if [[ -L "$base/$1" ]]; then readlink "$base/$1"; elif [[ -e "$base/$1" ]]; then return 1; fi; }
 valid_release(){ [[ $1 =~ ^releases/flow-[1-9][0-9]{0,5}$ && -x "$base/$1/axottle-agent" && -f "$base/$1/SHA256" ]]; }

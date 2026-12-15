@@ -126,6 +126,7 @@ function drawWarpRecovery(box,node,view,save) {
   const row=opsActions(box);
   row.append(element('strong','Автовосстановление WARP · '+(pending?'Ожидаем агента':state.enabled?'Включено':'Выключено')));
   if(!pending)opsButton(row,state.enabled?'Выключить':'Включить',()=>save(!state.enabled));
+  if(state.enabled&&state.monitoring===false)opsText(box,'Агент ждёт подтверждения подключения от клиента Cloudflare. До этого автоматический перезапуск приостановлен.');
   const action=view.backend==='cloudflare_proxy'
     ? 'Если Cloudflare Proxy подключён, но две проверки HTTPS подряд не проходят, агент проверяет Cloudflare напрямую. Если сбой только у прокси, агент перезапускает службу WARP.'
     : 'Если WireGuard не получает подтверждения три минуты и две проверки HTTPS подряд не проходят, агент обновляет локальный UDP-порт.';

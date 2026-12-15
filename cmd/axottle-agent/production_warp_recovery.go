@@ -22,6 +22,7 @@ const (
 
 type warpRecoveryStatus struct {
 	Enabled     bool       `json:"enabled"`
+	Monitoring  *bool      `json:"monitoring,omitempty"`
 	LastAttempt *time.Time `json:"last_attempt,omitempty"`
 	LastSuccess *time.Time `json:"last_success,omitempty"`
 }
@@ -90,10 +91,33 @@ func (c warpControl) recoveryProxy(ctx context.Context) (uint16, bool) {
 		return 0, false
 	}
 	state, err := c.proxyState(ctx, path)
-	if err != nil {
+	if err == nil {
+		return proxyRecoveryPort(c.ProxyPort, state)
+	}
+	// Older CLI versions cannot always serialize effective settings. Use
+	// the same strictly owned loopback listener as the install verifier.
+	return ownedRecoveryProxy(c.ProxyPort, state, func(port uint16) bool { return warpOwnsProxy(ctx, port) }, func() string {
+		if value := cliState(ctx, path, c.AcceptTerms); value != "" {
+			return value
+		}
+		// Some versions provide machine-readable status without settings.
+		var details struct{ Status string }
+		if raw, ok := c.cli(ctx, path, "--json", "status"); ok && json.Unmarshal([]byte(raw), &details) == nil {
+			return details.Status
+		}
+		return ""
+	})
+}
+
+func ownedRecoveryProxy(port uint16, state proxyState, owns func(uint16) bool, status func() string) (uint16, bool) {
+	if port == 0 {
+		port = 40000
+	}
+	if state.Missing || (state.Mode != "" && state.Mode != "proxy") || (state.Port != 0 && state.Port != port) || !owns(port) {
 		return 0, false
 	}
-	return proxyRecoveryPort(c.ProxyPort, state)
+	// A failed CLI read is never permission to start a disconnected client.
+	return port, status() == "Connected"
 }
 
 func proxyRecoveryPort(port uint16, state proxyState) (uint16, bool) {
@@ -165,19 +189,22 @@ func (w *warpRecovery) report(ctx context.Context, r *warpReport) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	status := w.state.warpRecoveryStatus
 	switch r.Backend {
 	case "native_wireguard":
 		if r.Interface != w.state.Interface || !w.managed(r.Interface) {
 			return
 		}
 	case "cloudflare_proxy":
-		if p, _ := w.proxyStatus(ctx); p == 0 || p != r.proxyPort {
+		p, connected := w.proxyStatus(ctx)
+		if p == 0 || p != r.proxyPort {
 			return
 		}
+		active := connected && status.Enabled
+		status.Monitoring = &active
 	default:
 		return
 	}
-	status := w.state.warpRecoveryStatus
 	r.Recovery = &status
 }
 
