@@ -722,6 +722,7 @@ func reconcileConfiguratorClientDelivery(
 		}
 		p.Remark = remark
 		p.IsHidden = true
+		p.Hysteria = clientTransport.Network == "hysteria"
 		if clientTransport.Fingerprint != "" {
 			p.Fingerprint = clientTransport.Fingerprint
 		}

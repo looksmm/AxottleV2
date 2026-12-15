@@ -1,4 +1,4 @@
-// Package flowprobe checks the managed VLESS entry of applied flows, without
+// Package flowprobe checks the managed VLESS and Hysteria2 entries of applied flows, without
 // importing executable routing, DNS, or arbitrary outbounds from a subscription.
 package flowprobe
 
@@ -32,6 +32,11 @@ type stream struct {
 		PrivateKey            string
 		ServerNames, ShortIDs []string
 	}
+	HysteriaSettings struct{ Version int }
+	TLSSettings      struct {
+		ServerName string
+		ALPN       []string
+	}
 	XHTTPSettings struct{ Mode, Path, Host string }
 }
 type profile struct {
@@ -41,7 +46,11 @@ type profile struct {
 		Inbounds []struct {
 			Tag, Protocol  string
 			StreamSettings stream
-			Settings       struct{ Decryption string }
+			Port           int
+			Settings       struct {
+				Decryption string
+				Version    int
+			}
 		}
 	}
 }
@@ -150,6 +159,15 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		s := in.StreamSettings
 		r, x := s.RealitySettings, s.XHTTPSettings
 		id := routeUser(c.user, h.VlessRouteID)
+		if in.Protocol == "hysteria" {
+			if id == "" || h.VlessRouteID != 0 || h.Port < 1 || h.Port > 65535 || in.Port != h.Port || s.Network != "hysteria" || s.Security != "tls" || s.HysteriaSettings.Version != 2 || in.Settings.Version != 2 || !slices.Contains(s.TLSSettings.ALPN, "h3") || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress || !strings.EqualFold(h.Address, s.TLSSettings.ServerName) || !strings.EqualFold(h.Address, first(h.SNI, s.TLSSettings.ServerName)) {
+				return skip("unsupported")
+			}
+			return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
+				"protocol": "hysteria", "settings": map[string]any{"port": h.Port, "version": 2},
+				"streamSettings": map[string]any{"network": "hysteria", "security": "tls", "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h3"}, "minVersion": "1.3"}, "hysteriaSettings": map[string]any{"version": 2, "auth": id}},
+			}}
+		}
 		if id == "" || h.Port < 1 || h.Port > 65535 || in.Protocol != "vless" || s.Security != "reality" || s.Network != "xhttp" || in.Settings.Decryption != "none" || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress {
 			return skip("unsupported")
 		}
@@ -181,6 +199,11 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 
 func (c *catalog) relay(ctx context.Context, f flow, main, h host, name string) route {
 	changed := route{name: name, problem: "entry_changed"}
+	if main.VlessRouteID == 0 && h.VlessRouteID == 0 && h.Address == main.Address && h.Port == main.Port && h.Inbound == main.Inbound {
+		if r := c.dial(ctx, h, name); r.outbound["protocol"] == "hysteria" {
+			return r
+		}
+	}
 	if h.VlessRouteID <= 0 || h.VlessRouteID > 65535 {
 		return changed
 	}

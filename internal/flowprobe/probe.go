@@ -32,7 +32,12 @@ func publicIP(a netip.Addr) bool {
 // Use one ephemeral, authenticated loopback listener per check. The child
 // receives no Core environment, no file and no alternate outbound.
 func xrayConfig(r route, ip string, port int, pass string) ([]byte, error) {
-	r.outbound["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)["address"] = ip
+	settings := r.outbound["settings"].(map[string]any)
+	if r.outbound["protocol"] == "hysteria" {
+		settings["address"] = ip
+	} else {
+		settings["vnext"].([]any)[0].(map[string]any)["address"] = ip
+	}
 	return json.Marshal(map[string]any{
 		"log": map[string]string{"loglevel": "none"},
 		"inbounds": []any{map[string]any{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": map[string]any{

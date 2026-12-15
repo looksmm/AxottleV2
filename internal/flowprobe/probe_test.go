@@ -139,3 +139,30 @@ func TestProbeDoesNotReportUnknownAsHealthy(t *testing.T) {
 		}
 	}
 }
+
+func TestHysteriaHealth(t *testing.T) {
+	const id = "12345678-4321-1234-abcd-0123456789ab"
+	const user = "12345678-4321-5678-abcd-0123456789ab"
+	h := host{UUID: id, Address: "example.org", Port: 443, SecurityLayer: "DEFAULT"}
+	h.Inbound.ConfigProfileUUID, h.Inbound.ConfigProfileInboundUUID = id, id
+	var p profile
+	if err := json.Unmarshal([]byte(`{"uuid":"`+id+`","inbounds":[{"uuid":"`+id+`","tag":"hy"}],"config":{"inbounds":[{"tag":"hy","protocol":"hysteria","port":443,"settings":{"version":2},"streamSettings":{"security":"tls","network":"hysteria","hysteriaSettings":{"version":2,"auth":"ignored"},"tlsSettings":{"serverName":"example.org","alpn":["h3"],"allowInsecure":true},"sockopt":{"dialerProxy":"ignored"}}}]}}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	c := catalog{user: user, profiles: map[string]profile{id: p}, allowed: map[string]bool{id: true}}
+	r := c.dial(t.Context(), h, "entry")
+	if r.problem != "" || r.outbound["protocol"] != "hysteria" {
+		t.Fatal(r.problem)
+	}
+	b, e := xrayConfig(r, "192.0.2.1", 1080, "random")
+	if e != nil || !strings.Contains(string(b), user) || !strings.Contains(string(b), `"address":"192.0.2.1"`) || strings.Contains(string(b), "ignored") || strings.Contains(string(b), "allowInsecure") {
+		t.Fatal("wrong Hysteria probe")
+	}
+	if c.relay(t.Context(), flow{}, h, h, "hidden").problem != "" {
+		t.Fatal("hidden relay skipped")
+	}
+	h.VlessRouteID = 60001
+	if c.dial(t.Context(), h, "entry").problem == "" {
+		t.Fatal("VLESS route leaked")
+	}
+}

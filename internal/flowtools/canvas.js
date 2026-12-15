@@ -168,6 +168,8 @@ function describeNodeIssue(list) {
   const fields=Object.fromEntries([...list.querySelectorAll('dt')].map(dt=>[dt.textContent.trim(),dt.nextElementSibling?.textContent]));
   const copy=fields.code==='flow.client_geo_selector'
     ? ['Правило требует геобазу',fields.message || 'Клиенты получают конфигурации без геофайлов.','Укажите явные домены или подсети в условии маршрута и пересоберите план.']
+    : fields.code==='flow.entry_transport'
+    ? ['Не удалось собрать выбранный протокол',fields.message || 'Проверьте транспорт и защиту входа.','Исправьте настройки блока и пересоберите план.']
     : fields.code==='flow.selfsteal_missing'
     ? ['SelfSteal не подтверждён',fields.message || 'Для входа REALITY выбран собственный домен ноды.','Установите шаблон в разделе SelfSteal или проверьте привязку своего сайта. Затем пересоберите план.']
     : fields.code==='flow.cascade_ipv6_unavailable'

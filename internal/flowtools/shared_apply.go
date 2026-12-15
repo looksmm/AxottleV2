@@ -501,7 +501,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if err != nil {
 			return true, err
 		}
-		if !found || !supported || current.Configurator != cfg || !current.GeoDirect.Equal(plan.GeoDirect) || stringVal(fresh["revision"]) != plan.Revision {
+		if !found || !supported || stringVal(fresh["status"]) != "compiled" || current.Configurator != cfg || !current.GeoDirect.Equal(plan.GeoDirect) || stringVal(fresh["revision"]) != plan.Revision {
 			response(w, http.StatusConflict, map[string]string{"message": "После компиляции изменились граф, пул, настройки конфигуратора или GeoAssets. Пересоберите план."})
 			return true, nil
 		}
@@ -612,6 +612,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	// Inspect all entries before modifying exit profiles or recording an apply.
 	draftPorts := draftGraphPorts(draftGraphRaw)
 	inspectedByNode := make(map[string]map[int]portInspectState)
+	udpPorts := make(map[string]int)
 	for _, node := range entryProfile.NodeIDs {
 		if nodesByID[node].RemnawaveNodeID == "" {
 			return true, fmt.Errorf("входная нода %s не привязана к Remnawave", node)
@@ -622,6 +623,22 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		port := intendedEntryPort(inbound, draftPorts[block])
 		candidates := append([]int{port}, alternateEntryPorts[:]...)
+		if isHysteria(inbound) {
+			if len(entryProfile.NodeIDs) != 1 || transitProfile != nil || plan.Compiler != "direct-go" {
+				return true, errors.New("Пересоберите отдельный прямой вход Hysteria2.")
+			}
+			ip := publicHost(nodesByID[node].IP)
+			if !ip.IsValid() {
+				return true, errors.New("У ноды нет публичного адреса для проверки QUIC.")
+			}
+			inspected := s.inspectPorts(r, read, node, candidates, "udp")
+			selected, e := chooseUDPPort(inbound, rw.bindings[node].live.Config, inspected)
+			if e != nil {
+				return true, e
+			}
+			udpPorts[node] = selected
+			continue
+		}
 		inspected := s.inspectNodePorts(r, read, node, candidates)
 		inspectedByNode[node] = inspected
 		if inspected[port].OccupiedByOther {
@@ -724,7 +741,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		rawInbound["port"] = entryPort
 		flowconfig.ConfigureXHTTPPing(rawInbound, cfg.DisableXHTTPPing)
 		inspectedPorts := inspectedByNode[entryNodeID]
-		if safePort, reason := resolveSafeEntryPort(entryPort, existingProfCfg, nm, inspectedPorts); safePort == 0 {
+		if chosen, udp := udpPorts[entryNodeID]; udp {
+			entryPort = chosen
+			rawInbound["port"] = chosen
+		} else if safePort, reason := resolveSafeEntryPort(entryPort, existingProfCfg, nm, inspectedPorts); safePort == 0 {
 			return true, fmt.Errorf("нода %s: нет доступного входного порта", nm.Name)
 		} else if safePort != entryPort {
 			log.Printf("shared-transit entry port adjusted on %s: %d -> %d (%s)", nm.Name, entryPort, safePort, reason)
@@ -790,6 +810,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if err := validateNoPlaceholders(merged); err != nil {
 			return true, fmt.Errorf("конфиг для %s содержит незаполненный плейсхолдер: %w", nm.Name, err)
 		}
+		before := *guard
 		saved, err := rw.saveBoundProfile(ctx, guard, profileName, merged)
 		if err != nil {
 			return true, fmt.Errorf("remnawave save entry on %s: %w", nm.Name, err)
@@ -814,7 +835,18 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 
 		// Ensure UFW on the entry node allows external clients on entryPort/tcp.
-		s.ensureEntryPortUFW(r, read, entryNodeID, nm, entryPort)
+		if isHysteria(rawInbound) {
+			if err := s.checkHysteria(r, read, rw, before, guard, nm, entryPort, activeTag); err != nil {
+				if errors.Is(err, errUDPReverted) && !recovering {
+					if _, e := s.Database.ExecContext(ctx, "DELETE FROM core_flow_apply_operations WHERE project_id=$1 AND flow_id=$2 AND plan_id=$3 AND revision=$4 AND status='reconciliation_required'", project, flow, planID, plan.Revision); e != nil {
+						return true, errors.Join(err, e)
+					}
+				}
+				return true, err
+			}
+		} else {
+			s.ensureEntryPortUFW(r, read, entryNodeID, nm, entryPort)
+		}
 
 		// Attach inboundUUID to the Flow's Internal Squad.
 		if bundle.InternalSquadID != "" {
@@ -865,6 +897,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	// 2b. Reconcile hidden injectHosts targets & XRAY_JSON Subscription Template
 	//     according to the Flow's selected configurator mode, then upsert the
 	//     public visible Host(s) bound to that template.
+	if len(udpPorts) > 0 {
+		routeID = 0
+	}
 	relays := make([]injectRelayTarget, 0, len(pushed))
 	for _, pe := range pushed {
 		relays = append(relays, injectRelayTarget{
@@ -911,7 +946,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			XrayJSONTemplateUUID: templateUUID,
 		}
 		var hostUUID string
-		if configMode == ConfiguratorModeServerBalancer {
+		if len(udpPorts) > 0 {
+			params.Hysteria = true
+			hostUUID, err = rw.upsertHost(ctx, prevHostByNode[pe.NodeID], params)
+		} else if configMode == ConfiguratorModeServerBalancer {
 			hostUUID, err = rw.upsertHost(ctx, prevHostByNode[pe.NodeID], params)
 		} else {
 			hostUUID, err = rw.publishInjectHost(ctx, prevHostByNode, params)
@@ -1390,6 +1428,13 @@ func mergeEntryWithPing(existing, fragment map[string]any, domain, tag string, p
 // Remnawave/Xray vlessRoute (zero loopback chaining, zero key rotation), with
 // RU-5-style burstObservatory covering 100% of VLESS exit outbounds.
 func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any, nodeDomain, newEntryTag string, newPort int, vlessRoute string) (map[string]any, string, error) {
+	var requested map[string]any
+	if ins := sliceAny(fragment["inbounds"]); len(ins) == 1 {
+		requested = cloneMap(ins[0])
+		if isHysteria(requested) {
+			return mergeHysteria(existingRaw, fragment, requested, newEntryTag, newPort, vlessRoute)
+		}
+	}
 	var merged map[string]any
 	if existingRaw != nil {
 		merged = cloneMap(existingRaw)
@@ -1458,6 +1503,10 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 	removedLoopbackTags := map[string]bool{}
 	for _, m := range oldInboundMaps {
 		t := stringVal(m["tag"])
+		if udpInbound(m) {
+			finalInbounds = append(finalInbounds, m)
+			continue
+		}
 		if isExitManagedInboundTag(t) {
 			finalInbounds = append(finalInbounds, m)
 			continue
@@ -1497,6 +1546,9 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 
 	activeTag := newEntryTag
 	if sharedInbound != nil {
+		if !compatibleTCP(requested, sharedInbound) {
+			return nil, "", fmt.Errorf("Вход TCP/%d использует другой протокол, транспорт или защиту. Выберите отдельный порт.", newPort)
+		}
 		activeTag = stringVal(sharedInbound["tag"])
 	} else {
 		for _, item := range sliceAny(fragment["inbounds"]) {
@@ -1911,6 +1963,9 @@ func fixSelfLoopTarget(in map[string]any, domain string) {
 }
 
 func ensureEntryInboundCredentials(in map[string]any, prev *[2]string) {
+	if isHysteria(in) {
+		return
+	}
 	if settings, ok := in["settings"].(map[string]any); ok {
 		settings["clients"] = []any{}
 		if settings["decryption"] == nil {
@@ -2658,6 +2713,7 @@ func (c *remnawaveClient) addInboundsToSquad(ctx context.Context, squadUUID stri
 }
 
 type hostUpsertParams struct {
+	Hysteria             bool
 	Remark               string
 	Address              string
 	Port                 int
@@ -2735,7 +2791,13 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 			"configProfileInboundUuid": p.InboundUUID,
 		},
 	}
-	if p.Path != "" {
+	if p.Hysteria {
+		payload["path"] = nil
+		payload["host"] = nil
+		payload["fingerprint"] = nil
+		payload["alpn"] = "h3"
+		p.VlessRouteID = 0
+	} else if p.Path != "" {
 		payload["path"] = p.Path
 	}
 	if p.VlessRouteID > 0 {
@@ -3274,7 +3336,7 @@ func pickExistingXrayExternalPort(cfg map[string]any) int {
 			continue
 		}
 		p := intVal(m["port"])
-		if p <= 0 || isLoopbackListen(stringVal(m["listen"])) {
+		if p <= 0 || udpInbound(m) || isLoopbackListen(stringVal(m["listen"])) {
 			continue
 		}
 		if isExitManagedInboundTag(stringVal(m["tag"])) {
@@ -3327,6 +3389,9 @@ type portInspectState struct {
 }
 
 func (s *LocalReality) inspectNodePorts(r *http.Request, read Reader, nodeID string, ports []int) map[int]portInspectState {
+	return s.inspectPorts(r, read, nodeID, ports, "tcp")
+}
+func (s *LocalReality) inspectPorts(r *http.Request, read Reader, nodeID string, ports []int, protocol string) map[int]portInspectState {
 	out := map[int]portInspectState{}
 	if s == nil || s.PostTask == nil || !identifier.MatchString(nodeID) || len(ports) == 0 {
 		return out
@@ -3336,13 +3401,17 @@ func (s *LocalReality) inspectNodePorts(r *http.Request, read Reader, nodeID str
 	for _, p := range ports {
 		if p > 0 && !seen[p] {
 			seen[p] = true
-			targets = append(targets, map[string]any{"port": p, "protocol": "tcp"})
+			targets = append(targets, map[string]any{"port": p, "protocol": protocol})
 		}
 	}
 	if len(targets) == 0 {
 		return out
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	timeout := 6 * time.Second
+	if protocol == "udp" {
+		timeout = 25 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	req := r.WithContext(ctx)
 	path := "/api/v1/nodes/" + nodeID + "/agent/tasks"
@@ -3357,9 +3426,11 @@ func (s *LocalReality) inspectNodePorts(r *http.Request, read Reader, nodeID str
 		if t.Status == "succeeded" && len(t.Result) > 0 {
 			var res struct {
 				Targets []struct {
-					Port   int  `json:"port"`
-					Free   bool `json:"free"`
-					Owners []struct {
+					Port      int    `json:"port"`
+					Protocol  string `json:"protocol"`
+					Supported bool   `json:"supported"`
+					Free      *bool  `json:"free"`
+					Owners    []struct {
 						Process string `json:"process"`
 						Exe     string `json:"exe"`
 					} `json:"owners"`
@@ -3367,11 +3438,12 @@ func (s *LocalReality) inspectNodePorts(r *http.Request, read Reader, nodeID str
 			}
 			if json.Unmarshal(t.Result, &res) == nil {
 				for _, item := range res.Targets {
-					if item.Port <= 0 {
+					if !seen[item.Port] || item.Free == nil || (item.Protocol != "" && item.Protocol != protocol) ||
+						(protocol == "udp" && (item.Protocol != "udp" || !item.Supported || t.Node != nodeID || t.Kind != "listener.inspect" || (*item.Free && len(item.Owners) != 0))) {
 						continue
 					}
-					st := portInspectState{Free: item.Free}
-					if !item.Free {
+					st := portInspectState{Free: *item.Free}
+					if !*item.Free {
 						for _, own := range item.Owners {
 							pLow := strings.ToLower(own.Process)
 							eLow := strings.ToLower(own.Exe)

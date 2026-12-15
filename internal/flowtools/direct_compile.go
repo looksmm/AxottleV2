@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 12
+const directDeliveryVersion = 13
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -718,11 +718,32 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			}
 		}
 		tag := fmt.Sprintf("entry-%s-%s", dcPrefix12(eb.ID), dcShortHash(in.Bundle.ID, eb.ID))
+		var inb map[string]any
+		var fp string
+		if wantsHysteria(eb.Data) {
+			if len(activeNids) != 1 || len(nids) != 1 || !hyEntryOnly(in, len(entryBlocks), eb.ID) {
+				issues = append(issues, protocolIssue(eb.ID, "Для Hysteria2 выберите одну входную ноду с прямым выходом в интернет. Каскадная выдача с VLESS Route несовместима с этим входом."))
+				continue
+			}
+			// Separate identity even when a block was previously deployed as TCP.
+			tag += "-hy2"
+			var err error
+			inb, err = hysteriaEntry(tag, eb.Data, in.Nodes[activeNids[0]])
+			if err != nil {
+				issues = append(issues, protocolIssue(eb.ID, err.Error()))
+				continue
+			}
+		} else {
+			if err := validateVLESS(eb.Data); err != nil {
+				issues = append(issues, protocolIssue(eb.ID, err.Error()))
+				continue
+			}
+			inb, fp = buildEntryInbound(tag, eb.Data, in.Nodes[activeNids[0]], in.Configurator.Fingerprint)
+		}
 		entryBlockTag[eb.ID] = tag
 		entryInboundNodeIDs[tag] = activeNids
 		entryInboundBlockIDs[tag] = eb.ID
 
-		inb, fp := buildEntryInbound(tag, eb.Data, in.Nodes[activeNids[0]], in.Configurator.Fingerprint)
 		issues = append(issues, entrySiteChecks(in, activeNids, eb.ID, inb, siteChecks)...)
 		flowconfig.ConfigureXHTTPPing(inb, in.Configurator.DisableXHTTPPing)
 		entryInbounds = append(entryInbounds, inb)
@@ -896,6 +917,10 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		warpAdded := map[string]bool{}
 
 		for _, ex := range expanded {
+			if wantsHysteria(ex.data) || validateVLESS(ex.data) != nil {
+				issues = append(issues, protocolIssue(ex.compositeID, "Для транзита выберите поддерживаемый транспорт VLESS. Hysteria2 доступен для прямого входа."))
+				continue
+			}
 			node := in.Nodes[ex.nodeID]
 			if !transitNodeSet[ex.nodeID] {
 				transitNodeSet[ex.nodeID] = true
@@ -1225,6 +1250,30 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	return doc, true, nil
 }
 
+func entrySniffing(data map[string]any) map[string]any {
+	sniffing := map[string]any{
+		"enabled":      true,
+		"routeOnly":    false,
+		"destOverride": []string{"http", "tls", "quic"},
+		"metadataOnly": false,
+	}
+	if sn, _ := data["sniffing"].(map[string]any); sn != nil {
+		if v, ok := sn["enabled"].(bool); ok {
+			sniffing["enabled"] = v
+		}
+		if v, ok := sn["routeOnly"].(bool); ok {
+			sniffing["routeOnly"] = v
+		}
+		if v, ok := sn["metadataOnly"].(bool); ok {
+			sniffing["metadataOnly"] = v
+		}
+		if ov := sliceStrings(sn["destOverride"]); len(ov) > 0 {
+			sniffing["destOverride"] = ov
+		}
+	}
+	return sniffing
+}
+
 func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override string) (map[string]any, string) {
 	protocol := strings.ToLower(strings.TrimSpace(stringVal(data["protocol"])))
 	if protocol == "" {
@@ -1251,27 +1300,6 @@ func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override 
 	}
 	if flow != "" {
 		client["flow"] = flow
-	}
-
-	sniffing := map[string]any{
-		"enabled":      true,
-		"routeOnly":    false,
-		"destOverride": []string{"http", "tls", "quic"},
-		"metadataOnly": false,
-	}
-	if sn, _ := data["sniffing"].(map[string]any); sn != nil {
-		if v, ok := sn["enabled"].(bool); ok {
-			sniffing["enabled"] = v
-		}
-		if v, ok := sn["routeOnly"].(bool); ok {
-			sniffing["routeOnly"] = v
-		}
-		if v, ok := sn["metadataOnly"].(bool); ok {
-			sniffing["metadataOnly"] = v
-		}
-		if ov := sliceStrings(sn["destOverride"]); len(ov) > 0 {
-			sniffing["destOverride"] = ov
-		}
 	}
 
 	security := strings.ToLower(strings.TrimSpace(stringVal(data["security"])))
@@ -1325,7 +1353,7 @@ func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override 
 			"clients":    []map[string]any{client},
 			"decryption": "none",
 		},
-		"sniffing":       sniffing,
+		"sniffing":       entrySniffing(data),
 		"streamSettings": stream,
 	}, firstNonEmpty(override, fp)
 }
@@ -1604,6 +1632,8 @@ func normalizeCompileNetwork(raw string) string {
 		return "raw"
 	case "xhttp", "splithttp":
 		return "xhttp"
+	case "hysteria", "hysteria2", "hy2":
+		return "hysteria"
 	case "grpc", "ws", "httpupgrade":
 		return n
 	default:
