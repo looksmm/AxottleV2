@@ -189,6 +189,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		a.securityPanel(w, r)
 		return true
 	}
+	if p == "/api/v1/health/availability" && !a.HasEngine {
+		a.availabilityReport(w, r)
+		return true
+	}
 	if p == "/api/v1/health/external-providers" && !a.HasEngine {
 		a.externalProbes(w, r)
 		return true
@@ -777,6 +781,10 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	kind := strings.TrimSpace(req.Kind)
+	if kind == "availability.check" {
+		writeJSON(w, 403, map[string]string{"error": "scheduler-only diagnostic"})
+		return
+	}
 	if securityKind(kind) && !canCheckSecurity(op) {
 		writeJSON(w, 403, map[string]string{"error": "security permission required"})
 		return

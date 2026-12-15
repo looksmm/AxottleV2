@@ -17,6 +17,7 @@ type retry struct {
 type State struct {
 	Backoff            map[string]retry    `json:",omitempty"`
 	TelegramRevision   string              `json:",omitempty"`
+	Paths              map[string]*problem `json:",omitempty"`
 	Probes             map[string]*problem `json:",omitempty"`
 	probeReady         bool
 	Abuse              map[string]*problem `json:",omitempty"`
@@ -33,6 +34,7 @@ type State struct {
 type problem struct {
 	Reached map[string]bool `json:",omitempty"`
 	// Each Telegram chat/topic can have a different last successful delivery.
+	Rates       map[string]int `json:",omitempty"`
 	IWTSY       map[string]int `json:",omitempty"`
 	LastHealthy int            `json:",omitempty"`
 	Incident
@@ -47,6 +49,8 @@ type notice struct {
 	text     string
 	recovery bool
 	iwtsy    *iwtsySample
+	rate     *int
+	delta    int
 }
 
 func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (Snapshot, []notice) {

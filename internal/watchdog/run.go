@@ -103,6 +103,12 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 				if body == "" {
 					continue
 				}
+			} else if change.rate != nil && !change.recovery && p.Reached[id] {
+				v, ok := p.Rates[id]
+				d := *change.rate - v
+				if !ok || (d > -change.delta && d < change.delta) {
+					continue
+				}
 			} else if !change.recovery && p.Reached[id] {
 				continue
 			}
@@ -150,11 +156,18 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 			if change.recovery {
 				delete(p.Reached, id)
 				delete(p.IWTSY, id)
+				delete(p.Rates, id)
 			} else {
 				if p.Reached == nil {
 					p.Reached = map[string]bool{}
 				}
 				p.Reached[id] = true
+				if change.rate != nil {
+					if p.Rates == nil {
+						p.Rates = map[string]int{}
+					}
+					p.Rates[id] = *change.rate
+				}
 				if change.iwtsy != nil {
 					p.rememberIWTSY(id, change.iwtsy.percent())
 				}

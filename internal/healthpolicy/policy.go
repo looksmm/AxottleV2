@@ -12,16 +12,26 @@ import (
 )
 
 type Policy struct {
-	Scheduler bool     `json:"scheduler_enabled"`
-	Reach     int      `json:"node_reachability_interval"`
-	Service   int      `json:"node_service_interval"`
-	Tunnel    int      `json:"unit_synthetic_interval"`
-	Days      int      `json:"metrics_retention_days"`
-	Channels  []string `json:"notification_channels"`
+	Front      bool     `json:"https_enabled"`
+	Peers      bool     `json:"peer_checks_enabled"`
+	Pair       bool     `json:"socket_check_enabled"`
+	FrontEvery int      `json:"https_interval"`
+	PeerEvery  int      `json:"peer_interval"`
+	Failures   int      `json:"path_failures"`
+	Recoveries int      `json:"path_recoveries"`
+	Delta      int      `json:"path_delta"`
+	History    int      `json:"path_history_days"`
+	Scheduler  bool     `json:"scheduler_enabled"`
+	Reach      int      `json:"node_reachability_interval"`
+	Service    int      `json:"node_service_interval"`
+	Tunnel     int      `json:"unit_synthetic_interval"`
+	Days       int      `json:"metrics_retention_days"`
+	Channels   []string `json:"notification_channels"`
 }
 
 func Default() Policy {
-	return Policy{true, 60, 120, 300, 7, []string{"audit_log", "panel"}}
+	return Policy{Scheduler: true, Reach: 60, Service: 120, Tunnel: 300, Days: 7, Channels: []string{"audit_log", "panel"},
+		FrontEvery: 120, PeerEvery: 300, Failures: 3, Recoveries: 3, Delta: 10, History: 30}
 }
 func (p Policy) Has(channel string) bool { return slices.Contains(p.Channels, channel) }
 func Seconds(n int) time.Duration        { return time.Duration(n) * time.Second }
@@ -39,6 +49,24 @@ func (p Policy) Apply(raw []byte, patch bool) (Policy, error) {
 	for key, v := range fields {
 		var dst any
 		switch key {
+		case "https_enabled":
+			dst = &p.Front
+		case "peer_checks_enabled":
+			dst = &p.Peers
+		case "socket_check_enabled":
+			dst = &p.Pair
+		case "https_interval":
+			dst = &p.FrontEvery
+		case "peer_interval":
+			dst = &p.PeerEvery
+		case "path_failures":
+			dst = &p.Failures
+		case "path_recoveries":
+			dst = &p.Recoveries
+		case "path_delta":
+			dst = &p.Delta
+		case "path_history_days":
+			dst = &p.History
 		case "scheduler_enabled":
 			dst = &p.Scheduler
 		case "metrics_retention_days":
@@ -83,6 +111,10 @@ func (p Policy) Apply(raw []byte, patch bool) (Policy, error) {
 	}
 	if !slices.Contains([]int{300, 600, 900, 1800, 3600}, p.Tunnel) {
 		return p, errors.New("invalid unit_synthetic_interval")
+	}
+	if !slices.Contains([]int{60, 120, 300, 600, 900}, p.FrontEvery) || !slices.Contains([]int{300, 600, 900, 1800, 3600}, p.PeerEvery) ||
+		p.Failures < 1 || p.Failures > 10 || p.Recoveries < 1 || p.Recoveries > 10 || p.Delta < 1 || p.Delta > 100 || p.History < 1 || p.History > 90 {
+		return p, errors.New("invalid availability policy")
 	}
 	if p.Days < 1 || p.Days > 90 {
 		return p, errors.New("invalid metrics_retention_days")

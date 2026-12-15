@@ -176,6 +176,10 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 	if err != nil {
 		return summary, nil, err
 	}
+	signals, err := loadAvailability(ctx, tx)
+	if err != nil {
+		return summary, nil, err
+	}
 	active := map[string]bool{}
 	for _, n := range nodes {
 		active[n.ID] = true
@@ -191,6 +195,9 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 			checks = append(checks, extra...)
 		}
 		snapshot, events := s.observe(now, n, checks, probes)
+		if event := s.path(now, n, signals[n.ID], &snapshot); event != nil {
+			events = append(events, *event)
+		}
 		changes = append(changes, events...)
 		if !n.Paused {
 			summary.Nodes++
@@ -227,6 +234,11 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 			if err != nil {
 				return summary, nil, err
 			}
+		}
+	}
+	for id := range s.Paths {
+		if !active[id] {
+			delete(s.Paths, id)
 		}
 	}
 	for id := range s.Nodes {

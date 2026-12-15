@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/availability"
 	"github.com/looksmm/axottle/internal/franchise"
 	"github.com/looksmm/axottle/internal/regionprobe"
 	"github.com/looksmm/axottle/internal/secretstore"
@@ -138,6 +139,7 @@ func New(cfg Config) (*Server, error) {
 			s.apiPlane.StatusPages.Start(mCtx)
 			geoassets.StartClientUpdates(mCtx, s.database)
 			regionprobe.Service{DB: s.database, Vault: cfg.Secrets}.Start(mCtx)
+			availability.Worker{DB: s.database, Wake: s.agentPlane.NotifyTarget}.Start(mCtx)
 		}
 		s.apiPlane.RolloutPolicy = &s.agentPolicies
 		s.agentPolicies.Rollout = s.apiPlane.PollRollout

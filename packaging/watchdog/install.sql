@@ -100,3 +100,5 @@ COMMIT;
 \ir abuse.sql
 \ir probes.sql
 \ir telegram.sql
+
+\ir availability.sql

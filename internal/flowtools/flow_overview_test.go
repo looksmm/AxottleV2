@@ -12,7 +12,7 @@ import (
 func TestFlowOverview(t *testing.T) {
 	db := engineFixture(t, `nodes agents node_current_status node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks
  synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions connection_bundle_versions
- node_groups node_group_members external_probe_results external_probe_providers flow_destination_failure_windows audit_log`)
+ system_settings node_groups node_group_members external_probe_results external_probe_providers flow_destination_failure_windows audit_log`)
 	fixtureSQL(t, db, `INSERT INTO projects(id,name) VALUES ('outside','Outside');
  INSERT INTO nodes(id,project_id,name,ip,status) VALUES ('n','project','Entry','192.0.2.1','active'),('import','project','Imported','192.0.2.2','imported');
  INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('a','n','dummy','online',now());
@@ -70,6 +70,12 @@ func TestFlowOverview(t *testing.T) {
 	if err := json.Unmarshal([]byte(call("GET", "health/connection-units/analytics", 200, `"p95_latency_ms":87`, `"code":"capacity_warning"`, `"code":"pool_ok"`, `"healthy_runtime_members":1`)), &summary); err != nil || len(summary.Flows) != 2 {
 		t.Fatal("draft in deployed table", err)
 	}
+	fixtureSQL(t, db, `UPDATE nodes SET management_mode='axottle_managed' WHERE id='n';
+ INSERT INTO system_settings(key,value_json) VALUES('availability.v1.n','{"signal":{"status":"incident"},"project":"project","ip":"192.0.2.1","host":""}')`)
+	call("GET", "health/connection-units/analytics?flow_id=first", 200, `"availability_node":"n"`)
+	call("GET", "health/availability", 200, `"name":"Entry"`)
+	call("GET", "health/availability?node_id=import", 404)
+	call("POST", "health/availability", 405)
 	fixtureSQL(t, db, `UPDATE connection_bundle_versions SET status='applied' WHERE id='v2';
  UPDATE health_unit_status SET last_checked_at=now(), overall_status='critical', components_json='{"source":"axottle_xray","active_revision":"v1","entry_checks":[{"name":"entry","status":"failed","code":"timeout"}]}' WHERE connection_unit_id='first'`)
 	call("GET", "health/connection-units/analytics", 200, `"draft_pending":true`, `"code":"deployment_applied"`, `"code":"regional_not_configured"`)

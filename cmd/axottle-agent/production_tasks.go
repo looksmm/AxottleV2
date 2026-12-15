@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/agenttasks"
+	"github.com/looksmm/axottle/internal/availability"
 	"github.com/looksmm/axottle/internal/networkstatus"
 	"github.com/looksmm/axottle/internal/servicestatus"
 )
@@ -192,6 +193,13 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 			result.Result, err = reloadActiveUFW(ctx, policy, t)
 		} else {
 			result.Result, err = restartNativeService(ctx, policy, t, serviceInstance, issueRestart)
+		}
+	case "availability.check":
+		var q availability.Request
+		if !policy.nodeServices {
+			err = errors.New("managed node required")
+		} else if err = strictTask(t.Payload, &q); err == nil {
+			result.Result, err = q.Execute(ctx)
 		}
 	case "listener.inspect":
 		result.Result, err = networkstatus.InspectNativeListeners(ctx, t.Payload)
