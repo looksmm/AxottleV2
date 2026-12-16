@@ -170,6 +170,10 @@ function describeNodeIssue(list) {
     ? ['Правило требует геобазу',fields.message || 'Клиенты получают конфигурации без геофайлов.','Укажите явные домены или подсети в условии маршрута и пересоберите план.']
     : fields.code==='flow.entry_transport'
     ? ['Не удалось собрать выбранный протокол',fields.message || 'Проверьте транспорт и защиту входа.','Исправьте настройки блока и пересоберите план.']
+    : fields.code==='flow.first_entry'
+    ? ['Первое подключение ноды',fields.message,'Проверьте замену тестового входа. Порты переключатся только при применении.']
+    : fields.code==='flow.first_entry_conflict'
+    ? ['Проверьте стартовый профиль и SelfSteal',fields.message,'Сверьте назначения на ноде и пересоберите план.']
     : fields.code==='flow.selfsteal_missing'
     ? ['SelfSteal не подтверждён',fields.message || 'Для входа REALITY выбран собственный домен ноды.','Установите шаблон в разделе SelfSteal или проверьте привязку своего сайта. Затем пересоберите план.']
     : fields.code==='flow.cascade_ipv6_unavailable'

@@ -1,0 +1,196 @@
+package flowtools
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/looksmm/axottle/internal/agenttasks"
+)
+
+func starterFixture() (firstEntry, nodeMeta, remnaNode, remnaConfigProfile, map[string]any) {
+	n := remnaNode{UUID: "remote"}
+	n.ConfigProfile.ActiveConfigProfileUUID = "old"
+	n.ConfigProfile.ActiveInbounds = []remnaInboundRef{{"in", "Shadowsocks_12345"}}
+	old := remnaConfigProfile{UUID: "old", Name: "Primary config", Inbounds: n.ConfigProfile.ActiveInbounds, Config: map[string]any{"inbounds": []any{map[string]any{"tag": "Shadowsocks_12345", "port": 1234, "protocol": "shadowsocks", "settings": map[string]any{"clients": []any{}}}}}}
+	meta := nodeMeta{ID: "node", Name: "entry", IP: "8.8.8.8", Domain: "site.example.com", RemnawaveNodeID: n.UUID}
+	x := firstEntry{Node: n.UUID, Profile: "old", Inbound: "in", Version: "v1", Site: flowSiteState{Mode: "public", Revision: strings.Repeat("a", 64)}}
+	x.Hash = x.starterHash(n, old)
+	in := map[string]any{"tag": "entry-test", "port": 443, "protocol": "vless", "streamSettings": map[string]any{"network": "xhttp", "security": "reality", "realitySettings": map[string]any{"target": localSiteTarget, "serverNames": []any{meta.Domain}}}}
+	return x, meta, n, old, map[string]any{"inbounds": []any{in}}
+}
+
+func TestWizardStarterSafety(t *testing.T) {
+	for _, mode := range []string{"normal", "manual", "password", "clients", "different port", "second inbound", "disabled host", "squad", "missing memberships", "drift"} {
+		t.Run(mode, func(t *testing.T) {
+			x, meta, n, p, _ := starterFixture()
+			if x.Hash == "" {
+				t.Fatal("not recognized")
+			}
+			hosts := []any{}
+			inbounds := []any{}
+			in := sliceAny(p.Config["inbounds"])[0].(map[string]any)
+			settings := in["settings"].(map[string]any)
+			switch mode {
+			case "manual":
+				p.Name = "manual"
+			case "password":
+				settings["password"] = "set"
+			case "clients":
+				settings["clients"] = []any{map[string]any{}}
+			case "different port":
+				in["port"] = 1235
+			case "second inbound":
+				n.ConfigProfile.ActiveInbounds = append(n.ConfigProfile.ActiveInbounds, remnaInboundRef{"other", "other"})
+			case "disabled host":
+				hosts = append(hosts, map[string]any{"isDisabled": true, "inbound": map[string]any{"configProfileInboundUuid": "in"}})
+			case "squad":
+				inbounds = append(inbounds, map[string]any{"uuid": "in"})
+			case "missing memberships":
+				inbounds = nil
+			case "drift":
+				p.Config["routing"] = map[string]any{}
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" {
+					t.Error("remote mutation")
+				}
+				var v any
+				switch r.URL.Path {
+				case "/api/config-profiles/old":
+					v = p
+				case "/api/hosts":
+					v = hosts
+				case "/api/internal-squads":
+					v = map[string]any{"internalSquads": []any{map[string]any{"uuid": "sq", "inbounds": inbounds}}}
+				default:
+					t.Error(r.URL.Path)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"response": v})
+			}))
+			defer srv.Close()
+			rw := &remnawaveClient{base: srv.URL, http: srv.Client()}
+			_, err := x.verify(t.Context(), rw, n, meta)
+			if (err == nil) != (mode == "normal") {
+				t.Fatalf("unexpected verification %v", err)
+			}
+		})
+	}
+}
+
+func TestFlowSiteApply(t *testing.T) {
+	for _, mode := range []string{"ok", "refused", "drift", "stage failed"} {
+		t.Run(mode, func(t *testing.T) {
+			x, meta, n, old, config := starterFixture()
+			g := &profileGuard{node: n, starter: &x, meta: meta}
+			var steps []string
+			var patched, created bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var v any
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/nodes/remote":
+					v = n
+				case "GET /api/config-profiles/old":
+					v = old
+				case "GET /api/internal-squads":
+					v = map[string]any{"internalSquads": []any{}}
+				case "GET /api/hosts":
+					v = []any{}
+					if mode == "drift" && created {
+						v = []any{map[string]any{"inbound": map[string]any{"configProfileInboundUuid": "in"}}}
+					}
+				case "POST /api/config-profiles":
+					created = true
+					v = remnaConfigProfile{UUID: "fresh", Name: "axottle-entry-test", Inbounds: []remnaInboundRef{{"new", "entry-test"}}, Config: config}
+				case "PATCH /api/nodes":
+					var body struct {
+						ConfigProfile struct {
+							ActiveConfigProfileUUID string
+							ActiveInbounds          []string
+						}
+					}
+					if json.NewDecoder(r.Body).Decode(&body) != nil || body.ConfigProfile.ActiveConfigProfileUUID != "fresh" || fmt.Sprint(body.ConfigProfile.ActiveInbounds) != "[new]" {
+						t.Error("wrong patch")
+					}
+					if mode == "refused" {
+						w.WriteHeader(409)
+						return
+					}
+					patched = true
+					n.ConfigProfile.ActiveConfigProfileUUID = "fresh"
+					n.ConfigProfile.ActiveInbounds = []remnaInboundRef{{"new", "entry-test"}}
+					v = n
+				default:
+					t.Error("unexpected request", r.Method, r.URL.Path)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"response": v})
+			}))
+			defer srv.Close()
+			rw := &remnawaveClient{base: srv.URL, http: srv.Client()}
+			var s LocalReality
+			s.PostTask = func(r *http.Request, path string, body, out any) int {
+				req := body.(map[string]any)
+				kind := req["kind"].(string)
+				var v any
+				if kind == "listener.inspect" {
+					owners := []any{}
+					if patched {
+						owners = append(owners, map[string]any{"process": "xray"})
+					}
+					v = map[string]any{"targets": []any{map[string]any{"port": 443, "protocol": "tcp", "supported": true, "free": !patched, "owners": owners}}}
+				} else {
+					if kind != "webserver.config" || !agenttasks.IsFlowSite(r.Context()) {
+						t.Fatal("wrong task")
+					}
+					payload := req["payload"].(map[string]any)
+					action := stringVal(payload["action"])
+					steps = append(steps, action)
+					if action == "flow_stage" && mode == "stage failed" {
+						return 500
+					}
+					state := "staged"
+					if action == "flow_release" || action == "flow_check" {
+						state = "local"
+					}
+					v = map[string]any{"revision": strings.Repeat("b", 64), "flow_mode": state, "valid": true, "applied": true, "path": payload["path"]}
+				}
+				raw, _ := json.Marshal(v)
+				*out.(*firewallTask) = firewallTask{ID: "tk_test", Node: "node", Kind: kind, Status: "succeeded", Result: raw}
+				return 200
+			}
+			req := httptest.NewRequest("POST", "/apply", nil)
+			_, e := s.saveEntryProfile(req, nil, rw, g, "axottle-entry-test", config, "entry-test")
+			if (mode == "ok") != (e == nil) || patched != (mode == "ok") {
+				t.Fatalf("err %v patched %v", e, patched)
+			}
+			want := map[string]string{"ok": "[flow_stage flow_release]", "refused": "[flow_stage flow_release flow_check flow_restore]", "drift": "[flow_stage]", "stage failed": "[flow_stage]"}
+			if fmt.Sprint(steps) != want[mode] {
+				t.Fatalf("%v %v", steps, e)
+			}
+			if mode == "stage failed" && created {
+				t.Fatal("premature profile creation")
+			}
+		})
+	}
+}
+
+func TestFlowReapplyKeepsSite(t *testing.T) {
+	_, meta, _, _, config := starterFixture()
+	next := cloneMap(config)
+	in := sliceAny(next["inbounds"])[0].(map[string]any)
+	setRealityTarget(in, meta.Domain+":443")
+	if !ownSiteEntry(in, meta) {
+		t.Fatal("own site")
+	}
+	merged, _, e := mergeEntryWithPing(config, next, meta.Domain, "entry-test", 443, "1", false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ins := sliceAny(merged["inbounds"])
+	if len(ins) != 1 || realityTargetOf(cloneMap(ins[0])) != localSiteTarget {
+		t.Fatal("lost loopback destination")
+	}
+}

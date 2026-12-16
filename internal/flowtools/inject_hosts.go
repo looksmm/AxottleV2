@@ -49,6 +49,8 @@ type injectTopology struct {
 }
 
 type remnaHostSummary struct {
+	Address      string `json:"address"`
+	Port         int    `json:"port"`
 	TemplateUUID string `json:"xrayJsonTemplateUuid"`
 	IsDisabled   bool   `json:"isDisabled"`
 	UUID         string `json:"uuid"`

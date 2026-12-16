@@ -114,11 +114,12 @@ func flowAccess(r *http.Request, read Reader, flow, project string) int {
 }
 
 type compiledPlanDoc struct {
-	GeoDirect    *geoassets.Policy   `json:"geo_direct"`
-	Configurator flowconfig.Settings `json:"configurator"`
-	Compiler     string              `json:"compiler"`
-	Status       string              `json:"status"`
-	CheckedLocal time.Time           `json:"local_reality_checked_at"`
+	FirstEntries map[string]firstEntry `json:"first_entries"`
+	GeoDirect    *geoassets.Policy     `json:"geo_direct"`
+	Configurator flowconfig.Settings   `json:"configurator"`
+	Compiler     string                `json:"compiler"`
+	Status       string                `json:"status"`
+	CheckedLocal time.Time             `json:"local_reality_checked_at"`
 	localPlan    *realityPlan
 	ID           string            `json:"id"`
 	Revision     string            `json:"revision"`
@@ -537,6 +538,18 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		http:  &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 
+	if len(plan.FirstEntries) > 0 {
+		if plan.Compiler != "direct-go" || !firstEntryAllowed(r, read) {
+			return true, errors.New("Для первого подключения нужны права на управление нодой и SelfSteal.")
+		}
+		for id := range plan.FirstEntries {
+			inbound, _, e := pickEntryInbound(entryProfile, id)
+			if e != nil || !ownSiteEntry(inbound, nodesByID[id]) || transitProfile != nil && slices.Contains(transitProfile.NodeIDs, id) {
+				return true, errors.New("Пересоберите план первого подключения ноды.")
+			}
+		}
+		rw.first = plan.FirstEntries
+	}
 	if err := rw.inspectBindings(ctx, s.Database, project, connID, nodesByID, entryProfile, transitProfile); err != nil {
 		response(w, http.StatusConflict, map[string]string{"code": "flow.profile_conflict", "message": err.Error()})
 		return true, nil
@@ -641,6 +654,15 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		inspected := s.inspectNodePorts(r, read, node, candidates)
 		inspectedByNode[node] = inspected
+		if x := rw.bindings[node].starter; x != nil {
+			if port != 443 {
+				return true, errors.New("Порт первого входа изменился. Пересоберите план.")
+			}
+			if err := s.checkSitePort(r, read, nodesByID[node], *x, inspected); err != nil {
+				return true, err
+			}
+			continue
+		}
 		if inspected[port].OccupiedByOther {
 			if chosen, _ := resolveSafeEntryPort(port, nil, nodesByID[node], inspected); chosen == 0 {
 				response(w, http.StatusConflict, map[string]any{"code": "no_available_entry_port", "node_id": node, "ports": candidates, "message": "Входные порты заняты или недоступны"})
@@ -741,7 +763,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		rawInbound["port"] = entryPort
 		flowconfig.ConfigureXHTTPPing(rawInbound, cfg.DisableXHTTPPing)
 		inspectedPorts := inspectedByNode[entryNodeID]
-		if chosen, udp := udpPorts[entryNodeID]; udp {
+		if guard.starter != nil {
+			setRealityTarget(rawInbound, localSiteTarget)
+		} else if chosen, udp := udpPorts[entryNodeID]; udp {
 			entryPort = chosen
 			rawInbound["port"] = chosen
 		} else if safePort, reason := resolveSafeEntryPort(entryPort, existingProfCfg, nm, inspectedPorts); safePort == 0 {
@@ -811,7 +835,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, fmt.Errorf("конфиг для %s содержит незаполненный плейсхолдер: %w", nm.Name, err)
 		}
 		before := *guard
-		saved, err := rw.saveBoundProfile(ctx, guard, profileName, merged)
+		saved, err := s.saveEntryProfile(r, read, rw, guard, profileName, merged, activeTag)
 		if err != nil {
 			return true, fmt.Errorf("remnawave save entry on %s: %w", nm.Name, err)
 		}
@@ -1528,7 +1552,7 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 				sharedInbound = m
 				// Restore clean 0.0.0.0 wildcard and non-loopback target if previously chained.
 				m["listen"] = "0.0.0.0"
-				if _, tgtLoop := parseLoopbackAddrPort(realityTargetOf(m)); tgtLoop && nodeDomain != "" {
+				if _, tgtLoop := parseLoopbackAddrPort(realityTargetOf(m)); tgtLoop && nodeDomain != "" && !(newPort == 443 && realityTargetOf(m) == localSiteTarget) {
 					if newPort == 443 {
 						setRealityTarget(m, nodeDomain+":8443")
 					} else {
@@ -2539,6 +2563,7 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 // ---------- Remnawave API client ----------
 
 type remnawaveClient struct {
+	first    map[string]firstEntry
 	bindings map[string]*profileGuard
 	base     string
 	token    string

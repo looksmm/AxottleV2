@@ -21,6 +21,7 @@ import (
 )
 
 type webConfigResult struct {
+	FlowMode string   `json:"flow_mode,omitempty"`
 	Service  string   `json:"service"`
 	Path     string   `json:"path"`
 	Content  string   `json:"content"`
@@ -34,13 +35,17 @@ type webConfigResult struct {
 }
 
 func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMessage) (webConfigResult, error) {
-	var q struct{ Service, Action, Path, Content, Revision string }
+	var q struct {
+		Service, Action, Path, Content, Revision, Version string
+		Deadline                                          int64
+	}
 	var r webConfigResult
 	if !(policy.nodeServices || policy.manageNodePackages) || strictTask(raw, &q) != nil {
 		return r, errors.New("web server inspection requires a registered node and valid parameters")
 	}
 	edit := q.Action == "validate" || q.Action == "apply"
-	if q.Action != "read" && q.Action != "inspect" && !edit {
+	flow := q.Action == "flow_check" || q.Action == "flow_stage" || q.Action == "flow_release" || q.Action == "flow_restore"
+	if q.Action != "read" && q.Action != "inspect" && !edit && !flow {
 		return r, errors.New("unknown web server configuration operation")
 	}
 	var cmd string
@@ -82,11 +87,14 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 		}
 		return r, err
 	}
-	if edit {
+	if flow && (binding == nil || q.Content != "" || q.Version == "") {
+		return r, errors.New("expected a registered site")
+	}
+	if edit || flow {
 		if !policy.nodeServices || policy.ReceiptDir == "" {
 			return r, errors.New("для редактирования нужна регистрация администратора ноды")
 		}
-		if len(q.Content) == 0 || len(q.Content) > 256<<10 || !utf8.ValidString(q.Content) || strings.ContainsRune(q.Content, 0) {
+		if !flow && len(q.Content) == 0 || len(q.Content) > 256<<10 || !utf8.ValidString(q.Content) || strings.ContainsRune(q.Content, 0) {
 			return r, errors.New("неверный размер или кодировка конфигурации")
 		}
 		lock, e := lockServiceChanges(policy.ReceiptDir)
@@ -133,6 +141,13 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 				}
 			}
 		}
+	}
+	if flow {
+		if owner.Gid != 0 {
+			return r, errors.New("unexpected site group")
+		}
+		err = r.flowSite(ctx, *binding, q.Action, q.Version, q.Revision, q.Deadline, info.Mode().Perm())
+		return r, err
 	}
 	if edit {
 		if q.Revision == "" {

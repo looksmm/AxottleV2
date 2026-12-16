@@ -11,8 +11,11 @@ import (
 
 // Per-apply snapshots. Profile names alone never establish ownership.
 type profileGuard struct {
-	node remnaNode
-	live remnaConfigProfile
+	starter    *firstEntry
+	meta       nodeMeta
+	beforeBind func() error
+	node       remnaNode
+	live       remnaConfigProfile
 }
 
 func (c *remnawaveClient) inspectBindings(ctx context.Context, db *sql.DB, project, conn string, nodes map[string]nodeMeta, plans ...*compiledProfile) error {
@@ -43,6 +46,21 @@ func (c *remnawaveClient) inspectBindings(ctx context.Context, db *sql.DB, proje
  AND n.status='active' AND n.management_mode IN ('managed','axottle_managed')`, project, conn, id, remote.UUID, remote.ConfigProfile.ActiveConfigProfileUUID).Scan(&owned)
 			if err != nil {
 				return fmt.Errorf("Проверьте привязку агента %s к проекту и подключению Remnawave", n.Name)
+			}
+			if x, ok := c.first[id]; ok {
+				if owned || plan.Role != "entry" {
+					return fmt.Errorf("%s · назначение ноды изменилось", n.Name)
+				}
+				actual, cid, e := wizardEntry(ctx, db, project, n)
+				actual.Hash, actual.Site = x.Hash, x.Site
+				if e != nil || cid != conn || x != actual || x.Hash == "" || x.Version == "" || x.Site.Revision == "" {
+					return fmt.Errorf("%s · параметры установки изменились. Пересоберите план", n.Name)
+				}
+				if _, e = x.verify(ctx, c, remote, n); e != nil {
+					return fmt.Errorf("%s · %w", n.Name, e)
+				}
+				c.bindings[id] = &profileGuard{node: remote, starter: &x, meta: n}
+				continue
 			}
 			g, err := c.inspectProfile(ctx, n.Name, remote, owned)
 			if err != nil {
@@ -104,7 +122,7 @@ func sameBinding(a, b remnaNode) bool {
 func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard, name string, config map[string]any) (remnaConfigProfile, error) {
 	var zero remnaConfigProfile
 	drift := errors.New("назначение или активные входы изменились, нужна повторная сверка")
-	if g == nil || !g.preserves(config) {
+	if g == nil || (g.starter == nil && !g.preserves(config)) || (g.starter != nil && !g.canReplace(config)) {
 		return zero, drift
 	}
 	before, err := c.getNode(ctx, g.node.UUID)
@@ -129,7 +147,7 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 	if saved.UUID == "" || (old.UUID != "" && old.UUID != saved.UUID) {
 		return zero, drift
 	}
-	if len(saved.Inbounds) == 0 {
+	if len(saved.Inbounds) == 0 || (g.starter != nil && saved.Config == nil) {
 		id := saved.UUID
 		saved, err = c.getConfigProfile(ctx, id)
 		if err != nil || saved.UUID != id {
@@ -150,15 +168,31 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 	if len(ids) == 0 {
 		return zero, drift
 	}
-	for _, active := range before.ConfigProfile.ActiveInbounds {
-		if findInboundUUID(saved.Inbounds, active.Tag) != active.UUID {
+	if g.starter != nil {
+		if saved.UUID == g.starter.Profile || len(ids) != 1 || !g.canReplace(saved.Config) || saved.Inbounds[0].Tag != stringVal(cloneMap(sliceAny(config["inbounds"])[0])["tag"]) {
 			return zero, drift
 		}
+	} else {
+		for _, active := range before.ConfigProfile.ActiveInbounds {
+			if findInboundUUID(saved.Inbounds, active.Tag) != active.UUID {
+				return zero, drift
+			}
+		}
+		slices.Sort(ids)
 	}
-	slices.Sort(ids)
+	if g.starter != nil {
+		if _, err = g.starter.verify(ctx, c, before, g.meta); err != nil {
+			return zero, err
+		}
+	}
 	current, err := c.getNode(ctx, before.UUID)
 	if err != nil || !sameBinding(current, before) {
 		return zero, drift
+	}
+	if g.starter != nil {
+		if err = g.beforeBind(); err != nil {
+			return zero, err
+		}
 	}
 	patchErr := c.patchNodeProfile(ctx, before.UUID, saved.UUID, ids)
 	after, err := c.getNode(ctx, before.UUID)
@@ -167,6 +201,8 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 	}
 	if after.ConfigProfile.ActiveConfigProfileUUID == saved.UUID && slices.Equal(inboundIDs(after), ids) {
 		g.node = after
+		g.starter = nil
+		g.beforeBind = nil
 		g.live = saved
 		if g.live.Name == "" {
 			g.live.Name = name

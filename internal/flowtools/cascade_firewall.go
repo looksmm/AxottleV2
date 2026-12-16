@@ -210,14 +210,17 @@ type firewallTask struct {
 // Each native task has a durable ID. A busy agent may lease it after the
 // /tasks/sync wait has timed out. Poll the same job; never resubmit a write.
 func (s *LocalReality) ufwTask(r *http.Request, read Reader, g cascadeGrant, kind string, payload, result any) error {
+	return s.nodeTask(r, read, g, "ufw."+kind, payload, result)
+}
+func (s *LocalReality) nodeTask(r *http.Request, read Reader, g cascadeGrant, kind string, payload, result any) error {
 	if s.PostTask == nil {
-		return fmt.Errorf("%s: проверка UFW недоступна", g.Name)
+		return fmt.Errorf("%s: недоступна задача %s", g.Name, kind)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
 	defer cancel()
 	req := r.WithContext(ctx)
 	path := "/api/v1/nodes/" + g.Node + "/agent/tasks"
-	kind = "ufw." + kind
+
 	var t firewallTask
 	code := s.PostTask(req, path, map[string]any{"kind": kind, "payload": payload}, &t)
 	if code < 200 || code >= 300 || !identifier.MatchString(t.ID) {

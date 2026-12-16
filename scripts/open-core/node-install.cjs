@@ -100,6 +100,9 @@ function Wizard({ onClose, onCreated, ui }) {
     existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
   const create = !resume && !attach;
+  const starter = create && profile?.name === 'Primary config' && profile.inbounds?.length === 1 &&
+    active.length === 1 && active[0] === profile.inbounds[0].uuid && Number(profile.inbounds[0].port) === 1234 &&
+    /^Shadowsocks_[0-9]+$/.test(profile.inbounds[0].tag) && String(profile.inbounds[0].type).toLowerCase() === 'shadowsocks';
   const siteAvailable = create && issue && port !== 443 && Number(form.node_port) !== 443 &&
     !profile?.inbounds?.some(i => active.includes(i.uuid) && Number(i.port) === 443 &&
       !['hysteria','hysteria2','hy2','tuic','wireguard'].includes(String(i.type).toLowerCase()));
@@ -519,6 +522,9 @@ function Wizard({ onClose, onCreated, ui }) {
               ),
             )
           : []),
+        starter && note(t(
+          'Тестовый вход на 1234 нужен для регистрации. При первом подключении Flow предложит заменить его на VLESS, если у входа нет клиентов, хостов и сквадов.',
+          'Port 1234 is for registration. The first Flow can replace this test inbound with VLESS if it has no clients, hosts or squads.')),
         !attach &&
           !active.length &&
           note(
@@ -630,7 +636,10 @@ function Wizard({ onClose, onCreated, ui }) {
         siteAvailable && check(
           t('Опубликовать Inkdown по HTTPS на TCP/443', 'Publish Inkdown over HTTPS on TCP/443'),
           !!form.publish_inkdown, value => setForm({ ...form, publish_inkdown: value })),
-        siteAvailable && form.publish_inkdown && note(t(
+        siteAvailable && starter && note(t(
+          'Для VLESS REALITY с доменом этой ноды выберите Inkdown. До первого применения сайт отвечает на 80 и 443. Затем Xray получит TCP/443, Nginx оставит HTTP на 80 и локальный HTTPS на 127.0.0.1:8443.',
+          'Choose Inkdown for VLESS REALITY with this node’s domain. The site uses 80 and 443 until first apply. Xray then takes TCP/443, with Nginx on 80 and local HTTPS on 127.0.0.1:8443.')),
+        siteAvailable && !starter && form.publish_inkdown && note(t(
           'Nginx займёт свободный TCP/443. Если этот порт нужен Xray, оставьте флажок снятым.',
           'Nginx will use free TCP port 443. Leave this unchecked if Xray needs that port.')),
         !resume &&
@@ -686,16 +695,18 @@ function Wizard({ onClose, onCreated, ui }) {
 }
 
 function migrate(root, dest) {
+  const recent = '_next/static/chunks/app/new/nodes/page-3700c1db0743bbd6.js';
+  const previous = require('node:fs').existsSync(require('node:path').join(root, recent));
   const latest = '_next/static/chunks/app/new/nodes/page-afbf1c8747d7518a.js';
   const upgrade = require('node:fs').existsSync(require('node:path').join(root, latest));
-  const current = upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const current = previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
   const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
       nodes: installed
-        ? [current, upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        ? [current, previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
         : [
             '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
             'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',

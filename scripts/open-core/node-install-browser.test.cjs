@@ -54,7 +54,7 @@ test(
           '/api/v1/remnawave/connections': { connections: [{ name: 'Mock', id: 'c' }] },
           '/api/v1/remnawave/config-profiles': {
             config_profiles: [
-              { name: 'Primary config', uuid: 'profile', inbounds: [{ uuid: 'in', tag: 'One' }] },
+              { name: 'Primary config', uuid: 'profile', inbounds: [{ uuid: 'in', tag: 'Shadowsocks_12345', type: 'shadowsocks', port: 1234 }] },
             ],
           },
           '/api/v1/nodes/install/standby': {
@@ -120,12 +120,13 @@ test(
       ready = true;
       await click('Проверить DNS ещё раз');
       await next();
-      await click('One');
+      await click('Shadowsocks_12345 · 1234');
       await next();
       await click('Проверить ключ SSH');
       await click('Отпечаток совпадает');
       await next();
       assert(await page.getByLabel('Настроить UFW при установке').isChecked());
+      await page.getByText('Затем Xray получит TCP/443', { exact: false }).waitFor();
       await click('Опубликовать Inkdown по HTTPS на TCP/443');
       await Promise.all([
         page.waitForRequest((r) => r.url().endsWith('/install/start')),
@@ -153,7 +154,7 @@ test(
       await click('RU-test · 1.2.3.4');
       await page.getByText('Для регистрации выберите хотя бы один вход.').waitFor();
       assert(await page.getByText('Продолжить', { exact: true }).last().isDisabled());
-      await click('One');
+      await click('Shadowsocks_12345 · 1234');
       await next();
       await Promise.all([
         page.waitForRequest((r) => r.url().endsWith('/install/register')),

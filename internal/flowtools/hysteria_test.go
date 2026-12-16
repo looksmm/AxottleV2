@@ -165,11 +165,11 @@ func TestHysteriaRollback(t *testing.T) {
 	defer srv.Close()
 	rw := remnawaveClient{base: srv.URL, http: srv.Client()}
 	current.live.Config = map[string]any{"mode": "changed"}
-	if rw.undoUDPProfile(t.Context(), old, after) == nil || !sameBinding(current.node, after.node) {
+	if rw.restoreBoundProfile(t.Context(), old, after) == nil || !sameBinding(current.node, after.node) {
 		t.Fatal("concurrent change overwritten")
 	}
 	current = after
-	if e := rw.undoUDPProfile(t.Context(), old, after); e != nil || !reflect.DeepEqual(current, old) {
+	if e := rw.restoreBoundProfile(t.Context(), old, after); e != nil || !reflect.DeepEqual(current, old) {
 		t.Fatal("not restored", e)
 	}
 	rules := []udpRule{{To: "443/tcp", From: "Anywhere", Number: "1", Action: "ALLOW IN"}}

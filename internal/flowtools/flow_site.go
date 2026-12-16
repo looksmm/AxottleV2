@@ -1,0 +1,171 @@
+package flowtools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/looksmm/axottle/internal/agenttasks"
+)
+
+type flowSiteState struct {
+	Mode     string `json:"flow_mode"`
+	Revision string `json:"revision"`
+}
+
+func (s *LocalReality) siteOperation(r *http.Request, read Reader, n nodeMeta, version string, previous flowSiteState, action string) (flowSiteState, error) {
+	path := "/etc/nginx/conf.d/axottle-decoy-domain-" + strings.ReplaceAll(n.Domain, ".", "-") + ".conf"
+	payload := map[string]any{"service": "nginx.service", "path": path, "version": version, "action": action, "revision": previous.Revision, "deadline": time.Now().Add(45 * time.Second).Unix()}
+	var out struct {
+		flowSiteState
+		Path           string
+		Valid, Applied bool
+	}
+	req := r.WithContext(agenttasks.WithFlowSite(r.Context()))
+	err := s.nodeTask(req, read, cascadeGrant{Node: n.ID, Name: n.Name}, "webserver.config", payload, &out)
+	if err != nil {
+		return flowSiteState{}, fmt.Errorf("проверьте версию агента и конфигурацию SelfSteal. %w", err)
+	}
+	if out.Path != path || len(out.Revision) != 64 || !out.Valid || action != "flow_check" && !out.Applied {
+		return flowSiteState{}, errors.New("не удалось подтвердить конфигурацию сайта")
+	}
+	switch out.Mode {
+	case "public", "local", "staged", "plain":
+		return out.flowSiteState, nil
+	}
+	return flowSiteState{}, errors.New("неизвестный режим сайта")
+}
+
+func (s *LocalReality) checkSitePort(r *http.Request, read Reader, n nodeMeta, x firstEntry, ports map[int]portInspectState) error {
+	st, e := s.siteOperation(r, read, n, x.Version, flowSiteState{}, "flow_check")
+	if e != nil {
+		return e
+	}
+	if st != x.Site {
+		return fmt.Errorf("%s · сайт изменился. Пересоберите план", n.Name)
+	}
+	p, ok := ports[443]
+	if !ok || p.OwnedByXray || ((st.Mode == "public" || st.Mode == "staged") && !p.OccupiedByOther) || ((st.Mode == "local" || st.Mode == "plain") && !p.Free) {
+		return fmt.Errorf("%s · состояние TCP/443 не соответствует плану. Проверьте владельца порта", n.Name)
+	}
+	return nil
+}
+
+func (g *profileGuard) canReplace(config map[string]any) bool {
+	if g.starter == nil || g.live.UUID != "" || g.beforeBind == nil || !g.starter.matches(g.node) {
+		return false
+	}
+	ins := sliceAny(config["inbounds"])
+	if len(ins) != 1 {
+		return false
+	}
+	in := cloneMap(ins[0])
+	if realityTargetOf(in) != localSiteTarget || !strings.HasPrefix(stringVal(in["tag"]), "entry-") {
+		return false
+	}
+	setRealityTarget(in, g.meta.Domain+":443")
+	return ownSiteEntry(in, g.meta)
+}
+
+func (s *LocalReality) waitFree443(r *http.Request, read Reader, n nodeMeta) error {
+	for i := 0; i < 5; i++ {
+		if i > 0 {
+			select {
+			case <-r.Context().Done():
+				return r.Context().Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		st, ok := s.inspectNodePorts(r, read, n.ID, []int{443})[443]
+		if ok && st.Free {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s · агент не подтвердил освобождение TCP/443", n.Name)
+}
+
+// Verify the second listener while the public one is still up. Do not
+// release 443 until the new independent profile is ready for binding.
+func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnawaveClient, g *profileGuard, name string, config map[string]any, tag string) (remnaConfigProfile, error) {
+	ctx := r.Context()
+	if g.starter == nil {
+		return rw.saveBoundProfile(ctx, g, name, config)
+	}
+	old, x, n := *g, *g.starter, g.meta
+	var zero remnaConfigProfile
+	state, e := s.siteOperation(r, read, n, x.Version, x.Site, "flow_stage")
+	if e != nil {
+		return zero, e
+	}
+	public := x.Site.Mode == "public" || x.Site.Mode == "staged"
+	if public && state.Mode != "staged" || !public && state.Mode != "local" {
+		return zero, errors.New("локальный HTTPS не подтверждён")
+	}
+	released := false
+	g.beforeBind = func() error {
+		if public {
+			released = true
+			next, err := s.siteOperation(r, read, n, x.Version, state, "flow_release")
+			if err != nil {
+				return err
+			}
+			if next.Mode != "local" {
+				return errors.New("Nginx не освободил TCP/443")
+			}
+			state = next
+		}
+		if e := s.waitFree443(r, read, n); e != nil {
+			return e
+		}
+		current, e := rw.getNode(ctx, old.node.UUID)
+		if e != nil || !sameBinding(current, old.node) {
+			return errors.New("назначение ноды изменилось до переключения")
+		}
+		return nil
+	}
+	saved, err := rw.saveBoundProfile(ctx, g, name, config)
+	if err == nil {
+		wait, cancel := context.WithTimeout(ctx, 40*time.Second)
+		defer cancel()
+		err = waitForListener(wait, "TCP", 443, func() (portInspectState, bool) {
+			st, ok := s.inspectNodePorts(r.WithContext(wait), read, n.ID, []int{443})[443]
+			return st, ok
+		}, func() error { return rw.reloadBoundListener(wait, *g, tag) })
+		if err == nil {
+			return saved, nil
+		}
+	}
+	recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 75*time.Second)
+	defer cancel()
+	if g.live.UUID != "" {
+		err = errors.Join(err, rw.restoreBoundProfile(recovery, old, *g))
+	}
+	if !released {
+		return zero, err
+	}
+	// A lost PATCH response is ambiguous. Never start nginx on top of a
+	// changed binding or an unverified port.
+	req := r.WithContext(recovery)
+	current, e := rw.getNode(recovery, old.node.UUID)
+	if e != nil || !sameBinding(current, old.node) {
+		return zero, errors.Join(err, errors.New("назначение изменилось, восстановление сайта остановлено"))
+	}
+	actual, e := s.siteOperation(req, read, n, x.Version, flowSiteState{}, "flow_check")
+	if e != nil {
+		return zero, errors.Join(err, e)
+	}
+	if actual.Mode == "staged" {
+		return zero, err
+	}
+	if actual.Mode != "local" || state.Mode == "local" && state != actual {
+		return zero, errors.Join(err, errors.New("конфигурация сайта изменилась"))
+	}
+	if e = s.waitFree443(req, read, n); e != nil {
+		return zero, errors.Join(err, e)
+	}
+	_, e = s.siteOperation(req, read, n, x.Version, actual, "flow_restore")
+	return zero, errors.Join(err, e)
+}

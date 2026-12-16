@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/looksmm/axottle/internal/agenttasks"
 	"github.com/looksmm/axottle/internal/auth"
 	"github.com/looksmm/axottle/internal/statuspage"
 )
@@ -781,6 +782,13 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	kind := strings.TrimSpace(req.Kind)
+	if kind == "webserver.config" {
+		var reqWeb struct{ Action string }
+		if json.Unmarshal(req.Payload, &reqWeb) != nil || strings.HasPrefix(reqWeb.Action, "flow_") && (!agenttasks.IsFlowSite(r.Context()) || !op.Can("selfsteal.manage") || !op.Can("nodes.edit")) {
+			writeJSON(w, 403, map[string]string{"error": "Flow-only site operation"})
+			return
+		}
+	}
 	if kind == "availability.check" {
 		writeJSON(w, 403, map[string]string{"error": "scheduler-only diagnostic"})
 		return

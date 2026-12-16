@@ -76,16 +76,16 @@ func TestReloadForUDPChecksLiveBinding(t *testing.T) {
 	}))
 	defer srv.Close()
 	rw := remnawaveClient{base: srv.URL, http: srv.Client()}
-	if e := rw.reloadForUDP(t.Context(), after, "hy"); e != nil {
+	if e := rw.reloadBoundListener(t.Context(), after, "hy"); e != nil {
 		t.Fatal(e)
 	}
 	p.Config = map[string]any{"changed": true}
-	if rw.reloadForUDP(t.Context(), after, "hy") == nil {
+	if rw.reloadBoundListener(t.Context(), after, "hy") == nil {
 		t.Error("accepted a changed profile")
 	}
 	p.Config = after.live.Config
 	n.ConfigProfile.ActiveInbounds = n.ConfigProfile.ActiveInbounds[:1]
-	if rw.reloadForUDP(t.Context(), after, "hy") == nil || posts != 1 {
+	if rw.reloadBoundListener(t.Context(), after, "hy") == nil || posts != 1 {
 		t.Error("restarted after drift")
 	}
 }

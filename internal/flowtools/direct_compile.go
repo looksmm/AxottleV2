@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 13
+const directDeliveryVersion = 14
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -273,6 +273,15 @@ func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, 
 		return nil, supported, err
 	}
 	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, true, err
+	}
+	var entries compiledPlanDoc
+	if err = json.Unmarshal(raw, &entries); err != nil {
+		return nil, true, err
+	}
+	s.planFirstEntries(r, read, project, in.Nodes, doc, &entries)
+	raw, err = json.Marshal(doc)
 	if err != nil {
 		return nil, true, err
 	}
