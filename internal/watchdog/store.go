@@ -195,7 +195,7 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 			checks = append(checks, extra...)
 		}
 		snapshot, events := s.observe(now, n, checks, probes)
-		if event := s.path(now, n, signals[n.ID], &snapshot); event != nil {
+		if event := s.path(now, n, signals[n.ID], policy, &snapshot); event != nil {
 			events = append(events, *event)
 		}
 		changes = append(changes, events...)

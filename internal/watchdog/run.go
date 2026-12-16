@@ -52,6 +52,9 @@ func (m *Monitor) configure(ctx context.Context, s *State) error {
 					bind(p)
 				}
 			}
+			for _, p := range s.Paths {
+				bind(p)
+			}
 			for _, p := range s.Probes {
 				bind(p)
 			}
@@ -106,7 +109,7 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 			} else if change.rate != nil && !change.recovery && p.Reached[id] {
 				v, ok := p.Rates[id]
 				d := *change.rate - v
-				if !ok || (d > -change.delta && d < change.delta) {
+				if change.delta <= 0 || !ok || (d > -change.delta && d < change.delta) {
 					continue
 				}
 			} else if !change.recovery && p.Reached[id] {

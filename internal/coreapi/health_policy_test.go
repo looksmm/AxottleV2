@@ -28,12 +28,12 @@ func TestGlobalHealthPolicyDB(t *testing.T) {
 	}
 	initial := request(p.owner, "GET", "", "", 200)
 	var v struct{ Revision string }
-	if json.Unmarshal([]byte(initial), &v) != nil || v.Revision == "" {
+	if json.Unmarshal([]byte(initial), &v) != nil || v.Revision == "" || !strings.Contains(initial, `"path_repeat_enabled":false`) {
 		t.Fatal(initial)
 	}
-	change := fmt.Sprintf(`{"revision":%q,"notification_channels":["telegram"],"scheduler_enabled":false}`, v.Revision)
+	change := fmt.Sprintf(`{"revision":%q,"notification_channels":["telegram"],"scheduler_enabled":false,"path_repeat_enabled":true}`, v.Revision)
 	saved := request(p.owner, "PATCH", "", change, 200)
-	if !strings.Contains(saved, `"notification_channels":["audit_log","telegram"]`) || !strings.Contains(saved, `"scheduler_enabled":false`) {
+	if !strings.Contains(saved, `"notification_channels":["audit_log","telegram"]`) || !strings.Contains(saved, `"scheduler_enabled":false`) || !strings.Contains(saved, `"path_repeat_enabled":true`) {
 		t.Fatal(saved)
 	}
 	request(p.owner, "PATCH", "", change, 409)

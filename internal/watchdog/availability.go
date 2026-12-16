@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/availability"
+	"github.com/looksmm/axottle/internal/healthpolicy"
 )
 
 func loadAvailability(ctx context.Context, tx *sql.Tx) (map[string]availability.Signal, error) {
@@ -35,7 +36,7 @@ func loadAvailability(ctx context.Context, tx *sql.Tx) (map[string]availability.
 	return out, rows.Err()
 }
 
-func (s *State) path(now time.Time, n node, v availability.Signal, snapshot *Snapshot) *notice {
+func (s *State) path(now time.Time, n node, v availability.Signal, policy healthpolicy.Policy, snapshot *Snapshot) *notice {
 	const key = "availability"
 	if s.Paths == nil {
 		s.Paths = map[string]*problem{}
@@ -63,7 +64,13 @@ func (s *State) path(now time.Time, n node, v availability.Signal, snapshot *Sna
 			snapshot.Incidents = append(snapshot.Incidents, p.Incident)
 		}
 		if !muted {
-			return &notice{p: p, text: "🔴 " + short(n.Name) + " · Сбой доступности\n" + v.Title, rate: &v.Percent, delta: max(1, v.Delta)}
+			// Watch reads the current policy on each scan. A cached signal can
+			// still carry the previous threshold after an operator disables repeats.
+			alert := &notice{p: p, rate: &v.Percent, text: "🔴 " + short(n.Name) + " · Сбой доступности\n" + v.Title}
+			if policy.RepeatPaths {
+				alert.delta = max(1, policy.Delta)
+			}
+			return alert
 		}
 	case "ok":
 		if p != nil && p.notified() && !muted {

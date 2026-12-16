@@ -366,7 +366,7 @@ function Availability({ React, api, Card, Title, Button, id }) {
   );
 }
 
-function settings({ card, t, row, toggle }) {
+function settings({ card, t, row, toggle, draft }) {
   const counts = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
   return card(
     t('Доступность нод и туннелей', 'Node and tunnel availability'),
@@ -424,16 +424,25 @@ function settings({ card, t, row, toggle }) {
       counts,
       String,
     ),
-    row(
-      'path_delta',
-      t('Повторное оповещение', 'Notify on change'),
+    toggle(
+      'path_repeat_enabled',
+      t('Повторять при изменении доступности', 'Notify on availability changes'),
       t(
-        'Изменение доли успешных проверок с последнего уведомления.',
-        'Change in successful checks since the last notification.',
+        'По умолчанию Telegram сообщает только о начале сбоя и восстановлении ноды. Для IWTSY действуют отдельные правила.',
+        'When off, Telegram sends one alert per incident and one recovery per node. IWTSY has separate notification rules.',
       ),
-      [5, 10, 15, 20, 25, 50, 100],
-      (n) => n + t(' п. п.', ' pp'),
     ),
+    draft.path_repeat_enabled &&
+      row(
+        'path_delta',
+        t('Порог повторного оповещения', 'Change threshold'),
+        t(
+          'Изменение доли успешных проверок с последнего уведомления.',
+          'Change in successful checks since the last notification.',
+        ),
+        [5, 10, 15, 20, 25, 50, 100],
+        (n) => n + t(' п. п.', ' pp'),
+      ),
     row(
       'path_history_days',
       t('Хранение истории доступности', 'Availability retention'),
@@ -516,6 +525,7 @@ function migrate(root, dest) {
           'peer_interval',
           'path_failures',
           'path_recoveries',
+          'path_repeat_enabled',
           'path_delta',
           'path_history_days',
         ];
@@ -526,7 +536,7 @@ function migrate(root, dest) {
         );
         s = edit(s, "const main = key === 'scheduler_enabled',", "const main = key.endsWith('_enabled'),");
         const anchor = "card(\n        t('Уведомления Watch',";
-        s = edit(s, anchor, '(' + settings.toString() + ')({card,t,row,toggle}),' + anchor);
+        s = edit(s, anchor, '(' + settings.toString() + ')({card,t,row,toggle,draft}),' + anchor);
         s = s
           .replace('Прямые ветки не проверяются.', 'Прямые ветки включены.')
           .replace('Direct branches are excluded.', 'Direct branches are included.');

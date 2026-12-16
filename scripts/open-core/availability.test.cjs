@@ -56,6 +56,7 @@ test(
       socket_check_enabled: true,
       path_failures: 3,
       path_recoveries: 3,
+      path_repeat_enabled: false,
       path_delta: 10,
       https_interval: 120,
       peer_interval: 300,
@@ -161,7 +162,25 @@ test(
       await page.goto('https://test.invalid/new/settings?tab=health');
       const input = page.getByText('HTTPS с панели', { exact: true }).first();
       await input.waitFor();
-      await input.locator('xpath=../..').locator('button,input').first().click();
+      const repeat = page.getByRole('switch', { name: 'Повторять при изменении доступности' });
+      const threshold = page.getByText('Порог повторного оповещения', { exact: true }).first();
+      await repeat.waitFor();
+      assert.equal(await threshold.count(), 0);
+      const toggleRepeat = () => repeat.click();
+      await toggleRepeat();
+      await threshold.waitFor();
+      await page.getByText('Сохранить', { exact: true }).last().click();
+      await page.waitForTimeout(300);
+      assert.deepEqual(writes.splice(0), [{ revision: '1', path_repeat_enabled: true }]);
+      await toggleRepeat();
+      await threshold.waitFor({ state: 'detached' });
+      await page.getByText('Сохранить', { exact: true }).last().click();
+      await page.waitForTimeout(300);
+      assert.deepEqual(writes.splice(0), [{ revision: '1', path_repeat_enabled: false }]);
+      await page.reload();
+      await repeat.waitFor();
+      assert.equal(await threshold.count(), 0);
+      await page.getByRole('switch', { name: 'HTTPS с панели', exact: true }).click();
       await page.getByText('Сохранить', { exact: true }).last().click();
       await page.waitForTimeout(300);
       assert.deepEqual(writes, [{ revision: '1', https_enabled: false }]);

@@ -12,21 +12,22 @@ import (
 )
 
 type Policy struct {
-	Front      bool     `json:"https_enabled"`
-	Peers      bool     `json:"peer_checks_enabled"`
-	Pair       bool     `json:"socket_check_enabled"`
-	FrontEvery int      `json:"https_interval"`
-	PeerEvery  int      `json:"peer_interval"`
-	Failures   int      `json:"path_failures"`
-	Recoveries int      `json:"path_recoveries"`
-	Delta      int      `json:"path_delta"`
-	History    int      `json:"path_history_days"`
-	Scheduler  bool     `json:"scheduler_enabled"`
-	Reach      int      `json:"node_reachability_interval"`
-	Service    int      `json:"node_service_interval"`
-	Tunnel     int      `json:"unit_synthetic_interval"`
-	Days       int      `json:"metrics_retention_days"`
-	Channels   []string `json:"notification_channels"`
+	Front       bool     `json:"https_enabled"`
+	Peers       bool     `json:"peer_checks_enabled"`
+	Pair        bool     `json:"socket_check_enabled"`
+	FrontEvery  int      `json:"https_interval"`
+	PeerEvery   int      `json:"peer_interval"`
+	Failures    int      `json:"path_failures"`
+	Recoveries  int      `json:"path_recoveries"`
+	RepeatPaths bool     `json:"path_repeat_enabled"`
+	Delta       int      `json:"path_delta"`
+	History     int      `json:"path_history_days"`
+	Scheduler   bool     `json:"scheduler_enabled"`
+	Reach       int      `json:"node_reachability_interval"`
+	Service     int      `json:"node_service_interval"`
+	Tunnel      int      `json:"unit_synthetic_interval"`
+	Days        int      `json:"metrics_retention_days"`
+	Channels    []string `json:"notification_channels"`
 }
 
 func Default() Policy {
@@ -63,6 +64,8 @@ func (p Policy) Apply(raw []byte, patch bool) (Policy, error) {
 			dst = &p.Failures
 		case "path_recoveries":
 			dst = &p.Recoveries
+		case "path_repeat_enabled":
+			dst = &p.RepeatPaths
 		case "path_delta":
 			dst = &p.Delta
 		case "path_history_days":
