@@ -49,7 +49,7 @@ func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
 	case len(parts) == 1 && (r.Method == http.MethodPatch || r.Method == http.MethodPut):
 		a.handleUpdateFlow(w, r, flowID)
 		return true
-	case len(parts) == 1 && r.Method == http.MethodDelete:
+	case len(parts) == 2 && parts[1] == "delete-preview" && r.Method == http.MethodGet, len(parts) == 1 && r.Method == http.MethodDelete:
 		a.handleDeleteFlow(w, r, flowID)
 		return true
 	case len(parts) == 2 && parts[1] == "ipv6-cascades" && r.Method == http.MethodGet:
@@ -394,12 +394,13 @@ func (a *APIPlane) handleDeleteFlow(w http.ResponseWriter, r *http.Request, flow
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `DELETE FROM connection_bundles WHERE id = $1`, flowID); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete flow"})
+	if a.FlowRemoval == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "flow removal unavailable"})
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": flowID})
+	a.FlowRemoval(w, r, projID, flowID, op.Username, op.Can("connection_units.apply"))
 }
 
 func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, flowID string) {
@@ -627,6 +628,14 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		return
 	}
 	for _, b := range req.Blocks {
+		if e := lockFlowPoint(ctx, tx, projID, b.Data); e != nil {
+			if errors.Is(e, sql.ErrNoRows) {
+				writeJSON(w, 409, map[string]string{"error": "Внутренняя точка недоступна. Обновите холст.", "code": "pool.missing"})
+			} else {
+				storageFailure(w)
+			}
+			return
+		}
 		bid := strings.TrimSpace(b.ID)
 		if bid == "" {
 			bid = randomHex(16)

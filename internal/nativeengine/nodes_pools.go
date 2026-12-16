@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 func (a *APIPlane) handleNodesAndPools(w http.ResponseWriter, r *http.Request) bool {
@@ -1177,6 +1179,23 @@ func (a *APIPlane) handleListDecoyTemplates(w http.ResponseWriter, r *http.Reque
 
 // --- Node Groups (Transit Pools) ---
 
+// Only current graphs reserve a point. Old versions may outlive it.
+// Include the applied snapshot even after removal from a draft.
+const poolReferences = `
+ SELECT b.id AS bundle_id,btrim(f.data_json->>'node_group_id') AS gid
+ FROM flow_blocks f JOIN flow_graphs g ON g.id=f.graph_id
+ JOIN connection_bundles b ON b.id=f.bundle_id
+ WHERE f.data_json ? 'node_group_id' AND (g.version_id IS NULL OR g.version_id IN (b.active_version_id,b.draft_version_id))
+ UNION ALL
+ SELECT b.id,btrim(x#>>'{data,node_group_id}') FROM connection_bundles b
+ JOIN connection_bundle_versions v ON v.bundle_id=b.id AND v.id IN (b.active_version_id,b.draft_version_id)
+ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.graph_snapshot_json->'blocks')='array'
+ THEN v.graph_snapshot_json->'blocks' ELSE '[]'::jsonb END) x
+ UNION ALL
+ SELECT flow_id,btrim(x#>>'{data,node_group_id}') FROM core_flow_apply_operations o
+ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(o.source_graph->'blocks')='array'
+ THEN o.source_graph->'blocks' ELSE '[]'::jsonb END) x WHERE o.status='reconciliation_required'`
+
 const poolSelect = `SELECT g.id,g.name,coalesce(g.description,''),coalesce(g.type,'logical'),coalesce(g.policy_json::text,'{}'),coalesce(g.graph_json::text,'{}'),coalesce(g.project_id,''),g.created_at,g.updated_at,
  coalesce(m.items,'[]'::jsonb),coalesce(m.eligible,0),coalesce(m.healthy,0),coalesce(usage.count,0)
  FROM node_groups g
@@ -1185,7 +1204,7 @@ const poolSelect = `SELECT g.id,g.name,coalesce(g.description,''),coalesce(g.typ
  count(*) FILTER(WHERE m.enabled AND NOT m.drained) AS eligible,count(*) FILTER(WHERE m.enabled AND NOT m.drained AND a.status='online') AS healthy
  FROM node_group_members m LEFT JOIN nodes n ON n.id=m.node_id LEFT JOIN agents a ON a.node_id=m.node_id GROUP BY m.group_id
  ) m ON m.group_id=g.id
- LEFT JOIN (SELECT data_json->>'node_group_id' AS gid,count(DISTINCT bundle_id) AS count FROM flow_blocks WHERE data_json ? 'node_group_id' GROUP BY 1) usage ON usage.gid=g.id `
+ LEFT JOIN (SELECT gid,count(DISTINCT bundle_id) AS count FROM (` + poolReferences + `) refs GROUP BY gid) usage ON usage.gid=g.id `
 
 func (a *APIPlane) loadNodeGroupDoc(ctx context.Context, gid string) (map[string]any, string, error) {
 	return scanPool(a.db.QueryRowContext(ctx, poolSelect+"WHERE g.id=$1", gid))
@@ -1313,7 +1332,7 @@ func (a *APIPlane) handleCreateNodeGroup(w http.ResponseWriter, r *http.Request)
 		Policy      map[string]any `json:"policy"`
 		Graph       map[string]any `json:"graph"`
 	}
-	if err := decodeJSONLimit(r, &req, 512<<10); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := decodeJSONLimit(r, &req, 512<<10); err != nil || !validPoolName(strings.TrimSpace(req.Name)) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "pool name is required"})
 		return
 	}
@@ -1384,6 +1403,43 @@ func (a *APIPlane) handleCreateNodeGroup(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, doc)
 }
 
+func validPoolName(name string) bool {
+	return name != "" && utf8.RuneCountInString(name) <= 120 && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+// Wait for graph writers holding KEY SHARE before reading usage in a
+// separate READ COMMITTED statement.
+func lockPool(w http.ResponseWriter, r *http.Request, tx *sql.Tx, gid, project, revision string) (map[string]any, bool) {
+	var id string
+	if err := tx.QueryRowContext(r.Context(), `SELECT id FROM node_groups WHERE id=$1 AND project_id=$2 FOR UPDATE`, gid, project).Scan(&id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, 404, map[string]string{"error": "pool not found"})
+		} else {
+			storageFailure(w)
+		}
+		return nil, false
+	}
+	doc, _, err := scanPool(tx.QueryRowContext(r.Context(), poolSelect+"WHERE g.id=$1", gid))
+	if err != nil {
+		storageFailure(w)
+		return nil, false
+	}
+	if revision != "" && revision != doc["revision"] {
+		writeJSON(w, 409, map[string]string{"error": "pool changed", "code": "pool.changed"})
+		return nil, false
+	}
+	return doc, true
+}
+
+func lockFlowPoint(ctx context.Context, tx *sql.Tx, project string, data map[string]any) error {
+	gid := strField(data, "node_group_id")
+	if gid == "" {
+		return nil
+	}
+	var id string
+	return tx.QueryRowContext(ctx, `SELECT id FROM node_groups WHERE id=$1 AND project_id=$2 FOR KEY SHARE`, gid, project).Scan(&id)
+}
+
 func (a *APIPlane) handleUpdateNodeGroup(w http.ResponseWriter, r *http.Request, gid string) {
 	op, ok := a.requireOperator(w, r)
 	if !ok {
@@ -1407,6 +1463,10 @@ func (a *APIPlane) handleUpdateNodeGroup(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid pool payload"})
 		return
 	}
+	if hasKey(body, "name") && !validPoolName(strField(body, "name")) {
+		writeJSON(w, 400, map[string]string{"error": "invalid name", "code": "pool.name_invalid"})
+		return
+	}
 	var polRaw, graphRaw string
 	if pol, ok := body["policy"].(map[string]any); ok {
 		b, _ := json.Marshal(pol)
@@ -1428,6 +1488,9 @@ func (a *APIPlane) handleUpdateNodeGroup(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer tx.Rollback()
+	if _, ok := lockPool(w, r, tx, gid, projID, strField(body, "revision")); !ok {
+		return
+	}
 
 	_, err = tx.ExecContext(r.Context(), `
 		UPDATE node_groups
@@ -1435,7 +1498,7 @@ func (a *APIPlane) handleUpdateNodeGroup(w http.ResponseWriter, r *http.Request,
 		    description = CASE WHEN $3 THEN $4 ELSE description END,
 		    policy_json = CASE WHEN $5 <> '' THEN $5::jsonb ELSE policy_json END,
 		    graph_json = CASE WHEN $6 <> '' THEN $6::jsonb ELSE graph_json END,
-		    updated_at = now()
+		    updated_at = greatest(clock_timestamp(),updated_at+interval '1 microsecond')
 		WHERE id = $1`,
 		gid, strField(body, "name"), hasKey(body, "description"), strField(body, "description"), polRaw, graphRaw,
 	)
@@ -1523,7 +1586,7 @@ func (a *APIPlane) handleDeleteNodeGroup(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	if !op.Can("connection_units.edit") {
+	if !op.Can("connection_units.delete") {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
@@ -1536,8 +1599,41 @@ func (a *APIPlane) handleDeleteNodeGroup(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
-	if _, err := a.db.ExecContext(r.Context(), `DELETE FROM node_groups WHERE id = $1`, gid); err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "pool is in use and cannot be deleted"})
+	ctx := r.Context()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer tx.Rollback()
+	var held bool
+	if err = tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,84))`, projID).Scan(&held); err != nil {
+		storageFailure(w)
+		return
+	}
+	if !held {
+		writeJSON(w, 409, map[string]string{"error": "project busy", "code": "pool.busy"})
+		return
+	}
+	doc, ok := lockPool(w, r, tx, gid, projID, r.URL.Query().Get("revision"))
+	if !ok {
+		return
+	}
+	var bound bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM flow_balancers WHERE node_group_id=$1)`, gid).Scan(&bound); err != nil {
+		storageFailure(w)
+		return
+	}
+	if bound || doc["flow_usage_count"] != 0 {
+		writeJSON(w, 409, map[string]string{"error": "pool in use", "code": "pool.in_use"})
+		return
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM node_groups WHERE id=$1 AND project_id=$2`, gid, projID); err != nil {
+		writeJSON(w, 409, map[string]string{"error": "pool in use", "code": "pool.in_use"})
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		storageFailure(w)
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")

@@ -71,6 +71,7 @@ func (o *Operator) CanAccessProject(projectID string) bool {
 // Postgres (auth/me, projects, node agent, task queue async/sync, metrics, services)
 // so core requests no longer depend on the closed Axottle Engine.
 type APIPlane struct {
+	FlowRemoval   func(http.ResponseWriter, *http.Request, string, string, string, bool)
 	StatusPages   *statuspage.Store
 	pageWrites    pageWriteLocks
 	RolloutPolicy interface {

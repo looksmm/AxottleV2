@@ -131,6 +131,7 @@ func New(cfg Config) (*Server, error) {
 		s.agentPlane.StartMaintenance(mCtx)
 		s.apiPlane = nativeengine.NewAPIPlane(s.database, s.agentPlane)
 		s.apiPlane.Secrets = cfg.Secrets
+		s.apiPlane.FlowRemoval = s.localReality.RemoveFlow
 		s.apiPlane.HasEngine = s.engine != nil
 		if s.engine == nil {
 			build, revision := flowtools.AgentBuild()

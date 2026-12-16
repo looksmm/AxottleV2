@@ -949,7 +949,7 @@ func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, ve
 	}
 	defer func() { _ = tx.Rollback() }()
 	var canRestore bool
-	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,84)) AND NOT EXISTS(SELECT 1 FROM core_flow_apply_operations WHERE project_id=$1 AND flow_id=$2 AND status='reconciliation_required')`, projectID, unitID).Scan(&canRestore); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1,84)) AND NOT EXISTS(SELECT 1 FROM core_flow_apply_operations WHERE project_id=$1 AND flow_id=$2 AND status IN ('reconciliation_required','removing'))`, projectID, unitID).Scan(&canRestore); err != nil {
 		return err
 	}
 	if !canRestore {
@@ -996,6 +996,11 @@ func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, ve
 	}
 	if err := json.Unmarshal([]byte(snapRaw), &snap); err != nil {
 		return fmt.Errorf("invalid snapshot json: %w", err)
+	}
+	for _, b := range snap.Blocks {
+		if e := lockFlowPoint(ctx, tx, projectID, b.Data); e != nil {
+			return fmt.Errorf("snapshot references unavailable point: %w", e)
+		}
 	}
 
 	var graphID string

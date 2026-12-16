@@ -15,7 +15,7 @@ import (
 func TestRuntimeNative(t *testing.T) {
 	db := engineFixture(t, `nodes agents node_current_status node_ips node_domains node_groups node_group_members
  node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks node_network_state node_netaddr_state
- external_probe_results external_probe_providers connection_bundle_versions synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions flow_blocks
+ external_probe_results external_probe_providers connection_bundle_versions synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions flow_blocks flow_graphs
  geo_asset_assignments geo_asset_profiles agent_update_rollouts agent_update_rollout_nodes system_settings
  abuse_qos_overrides audit_log`)
 	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip) VALUES('node','project','Entry','192.0.2.1');
