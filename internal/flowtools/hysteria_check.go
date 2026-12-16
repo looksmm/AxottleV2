@@ -158,6 +158,56 @@ func checkQUIC(ctx context.Context, n nodeMeta, port int) error {
 	return fmt.Errorf("Не удалось установить QUIC с %s на UDP/%d. Проверьте сертификат и доступность UDP с панели", n.Name, port)
 }
 
+// A profile PATCH can reach the node before its active-inbounds PATCH.
+// Remnawave hashes the base profile before filtering active inbounds. With no
+// users on a new listener, its second update may skip the Xray reload.
+func (rw *remnawaveClient) reloadForUDP(ctx context.Context, after profileGuard, tag string) error {
+	changed := errors.New("Назначение или профиль изменились. Перезапуск Xray отменён")
+	id := findInboundUUID(after.live.Inbounds, tag)
+	if id == "" || !slices.Contains(inboundIDs(after.node), id) || after.node.UUID == "" || after.node.ConfigProfile.ActiveConfigProfileUUID != after.live.UUID {
+		return changed
+	}
+	live, e := rw.getConfigProfile(ctx, after.live.UUID)
+	if e != nil || live.UUID != after.live.UUID || !reflect.DeepEqual(live.Config, after.live.Config) || findInboundUUID(live.Inbounds, tag) != id {
+		return changed
+	}
+	n, e := rw.getNode(ctx, after.node.UUID)
+	if e != nil || !sameBinding(n, after.node) {
+		return changed
+	}
+	return rw.call(ctx, http.MethodPost, "/nodes/"+n.UUID+"/actions/restart", map[string]any{"forceRestart": true}, nil)
+}
+
+// Four consecutive free readings permit one reload of this node alone.
+// An unknown port or a different owner is never evidence of a stale binding.
+func waitForUDP(ctx context.Context, port int, inspect func() (portInspectState, bool), reload func() error) error {
+	for attempt := 1; attempt <= 12; attempt++ {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		st, ok := inspect()
+		if ok && st.OwnedByXray {
+			return nil
+		}
+		if !ok || !st.Free || st.OccupiedByOther {
+			break
+		}
+		if attempt == 4 {
+			if e := reload(); e != nil {
+				return e
+			}
+		}
+		if attempt < 12 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	return fmt.Errorf("Агент не подтвердил запуск Xray на UDP/%d", port)
+}
+
 func (s *LocalReality) checkHysteria(r *http.Request, read Reader, rw *remnawaveClient, before profileGuard, after *profileGuard, n nodeMeta, port int, tag string) error {
 	g := cascadeGrant{Node: n.ID, Name: n.Name, Port: port}
 	var old udpFirewall
@@ -177,16 +227,14 @@ func (s *LocalReality) checkHysteria(r *http.Request, read Reader, rw *remnawave
 		if !confirmed {
 			return errors.New("Вход Hysteria2 в Remnawave не совпадает с планом")
 		}
-		ready := false
-		for i := 0; i < 4; i++ {
-			if s.inspectPorts(r, read, n.ID, []int{port}, "udp")[port].OwnedByXray {
-				ready = true
-				break
-			}
-			time.Sleep(time.Second)
-		}
-		if !ready {
-			return fmt.Errorf("Агент не подтвердил запуск Xray на UDP/%d", port)
+		waitCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+		defer cancel()
+		e = waitForUDP(waitCtx, port, func() (portInspectState, bool) {
+			st, ok := s.inspectPorts(r.WithContext(waitCtx), read, n.ID, []int{port}, "udp")[port]
+			return st, ok
+		}, func() error { return rw.reloadForUDP(waitCtx, *after, tag) })
+		if e != nil {
+			return e
 		}
 		old, e = s.udpStatus(r, read, g)
 		if e != nil {
