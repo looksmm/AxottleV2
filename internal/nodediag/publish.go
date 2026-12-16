@@ -304,8 +304,15 @@ func (p publisher) publish(r *http.Request, node string, s siteDeployment) publi
 	if s.Deployment.Metadata.LocalTLS {
 		return publication{State: "local_https_verified"}
 	}
+	refreshed := false
 	check := waitForSiteDNS(r.Context(), func() siteAddressCheck {
 		c := discoverSiteAddresses(r, node, name, p.read)
+		if !refreshed && (c.State == "inventory_empty" || c.State == "dns_mismatch") {
+			refreshed = true
+			if _, ok := p.agent(r, node, "netaddr.inventory", map[string]any{"reason": "site_publish"}); ok {
+				c = discoverSiteAddresses(r, node, name, p.read)
+			}
+		}
 		k := publishKey(r, node, s)
 		publications.Lock()
 		if current, ok := publications.jobs[k]; ok {
@@ -461,4 +468,62 @@ func confirmPublishedSite(ctx context.Context, check func() publication, interva
 		}
 		retries--
 	}
+}
+
+// Both the legacy engine (node -> contributions) and the native API (rows)
+// report occupancy. Never interpret malformed data as permission to bind.
+func (v *flowOccupancy) UnmarshalJSON(b []byte) error {
+	v.Occupancies = nil
+	var envelope struct {
+		Rows json.RawMessage `json:"occupancies"`
+	}
+	if err := json.Unmarshal(b, &envelope); err != nil {
+		return err
+	}
+	var byNode map[string][]json.RawMessage
+	if len(envelope.Rows) > 0 && envelope.Rows[0] == '[' {
+		var rows []json.RawMessage
+		if err := json.Unmarshal(envelope.Rows, &rows); err != nil {
+			return err
+		}
+		byNode = make(map[string][]json.RawMessage)
+		for _, row := range rows {
+			var ref struct {
+				Node string `json:"node_id"`
+			}
+			if json.Unmarshal(row, &ref) != nil || !id.MatchString(ref.Node) {
+				return fmt.Errorf("invalid flow node")
+			}
+			byNode[ref.Node] = append(byNode[ref.Node], row)
+		}
+	} else if err := json.Unmarshal(envelope.Rows, &byNode); err != nil {
+		return err
+	}
+	if byNode == nil {
+		return fmt.Errorf("missing flow occupancy")
+	}
+	for k, rows := range byNode {
+		if !id.MatchString(k) || rows == nil {
+			return fmt.Errorf("invalid flow occupancy")
+		}
+	}
+	v.Occupancies = byNode
+	return nil
+}
+
+// Native installs have already verified the content hash on the node. Use
+// exactly the same DNS, listener, Flow, revision and TLS checks as a retry.
+func PublishNative(r *http.Request, node, task string, read engineReader, post engineWriter, wait bool) string {
+	var s siteDeployment
+	if !id.MatchString(r.Header.Get("X-Axottle-Project")) || !id.MatchString(node) || !id.MatchString(task) ||
+		read(r, "/api/v1/nodes/"+node+"/selfsteal", &s) != 200 || s.Deployment.Node != node ||
+		s.Deployment.Metadata.Task != task || s.Deployment.Metadata.Kind != "decoy.install" ||
+		s.Deployment.Metadata.Status != "succeeded" || s.Deployment.Metadata.NativeIndex == "" {
+		return "deployment_changed"
+	}
+	p := publisher{read, post}
+	if wait {
+		return p.publish(r, node, s).State
+	}
+	return p.start(r, publishKey(r, node, s), s).State
 }

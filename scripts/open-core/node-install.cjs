@@ -36,6 +36,8 @@ function installation(form, domain, fingerprint, active) {
           config_profile_uuid: form.config_profile_uuid,
           node_port: Number(form.node_port),
           active_inbounds: active,
+          setup_ufw: form.setup_ufw !== false,
+          publish_inkdown: Boolean(domain && form.cert_mode === 'auto_issue' && form.publish_inkdown),
         }),
     domain,
     dns_mode: domain ? form.dns_mode : 'manual',
@@ -97,6 +99,10 @@ function Wizard({ onClose, onCreated, ui }) {
   const profile = profiles.find((p) => p.uuid === form.config_profile_uuid),
     existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
+  const create = !resume && !attach;
+  const siteAvailable = create && issue && port !== 443 && Number(form.node_port) !== 443 &&
+    !profile?.inbounds?.some(i => active.includes(i.uuid) && Number(i.port) === 443 &&
+      !['hysteria','hysteria2','hy2','tuic','wireguard'].includes(String(i.type).toLowerCase()));
   const message = (e) => e?.message || String(e || t('Не удалось выполнить запрос.', 'Request failed.'));
   const setForm = (value) => {
     const next = typeof value === 'function' ? value(form) : value;
@@ -323,10 +329,11 @@ function Wizard({ onClose, onCreated, ui }) {
       const response = resume
         ? await api.post(base + 'register', {
             id: resume.id,
+            ...(form.allow_ufw_inbounds ? {allow_ufw_inbounds: true} : {}),
             config_profile_uuid: profile.uuid,
             active_inbounds: active,
           })
-        : await api.post(base + 'start', installation(form, domain, pin.fingerprint, active));
+        : await api.post(base + 'start', installation({ ...form, publish_inkdown: siteAvailable && form.publish_inkdown }, domain, pin.fingerprint, active));
       if (!response?.id || !response.recipe_id)
         throw Error(t('Проверьте журнал ноды.', 'Check the installation log.'));
       onCreated(response.id);
@@ -611,6 +618,21 @@ function Wizard({ onClose, onCreated, ui }) {
                     'Install Axottle Agent, Docker and Remnanode. The node starts in standby.',
                   ),
         ),
+        resume && check(
+          t('Разрешить порты выбранных входов в действующем UFW', 'Allow selected inbounds in the active UFW firewall'),
+          !!form.allow_ufw_inbounds, value => setForm({ ...form, allow_ufw_inbounds: value })),
+        create && check(
+          t('Настроить UFW при установке', 'Set up UFW during installation'),
+          form.setup_ufw !== false, value => setForm({ ...form, setup_ufw: value })),
+        create && form.setup_ufw !== false && note(t(
+          'На чистой ноде разрешим входящие подключения к SSH, Remnanode, выбранным входам и портам сайта. Остальные входящие подключения закроем. Существующие правила сохраним.',
+          'On a fresh node, allow inbound SSH, Remnanode, selected inbounds and site ports. Deny other incoming traffic. Preserve existing rules.')),
+        siteAvailable && check(
+          t('Опубликовать Inkdown по HTTPS на TCP/443', 'Publish Inkdown over HTTPS on TCP/443'),
+          !!form.publish_inkdown, value => setForm({ ...form, publish_inkdown: value })),
+        siteAvailable && form.publish_inkdown && note(t(
+          'Nginx займёт свободный TCP/443. Если этот порт нужен Xray, оставьте флажок снятым.',
+          'Nginx will use free TCP port 443. Leave this unchecked if Xray needs that port.')),
         !resume &&
           note(
             t('Пароль и приватный ключ SSH не сохраняются.', 'SSH passwords and private keys are not saved.'),
@@ -664,14 +686,16 @@ function Wizard({ onClose, onCreated, ui }) {
 }
 
 function migrate(root, dest) {
-  const current = '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const latest = '_next/static/chunks/app/new/nodes/page-afbf1c8747d7518a.js';
+  const upgrade = require('node:fs').existsSync(require('node:path').join(root, latest));
+  const current = upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
   const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
       nodes: installed
-        ? [current, 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        ? [current, upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
         : [
             '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
             'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',

@@ -310,7 +310,10 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 		// Old schedulers interpret "enabled" as approval for the upstream Agent.
 		// The native scheduler consumes only an explicit signed source tag.
 		policy := map[string]any{"enabled": false}
-		if available := availableSourceAgent(); manager != "" && available != "" && (p.Enabled || p.SourceTarget == available) {
+		// A staged release is offered to new installs and explicit one-time
+		// updates only. Do not rewrite per-node automatic update preferences.
+		auto := p.Enabled && os.Getenv("AXOTTLE_AGENT_STAGED_TAG") != agentTag()
+		if available := availableSourceAgent(); manager != "" && available != "" && (auto || p.SourceTarget == available) {
 			policy["source_version"], policy["source_tag"] = available, agentTag()
 			if p.SourceTarget == available && p.SourceAttempt != "" {
 				policy["source_attempt"] = p.SourceAttempt

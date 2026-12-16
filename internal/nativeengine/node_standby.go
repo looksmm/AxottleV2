@@ -66,12 +66,17 @@ func (a *APIPlane) handleStandby(w http.ResponseWriter, r *http.Request, op *Ope
 		return
 	}
 	var req struct {
+		UFW      bool     `json:"allow_ufw_inbounds"`
 		ID       string   `json:"id"`
 		Profile  string   `json:"config_profile_uuid"`
 		Inbounds []string `json:"active_inbounds"`
 	}
 	if decodeJSONLimit(r, &req, 64<<10) != nil || !agentIDPattern.MatchString(req.ID) || !agentIDPattern.MatchString(req.Profile) || len(req.Inbounds) < 1 || len(req.Inbounds) > 256 {
 		fail(400, "Выберите резервную ноду, профиль и хотя бы один вход.")
+		return
+	}
+	if req.UFW && !canCheckSecurity(op) {
+		fail(403, "Нужно право управления безопасностью для изменения UFW.")
 		return
 	}
 	select {
@@ -91,7 +96,7 @@ func (a *APIPlane) handleStandby(w http.ResponseWriter, r *http.Request, op *Ope
 		fail(409, "Нода недоступна или уже регистрируется. Обновите список и проверьте связь с агентом.")
 		return
 	}
-	q := setupRequest{setupSSH: setupSSH{IP: n.IP}, Name: n.Name, Domain: n.Domain, DNS: "manual", Cert: "none", Mode: "create_new", NodePort: n.Port, Conn: n.Connection, Profile: req.Profile, Inbounds: req.Inbounds, Location: map[string]string{"country_code": n.country}}
+	q := setupRequest{UFW: req.UFW, setupSSH: setupSSH{IP: n.IP}, Name: n.Name, Domain: n.Domain, DNS: "manual", Cert: "none", Mode: "create_new", NodePort: n.Port, Conn: n.Connection, Profile: req.Profile, Inbounds: req.Inbounds, Location: map[string]string{"country_code": n.country}}
 	if !q.normalize() || !q.valid() {
 		fail(422, "Проверьте параметры ноды в карточке.")
 		return

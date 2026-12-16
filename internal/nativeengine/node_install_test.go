@@ -179,7 +179,7 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 			}
 			fmt.Fprint(w, `{"response":[]}`)
 		case "GET /api/config-profiles/profile":
-			fmt.Fprint(w, `{"response":{"uuid":"profile","inbounds":[{"uuid":"in"}]}}`)
+			fmt.Fprint(w, `{"response":{"uuid":"profile","inbounds":[{"uuid":"in","port":1234,"type":"shadowsocks"},{"uuid":"unselected","port":3981,"type":"vless"}]}}`)
 		case "GET /api/keygen":
 			fmt.Fprint(w, `{"response":{"secretKey":"example-node-secret"}}`)
 		case "POST /api/nodes":
@@ -274,6 +274,11 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		q.Cert = "existing"
 	}
 	base := "/api/v1/nodes/install/"
+	if !attach && !standby {
+		q.UFW = true
+		call("POST", base+"start", q, 403)
+		exec(`UPDATE admins SET permissions='["nodes.create","nodes.operate","nodes.edit","nodes.view","remnawave.manage","security.manage"]' WHERE id='admin'`)
+	}
 	if call("POST", base+"dns", q, 200)["dns_ready"] != true {
 		t.Fatal("dns")
 	}
@@ -336,7 +341,11 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		t.Fatal("missing SSH bootstrap")
 	}
 	call("POST", "/agent/v1/heartbeat", map[string]string{"version": "test"}, 200)
-	for _, kind := range []string{"cert.issue", "remnanode.install"} {
+	tasks := []string{"cert.issue", "remnanode.install"}
+	if q.UFW {
+		tasks = append([]string{"ufw.bootstrap"}, tasks...)
+	}
+	for _, kind := range tasks {
 		if attach {
 			break
 		}
@@ -346,7 +355,12 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		}
 		payload := task["payload"].(map[string]any)
 		res := map[string]any{"container_up": true}
-		if kind == "cert.issue" {
+		if kind == "ufw.bootstrap" {
+			if payload["ssh_port"] != float64(22) || payload["node_port"] != float64(3000) || payload["http"] != true || len(payload["inbounds"].([]any)) != 2 {
+				t.Fatal("wrong firewall payload")
+			}
+			res = map[string]any{"active": true, "changed": true}
+		} else if kind == "cert.issue" {
 			if payload["domain"] != q.Domain {
 				t.Fatal("wrong domain")
 			}
@@ -409,8 +423,21 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		exec("UPDATE agents SET last_heartbeat_at=now()-interval '10 minutes'")
 		call("POST", base+"register", body, 409)
 		exec("UPDATE agents SET last_heartbeat_at=now()")
+		body["allow_ufw_inbounds"] = true
+		call("POST", base+"register", body, 403)
+		exec(`UPDATE admins SET permissions='["nodes.create","nodes.operate","nodes.edit","nodes.view","remnawave.manage","security.manage"]' WHERE id='admin'`)
 		res := call("POST", base+"register", body, 202)
 		call("POST", base+"register", body, 409)
+		for _, kind := range []string{"ufw.status", "ufw.apply_rule", "ufw.apply_rule"} {
+			task := call("GET", "/agent/v1/tasks/poll?wait=4", nil, 200)
+			if task["kind"] != kind {
+				t.Fatal("wrong standby task", task["kind"])
+			}
+			if kind == "ufw.apply_rule" && task["payload"].(map[string]any)["port"] != float64(1234) {
+				t.Fatal("wrong standby port")
+			}
+			call("POST", "/agent/v1/tasks/"+task["id"].(string)+"/result", map[string]any{"status": "succeeded", "result": map[string]any{"enabled": true, "applied": true}}, 200)
+		}
 		waitRecipe(res["recipe_id"])
 		if len(list()) != 0 || res["id"] != node {
 			t.Fatal("registration pending after success")
@@ -485,5 +512,33 @@ exit 53`,
 	}
 	if files, err := os.ReadDir(tmp); err != nil || len(files) != 0 {
 		t.Fatal("archive left on disk", err)
+	}
+}
+
+func TestInstallPorts(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{"port":1234,"type":"shadowsocks","rawInbound":{"protocol":"shadowsocks","settings":{"network":"tcp,udp"}}}`, "1234/tcp 1234/udp "},
+		{`{"port":"443","type":"hysteria2"}`, "443/udp "},
+		{`{"port":8443,"type":"vless","network":"xhttp"}`, "8443/tcp "},
+		{`{"port":2053,"type":"vless","rawInbound":{"listen":"127.0.0.1"}}`, ""},
+		{`{"port":2053,"type":"vless","rawInbound":{"listen":"::1"}}`, ""},
+		{`{"port":0,"type":"vless"}`, "error"},
+		{`{"port":3000,"type":"unknown"}`, "error"},
+	} {
+		var in setupInbound
+		if err := json.Unmarshal([]byte(tc.raw), &in); err != nil {
+			t.Fatal(err)
+		}
+		list, err := in.ports()
+		got := ""
+		if err != nil {
+			got = "error"
+		}
+		for _, p := range list {
+			got += fmt.Sprintf("%d/%s ", p.Port, p.Protocol)
+		}
+		if got != tc.want {
+			t.Fatal(tc.raw, got)
+		}
 	}
 }

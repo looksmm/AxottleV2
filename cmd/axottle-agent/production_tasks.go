@@ -232,6 +232,8 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 		} else {
 			result.Result, err = nativeCascadeRule(ctx, t, policy)
 		}
+	case "ufw.bootstrap":
+		result.Result, err = bootstrapUFW(ctx, policy, t)
 	case "ufw.status":
 		var p struct{ Reason string }
 		dec := json.NewDecoder(bytes.NewReader(t.Payload))

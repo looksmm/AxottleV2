@@ -347,3 +347,18 @@ func TestHTTPSForSourceAgentSiteAlongsideCrowdSec(t *testing.T) {
 		t.Fatal("custom file accepted")
 	}
 }
+
+func TestNativeFlowOccupancy(t *testing.T) {
+	for _, raw := range []string{`{"occupancies":[{"node_id":"test","status":"active"}]}`, `{"occupancies":{"test":[{}]}}`} {
+		var f flowOccupancy
+		if json.Unmarshal([]byte(raw), &f) != nil || len(f.Occupancies["test"]) != 1 || len(f.Occupancies["free"]) != 0 {
+			t.Fatal(raw)
+		}
+	}
+	for _, raw := range []string{`{}`, `{"occupancies":null}`, `{"occupancies":[{"node_id":"test"},{}]}`, `{"occupancies":{"test":null}}`} {
+		var f flowOccupancy
+		if json.Unmarshal([]byte(raw), &f) == nil || f.Occupancies != nil {
+			t.Fatal("accepted malformed occupancy", raw)
+		}
+	}
+}

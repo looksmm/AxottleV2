@@ -44,6 +44,14 @@ func TestNativeEnrollmentDefaultAndManualOverride(t *testing.T) {
 	if poll() != "flow-157" {
 		t.Fatal("first poll without opening card")
 	}
+	t.Setenv("AXOTTLE_AGENT_STAGED_TAG", "flow-157")
+	if poll() != nil {
+		t.Fatal("unselected agent received staged release")
+	}
+	t.Setenv("AXOTTLE_AGENT_STAGED_TAG", "flow-156")
+	if poll() != "flow-157" {
+		t.Fatal("hold leaked across releases")
+	}
 	p, err := s.load(key)
 	if err != nil || !p.Enabled {
 		t.Fatal("registration missing")
@@ -191,6 +199,7 @@ func TestManagerErrorsAndRetriesAreReported(t *testing.T) {
 }
 
 func TestSourceAgentUpdateGoesOnlyToSelectedEnrollment(t *testing.T) {
+	t.Setenv("AXOTTLE_AGENT_STAGED_TAG", "flow-35")
 	before, commit := Build, version.Commit
 	Build = "35"
 	version.Commit = strings.Repeat("a", 40)

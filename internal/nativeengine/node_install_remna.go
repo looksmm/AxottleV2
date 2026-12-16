@@ -106,7 +106,7 @@ func (j *setupJob) preparePanel(ctx context.Context) error {
 	}
 	var profile struct {
 		UUID     string
-		Inbounds []struct{ UUID string }
+		Inbounds []setupInbound
 	}
 	if err = j.remote(ctx, "/config-profiles/"+q.Profile, nil, &profile); err != nil {
 		return err
@@ -114,13 +114,26 @@ func (j *setupJob) preparePanel(ctx context.Context) error {
 	if profile.UUID != q.Profile {
 		return errors.New("Обновите профиль Remnawave.")
 	}
-	possible := map[string]bool{}
+	possible := map[string]setupInbound{}
 	for _, in := range profile.Inbounds {
-		possible[in.UUID] = true
+		possible[in.UUID] = in
 	}
 	for _, in := range q.Inbounds {
-		if in == "" || !possible[in] {
+		entry, ok := possible[in]
+		if in == "" || !ok {
 			return errors.New("Список входов профиля изменился. Вернитесь к выбору профиля.")
+		}
+		if q.UFW || q.Inkdown {
+			ports, err := entry.ports()
+			if err != nil {
+				return err
+			}
+			for _, p := range ports {
+				if q.Inkdown && p.Protocol == "tcp" && p.Port == 443 {
+					return errors.New("TCP/443 выбран для входа. Отключите публикацию Inkdown на 443.")
+				}
+			}
+			j.ports = append(j.ports, ports...)
 		}
 		delete(possible, in)
 	}

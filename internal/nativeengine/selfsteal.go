@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/axottle/internal/nodediag"
 	"github.com/looksmm/axottle/internal/selfsteal"
 )
 
@@ -292,6 +293,16 @@ func (a *APIPlane) handleDeployNodeSelfsteal(w http.ResponseWriter, r *http.Requ
 	}
 	a.recordAudit(r.Context(), op, "selfsteal.deploy", "node", node, v.Domain, "Поставлена задача установки SelfSteal", true)
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	if !v.LocalTLS && !a.HasEngine {
+		req := siteRequest(r, pid)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+			defer cancel()
+			if _, _, _, err := a.waitAgentTask(ctx, node, task, 5*time.Minute); err == nil {
+				a.publishNativeSite(req.WithContext(ctx), node, task, false)
+			}
+		}()
+	}
 	_, res, msg, err := a.waitAgentTask(r.Context(), node, task, 12*time.Second)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -341,4 +352,28 @@ func finishSite(ctx context.Context, tx *sql.Tx, node, task, status, raw string)
  last_deployed_at=CASE WHEN $2 THEN now() ELSE last_deployed_at END,
  metadata_json=(metadata_json-'requested_template_id'-'last_error'-'last_verify_error') || $5::jsonb,updated_at=now() WHERE id=$1`, id, status == "succeeded", template, path, string(update))
 	return err
+}
+
+// Keep the operator's project and session for the bounded operation, never
+// the wizard request body (which contains the one-time SSH credentials).
+func siteRequest(src *http.Request, project string) *http.Request {
+	req := &http.Request{Header: make(http.Header), Host: src.Host}
+	copyForwardAuthHeaders(req, src)
+	if origin := src.Header.Get("Origin"); origin != "" {
+		req.Header.Set("Origin", origin)
+	} else if ref := src.Header.Get("Referer"); ref != "" {
+		req.Header.Set("Referer", ref)
+	}
+	req.Header.Set("X-Axottle-Project", project)
+	return req
+}
+
+func (a *APIPlane) publishNativeSite(req *http.Request, node, task string, wait bool) string {
+	return nodediag.PublishNative(req, node, task, func(r *http.Request, path string, out any) int {
+		code, _ := a.TryReadJSON(r, path, out)
+		return code
+	}, func(r *http.Request, path string, body, out any) int {
+		code, _ := a.TryPostJSON(r, path, body, out)
+		return code
+	}, wait)
 }

@@ -125,11 +125,15 @@ test(
       await click('Проверить ключ SSH');
       await click('Отпечаток совпадает');
       await next();
+      assert(await page.getByLabel('Настроить UFW при установке').isChecked());
+      await click('Опубликовать Inkdown по HTTPS на TCP/443');
       await Promise.all([
         page.waitForRequest((r) => r.url().endsWith('/install/start')),
         click('Запустить установку'),
       ]);
       await page.waitForLoadState('domcontentloaded');
+      assert.equal(sent.setup_ufw, true);
+      assert.equal(sent.publish_inkdown, true);
       assert.equal(sent.dns_mode, 'manual');
       assert.equal(sent.cert_mode, 'auto_issue');
       assert.equal(sent.ssh_password, 'dummy');

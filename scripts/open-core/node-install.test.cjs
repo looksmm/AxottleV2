@@ -45,6 +45,9 @@ test('start sends only selected identity and applicable settings', () => {
   assert.equal(out.ssh_password, 'example');
   assert.equal(out.ssh_port, 22);
   assert.equal(out.node_port, 3000);
+  assert.equal(out.setup_ufw, true);
+  assert.equal(out.publish_inkdown, false);
+  assert.equal(installation({...form,setup_ufw:false},'', 'pin', []).setup_ufw, false);
   assert.deepEqual(out.active_inbounds, ['in']);
   assert(!('ssh_key' in out));
   const linked = installation(
@@ -54,6 +57,7 @@ test('start sends only selected identity and applicable settings', () => {
     [],
   );
   assert.equal(linked.ssh_key, form.ssh_key);
+  assert(!('setup_ufw' in linked || 'publish_inkdown' in linked));
   assert.equal(linked.remnawave_node_id, 'node');
   assert.equal(linked.cert_mode, 'none');
   assert(!('ssh_password' in linked || 'config_profile_uuid' in linked || 'active_inbounds' in linked));

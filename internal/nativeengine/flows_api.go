@@ -803,24 +803,24 @@ func (a *APIPlane) handleNodeOccupancies(w http.ResponseWriter, r *http.Request)
 		WHERE c.status = 'active' AND ($1 = '' OR cb.project_id = $1)
 		ORDER BY c.node_id, cb.name`, pid)
 	list := make([]map[string]any, 0)
-	if err == nil {
-		for rows.Next() {
-			var nid, bid, bname, role, tagsRaw, st string
-			if rows.Scan(&nid, &bid, &bname, &role, &tagsRaw, &st) == nil {
-				tags := []any{}
-				_ = json.Unmarshal([]byte(tagsRaw), &tags)
-				list = append(list, map[string]any{
-					"node_id":            nid,
-					"connection_unit_id": bid,
-					"bundle_id":          bid,
-					"flow_name":          bname,
-					"profile_role":       role,
-					"inbound_tags":       tags,
-					"status":             st,
-				})
-			}
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nid, bid, bname, role, tagsRaw, st string
+		if rows.Scan(&nid, &bid, &bname, &role, &tagsRaw, &st) != nil {
+			storageFailure(w)
+			return
 		}
-		_ = rows.Close()
+		tags := []any{}
+		_ = json.Unmarshal([]byte(tagsRaw), &tags)
+		list = append(list, map[string]any{"node_id": nid, "connection_unit_id": bid, "bundle_id": bid, "flow_name": bname, "profile_role": role, "inbound_tags": tags, "status": st})
+	}
+	if rows.Err() != nil {
+		storageFailure(w)
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"occupancies": list, "items": list})

@@ -73,6 +73,8 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
+	UFW     bool `json:"setup_ufw"`
+	Inkdown bool `json:"publish_inkdown"`
 	setupSSH
 	Notes    string            `json:"notes"`
 	Name     string            `json:"name"`
@@ -100,6 +102,9 @@ func (q *setupRequest) normalize() bool {
 }
 
 func (q setupRequest) valid() bool {
+	if (q.UFW || q.Inkdown) && q.Mode != "create_new" || q.Inkdown && (q.Cert != "auto_issue" || q.Port == 443 || q.NodePort == 443) {
+		return false
+	}
 	if utf8.RuneCountInString(q.Name) < 3 || utf8.RuneCountInString(q.Name) > 30 || strings.ContainsAny(q.Name, "\r\n\x00") || !agentIDPattern.MatchString(q.Conn) {
 		return false
 	}
@@ -195,6 +200,10 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		fail(400, "Проверьте имя ноды (3–30 символов), порт, профиль Remnawave и параметры TLS.")
 		return
 	}
+	if q.UFW && !canCheckSecurity(op) || q.Inkdown && !op.Can("selfsteal.manage") {
+		fail(403, "Нужны права на управление безопасностью для UFW и на управление SelfSteal для публикации сайта. Отключите недоступные действия или обратитесь к администратору.")
+		return
+	}
 	dns := s.dns(ctx, q)
 	if !dns.Ready && (q.Cert == "auto_issue" || q.DNS == "cloudflare_auto") {
 		fail(422, "Повторите проверку DNS. "+dns.Message)
@@ -205,6 +214,9 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	access := q.setupSSH
 	q.Password, q.Key = "", ""
 	job.q = q
+	if q.Inkdown {
+		job.siteRequest = siteRequest(r, pid)
+	}
 	if err := job.preparePanel(ctx); err != nil {
 		fail(422, err.Error())
 		return
@@ -262,6 +274,8 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 }
 
 type setupJob struct {
+	ports                                []setupPort
+	siteRequest                          *http.Request
 	registration                         bool
 	api                                  *APIPlane
 	op                                   *Operator
@@ -290,22 +304,35 @@ func (j *setupJob) steps() []setupStep {
 	verify := setupStep{"remnawave.verify_online", "Проверка подключения Remnawave", j.verifyRemote}
 	create := setupStep{"remnawave.create_node", "Создание ноды в выбранном профиле", j.createRemote}
 	if j.registration {
+		if j.q.UFW && len(j.ports) > 0 {
+			return []setupStep{{"ufw.inbounds", "Разрешение выбранных входов в UFW", j.allowStandbyInbounds}, create, verify}
+		}
 		return []setupStep{create, verify}
 	}
 	steps := []setupStep{
 		{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
 		{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat},
 	}
+	if j.q.UFW {
+		steps = append(steps, setupStep{"ufw.bootstrap", "Настройка UFW и проверка доступа SSH", j.setupUFW})
+	}
 	if j.q.Cert == "auto_issue" {
 		steps = append(steps, setupStep{"cert.auto_issue", "Выпуск сертификата через HTTP-01", j.issue})
 	}
 	if j.q.Mode == "create_new" {
 		if j.deferred() {
-			return append(steps, setupStep{"remnanode.install", "Установка Remnanode в резерв. Регистрация в Remnawave отложена до выбора входов", j.remnaInstall})
+			steps = append(steps, setupStep{"remnanode.install", "Установка Remnanode в резерв. Регистрация в Remnawave отложена до выбора входов", j.remnaInstall})
+		} else {
+			steps = append(steps, setupStep{"remnanode.install", "Установка Remnanode", j.remnaInstall}, create)
 		}
-		steps = append(steps, setupStep{"remnanode.install", "Установка Remnanode", j.remnaInstall}, create)
 	}
-	return append(steps, verify)
+	if !j.deferred() {
+		steps = append(steps, verify)
+	}
+	if j.q.Inkdown {
+		steps = append(steps, setupStep{"selfsteal.publish", "Установка Inkdown и проверка HTTPS на TCP/443", j.setupSite})
+	}
+	return steps
 }
 
 var errSetupConflict = errors.New("Эта нода уже добавлена или устанавливается. Проверьте её карточку и журнал установки.")
@@ -388,7 +415,7 @@ func (j *setupJob) recordSetup(ctx context.Context, tx *sql.Tx, mode string) err
 	q := j.q
 	// No form, password, private key or invitation is written to the recipe.
 	params, _ := json.Marshal(map[string]any{
-		"deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
+		"setup_ufw": q.UFW, "publish_inkdown": q.Inkdown, "deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
 		"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
 	if _, e := tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,$5,'running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params), mode); e != nil {
 		return e
@@ -494,7 +521,10 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 	if err != nil {
 		return nil, errors.New("Не удалось поставить задачу агенту.")
 	}
-	_, res, _, err := j.api.waitAgentTask(ctx, j.node, id, 10*time.Minute)
+	_, res, detail, err := j.api.waitAgentTask(ctx, j.node, id, 10*time.Minute)
+	if err != nil && kind == "ufw.bootstrap" && detail != "" && len(detail) <= 512 {
+		return nil, errors.New("UFW · " + detail)
+	}
 	if err != nil {
 		clean, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
