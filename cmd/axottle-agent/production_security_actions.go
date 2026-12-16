@@ -263,11 +263,22 @@ func nodeSecurityAction(ctx context.Context, p nativePolicy, t productionTask) (
 	}
 	run, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	checkAPI := c.kind == "crowdsec.service_action" && (q.Action == "restart" || q.Action == "reload")
+	if checkAPI {
+		if err = prepareCrowdSec(run, p); err != nil {
+			return nil, err
+		}
+	}
 	cmd := exec.CommandContext(run, c.program, c.args...)
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 	cmd.WaitDelay = time.Second
 	if err = cmd.Run(); err != nil {
 		return nil, fmt.Errorf("%s: %w", c.plan.Summary, err)
+	}
+	if checkAPI {
+		if err = crowdSecReady(run, nodeStatusCommand); err != nil {
+			return nil, err
+		}
 	}
 	result := cascadeFirewallResult{Applied: true, CheckedAt: time.Now().UTC(), Plan: c.plan, Output: c.plan.Summary}
 	receipt.Result = &result

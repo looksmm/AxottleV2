@@ -12,7 +12,7 @@ import (
 // Both mutations take the node row lock before inspecting the queue.
 func checkSiteQueue(ctx context.Context, tx *sql.Tx, node string) error {
 	var busy bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_tasks WHERE node_id=$1 AND kind IN ('decoy.install','decoy.remove') AND status IN ('pending','leased','running'))`, node).Scan(&busy)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_tasks WHERE node_id=$1 AND (kind IN ('decoy.install','decoy.remove') OR (kind='webserver.config' AND payload_json->>'action'='site_rebind')) AND status IN ('pending','leased','running'))`, node).Scan(&busy)
 	if err != nil {
 		return err
 	}

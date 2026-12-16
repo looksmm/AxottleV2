@@ -455,6 +455,13 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if removing {
 		return true, errors.New("Сначала завершите начатое удаление Flow в проекте.")
 	}
+	var switching bool
+	if err := lock.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM agent_tasks t JOIN nodes n ON n.id=t.node_id WHERE n.project_id=$1 AND t.kind='webserver.config' AND t.payload_json->>'action'='site_rebind' AND t.status IN ('pending','leased','running'))`, project).Scan(&switching); err != nil {
+		return true, err
+	}
+	if switching {
+		return true, errors.New("Дождитесь завершения смены домена на ноде.")
+	}
 	var previousVersion string
 	var previousNumber int
 	err = lock.QueryRowContext(ctx, `SELECT o.version_id,o.version_number FROM core_flow_apply_operations o JOIN connection_bundles b ON b.id=o.flow_id AND b.project_id=o.project_id AND b.active_version_id=o.version_id WHERE o.project_id=$1 AND o.flow_id=$2 AND o.plan_id=$3 AND o.revision=$4 AND o.status='applied'`, project, flow, planID, plan.Revision).Scan(&previousVersion, &previousNumber)

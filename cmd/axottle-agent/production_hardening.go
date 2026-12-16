@@ -199,7 +199,10 @@ func nativeSecurityProfile(ctx context.Context, p nativePolicy, t productionTask
 			err = applyBaseline(ctx)
 			r.Sysctl = err == nil
 		case "fail2ban", "crowdsec":
-			if p.manageNodePackages {
+			if module == "crowdsec" {
+				err = prepareCrowdSec(ctx, p)
+			}
+			if err == nil && p.manageNodePackages {
 				_, _, err = systemPackages().ensure(ctx, module)
 			}
 			if err == nil {
@@ -210,6 +213,9 @@ func nativeSecurityProfile(ctx context.Context, p nativePolicy, t productionTask
 				if !ok {
 					err = errors.New("служба не подтвердила запуск")
 				}
+			}
+			if err == nil && module == "crowdsec" {
+				err = crowdSecReady(ctx, nodeStatusCommand)
 			}
 		case "smtp_lockdown", "ufw_firewall":
 			if module == "ufw_firewall" && !q.ConfirmFirewall {

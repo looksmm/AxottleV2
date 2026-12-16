@@ -192,24 +192,25 @@ func existingSiteIP(domain string) string {
 	}
 	return ""
 }
+
+// Keep 127.0.0.1:8080 free for CrowdSec LAPI, even when it is installed later.
 func chooseSiteIP() (string, error) {
-	for _, ip := range []string{primarySiteIP, secondarySiteIP} {
-		l, err := net.Listen("tcp4", ip+":8080")
-		if err == nil {
-			l.Close()
-			return ip, nil
-		}
-		// A different managed Nginx vhost can share this listener. Verify
-		// the socket owner too: an inactive config can outlive its service.
-		raw, ok := nodeStatusCommand(context.Background(), "ss", "-Hltnp", "sport", "=", "8080")
-		if ok {
-			for l := range strings.SplitSeq(raw, "\n") {
-				f := strings.Fields(l)
-				if len(f) >= 6 && f[3] == ip+":8080" && strings.Contains(f[5], `("nginx",pid=`) {
-					return ip, nil
-				}
+	ip := secondarySiteIP
+	l, err := net.Listen("tcp4", ip+":8080")
+	if err == nil {
+		l.Close()
+		return ip, nil
+	}
+	// A different managed Nginx vhost can share this listener. Verify
+	// the socket owner too: an inactive config can outlive its service.
+	raw, ok := nodeStatusCommand(context.Background(), "ss", "-Hltnp", "sport", "=", "8080")
+	if ok {
+		for l := range strings.SplitSeq(raw, "\n") {
+			f := strings.Fields(l)
+			if len(f) >= 6 && f[3] == ip+":8080" && strings.Contains(f[5], `("nginx",pid=`) {
+				return ip, nil
 			}
 		}
 	}
-	return "", errors.New("оба локальных адреса сайта на TCP/8080 заняты другими службами")
+	return "", errors.New("локальный адрес сайта 127.0.0.2:8080 занят другой службой")
 }

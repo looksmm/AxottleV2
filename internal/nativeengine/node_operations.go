@@ -79,6 +79,9 @@ func (a *APIPlane) handleNodeOperations(w http.ResponseWriter, r *http.Request) 
 		a.handleNodeGeoAssetAction(w, r, nodeID, parts[1])
 		return true
 
+	case len(parts) == 4 && parts[1] == "domains" && agentIDPattern.MatchString(parts[2]) && parts[3] == "activate" && r.Method == http.MethodPost:
+		a.activateNodeDomain(w, r, nodeID, parts[2], false)
+		return true
 	// POST /api/v1/nodes/{id}/domains/{domId}/check
 	case len(parts) == 4 && parts[1] == "domains" && agentIDPattern.MatchString(parts[2]) && parts[3] == "check" && r.Method == http.MethodPost:
 		a.handleCheckNodeDomainDNS(w, r, nodeID, parts[2])
@@ -525,13 +528,13 @@ func (a *APIPlane) handleInspectNodeDomainCert(w http.ResponseWriter, r *http.Re
 
 	dialer := &net.Dialer{Timeout: 6 * time.Second}
 	conn, dialErr := tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(domain, "443"), &tls.Config{
-		ServerName:         domain,
-		InsecureSkipVerify: true, // inspecting whatever cert is presented (may be expired/self-signed)
+		ServerName: domain,
+		MinVersion: tls.VersionTLS12,
 	})
 	if dialErr != nil {
 		errMsg := dialErr.Error()
 		_, _ = a.db.ExecContext(r.Context(), `
-			UPDATE node_domains SET cert_checked_at = now(), cert_last_error = $2, updated_at = now() WHERE id = $1`,
+			UPDATE node_domains SET cert_checked_at = now(), cert_last_error = $2, cert_issuer='', cert_not_after=NULL,updated_at = now() WHERE id = $1`,
 			domID, errMsg)
 		w.Header().Set("X-Axottle-Engine", "native-go")
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -562,7 +565,7 @@ func (a *APIPlane) handleInspectNodeDomainCert(w http.ResponseWriter, r *http.Re
 		UPDATE nodes
 		SET cert_issuer = $2, cert_not_after = $3, cert_days_left = $4, cert_serial_hex = $5,
 		    cert_checked_at = now(), cert_last_error = '', updated_at = now()
-		WHERE id = $1 AND (domain = $6 OR coalesce(domain,'') = '')`,
+		WHERE id = $1 AND domain = $6`,
 		nodeID, issuer, leaf.NotAfter, daysLeft, serialHex, domain)
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -608,8 +611,15 @@ func (a *APIPlane) handleIssueNodeDomainCert(w http.ResponseWriter, r *http.Requ
 	taskID, res, errMsg, err := a.runAgentTaskSync(r.Context(), nodeID, "cert.issue", body, op.Username, 90*time.Second)
 	a.recordAudit(r.Context(), op, "domain.cert_issue", "node", nodeID, domain, "Выпуск сертификата для "+domain, err == nil && errMsg == "")
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	if err != nil || errMsg != "" {
+		writeJSON(w, 502, map[string]any{"ok": false, "task_id": taskID, "domain": domain, "error": errMsg})
+		return
+	}
+	if res["test"] == false && res["domain"] == domain && a.activateNodeDomain(w, r, nodeID, domID, true) {
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": err == nil && errMsg == "", "task_id": taskID, "domain": domain, "result": res, "error": errMsg,
+		"ok": true, "task_id": taskID, "domain": domain, "result": res, "error": errMsg,
 	})
 }
 

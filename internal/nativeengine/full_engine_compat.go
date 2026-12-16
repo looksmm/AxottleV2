@@ -432,8 +432,18 @@ func (a *APIPlane) handleCreateNodeDomain(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "domain is required"})
 		return
 	}
+	req.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.Domain), "."))
+	if len(req.Domain) > 253 || !installHost.MatchString(req.Domain) || strings.HasSuffix(req.Domain, ".local") || strings.HasSuffix(req.Domain, ".internal") {
+		writeJSON(w, 400, map[string]string{"error": "Укажите доменное имя без протокола и пути."})
+		return
+	}
+	tx := a.domainEdit(w, r, nodeID)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback()
 	id := "nd_" + randomHex(12)
-	_, err := a.db.ExecContext(r.Context(), `
+	_, err := tx.ExecContext(r.Context(), `
 		INSERT INTO node_domains (id, node_id, domain, managed, dns_mode, cert_mode, created_at, updated_at)
 		VALUES ($1, $2, $3, true, $4, $5, now(), now())`,
 		id, nodeID, strings.TrimSpace(req.Domain), req.DNSMode, req.CertMode,
@@ -442,8 +452,12 @@ func (a *APIPlane) handleCreateNodeDomain(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "domain already exists"})
 		return
 	}
+	if tx.Commit() != nil {
+		writeJSON(w, 500, map[string]string{"error": "domain write failed"})
+		return
+	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "node_id": nodeID, "domain": strings.TrimSpace(req.Domain)})
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "node_id": nodeID, "domain": req.Domain})
 }
 
 func (a *APIPlane) handleDeleteNodeDomain(w http.ResponseWriter, r *http.Request, nodeID, domID string) {
@@ -459,8 +473,29 @@ func (a *APIPlane) handleDeleteNodeDomain(w http.ResponseWriter, r *http.Request
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
 	}
-	result, err := a.db.ExecContext(r.Context(), `DELETE FROM node_domains WHERE id = $1 AND node_id = $2`, domID, nodeID)
+	tx := a.domainEdit(w, r, nodeID)
+	if tx == nil {
+		return
+	}
+	defer tx.Rollback()
+	var primary bool
+	if tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM nodes n JOIN node_domains d ON n.id=d.node_id AND lower(n.domain)=d.domain WHERE n.id=$1 AND d.id=$2)`, nodeID, domID).Scan(&primary) != nil {
+		writeJSON(w, 500, map[string]string{"error": "domain lookup failed"})
+		return
+	}
+	if primary {
+		var used bool
+		if tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM node_config_contributions WHERE node_id=$1 AND status='active')`, nodeID).Scan(&used) != nil || used {
+			writeJSON(w, 409, map[string]string{"error": errDomainBusy.Error()})
+			return
+		}
+	}
+	result, err := tx.ExecContext(r.Context(), `DELETE FROM node_domains WHERE id = $1 AND node_id = $2`, domID, nodeID)
 	if !changedRow(w, result, err) {
+		return
+	}
+	if tx.Commit() != nil {
+		writeJSON(w, 500, map[string]string{"error": "domain write failed"})
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")

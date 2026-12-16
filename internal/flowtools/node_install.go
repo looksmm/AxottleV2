@@ -160,7 +160,7 @@ func HealRecentCertStatuses(ctx context.Context, db *sql.DB) {
 		WHERE t.kind = 'cert.issue'
 		  AND t.status = 'succeeded'
 		  AND t.created_at > now() - interval '48 hours'
-		  AND n.cert_not_after IS NULL
+		  AND t.result_json->>'domain'=n.domain AND t.result_json->>'test'='false' AND n.cert_not_after IS NULL
 		ORDER BY t.node_id, t.created_at DESC
 		LIMIT 20`)
 	if err != nil {
@@ -194,40 +194,15 @@ func applyCertResultToNode(ctx context.Context, db *sql.DB, nodeID string, resul
 		return
 	}
 	exp, ok := parseCertExpiresAt(res.ExpiresAt)
-	if !ok {
-		exp = time.Now().UTC().Add(89 * 24 * time.Hour)
+	domain := strings.TrimSpace(res.Domain)
+	if !ok || domain == "" || time.Until(exp) <= 0 || res.CertPath != "/etc/letsencrypt/live/"+domain+"/fullchain.pem" {
+		return
 	}
 	days := int(math.Floor(time.Until(exp).Hours() / 24))
-	if days < 0 {
-		days = 0
-	}
-	source := "certbot"
-	if strings.TrimSpace(res.CertPath) != "" {
-		source = "file:" + strings.TrimSpace(res.CertPath)
-	}
-	domain := strings.TrimSpace(res.Domain)
-	if domain != "" {
-		_, _ = db.ExecContext(ctx, `
-			UPDATE nodes
-			SET cert_issuer = COALESCE(NULLIF(cert_issuer, ''), 'Let''s Encrypt'),
-			    cert_not_after = COALESCE(cert_not_after, $2),
-			    cert_days_left = COALESCE(cert_days_left, $3),
-			    cert_dns_names = CASE WHEN cert_dns_names IS NULL OR cardinality(cert_dns_names)=0 THEN ARRAY[$4]::text[] ELSE cert_dns_names END,
-			    cert_checked_at = COALESCE(cert_checked_at, now()),
-			    cert_source = COALESCE(NULLIF(cert_source, ''), $5),
-			    cert_last_error = NULL
-			WHERE id = $1 AND cert_not_after IS NULL`,
-			nodeID, exp, days, domain, source)
-	} else {
-		_, _ = db.ExecContext(ctx, `
-			UPDATE nodes
-			SET cert_issuer = COALESCE(NULLIF(cert_issuer, ''), 'Let''s Encrypt'),
-			    cert_not_after = COALESCE(cert_not_after, $2),
-			    cert_days_left = COALESCE(cert_days_left, $3),
-			    cert_checked_at = COALESCE(cert_checked_at, now()),
-			    cert_source = COALESCE(NULLIF(cert_source, ''), $4),
-			    cert_last_error = NULL
-			WHERE id = $1 AND cert_not_after IS NULL`,
-			nodeID, exp, days, source)
-	}
+	_, _ = db.ExecContext(ctx, `UPDATE nodes SET cert_issuer='Let''s Encrypt',cert_not_after=$2,cert_days_left=$3,
+	cert_dns_names=ARRAY[$4]::text[],cert_checked_at=now(),cert_source=$5,cert_serial_hex='',cert_last_error=''
+	WHERE id=$1 AND domain=$4 AND cert_not_after IS DISTINCT FROM $2
+	AND EXISTS(SELECT FROM node_domains WHERE node_id=$1 AND domain=$4)`, nodeID, exp, days, domain, "file:"+res.CertPath)
+	_, _ = db.ExecContext(ctx, `UPDATE node_domains SET cert_not_after=$2,cert_issuer='Let''s Encrypt',cert_checked_at=now(),cert_last_error='',updated_at=now()
+	WHERE node_id=$1 AND domain=$3 AND cert_not_after IS DISTINCT FROM $2`, nodeID, exp, domain)
 }

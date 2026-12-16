@@ -165,12 +165,34 @@ func installSecurityService(ctx context.Context, policy nativePolicy, raw json.R
 	if err := nodePackageSupport(); err != nil {
 		return nil, err
 	}
+	if p.Service == "crowdsec" && policy.ReceiptDir != "" {
+		lock, e := lockServiceChanges(policy.ReceiptDir)
+		if e != nil {
+			return nil, e
+		}
+		defer lock.Close()
+		if e = prepareCrowdSec(ctx, policy); e != nil {
+			return nil, e
+		}
+	}
 	state, changed, err := systemPackages().ensure(ctx, p.Service)
 	if err != nil {
 		return nil, err
 	}
 	active, ok := nodeStatusCommand(ctx, "systemctl", "is-active", "--", p.Service+".service")
 	started := ok && strings.TrimSpace(active) == "active"
+	if p.Service == "crowdsec" {
+		if !started {
+			if _, err := runSystemctl(ctx, "start", "--", "crowdsec.service"); err != nil {
+				return nil, errors.New("CrowdSec установлен, но не запустился. Проверьте журнал crowdsec.service и занятость 127.0.0.1:8080")
+			}
+			changed = true
+		}
+		if err = crowdSecReady(ctx, nodeStatusCommand); err != nil {
+			return nil, err
+		}
+		started = true
+	}
 	if p.Service == "ufw" {
 		status, ok := nodeStatusCommand(ctx, "/usr/sbin/ufw", "status")
 		started = ok && strings.HasPrefix(status, "Status: active")

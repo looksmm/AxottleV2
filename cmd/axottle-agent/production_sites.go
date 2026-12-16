@@ -244,7 +244,11 @@ func siteIndexProbe(ctx context.Context, domain, hash, url, bind string) error {
 	transport := &http.Transport{Proxy: nil}
 	if bind != "" {
 		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(bind, "8443"))
+			_, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(bind, port))
 		}
 	}
 	defer transport.CloseIdleConnections()

@@ -858,6 +858,14 @@ func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 
+	if status == "succeeded" && kind == "webserver.config" && ident.NodeID != "" {
+		status, err = finishDomainSwitch(ctx, tx, ident.NodeID, taskID, ident.ID, resJSON)
+		if err != nil {
+			log.Printf("native-agent domain result update failed id=%s: %v", taskID, err)
+			writeJSON(w, 503, map[string]string{"error": "domain result write failed"})
+			return
+		}
+	}
 	if kind == "decoy.install" && ident.NodeID != "" {
 		if err := finishSite(ctx, tx, ident.NodeID, taskID, status, resJSON); err != nil {
 			log.Printf("native-agent site result update failed id=%s: %v", taskID, err)
