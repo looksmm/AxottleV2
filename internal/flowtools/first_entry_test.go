@@ -135,7 +135,12 @@ func TestFlowSiteApply(t *testing.T) {
 				req := body.(map[string]any)
 				kind := req["kind"].(string)
 				var v any
-				if kind == "listener.inspect" {
+				if kind == "ufw.management.apply" {
+					if !patched || !agenttasks.IsFlowSite(r.Context()) || req["payload"].(map[string]any)["cleanup_starter"] != true {
+						t.Fatal("cleanup before verified binding")
+					}
+					v = map[string]any{"removed": []string{"1234/tcp"}}
+				} else if kind == "listener.inspect" {
 					owners := []any{}
 					if patched {
 						owners = append(owners, map[string]any{"process": "xray"})

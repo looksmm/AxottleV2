@@ -101,6 +101,11 @@ func Stage(c string) string {
 	}
 	return "нет данных"
 }
+
+// RefreshReadings recomputes freshness on an inventory copy. The UI never advances incident counters.
+func (s *State) RefreshReadings(now time.Time, p healthpolicy.Policy, names map[string]string) {
+	s.summarize(now.Unix(), p, names)
+}
 func (s *State) summarize(now int64, p healthpolicy.Policy, peers map[string]string) {
 	var lines []string
 	var bad, unknown, retired, pending, recovering bool

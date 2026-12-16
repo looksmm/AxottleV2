@@ -72,7 +72,7 @@ func fixtureRequest(method, path, body string) *http.Request {
 }
 
 func TestRestoreCompileAndApply(t *testing.T) {
-	db := engineFixture(t, "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans core_flow_apply_operations health_unit_status nodes node_ips node_config_contributions flow_generated_resources audit_log remnawave_connections")
+	db := engineFixture(t, "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans core_flow_apply_operations health_unit_status nodes node_ips node_config_contributions flow_generated_resources audit_log remnawave_connections system_settings")
 	api := nativeengine.NewAPIPlane(db, nil)
 	service := LocalReality{Database: db}
 	var observedPort atomic.Int32
@@ -236,6 +236,16 @@ func TestRestoreCompileAndApply(t *testing.T) {
 		t.Fatal(got)
 	}
 	config(native, "PUT", `{"fingerprint":""}`, 200)
+	config(native, "PUT", `{"xhttp":{"managed":true,"maxConcurrency":"20","maxConnections":"2-6"}}`, 400)
+	config(native, "PUT", `{"xhttp":{"managed":true,"mode":"stream-one","maxConnections":"2-6","hKeepAlivePeriod":600}}`, 200)
+	config(native, "PUT", `{"preset":{"action":"create","name":"transport"}}`, 200)
+	config(native, "PUT", `{"xhttp":{"managed":true}}`, 200)
+	config(native, "PUT", `{"preset":{"action":"apply","name":"transport"}}`, 200)
+	var conn string
+	if err := db.QueryRow("select xhttp->>'maxConnections' from axottle_flow_configurator where bundle_id='flow'").Scan(&conn); err != nil || conn != "2-6" {
+		t.Fatal("missing transport preset", err)
+	}
+	config(native, "PUT", `{"xhttp":{}}`, 200)
 	read := func(r *http.Request, path string, out any) int { code, _ := api.TryReadJSON(r, path, out); return code }
 	for _, tc := range []struct {
 		path, body string

@@ -435,12 +435,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		flowtools.Styles(w, r)
 		return
 	}
-	if r.URL.Path == "/selfsteal-preview/inkdown" && (r.Method == "GET" || r.Method == "HEAD") {
+	if slug, ok := strings.CutPrefix(r.URL.Path, "/selfsteal-preview/"); ok && selfsteal.Files(slug) != nil && (r.Method == "GET" || r.Method == "HEAD") {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "sandbox allow-scripts allow-downloads; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if r.Method == "GET" {
-			io.WriteString(w, selfsteal.Files("inkdown")["index.html"])
+			io.WriteString(w, selfsteal.Files(slug)["index.html"])
 		}
 		return
 	}

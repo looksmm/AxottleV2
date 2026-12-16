@@ -186,6 +186,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		a.telegramSettings(w, r)
 		return true
 	}
+	if !a.HasEngine && p == "/api/v1/security/readiness" {
+		a.readinessPanel(w, r)
+		return true
+	}
 	if !a.HasEngine && (p == "/api/v1/security/overview" || p == "/api/v1/security/check" || p == "/api/v1/security/schedule") {
 		a.securityPanel(w, r)
 		return true
@@ -788,6 +792,10 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 			writeJSON(w, 403, map[string]string{"error": "Flow-only site operation"})
 			return
 		}
+	}
+	if (kind == "ufw.management.apply" || kind == "ufw.management.inspect") && !agenttasks.IsFlowSite(r.Context()) {
+		writeJSON(w, 403, map[string]string{"error": "use security readiness"})
+		return
 	}
 	if kind == "availability.check" {
 		writeJSON(w, 403, map[string]string{"error": "scheduler-only diagnostic"})

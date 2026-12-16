@@ -12,6 +12,6 @@ func Files(slug string) map[string]string {
 	case "inkdown":
 		return map[string]string{"index.html": inkdown, "robots.txt": "User-agent: *\nDisallow: /\n"}
 	default:
-		return nil
+		return utilitySite(slug)
 	}
 }

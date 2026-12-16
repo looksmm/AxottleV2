@@ -7,7 +7,9 @@ import (
 	"crypto/ecdh"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"net/url"
 	"regexp"
 	"slices"
@@ -20,6 +22,7 @@ import (
 type getFunc func(context.Context, string, any) error
 
 type host struct {
+	XHTTPExtra                                                                               json.RawMessage `json:"xhttpExtraParams"`
 	UUID, Remark, Address, Host, SNI, Path, Fingerprint, SecurityLayer, XrayJSONTemplateUUID string
 	IsHidden, IsDisabled, OverrideSniFromAddress, KeepSniBlank                               bool
 	Port, VlessRouteID                                                                       int
@@ -186,12 +189,33 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		public := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
 		// Whitelist transport fields. In particular do not inherit sockopt,
 		// downloadSettings, DNS, local listeners or proxy chaining.
+		xs := map[string]any{"mode": first(x.Mode, "auto"), "host": first(h.Host, x.Host), "path": first(h.Path, x.Path)}
+		var extra struct {
+			Padding string           `json:"xPaddingBytes"`
+			Mux     flowconfig.XHTTP `json:"xmux"`
+		}
+		if json.Unmarshal(h.XHTTPExtra, &extra) == nil {
+			v := extra.Mux
+			v.Managed = true
+			v.Padding = extra.Padding
+			if v.Connections == "0" {
+				v.Connections = ""
+			}
+			if v.Concurrency == "0" {
+				v.Concurrency = ""
+			}
+			if v.Valid() {
+				if opts := v.Extra(nil); opts != nil {
+					xs["extra"] = opts
+				}
+			}
+		}
 		return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 			"protocol": "vless",
 			"settings": map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
 			"streamSettings": map[string]any{"network": "xhttp", "security": "reality",
 				"realitySettings": map[string]string{"serverName": first(h.SNI, r.ServerNames[0]), "fingerprint": first(h.Fingerprint, "chrome"), "publicKey": public, "shortId": sid},
-				"xhttpSettings":   map[string]string{"mode": first(x.Mode, "auto"), "host": first(h.Host, x.Host), "path": first(h.Path, x.Path)}},
+				"xhttpSettings":   xs},
 		}}
 	}
 	return skip("inbound_missing")

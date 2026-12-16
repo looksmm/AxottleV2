@@ -73,8 +73,10 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
-	UFW     bool `json:"setup_ufw"`
-	Inkdown bool `json:"publish_inkdown"`
+	SSHFrom []netip.Addr `json:"ssh_sources"`
+	APIFrom []netip.Addr `json:"api_sources"`
+	UFW     bool         `json:"setup_ufw"`
+	Inkdown bool         `json:"publish_inkdown"`
 	setupSSH
 	Notes    string            `json:"notes"`
 	Name     string            `json:"name"`
@@ -102,6 +104,16 @@ func (q *setupRequest) normalize() bool {
 }
 
 func (q setupRequest) valid() bool {
+	for _, ips := range [][]netip.Addr{q.SSHFrom, q.APIFrom} {
+		if len(ips) > 16 || len(ips) > 0 && !q.UFW {
+			return false
+		}
+		for _, ip := range ips {
+			if !ip.IsGlobalUnicast() || ip.Is4In6() || ip.Zone() != "" {
+				return false
+			}
+		}
+	}
 	if (q.UFW || q.Inkdown) && q.Mode != "create_new" || q.Inkdown && (q.Cert != "auto_issue" || q.Port == 443 || q.NodePort == 443) {
 		return false
 	}
@@ -146,6 +158,37 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	pid, allowed := a.requestProjectID(r.Context(), op, r)
 	if !allowed || pid == "" || !canSetup(op) {
 		fail(403, "Нужны права на создание, просмотр и управление нодами и управление Remnawave в выбранном проекте.")
+		return
+	}
+	if action == "sources" {
+		var in struct {
+			Conn string `json:"connection_id"`
+		}
+		if decodeJSONLimit(r, &in, 512) != nil || !agentIDPattern.MatchString(in.Conn) {
+			fail(400, "Проверьте подключение")
+			return
+		}
+		// Only reuse matching, explicitly confirmed management changes made on
+		// this connection. An observed socket alone cannot seed a trusted IP.
+		var raw []byte
+		err := a.db.QueryRowContext(r.Context(), `WITH verified AS (
+ SELECT DISTINCT t.payload_json->'api_sources' AS ips
+ FROM nodes n JOIN agent_tasks t ON t.node_id=n.id JOIN agents ag ON ag.id=t.agent_id AND ag.node_id=n.id
+ WHERE n.project_id=$1 AND n.connection_id=$2 AND n.status='active' AND n.management_mode='axottle_managed'
+ AND t.kind='ufw.management.apply' AND t.status='succeeded' AND t.finished_at>now()-interval '30 days'
+ AND t.payload_json->>'axottle_expected_agent_id'=ag.id AND t.payload_json->>'node_port'=n.node_port::text
+ AND jsonb_typeof(t.payload_json->'api_sources')='array'
+ ) SELECT ips FROM verified WHERE (SELECT count(*) FROM verified)=1`, pid, in.Conn).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			storageFailure(w)
+			return
+		}
+		var addresses []netip.Addr
+		if err == nil && json.Unmarshal(raw, &addresses) != nil {
+			storageFailure(w)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"api_sources": addresses})
 		return
 	}
 	s := a.install
@@ -468,6 +511,9 @@ func (j *setupJob) run() {
 	summary := "Установка по SSH"
 	if j.registration {
 		summary = "Регистрация резервной ноды в Remnawave"
+	}
+	if status == "success" && j.q.Mode == "create_new" && j.api.agents != nil {
+		_, _ = j.api.startNodeRegionCheck(done, j.node, j.project)
 	}
 	j.api.recordAudit(done, j.op, "node.install.finish", "node", j.node, j.q.Name, summary, status == "success")
 }

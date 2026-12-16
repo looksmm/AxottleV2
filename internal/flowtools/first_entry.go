@@ -208,7 +208,7 @@ func (s *LocalReality) planFirstEntries(r *http.Request, read Reader, project st
 			}
 			p.FirstEntries[id] = x
 			doc["first_entries"] = p.FirstEntries
-			issue("flow.first_entry", "warning", "При применении Flow снимет с этой ноды тестовый Shadowsocks на 1234 и назначит VLESS на TCP/443. Профиль Primary сохранится. Для SelfSteal останутся HTTP на 80 и локальный HTTPS на 127.0.0.1:8443.")
+			issue("flow.first_entry", "warning", "При применении Flow снимет с этой ноды тестовый Shadowsocks на 1234 и назначит VLESS на TCP/443. Профиль Primary сохранится. Агент снимет общие разрешения UFW для свободного 1234. Для SelfSteal останутся HTTP на 80 и локальный HTTPS на 127.0.0.1:8443.")
 		}
 	}
 }

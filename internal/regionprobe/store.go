@@ -221,6 +221,33 @@ func (s Service) View(ctx context.Context, pid string, manage bool) (map[string]
 	}
 	return map[string]any{"items": []any{}, "project": pid, "can_manage": manage, "nodes": nodes, "probes": providers, "providers": []any{}, "scheduler": h.Scheduler, "telegram": ready && h.Has("telegram") && h.Scheduler, "now": time.Now().Unix()}, nil
 }
+
+// CurrentIW only uses an enabled, consented target matching the current node IP and port.
+func CurrentIW(ctx context.Context, db reader, pid string) (map[string]Reading, error) {
+	p, e := load(ctx, db, pid, IW, false)
+	if e != nil || !p.Policy.Enabled || !p.Policy.Consent {
+		return nil, e
+	}
+	nodes, e := inventory(ctx, db, pid)
+	if e != nil {
+		return nil, e
+	}
+	out := map[string]Reading{}
+	for _, t := range p.Policy.Targets {
+		if t.Port != 443 {
+			continue
+		}
+		for _, n := range nodes {
+			if t.Node == n.ID && t.Address == n.Address {
+				if v, ok := p.Readings[t.key()]; ok {
+					v.Sites = nil
+					out[t.Node] = v
+				}
+			}
+		}
+	}
+	return out, nil
+}
 func day() string { return time.Now().UTC().Format(time.DateOnly) }
 
 var ErrInvalid = errors.New("invalid probe settings")

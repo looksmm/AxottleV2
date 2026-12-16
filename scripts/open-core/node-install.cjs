@@ -37,6 +37,7 @@ function installation(form, domain, fingerprint, active) {
           node_port: Number(form.node_port),
           active_inbounds: active,
           setup_ufw: form.setup_ufw !== false,
+          ...(form.setup_ufw === false ? {} : Object.fromEntries(['api_sources','ssh_sources'].filter(k => form[k]?.trim()).map(k => [k, form[k].trim().split(/[\s,]+/)]))),
           publish_inkdown: Boolean(domain && form.cert_mode === 'auto_issue' && form.publish_inkdown),
         }),
     domain,
@@ -148,6 +149,9 @@ function Wizard({ onClose, onCreated, ui }) {
     if (!conn) return;
     let live = true;
     save(null);
+    if (!attach) api.post(base+'sources',{connection_id:conn}).then(data=>{
+      if(live&&data?.api_sources?.length)set(f=>f.connection_id!==conn||f.api_sources!==undefined?f:{...f,api_sources:data.api_sources.join(', ')});
+    }).catch(()=>{});
     const suffix = '?connection_id=' + encodeURIComponent(conn);
     api
       .get('/api/v1/remnawave/' + (attach ? 'nodes' : 'config-profiles') + suffix)
@@ -427,7 +431,7 @@ function Wizard({ onClose, onCreated, ui }) {
             value: conn,
             options: connections.map((c) => ({ value: c.id, label: c.name })),
             onChange: (id) =>
-              setForm({ ...form, connection_id: id, config_profile_uuid: '', remnawave_node_id: '' }),
+              setForm({ ...form, connection_id: id, api_sources: undefined, config_profile_uuid: '', remnawave_node_id: '' }),
           }),
         h(Panel, {
           ...input,
@@ -633,6 +637,11 @@ function Wizard({ onClose, onCreated, ui }) {
         create && form.setup_ufw !== false && note(t(
           'На чистой ноде разрешим входящие подключения к SSH, Remnanode, выбранным входам и портам сайта. Остальные входящие подключения закроем. Существующие правила сохраним.',
           'On a fresh node, allow inbound SSH, Remnanode, selected inbounds and site ports. Deny other incoming traffic. Preserve existing rules.')),
+        create && form.setup_ufw !== false && note(form.api_sources?.trim() ? 'Remnanode API · '+form.api_sources.trim() : t('Remnanode API будет доступен со всех адресов. Укажите IP источника ниже для ограничения доступа.', 'Remnanode API will allow all sources. Enter a source IP below to restrict access.')),
+        create && form.setup_ufw !== false && h('details',null,
+          h('summary',null,t('Ограничить источники SSH и API','Limit SSH and API sources')),
+          note(t('Укажите отдельные IP через запятую. Для API нужен исходящий IP Remnawave, для SSH включите IP Core. Пустое поле оставляет порт открытым для всех.','Supply comma-separated IP addresses. Include Remnawave for the API and Core for SSH. Empty fields allow any address.')),
+          ...['api_sources','ssh_sources'].map((k,i)=>h('label',{key:k, className:'flex flex-col gap-2'},i?'SSH':'Remnanode API',h('input',{className:'axo-input',value:form[k]||'',placeholder:'IPv4, IPv6',onChange:e=>setForm({...form,[k]:e.target.value})})))),
         siteAvailable && check(
           t('Опубликовать Inkdown по HTTPS на TCP/443', 'Publish Inkdown over HTTPS on TCP/443'),
           !!form.publish_inkdown, value => setForm({ ...form, publish_inkdown: value })),
@@ -696,17 +705,19 @@ function Wizard({ onClose, onCreated, ui }) {
 
 function migrate(root, dest) {
   const recent = '_next/static/chunks/app/new/nodes/page-3700c1db0743bbd6.js';
+  const current169 = '_next/static/chunks/app/new/nodes/page-5841a3e9550555b7.js';
+  const flow169 = require('node:fs').existsSync(require('node:path').join(root, current169));
   const previous = require('node:fs').existsSync(require('node:path').join(root, recent));
   const latest = '_next/static/chunks/app/new/nodes/page-afbf1c8747d7518a.js';
   const upgrade = require('node:fs').existsSync(require('node:path').join(root, latest));
-  const current = previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const current = flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
   const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
       nodes: installed
-        ? [current, previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        ? [current, flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
         : [
             '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
             'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',

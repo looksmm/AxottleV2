@@ -464,3 +464,28 @@ func TestOwnDomainSiteWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestNodeRoleWarningsAndTransport(t *testing.T) {
+	in := balancedPoolInput()
+	original, _, _ := buildDirectCompilePlan(in)
+	in.Roles = map[string]string{"node-ru5": "exit", "node-ne1": "standby"}
+	plan, ok, e := buildDirectCompilePlan(in)
+	if e != nil || !ok || plan["revision"] == original["revision"] {
+		t.Fatal(e, ok)
+	}
+	raw, _ := json.Marshal(plan["issues"])
+	if !strings.Contains(string(raw), "flow.node_role") {
+		t.Fatal(string(raw))
+	}
+	in.Configurator.XHTTP.Managed = true
+	in.Configurator.XHTTP.Mode = "stream-one"
+	in.Configurator.XHTTP.Connections = "2-6"
+	changed, ok, e := buildDirectCompilePlan(in)
+	if e != nil || !ok || plan["revision"] == changed["revision"] {
+		t.Fatal("transport revision")
+	}
+	doc, _ := json.Marshal(changed)
+	if strings.Count(string(doc), `"mode":"stream-one"`) < 2 || strings.Contains(string(doc), `"xmux":`) {
+		t.Fatal("wrong client/server split")
+	}
+}

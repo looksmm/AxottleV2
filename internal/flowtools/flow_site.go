@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -135,6 +136,15 @@ func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnaw
 			return st, ok
 		}, func() error { return rw.reloadBoundListener(wait, *g, tag) })
 		if err == nil {
+			// Never undo a verified listener just because a firewall task failed.
+			// The starter has already passed wizard, profile and reference checks.
+			var report struct {
+				Removed []string `json:"removed"`
+			}
+			req := r.WithContext(agenttasks.WithFlowSite(ctx))
+			if e := s.nodeTask(req, read, cascadeGrant{Node: n.ID, Name: n.Name}, "ufw.management.apply", map[string]any{"cleanup_starter": true, "deadline": time.Now().Add(60 * time.Second).Unix()}, &report); e != nil {
+				log.Printf("Flow starter cleanup deferred node=%s: %v", n.ID, e)
+			}
 			return saved, nil
 		}
 	}

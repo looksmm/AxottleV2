@@ -145,6 +145,7 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		GeoDirect       *geoassets.Policy   `json:"geo_direct"`
 		DeliveryVersion int                 `json:"delivery_version"`
 		Compiler        string              `json:"compiler"`
+		Roles           map[string]string   `json:"node_roles"`
 		Configurator    flowconfig.Settings `json:"configurator"`
 	}
 	if json.Unmarshal([]byte(raw), &cached) != nil {
@@ -155,6 +156,17 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		return nil, false
 	}
 	if cached.Compiler == "direct-go" {
+		if len(cached.Roles) > 0 {
+			roles, e := loadNodeRoles(ctx, db, project)
+			if e != nil {
+				return nil, false
+			}
+			for id, role := range cached.Roles {
+				if roles[id] != role {
+					return nil, false
+				}
+			}
+		}
 		if len(cached.SiteChecks) > 0 {
 			sites, err := projectSites(ctx, db, project)
 			if err != nil || sites == nil {
@@ -251,6 +263,7 @@ type dcPoolMember struct {
 }
 
 type dcCompileInput struct {
+	Roles        map[string]string
 	Sites        map[string]bool
 	GeoDirect    *geoassets.Policy
 	Configurator flowconfig.Settings
@@ -609,10 +622,49 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 		return in, false, err
 	}
 	in.Nodes = nodes
+	in.Roles, err = loadNodeRoles(ctx, db, project)
+	if err != nil {
+		return in, false, err
+	}
 	in.Sites, err = projectSites(ctx, db, project)
 	return in, true, err
 }
 
+func loadNodeRoles(ctx context.Context, db *sql.DB, project string) (map[string]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT n.id,s.value_json->>'role' FROM nodes n JOIN system_settings s ON s.key='node.role.v1.'||n.id WHERE n.project_id=$1 AND n.status<>'removed'`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	roles := map[string]string{}
+	for rows.Next() {
+		var id, role string
+		if err := rows.Scan(&id, &role); err != nil {
+			return nil, err
+		}
+		roles[id] = role
+	}
+	return roles, rows.Err()
+}
+func roleIssue(role string, entry bool, mode string) string {
+	switch role {
+	case "standby":
+		return "Нода в резерве. Проверьте её готовность перед применением."
+	case "entry":
+		if !entry {
+			return "Для ноды выбрана роль входа, здесь она будет выходом."
+		}
+	case "transit":
+		if entry || mode == ConfiguratorModeInjectHosts {
+			return "Нода предназначена только для транзита. Текущая схема разрешает прямое подключение клиентов."
+		}
+	case "exit":
+		if entry {
+			return "Для ноды выбрана роль выхода, здесь она будет входом."
+		}
+	}
+	return ""
+}
 func dcShortHash(parts ...string) string {
 	h := sha256.New()
 	for i, p := range parts {
@@ -670,6 +722,14 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 
 	issues := make([]map[string]any, 0)
+	usedRoles := map[string]string{}
+	checkRole := func(id, block string, entry bool) {
+		role := in.Roles[id]
+		usedRoles[id] = role
+		if msg := roleIssue(role, entry, in.Configurator.Mode); msg != "" {
+			issues = append(issues, map[string]any{"code": "flow.node_role", "severity": "warning", "message": in.Nodes[id].Name + " · " + msg, "block_id": block, "params": map[string]any{"node_id": id, "role": role}})
+		}
+	}
 	if in.Bundle.Mode == "balanced" && len(entryBlocks) == 1 {
 		issues = append(issues, map[string]any{
 			"code":     "balanced.single_entry",
@@ -706,6 +766,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		for _, nid := range nids {
 			if _, exists := in.Nodes[nid]; exists {
 				activeNids = append(activeNids, nid)
+				checkRole(nid, eb.ID, true)
 				if !entryNodeSet[nid] {
 					entryNodeSet[nid] = true
 					entryNodeIDs = append(entryNodeIDs, nid)
@@ -754,6 +815,12 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		entryInboundBlockIDs[tag] = eb.ID
 
 		issues = append(issues, entrySiteChecks(in, activeNids, eb.ID, inb, siteChecks)...)
+		if mode := in.Configurator.XHTTP.Mode; mode != "" {
+			stream, _ := inb["streamSettings"].(map[string]any)
+			if xs, ok := stream["xhttpSettings"].(map[string]any); ok {
+				xs["mode"] = mode
+			}
+		}
 		flowconfig.ConfigureXHTTPPing(inb, in.Configurator.DisableXHTTPPing)
 		entryInbounds = append(entryInbounds, inb)
 		if fp != "" {
@@ -938,6 +1005,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			memberOutTag := fmt.Sprintf("transit-member-%s-%s", dcPrefix12(blk.ID), dcShortHash(in.Bundle.ID, "member", ex.compositeID, ex.nodeID))
 			transitInTag := fmt.Sprintf("transit-%s-%s", dcPrefix12(blk.ID), dcShortHash(in.Bundle.ID, "inbound", ex.compositeID, ex.nodeID))
 
+			checkRole(ex.nodeID, ex.compositeID, false)
 			dial, dialErr := transitDialIPv6(ex.data, node)
 			if dialErr == nil && dial != "" {
 				for _, id := range entryNodeIDs {
@@ -1182,8 +1250,8 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	// Include delivery in the revision even for relay-only and single-entry plans.
 
 	revBytes, _ := json.Marshal(map[string]any{
-		"delivery_version":  directDeliveryVersion,
-		"configurator":      in.Configurator,
+		"delivery_version": directDeliveryVersion,
+		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"bundle_id":         in.Bundle.ID,
 		"version_id":        in.Bundle.DraftVersionID,
 		"mode":              in.Bundle.Mode,
@@ -1208,10 +1276,10 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 
 	doc := map[string]any{
-		"id":                     dcRandomHex16(),
-		"compiler":               "direct-go",
-		"delivery_version":       directDeliveryVersion,
-		"configurator":           in.Configurator,
+		"id":               dcRandomHex16(),
+		"compiler":         "direct-go",
+		"delivery_version": directDeliveryVersion,
+		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"revision":               revision,
 		"bundle_id":              in.Bundle.ID,
 		"version_id":             in.Bundle.DraftVersionID,

@@ -152,6 +152,25 @@ func Check(ctx context.Context, t Target, inspect inspect) (r Sample) {
 	return exchange(ctx, c, t, inspect, r, nil)
 }
 
+// CheckAssigned probes only a public address from the managed inventory.
+// A cascade address need not have an AAAA record. SNI and certificate
+// validation still use the node hostname, and the port is fixed.
+func CheckAssigned(ctx context.Context, t Target) (r Sample) {
+	ip, e := netip.ParseAddr(t.IP)
+	if e != nil || !ip.Is6() || !t.Valid() {
+		return Sample{Code: "unsupported"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	defer func() { r.Elapsed = ms(start) }()
+	c, e := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp6", net.JoinHostPort(t.IP, "443"))
+	if e != nil {
+		return Sample{Code: "tcp"}
+	}
+	defer c.Close()
+	return exchange(ctx, c, t, nil, Sample{TCP: ms(start)}, nil)
+}
 func ms(at time.Time) int { return max(1, int(time.Since(at).Milliseconds())) }
 
 // Count only the handshake on our outgoing socket. The receiving agent sees

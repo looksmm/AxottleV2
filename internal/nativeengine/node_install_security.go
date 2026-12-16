@@ -79,7 +79,7 @@ func (in setupInbound) ports() ([]setupPort, error) {
 }
 func (j *setupJob) setupUFW(ctx context.Context) error {
 	res, err := j.task(ctx, "ufw.bootstrap", map[string]any{
-		"confirmed": true, "ssh_port": j.q.Port, "node_port": j.q.NodePort,
+		"api_sources": j.q.APIFrom, "ssh_sources": j.q.SSHFrom, "confirmed": true, "ssh_port": j.q.Port, "node_port": j.q.NodePort,
 		"http": j.q.Cert == "auto_issue", "https": j.q.Inkdown, "inbounds": j.ports,
 	}, "")
 	if err != nil {

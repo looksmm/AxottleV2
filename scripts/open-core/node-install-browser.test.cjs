@@ -76,6 +76,7 @@ test(
             dns_addresses: [ready ? '192.0.2.1' : '1.1.1.1'],
             message: ready ? '' : 'DNS mismatch',
           },
+          '/api/v1/nodes/install/sources':{api_sources:['192.0.2.9']},
           '/api/v1/nodes/install/host-key': { fingerprint: 'SHA256:' + 'x'.repeat(43) },
           '/api/v1/nodes/install/start': { id: 'checked', recipe_id: 'ok' },
           '/api/v1/setup/status': {
@@ -134,6 +135,7 @@ test(
       ]);
       await page.waitForLoadState('domcontentloaded');
       assert.equal(sent.setup_ufw, true);
+      assert.deepEqual(sent.api_sources, ['192.0.2.9']);
       assert.equal(sent.publish_inkdown, true);
       assert.equal(sent.dns_mode, 'manual');
       assert.equal(sent.cert_mode, 'auto_issue');
@@ -146,7 +148,7 @@ test(
       assert.equal(err.length, 0);
       assert.deepEqual(
         seen.filter((x) => x.startsWith('/api/v1/nodes/install/')).map((x) => x.split('/').pop()),
-        ['standby', 'dns', 'dns', 'host-key', 'start'],
+        ['standby', 'sources', 'dns', 'dns', 'host-key', 'start'],
       );
       await page.goto('https://test.invalid/new/nodes');
       await page.setViewportSize({ width: 390, height: 844 });

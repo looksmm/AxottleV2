@@ -60,6 +60,7 @@ function cfgPresetSummary(preset) {
   return [
     cfgDefaults.find(m=>m.id===preset.mode)?.title||preset.mode,
     preset.fingerprint||'отпечаток блоков',st.type||'стратегия пула',
+    preset.xhttp?.managed && ('XHTTP '+(preset.xhttp.mode||'из блока')+' · XMUX '+(preset.xhttp.maxConnections||preset.xhttp.maxConcurrency||'штатный')),
     typeof preset.disable_xhttp_ping==='boolean' && (preset.disable_xhttp_ping?'XHTTP PING выключен':'XHTTP PING 60/30 с'),
     settings.expected!=null && 'выходов '+settings.expected,
     settings.maxRTT && 'RTT до '+settings.maxRTT,
@@ -148,6 +149,47 @@ function cfgPresetEditor(root,save) {
   };
 }
 
+function transportEditor(advanced,save,say) {
+  const transport=element('div','','axo-cfg-preset-row'),fields={};
+  const transportButtons=element('div','','axo-cfg-preset-row');
+  const applyTransport=flowButton('Сохранить XHTTP','primary');
+  const example=flowButton('Пример · 2–6 соединений','outline');
+  const reset=flowButton('Вернуть параметры Xray','outline');
+  const inputs=[
+    ['mode','Режим нового входа'],['xPaddingBytes','Padding, байт','100-1000'],
+    ['maxConnections','Соединений','2-6'],['maxConcurrency','Потоков на соединение','16-32'],
+    ['cMaxReuseTimes','Повторных использований','300-600'],['hMaxRequestTimes','Запросов','1000-2000'],
+    ['hMaxReusableSecs','Время использования, с','1200-2400'],['hKeepAlivePeriod','Keepalive, с','600']
+  ];
+  for(const [key,title,placeholder] of inputs){
+    const l=element('label','','xj-field');
+    const field=key==='mode'?element('select','','xj-select'):element('input','','xj-input');
+    if(key==='mode'){
+      for(const value of ['','auto','stream-one','stream-up','packet-up']){
+        const opt=element('option',value||'Из блока');opt.value=value;field.append(opt);
+      }
+    }else{field.placeholder=placeholder;field.maxLength=14;}
+    fields[key]=field;l.append(element('span',title),field);transport.append(l);
+  }
+  function fill(settings){for(const [k,f] of Object.entries(fields))f.value=settings[k]||'';}
+  example.addEventListener('click',()=>fill({mode:'stream-one',xPaddingBytes:'100-1000',maxConnections:'2-6',cMaxReuseTimes:'300-600',hMaxRequestTimes:'1000-2000',hMaxReusableSecs:'1200-2400',hKeepAlivePeriod:600}));
+  reset.addEventListener('click',()=>fill({}));
+  applyTransport.addEventListener('click',()=>{
+    const xhttp={managed:true};
+    for(const [k,f] of Object.entries(fields))if(f.value.trim())xhttp[k]=f.value.trim();
+    if(xhttp.maxConnections && xhttp.maxConcurrency){say('Выберите один лимит — соединения или потоки.',true);return;}
+    if(xhttp.hKeepAlivePeriod){
+      const seconds=Number(xhttp.hKeepAlivePeriod);
+      if(!Number.isInteger(seconds)||seconds < -1||seconds>3600){say('Keepalive должен быть целым числом от −1 до 3600.',true);return;}
+      xhttp.hKeepAlivePeriod=seconds;
+    }
+    void save({xhttp});
+  });
+  transportButtons.append(example,reset,applyTransport);
+  advanced.append(element('summary','XHTTP и XMUX · настройки клиента'),element('p','Число или диапазон через дефис. Выберите один лимит — соединения или потоки. Padding от 100 до 1000 байт. Пустые поля при сохранении сбрасывают эти параметры. Общие слушатели сохраняют свой режим. После сохранения пересоберите и примените Flow.','xj-muted'),transport,transportButtons);
+  return {fill,lock(busy){for(const i of [...Object.values(fields),example,reset,applyTransport])i.disabled=busy;}};
+}
+
 async function configuratorEditor(box, flow) {
   const live = opsScope(box);
   const top = element('div', '', 'xj-top');
@@ -177,7 +219,15 @@ async function configuratorEditor(box, flow) {
   const pingHint = element('p', 'После 60 секунд без входящих данных сервер отправляет HTTP/2 PING. Если ответа нет ещё 30 секунд, сервер закрывает соединение. На общем входе действует настройка последнего применённого Flow.', 'xj-muted');
   pingField.hidden = pingHint.hidden = true;
   let pingDisabled = false;
+  const advanced=element('details','','axo-cfg-presets');
+  advanced.hidden=true;
+  let transportUI;
   function readPing(data) {
+    if(data.xhttp&&data.recommended){
+      transportUI??=transportEditor(advanced,save,say);
+      transportUI.fill(data.xhttp);
+      advanced.hidden=false;
+    }
     if (typeof data.disable_xhttp_ping === 'boolean') {
       pingDisabled = data.disable_xhttp_ping;
       pingField.hidden = pingHint.hidden = false;
@@ -192,7 +242,7 @@ async function configuratorEditor(box, flow) {
   let presetUI;
   const service = element('section', '', 'axo-cfg-presets');
   service.hidden = true;
-  box.append(top, grid, field, hint, pingField, pingHint, service, presets, feedback);
+  box.append(top, grid, field, hint, pingField, pingHint, advanced, service, presets, feedback);
 
   let currentMode = 'inject_hosts', fingerprint = '', modes = cfgDefaults, busy = false;
   const labels = {chrome: 'Chrome', firefox: 'Firefox', safari: 'Safari', ios: 'iOS', edge: 'Edge', android: 'Android'};
@@ -209,6 +259,7 @@ async function configuratorEditor(box, flow) {
     fp.disabled = busy;
     ping.value = pingDisabled ? 'off' : 'on';
     ping.disabled = busy;
+    transportUI?.lock(busy);
     presetUI?.lock(busy);
     grid.replaceChildren();
     const active = modes.find(m => m.id === currentMode) || modes[0];
@@ -239,7 +290,7 @@ async function configuratorEditor(box, flow) {
     try {
       const d = await cfgApi(flow, change);
       if (!live()) return;
-      if (('disable_xhttp_ping' in change && d.disable_xhttp_ping !== change.disable_xhttp_ping) ||
+      if ((change.xhttp&&!d.xhttp?.managed)||('disable_xhttp_ping' in change && d.disable_xhttp_ping !== change.disable_xhttp_ping) ||
           ('fingerprint' in change && d.fingerprint !== change.fingerprint) ||
           ('mode' in change && d.mode !== change.mode)) {
         throw Error('Панель не подтвердила изменение. Обновите страницу.');

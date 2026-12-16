@@ -13,11 +13,13 @@ import (
 // Bootstrap is limited to a fresh firewall. An operator's rules, even if
 // inactive, may constrain SSH by source or depend on rule ordering.
 type bootstrapFirewall struct {
-	SSH       uint16 `json:"ssh_port"`
-	Node      uint16 `json:"node_port"`
-	HTTP      bool   `json:"http"`
-	HTTPS     bool   `json:"https"`
-	Confirmed bool   `json:"confirmed"`
+	SSHFrom   []netip.Addr `json:"ssh_sources"`
+	NodeFrom  []netip.Addr `json:"api_sources"`
+	SSH       uint16       `json:"ssh_port"`
+	Node      uint16       `json:"node_port"`
+	HTTP      bool         `json:"http"`
+	HTTPS     bool         `json:"https"`
+	Confirmed bool         `json:"confirmed"`
 	Inbounds  []struct {
 		Port     uint16 `json:"port"`
 		Protocol string `json:"protocol"`
@@ -37,8 +39,28 @@ func (b bootstrapFirewall) rules() ([]string, error) {
 			seen[s] = true
 		}
 	}
-	add(b.SSH, "tcp")
-	add(b.Node, "tcp")
+	for _, item := range []struct {
+		port uint16
+		ips  []netip.Addr
+	}{{b.SSH, b.SSHFrom}, {b.Node, b.NodeFrom}} {
+		if len(item.ips) == 0 {
+			add(item.port, "tcp")
+			continue
+		}
+		if len(item.ips) > 16 {
+			return nil, errors.New("слишком много адресов")
+		}
+		for _, ip := range item.ips {
+			if !cascadeAddress(ip) {
+				return nil, errors.New("неверный адрес источника")
+			}
+			r := sourceRule(ip, item.port)
+			if !seen[r] {
+				seen[r] = true
+				rules = append(rules, r)
+			}
+		}
+	}
 	if b.HTTP {
 		add(80, "tcp")
 	}
@@ -46,7 +68,7 @@ func (b bootstrapFirewall) rules() ([]string, error) {
 		add(443, "tcp")
 	}
 	for _, in := range b.Inbounds {
-		if in.Port == 0 || (in.Protocol != "tcp" && in.Protocol != "udp") {
+		if in.Port == b.Node || in.Port == b.SSH || in.Port == 0 || (in.Protocol != "tcp" && in.Protocol != "udp") {
 			return nil, errors.New("неверный порт или протокол входа")
 		}
 		add(in.Port, in.Protocol)
@@ -81,6 +103,12 @@ func bootstrapUFW(ctx context.Context, p nativePolicy, t productionTask) (any, e
 	sockets, ok := nodeStatusCommand(ctx, "ss", "-Hltnp", "sport", "=", port)
 	if !ok || !sshListener(sockets, port) {
 		return nil, errors.New("не подтверждён слушатель SSH на TCP/" + port)
+	}
+	if len(q.SSHFrom) > 0 {
+		raw, ok := nodeStatusCommand(ctx, "ss", "-Htnp", "state", "established", "sport", "=", port)
+		if !ok || checkSources(q.SSHFrom, managementPeers(raw, port, true), true) != nil {
+			return nil, errors.New("добавьте в список SSH адрес панели и всех активных SSH-подключений")
+		}
 	}
 	return configureFreshFirewall(ctx, rules, func(c context.Context, args ...string) (string, bool) {
 		return nodeStatusCommand(c, "/usr/sbin/ufw", args...)
@@ -137,11 +165,11 @@ func configureFreshFirewall(ctx context.Context, rules []string, run func(contex
 			}
 		}
 		for i := len(written) - 1; i >= 0; i-- {
-			run(clean, "--force", "delete", "allow", written[i])
+			run(clean, append([]string{"--force", "delete", "allow"}, strings.Fields(written[i])...)...)
 		}
 	}()
 	for _, rule := range rules {
-		if _, ok = run(ctx, "allow", rule); !ok {
+		if _, ok = run(ctx, append([]string{"allow"}, strings.Fields(rule)...)...); !ok {
 			return nil, fmt.Errorf("не удалось разрешить %s в UFW", rule)
 		}
 		written = append(written, rule)
@@ -157,13 +185,7 @@ func configureFreshFirewall(ctx context.Context, rules []string, run func(contex
 	if !ok || !strings.HasPrefix(out, "Status: active") || !strings.Contains(out, "Default: deny (incoming), allow (outgoing)") {
 		return nil, errors.New("не подтверждена фильтрация UFW с запретом входящих и разрешением исходящих соединений")
 	}
-	live := map[string]bool{}
-	for line := range strings.SplitSeq(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) >= 4 && f[1] == "ALLOW" && f[2] == "IN" && f[3] == "Anywhere" {
-			live[f[0]] = true
-		}
-	}
+	live := managementLive(out)
 	for _, rule := range rules {
 		if !live[rule] {
 			return nil, fmt.Errorf("UFW не подтвердил правило %s", rule)

@@ -49,15 +49,16 @@ type injectTopology struct {
 }
 
 type remnaHostSummary struct {
-	Address      string `json:"address"`
-	Port         int    `json:"port"`
-	TemplateUUID string `json:"xrayJsonTemplateUuid"`
-	IsDisabled   bool   `json:"isDisabled"`
-	UUID         string `json:"uuid"`
-	ViewPosition *int   `json:"viewPosition"`
-	Remark       string `json:"remark"`
-	IsHidden     bool   `json:"isHidden"`
-	VlessRouteID *int   `json:"vlessRouteId"`
+	Extra        map[string]any `json:"xhttpExtraParams"`
+	Address      string         `json:"address"`
+	Port         int            `json:"port"`
+	TemplateUUID string         `json:"xrayJsonTemplateUuid"`
+	IsDisabled   bool           `json:"isDisabled"`
+	UUID         string         `json:"uuid"`
+	ViewPosition *int           `json:"viewPosition"`
+	Remark       string         `json:"remark"`
+	IsHidden     bool           `json:"isHidden"`
+	VlessRouteID *int           `json:"vlessRouteId"`
 	Inbound      struct {
 		ProfileUUID string `json:"configProfileUuid"`
 		InboundUUID string `json:"configProfileInboundUuid"`

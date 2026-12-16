@@ -622,6 +622,13 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if err != nil {
 		return true, fmt.Errorf("remnawave list hosts: %w", err)
 	}
+	if cfg.XHTTP.Managed && clientTransport.Network == "xhttp" {
+		rw.transport = cfg.XHTTP
+		rw.extras = map[string]map[string]any{}
+		for _, host := range hostsBefore {
+			rw.extras[host.UUID] = host.Extra
+		}
+	}
 	// Inspect all entries before modifying exit profiles or recording an apply.
 	draftPorts := draftGraphPorts(draftGraphRaw)
 	inspectedByNode := make(map[string]map[int]portInspectState)
@@ -2563,11 +2570,13 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 // ---------- Remnawave API client ----------
 
 type remnawaveClient struct {
-	first    map[string]firstEntry
-	bindings map[string]*profileGuard
-	base     string
-	token    string
-	http     *http.Client
+	transport flowconfig.XHTTP
+	extras    map[string]map[string]any
+	first     map[string]firstEntry
+	bindings  map[string]*profileGuard
+	base      string
+	token     string
+	http      *http.Client
 }
 
 type remnaInboundRef struct {
@@ -2815,6 +2824,9 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 			"configProfileUuid":        p.ProfileUUID,
 			"configProfileInboundUuid": p.InboundUUID,
 		},
+	}
+	if c.transport.Managed && !p.Hysteria && p.Path != "" {
+		payload["xhttpExtraParams"] = c.transport.Extra(c.extras[existingHostUUID])
 	}
 	if p.Hysteria {
 		payload["path"] = nil

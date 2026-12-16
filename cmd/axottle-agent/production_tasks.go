@@ -232,6 +232,8 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 		} else {
 			result.Result, err = nativeCascadeRule(ctx, t, policy)
 		}
+	case "ufw.management.inspect", "ufw.management.apply":
+		result.Result, err = managePorts(ctx, policy, t)
 	case "ufw.bootstrap":
 		result.Result, err = bootstrapUFW(ctx, policy, t)
 	case "ufw.status":
