@@ -39,3 +39,25 @@ test('node check shows actual listener, original destination and reason, preserv
 test('leave unrelated codes or malformed diagnostics unchanged',()=>{
   for(const params of ['not json','null','{}'])assert.equal(sandbox.nodeRealityCopy({code:'flow.node_reality_check_failed',params}),undefined);
 });
+
+test('port conflict names both transports and restores the original explanation',()=>{
+  const text=data=>({nodeType:3,data});
+  const title=text('title'),description=text('description'),action=text('action');
+  const code={textContent:'flow.entry_port_conflict'};
+  const message={textContent:'Node A · TCP/443 · VLESS XHTTP + REALITY · VLESS TCP + TLS'};
+  const details={};
+  details.parentElement={matches:()=>true,lastElementChild:details,children:[
+    {firstChild:title},{firstChild:description},
+    {matches:()=>true,firstElementChild:{matches:()=>true},lastChild:action},details
+  ]};
+  const list={parentElement:details,querySelectorAll:()=>[
+    {textContent:'code',nextElementSibling:code},{textContent:'message',nextElementSibling:message}
+  ]};
+  sandbox.describeNodeIssue(list);
+  assert.match(title.data,/несовместим/);
+  assert.equal(description.data,message.textContent);
+  assert.match(action.data,/транспорт/);
+  code.textContent='flow.other_issue';
+  sandbox.describeNodeIssue(list);
+  assert.deepEqual([title.data,description.data,action.data],['title','description','action']);
+});

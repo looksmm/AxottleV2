@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 14
+const directDeliveryVersion = 15
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -293,7 +293,7 @@ func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, 
 	if err = json.Unmarshal(raw, &entries); err != nil {
 		return nil, true, err
 	}
-	s.planFirstEntries(r, read, project, in.Nodes, doc, &entries)
+	s.planBindings(r, read, project, in.Nodes, doc, &entries)
 	raw, err = json.Marshal(doc)
 	if err != nil {
 		return nil, true, err
@@ -1017,7 +1017,11 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			if dialErr != nil {
 				issues = append(issues, map[string]any{"code": "flow.cascade_ipv6_unavailable", "severity": "error", "block_id": ex.compositeID, "message": dialErr.Error()})
 			}
-			outObj, inbObj, fp := buildTransitPair(memberOutTag, transitInTag, ex.data, node, in.Configurator.Fingerprint, dial)
+			effective, moved := currentTransitSite(ex.data, node)
+			if moved {
+				issues = append(issues, map[string]any{"code": "flow.site_moved", "severity": "warning", "field": "reality.dest", "block_id": blk.ID, "message": fmt.Sprintf("%s · сайт перенесён с %s на %s. В плане используются новое имя сервера и цель %s:443.", node.Name, node.formerSite, node.Domain, node.Domain), "params": map[string]any{"node_id": node.ID, "block_ids": []string{ex.compositeID}}})
+			}
+			outObj, inbObj, fp := buildTransitPair(memberOutTag, transitInTag, effective, node, in.Configurator.Fingerprint, dial)
 			entryOutbounds = append(entryOutbounds, outObj)
 			entryOutboundNodeIDs[memberOutTag] = []string{ex.nodeID}
 			entryOutboundBlockIDs[memberOutTag] = ex.compositeID
@@ -1253,6 +1257,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"delivery_version": directDeliveryVersion,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"bundle_id":         in.Bundle.ID,
+		"internal_squad_id": in.Bundle.InternalSquadID,
 		"version_id":        in.Bundle.DraftVersionID,
 		"mode":              in.Bundle.Mode,
 		"balancer_settings": in.Bundle.BalancerSettings,

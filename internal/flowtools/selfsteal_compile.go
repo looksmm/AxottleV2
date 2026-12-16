@@ -56,3 +56,72 @@ func entrySiteChecks(in dcCompileInput, nodes []string, block string, inbound ma
 	}
 	return issues
 }
+
+// Remember a confirmed move even if the historical task is later pruned.
+// Old installs recorded the successful move in the agent journal only.
+func loadSiteMoves(ctx context.Context, db *sql.DB, project string, nodes map[string]nodeMeta) error {
+	var ready bool
+	if err := db.QueryRowContext(ctx, `SELECT to_regclass('decoy_site_deployments') IS NOT NULL AND to_regclass('node_domains') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL`).Scan(&ready); err != nil || !ready {
+		return err
+	}
+	rows, e := db.QueryContext(ctx, `SELECT n.id,prior.domain FROM nodes n JOIN decoy_site_deployments d ON d.node_id=n.id AND d.enabled AND d.domain=n.domain
+ CROSS JOIN LATERAL (SELECT coalesce(d.metadata_json->>'previous_domain',
+ (SELECT t.payload_json->>'From' FROM agent_tasks t WHERE t.node_id=n.id AND t.kind='webserver.config' AND t.status='succeeded'
+ AND t.payload_json->>'action'='site_rebind' AND t.payload_json->>'Deployment'=d.id AND t.payload_json->>'Domain'=n.domain
+ ORDER BY t.created_at DESC LIMIT 1)) AS domain) prior
+ WHERE n.project_id=$1 AND n.status='active' AND prior.domain<>'' AND prior.domain<>n.domain
+ AND NOT EXISTS(SELECT FROM node_domains a WHERE a.node_id=n.id AND lower(a.domain)=lower(prior.domain))`, project)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, old string
+		if e = rows.Scan(&id, &old); e != nil {
+			return e
+		}
+		if n, ok := nodes[id]; ok {
+			n.formerSite = old
+			nodes[id] = n
+		}
+	}
+	return rows.Err()
+}
+
+// Match only the single-name target of the moved site. Leave independent
+// targets, multiple names, custom ports and the stored graph unchanged.
+func followsSiteMove(names []string, target string, n nodeMeta) bool {
+	return n.formerSite != "" && n.Domain != "" && len(names) == 1 && strings.EqualFold(names[0], n.formerSite) && strings.EqualFold(target, n.formerSite+":443")
+}
+
+func currentTransitSite(data map[string]any, n nodeMeta) (map[string]any, bool) {
+	rs, _ := data["reality"].(map[string]any)
+	if !followsSiteMove(sliceStrings(rs["serverNames"]), stringVal(rs["dest"]), n) {
+		return data, false
+	}
+	next := cloneMap(data)
+	rs = next["reality"].(map[string]any)
+	rs["serverNames"] = []any{n.Domain}
+	rs["dest"] = n.Domain + ":443"
+	return next, true
+}
+
+// A verified but unfinished first binding may still contain the former
+// hostname. Do not edit the guard snapshot or any committed/shared listener.
+func pendingExitConfig(g *profileGuard, n nodeMeta) map[string]any {
+	cfg := g.live.Config
+	if !g.pending || cfg == nil || n.formerSite == "" {
+		return cfg
+	}
+	cfg = cloneMap(cfg)
+	for _, raw := range sliceAny(cfg["inbounds"]) {
+		in, _ := raw.(map[string]any)
+		ss, _ := in["streamSettings"].(map[string]any)
+		rs, _ := ss["realitySettings"].(map[string]any)
+		if isExitManagedInboundTag(stringVal(in["tag"])) && followsSiteMove(sliceStrings(rs["serverNames"]), realityTargetOf(in), n) {
+			rs["serverNames"] = []any{n.Domain}
+			setRealityTarget(in, n.Domain+":443")
+		}
+	}
+	return cfg
+}

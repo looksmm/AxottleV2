@@ -13,6 +13,7 @@ import (
 type profileGuard struct {
 	starter    *firstEntry
 	meta       nodeMeta
+	pending    bool
 	beforeBind func() error
 	node       remnaNode
 	live       remnaConfigProfile
@@ -25,44 +26,15 @@ func (c *remnawaveClient) inspectBindings(ctx context.Context, db *sql.DB, proje
 			continue
 		}
 		for _, id := range plan.NodeIDs {
-			n := nodes[id]
-			if n.RemnawaveNodeID == "" {
-				return fmt.Errorf("Нода %s не привязана к Remnawave", n.Name)
-			}
 			if c.bindings[id] != nil {
 				continue
 			}
-			remote, err := c.getNode(ctx, n.RemnawaveNodeID)
-			if err != nil || remote.UUID != n.RemnawaveNodeID || remote.ConfigProfile.ActiveInbounds == nil {
-				return fmt.Errorf("Не удалось подтвердить действующие входы %s в Remnawave. Повторите проверку", n.Name)
-			}
-			var owned bool
-			err = db.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM connection_bundles b JOIN flow_generated_resources r ON r.bundle_id=b.id AND b.active_version_id=r.version_id
- WHERE b.project_id=n.project_id AND r.ownership='managed_by_flow_builder' AND r.resource_type='remnawave_config_profile'
- AND r.metadata_json->>'node_id'=n.id AND coalesce(r.metadata_json->>'connection_id',n.connection_id)=n.connection_id
- AND r.resource_id=$5)
- FROM nodes n WHERE n.project_id=$1 AND n.connection_id=$2 AND n.id=$3 AND n.remnawave_node_id=$4
- AND n.status='active' AND n.management_mode IN ('managed','axottle_managed')`, project, conn, id, remote.UUID, remote.ConfigProfile.ActiveConfigProfileUUID).Scan(&owned)
+			n := nodes[id]
+			remote, err := c.boundNode(ctx, n)
 			if err != nil {
-				return fmt.Errorf("Проверьте привязку агента %s к проекту и подключению Remnawave", n.Name)
+				return err
 			}
-			if x, ok := c.first[id]; ok {
-				if owned || plan.Role != "entry" {
-					return fmt.Errorf("%s · назначение ноды изменилось", n.Name)
-				}
-				actual, cid, e := wizardEntry(ctx, db, project, n)
-				actual.Hash, actual.Site = x.Hash, x.Site
-				if e != nil || cid != conn || x != actual || x.Hash == "" || x.Version == "" || x.Site.Revision == "" {
-					return fmt.Errorf("%s · параметры установки изменились. Пересоберите план", n.Name)
-				}
-				if _, e = x.verify(ctx, c, remote, n); e != nil {
-					return fmt.Errorf("%s · %w", n.Name, e)
-				}
-				c.bindings[id] = &profileGuard{node: remote, starter: &x, meta: n}
-				continue
-			}
-			g, err := c.inspectProfile(ctx, n.Name, remote, owned)
+			g, err := c.guardBinding(ctx, db, project, conn, n, remote, plan.Role)
 			if err != nil {
 				return err
 			}
@@ -70,6 +42,67 @@ func (c *remnawaveClient) inspectBindings(ctx context.Context, db *sql.DB, proje
 		}
 	}
 	return nil
+}
+
+func (c *remnawaveClient) boundNode(ctx context.Context, n nodeMeta) (remnaNode, error) {
+	if n.RemnawaveNodeID == "" {
+		return remnaNode{}, fmt.Errorf("Нода %s не привязана к Remnawave", n.Name)
+	}
+	remote, err := c.getNode(ctx, n.RemnawaveNodeID)
+	if err != nil || remote.UUID != n.RemnawaveNodeID || remote.ConfigProfile.ActiveInbounds == nil {
+		return remnaNode{}, fmt.Errorf("Не удалось подтвердить действующие входы %s в Remnawave. Повторите проверку", n.Name)
+	}
+	return remote, nil
+}
+
+func (c *remnawaveClient) guardBinding(ctx context.Context, db *sql.DB, project, conn string, n nodeMeta, remote remnaNode, role string) (*profileGuard, error) {
+	id := n.ID
+	var owned bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM connection_bundles b JOIN flow_generated_resources r ON r.bundle_id=b.id AND b.active_version_id=r.version_id
+ WHERE b.project_id=n.project_id AND r.ownership='managed_by_flow_builder' AND r.resource_type='remnawave_config_profile'
+ AND r.metadata_json->>'node_id'=n.id AND coalesce(r.metadata_json->>'connection_id',n.connection_id)=n.connection_id
+ AND r.resource_id=$5)
+ FROM nodes n WHERE n.project_id=$1 AND n.connection_id=$2 AND n.id=$3 AND n.remnawave_node_id=$4
+ AND n.status='active' AND n.management_mode IN ('managed','axottle_managed')`, project, conn, id, remote.UUID, remote.ConfigProfile.ActiveConfigProfileUUID).Scan(&owned)
+	if err != nil {
+		return nil, fmt.Errorf("Проверьте привязку агента %s к проекту и подключению Remnawave", n.Name)
+	}
+
+	var receipt profileReceipt
+	if !owned {
+		receipt, err = c.journal.lookup(ctx, id, remote)
+		if err != nil {
+			return nil, fmt.Errorf("%s · %w", n.Name, err)
+		}
+	}
+	if x, ok := c.first[id]; ok && receipt.Profile == "" {
+		if owned || (role == "transit") != x.Transit {
+			return nil, fmt.Errorf("%s · назначение ноды изменилось", n.Name)
+		}
+		actual, cid, e := wizardEntry(ctx, db, project, n)
+		actual.Hash, actual.Site, actual.Transit = x.Hash, x.Site, x.Transit
+		if e != nil || cid != conn || x != actual || x.Hash == "" || !x.Transit && (x.Version == "" || x.Site.Revision == "") {
+			return nil, fmt.Errorf("%s · параметры установки изменились. Пересоберите план", n.Name)
+		}
+		if _, e = x.verify(ctx, c, remote, n); e != nil {
+			return nil, fmt.Errorf("%s · %w", n.Name, e)
+		}
+		return &profileGuard{node: remote, starter: &x, meta: n, pending: true}, nil
+	}
+	g, err := c.inspectProfile(ctx, n.Name, remote, owned || receipt.Profile != "")
+	if err != nil {
+		return nil, err
+	}
+	if receipt.Profile != "" {
+		proof, e := profileProof(conn, remote, g.live)
+		if e != nil || !reflect.DeepEqual(proof, receipt) {
+			return nil, fmt.Errorf("%s · профиль изменён после прерванного применения. Проверьте привязку в Remnawave", n.Name)
+		}
+	}
+	g.meta = n
+	g.pending = !owned
+	return g, nil
 }
 
 func (c *remnawaveClient) inspectProfile(ctx context.Context, name string, n remnaNode, owned bool) (*profileGuard, error) {
@@ -169,7 +202,7 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 		return zero, drift
 	}
 	if g.starter != nil {
-		if saved.UUID == g.starter.Profile || len(ids) != 1 || !g.canReplace(saved.Config) || saved.Inbounds[0].Tag != stringVal(cloneMap(sliceAny(config["inbounds"])[0])["tag"]) {
+		if saved.UUID == g.starter.Profile || !g.canReplace(saved.Config) || !reflect.DeepEqual(cloneMap(config), cloneMap(saved.Config)) || len(ids) != len(sliceAny(config["inbounds"])) {
 			return zero, drift
 		}
 	} else {
@@ -189,7 +222,7 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 	if err != nil || !sameBinding(current, before) {
 		return zero, drift
 	}
-	if g.starter != nil {
+	if g.starter != nil && !g.starter.Transit {
 		if err = g.beforeBind(); err != nil {
 			return zero, err
 		}
@@ -209,6 +242,11 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 		}
 		if g.live.Config == nil {
 			g.live.Config = cloneMap(config)
+		}
+		if c.journal != nil && g.pending {
+			if err = c.journal.confirm(ctx, g.meta.ID, g); err != nil {
+				return zero, fmt.Errorf("не удалось сохранить подтверждение привязки %s: %w", g.meta.Name, err)
+			}
 		}
 		return g.live, nil
 	}

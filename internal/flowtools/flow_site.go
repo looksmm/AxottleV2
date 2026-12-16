@@ -56,11 +56,21 @@ func (s *LocalReality) checkSitePort(r *http.Request, read Reader, n nodeMeta, x
 }
 
 func (g *profileGuard) canReplace(config map[string]any) bool {
-	if g.starter == nil || g.live.UUID != "" || g.beforeBind == nil || !g.starter.matches(g.node) {
+	if g.starter == nil || g.live.UUID != "" || !g.starter.matches(g.node) {
 		return false
 	}
 	ins := sliceAny(config["inbounds"])
-	if len(ins) != 1 {
+	if g.starter.Transit {
+		// A transit-only node keeps its site and does not hand off TCP/443.
+		for _, raw := range ins {
+			in := cloneMap(raw)
+			if !isExitManagedInboundTag(stringVal(in["tag"])) || in["protocol"] != "vless" || intVal(in["port"]) <= 0 || intVal(in["port"]) == 443 || intVal(in["port"]) == 1234 {
+				return false
+			}
+		}
+		return len(ins) > 0
+	}
+	if g.beforeBind == nil || len(ins) != 1 {
 		return false
 	}
 	in := cloneMap(ins[0])

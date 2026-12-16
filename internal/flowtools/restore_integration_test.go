@@ -73,6 +73,7 @@ func fixtureRequest(method, path, body string) *http.Request {
 
 func TestRestoreCompileAndApply(t *testing.T) {
 	db := engineFixture(t, "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans core_flow_apply_operations health_unit_status nodes node_ips agent_tasks node_config_contributions flow_generated_resources audit_log remnawave_connections system_settings")
+	fixtureSQL(t, db, `ALTER TABLE core_flow_apply_operations ADD COLUMN IF NOT EXISTS confirmed_profiles jsonb NOT NULL DEFAULT '{}'::jsonb`)
 	api := nativeengine.NewAPIPlane(db, nil)
 	service := LocalReality{Database: db}
 	var observedPort atomic.Int32

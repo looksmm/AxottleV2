@@ -192,7 +192,7 @@ func finishDomainSwitch(ctx context.Context, tx *sql.Tx, node, task, agent, raw 
 		}
 		return "", e
 	}
-	res, e := tx.ExecContext(ctx, `UPDATE decoy_site_deployments SET domain=$3,updated_at=now(),last_checked_at=now() WHERE id=$1 AND node_id=$2 AND domain=$4 AND enabled AND metadata_json->>'active_version'=$5`, q.Deployment, node, q.Domain, q.From, q.Version)
+	res, e := tx.ExecContext(ctx, `UPDATE decoy_site_deployments SET domain=$3,metadata_json=metadata_json||jsonb_build_object('previous_domain',$4::text),updated_at=now(),last_checked_at=now() WHERE id=$1 AND node_id=$2 AND domain=$4 AND enabled AND metadata_json->>'active_version'=$5`, q.Deployment, node, q.Domain, q.From, q.Version)
 	if e != nil {
 		return "", e
 	}

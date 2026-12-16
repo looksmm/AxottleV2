@@ -229,6 +229,7 @@ type nodeMeta struct {
 	IP              string
 	IPv6            string
 	otherIPv6       []string
+	formerSite      string
 	Domain          string
 	RemnawaveNodeID string
 }
@@ -547,16 +548,23 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		return true, fmt.Errorf("load remnawave connection: %w", err)
 	}
 	rw := &remnawaveClient{
-		base:  strings.TrimRight(apiURL, "/"),
-		token: apiToken,
-		http:  &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		journal: &profileJournal{s.Database, project, connID, flow, planID},
+		base:    strings.TrimRight(apiURL, "/"),
+		token:   apiToken,
+		http:    &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 
 	if len(plan.FirstEntries) > 0 {
 		if plan.Compiler != "direct-go" || !firstEntryAllowed(r, read) {
 			return true, errors.New("Для первого подключения нужны права на управление нодой и SelfSteal.")
 		}
-		for id := range plan.FirstEntries {
+		for id, x := range plan.FirstEntries {
+			if x.Transit {
+				if transitProfile == nil || !slices.Contains(transitProfile.NodeIDs, id) || slices.Contains(entryProfile.NodeIDs, id) {
+					return true, errors.New("Пересоберите план первого подключения выхода.")
+				}
+				continue
+			}
 			inbound, _, e := pickEntryInbound(entryProfile, id)
 			if e != nil || !ownSiteEntry(inbound, nodesByID[id]) || transitProfile != nil && slices.Contains(transitProfile.NodeIDs, id) {
 				return true, errors.New("Пересоберите план первого подключения ноды.")
@@ -684,19 +692,27 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 			continue
 		}
-		if inspected[port].OccupiedByOther {
-			if chosen, _ := resolveSafeEntryPort(port, nil, nodesByID[node], inspected); chosen == 0 {
-				response(w, http.StatusConflict, map[string]any{"code": "no_available_entry_port", "node_id": node, "ports": candidates, "message": "Входные порты заняты или недоступны"})
-				return true, nil
-			}
+		guard := rw.bindings[node]
+		chosen, _ := resolveSafeEntryPort(port, guard.live.Config, nodesByID[node], inspected)
+		if chosen == 0 {
+			response(w, http.StatusConflict, map[string]any{"code": "no_available_entry_port", "node_id": node, "ports": candidates, "message": "Входные порты заняты или недоступны"})
+			return true, nil
+		}
+		if err := checkEntryMerge(guard, nodesByID[node], inbound, chosen); err != nil {
+			response(w, http.StatusConflict, map[string]any{"code": "flow.entry_port_conflict", "message": err.Error(), "block_id": block, "node_id": node, "field": "transport"})
+			return true, nil
 		}
 	}
 	if err := applyCtx.Err(); err != nil {
 		return true, err
 	}
 	frozenDraft, frozenGraph, err := recordApplyIntent(ctx, s.Database, project, flow, planID, plan.Revision, bundle.DraftVersionID, draftGraphRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		response(w, http.StatusConflict, map[string]string{"code": "flow.profile_conflict", "message": "Предыдущее применение изменило Remnawave. Завершите сверку исходного плана перед применением другого черновика."})
+		return true, nil
+	}
 	if err != nil {
-		return true, fmt.Errorf("cannot start apply; finish the pending plan first: %w", err)
+		return true, fmt.Errorf("не удалось сохранить начало применения: %w", err)
 	}
 	// The committed intent now owns the work until success or reconciliation.
 	ctx = applyCtx
@@ -1592,7 +1608,7 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 	activeTag := newEntryTag
 	if sharedInbound != nil {
 		if !compatibleTCP(requested, sharedInbound) {
-			return nil, "", fmt.Errorf("Вход TCP/%d использует другой протокол, транспорт или защиту. Выберите отдельный порт.", newPort)
+			return nil, "", fmt.Errorf("На TCP/%d уже работает %s. В блоке выбран %s. Для общего входа выберите %s или укажите свободный порт.", newPort, transportLabel(sharedInbound), transportLabel(requested), transportLabel(sharedInbound))
 		}
 		activeTag = stringVal(sharedInbound["tag"])
 	} else {
@@ -2279,7 +2295,10 @@ func loadProjectNodes(ctx context.Context, db *sql.DB, project string) (map[stri
 		}
 		out[n.ID] = n
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, loadSiteMoves(ctx, db, project, out)
 }
 
 func (s *LocalReality) loadRemnawaveConnection(ctx context.Context, db *sql.DB, project string) (connID, apiURL, token string, err error) {
@@ -2379,8 +2398,11 @@ type pushedEntry struct {
 
 func recordApplyIntent(ctx context.Context, db *sql.DB, project, flow, plan, revision, draft, graph string) (string, string, error) {
 	err := db.QueryRowContext(ctx, `INSERT INTO core_flow_apply_operations(project_id,flow_id,plan_id,revision,status,draft_id,source_graph)
-		VALUES($1,$2,$3,$4,'reconciliation_required',$5,$6::jsonb) ON CONFLICT(project_id,flow_id,plan_id)
-		DO UPDATE SET status='reconciliation_required',updated_at=now() WHERE core_flow_apply_operations.revision=EXCLUDED.revision
+		VALUES($1,$2,$3,$4,'reconciliation_required',$5,$6::jsonb) ON CONFLICT(project_id,flow_id) WHERE status='reconciliation_required'
+		DO UPDATE SET plan_id=EXCLUDED.plan_id,updated_at=now()
+		WHERE core_flow_apply_operations.revision=EXCLUDED.revision
+		AND (core_flow_apply_operations.plan_id=EXCLUDED.plan_id OR
+		     (core_flow_apply_operations.draft_id=EXCLUDED.draft_id AND core_flow_apply_operations.source_graph=EXCLUDED.source_graph))
 		RETURNING draft_id,source_graph::text`, project, flow, plan, revision, draft, graph).Scan(&draft, &graph)
 	return draft, graph, err
 }
@@ -2587,6 +2609,7 @@ type remnawaveClient struct {
 	transport flowconfig.XHTTP
 	extras    map[string]map[string]any
 	first     map[string]firstEntry
+	journal   *profileJournal
 	bindings  map[string]*profileGuard
 	base      string
 	token     string
@@ -3721,7 +3744,7 @@ func ensureExitNodeProfiles(ctx context.Context, rw *remnawaveClient, transitPro
 		}
 		profileName := "axottle-exit-" + sanitizeProfileSuffix(nm.Name, nodeID)
 		guard := rw.bindings[nodeID]
-		existingCfg := guard.live.Config
+		existingCfg := pendingExitConfig(guard, nm)
 		if guard.live.UUID != "" {
 			profileName = guard.live.Name
 		}

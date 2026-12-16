@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 // An operator must see the exact replacement in the persisted plan first.
 // Keep only identifiers and fingerprints. Primary may contain private settings.
 type firstEntry struct {
+	Transit bool          `json:"transit,omitempty"`
 	Node    string        `json:"node"`
 	Profile string        `json:"profile"`
 	Inbound string        `json:"inbound"`
@@ -141,74 +143,144 @@ func firstEntryAllowed(r *http.Request, read Reader) bool {
 	return user.Admin || user.Super || a.Can(auth.PermNodesEdit) && a.Can(auth.PermNodesOperate) && a.Can(auth.PermSelfStealManage)
 }
 
-func (s *LocalReality) planFirstEntries(r *http.Request, read Reader, project string, nodes map[string]nodeMeta, doc map[string]any, p *compiledPlanDoc) {
+// The same merge selects the listener for the plan, the final pre-write check
+// and the actual profile. Never compare a UDP listener with the TCP entry.
+func checkEntryMerge(g *profileGuard, n nodeMeta, in map[string]any, port int) error {
+	if isHysteria(in) || g.starter != nil {
+		return nil
+	}
+	wanted := cloneMap(in)
+	wanted["port"] = port
+	fragment := map[string]any{"inbounds": []any{wanted}}
+	_, tag, e := mergeSharedEntryConfig(g.live.Config, fragment, n.Domain, stringVal(wanted["tag"]), port, "")
+	if e != nil {
+		return fmt.Errorf("%s · %w", n.Name, e)
+	}
+	if id := findInboundUUID(g.live.Inbounds, tag); id != "" && !slices.Contains(inboundIDs(g.node), id) {
+		return fmt.Errorf("%s · вход TCP/%d отключён в Remnawave. Включите его или выберите свободный порт.", n.Name, port)
+	}
+	return nil
+}
+
+func transportLabel(in map[string]any) string {
+	ss, _ := in["streamSettings"].(map[string]any)
+	net := transportName(ss, "network")
+	switch net {
+	case "", "raw":
+		net = "tcp"
+	case "splithttp":
+		net = "xhttp"
+	}
+	return strings.ToUpper(firstNonEmpty(transportName(in, "protocol"), "?") + " " + net + " + " + firstNonEmpty(transportName(ss, "security"), "none"))
+}
+
+func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg string) {
+	parent, _, _ := strings.Cut(block, "/pool/")
+	field := "assigned_node_ids"
+	if code == "flow.entry_port_conflict" {
+		field = "transport"
+	}
+	issues, _ := doc["issues"].([]map[string]any)
+	doc["issues"] = append(issues, map[string]any{"code": code, "field": field, "severity": severity, "message": msg, "block_id": parent, "params": map[string]any{"block_ids": []string{block}, "node_id": n.ID, "node_name": n.Name}})
+	if severity == "error" {
+		doc["status"] = "failed"
+	}
+}
+
+// Only explicit compilation by an operator with Apply permission reads live
+// Remnawave bindings. Cached plans and read-only views cannot issue node tasks.
+func (s *LocalReality) planBindings(r *http.Request, read Reader, project string, nodes map[string]nodeMeta, doc map[string]any, p *compiledPlanDoc) {
 	ctx := r.Context()
+	var rw *remnawaveClient
+	var cid string
+	entries := map[string]bool{}
+	for _, pr := range p.Profiles {
+		if pr.Role == "entry" {
+			for _, id := range pr.NodeIDs {
+				entries[id] = true
+			}
+		}
+	}
+	if r.Method == http.MethodPost {
+		conn, url, token, e := s.loadRemnawaveConnection(ctx, s.Database, project)
+		if e != nil {
+			bindingIssue(doc, nodeMeta{}, "", "flow.profile_conflict", "error", "Не удалось загрузить подключение Remnawave. Проверьте настройки проекта.")
+			return
+		}
+		cid = conn
+		rw = &remnawaveClient{base: strings.TrimRight(url, "/"), token: token, http: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, journal: &profileJournal{s.Database, project, cid, p.BundleID, ""}}
+	}
 	for i := range p.Profiles {
 		pr := &p.Profiles[i]
-		if pr.Role != "entry" {
+		transit := pr.Role == "transit"
+		if !transit && pr.Role != "entry" {
 			continue
 		}
 		for _, id := range pr.NodeIDs {
+			if transit && entries[id] {
+				continue
+			}
 			n := nodes[id]
 			in, block, e := pickEntryInbound(pr, id)
-			if e != nil || !ownSiteEntry(in, n) {
-				continue
-			}
-			x, conn, e := wizardEntry(ctx, s.Database, project, n)
 			if e != nil {
+				bindingIssue(doc, n, block, "flow.profile_conflict", "error", n.Name+" · не найден вход в плане.")
 				continue
 			}
-			issue := func(code, sev, msg string) {
-				issues, _ := doc["issues"].([]map[string]any)
-				doc["issues"] = append(issues, map[string]any{"code": code, "field": "reality.dest", "severity": sev, "message": n.Name + " · " + msg, "block_id": block, "params": map[string]any{"block_ids": []string{block}, "node_id": id}})
-				if sev == "error" {
-					doc["status"] = "failed"
+			issue := func(code, sev, msg string) { bindingIssue(doc, n, block, code, sev, msg) }
+			x, conn, wizardErr := wizardEntry(ctx, s.Database, project, n)
+			if rw == nil {
+				if wizardErr == nil && (transit || ownSiteEntry(in, n)) {
+					issue("flow.first_entry_conflict", "error", n.Name+" · пересоберите план для проверки стартового профиля.")
+				}
+				continue
+			}
+			remote, e := rw.boundNode(ctx, n)
+			if e != nil {
+				issue("flow.profile_conflict", "error", e.Error())
+				continue
+			}
+			if wizardErr == nil && x.matches(remote) && (transit || ownSiteEntry(in, n)) {
+				if !firstEntryAllowed(r, read) || cid != conn {
+					issue("flow.first_entry_conflict", "error", n.Name+" · проверьте подключение и права управления нодой и SelfSteal.")
+					continue
+				}
+				x.Hash, e = x.verify(ctx, rw, remote, n)
+				if e != nil {
+					issue("flow.first_entry_conflict", "error", n.Name+" · "+e.Error())
+					continue
+				}
+				x.Transit = transit
+				msg := "Flow отключит тестовый Shadowsocks на 1234 на этой ноде и назначит профиль выхода. Профиль Primary и сайт сохранятся."
+				if !transit {
+					if x.Version == "" {
+						issue("flow.first_entry_conflict", "error", n.Name+" · установите SelfSteal с действующим сертификатом перед первым входом REALITY.")
+						continue
+					}
+					x.Site, e = s.siteOperation(r, read, n, x.Version, flowSiteState{}, "flow_check")
+					if e != nil {
+						issue("flow.first_entry_conflict", "error", n.Name+" · "+e.Error())
+						continue
+					}
+					msg = "Flow заменит тестовый Shadowsocks на 1234 входом VLESS на TCP/443. Профиль Primary сохранится. Для SelfSteal останутся HTTP на 80 и локальный HTTPS на 127.0.0.1:8443."
+				}
+				if p.FirstEntries == nil {
+					p.FirstEntries = map[string]firstEntry{}
+				}
+				p.FirstEntries[id] = x
+				doc["first_entries"] = p.FirstEntries
+				issue("flow.first_entry", "warning", n.Name+" · "+msg)
+				continue
+			}
+			guard, e := rw.guardBinding(ctx, s.Database, project, cid, n, remote, pr.Role)
+			if e != nil {
+				issue("flow.profile_conflict", "error", e.Error())
+				continue
+			}
+			if !transit {
+				if e := checkEntryMerge(guard, n, in, intVal(in["port"])); e != nil {
+					issue("flow.entry_port_conflict", "error", e.Error())
 				}
 			}
-			fail := func(text string) { issue("flow.first_entry_conflict", "error", text) }
-			if r.Method != http.MethodPost {
-				fail("Для первого входа пересоберите план и проверьте назначение ноды.")
-				continue
-			}
-			if !firstEntryAllowed(r, read) {
-				fail("Нужны права редактирования и управления нодами и SelfSteal.")
-				continue
-			}
-			cid, url, token, err := s.loadRemnawaveConnection(ctx, s.Database, project)
-			if err != nil || cid != conn {
-				fail("Проверьте подключение Remnawave.")
-				continue
-			}
-			rw := &remnawaveClient{base: strings.TrimRight(url, "/"), token: token, http: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-			remote, err := rw.getNode(ctx, n.RemnawaveNodeID)
-			if err != nil || remote.UUID != x.Node || remote.ConfigProfile.ActiveInbounds == nil {
-				fail("Не удалось подтвердить назначение ноды.")
-				continue
-			}
-			if len(remote.ConfigProfile.ActiveInbounds) == 0 {
-				continue
-			}
-			x.Hash, e = x.verify(ctx, rw, remote, n)
-			if e != nil {
-				fail(e.Error())
-				continue
-			}
-			if x.Version == "" {
-				fail("Установите SelfSteal с действующим сертификатом перед первым входом REALITY.")
-				continue
-			}
-			state, err := s.siteOperation(r, read, n, x.Version, flowSiteState{}, "flow_check")
-			if err != nil {
-				fail(err.Error())
-				continue
-			}
-			x.Site = state
-			if p.FirstEntries == nil {
-				p.FirstEntries = map[string]firstEntry{}
-			}
-			p.FirstEntries[id] = x
-			doc["first_entries"] = p.FirstEntries
-			issue("flow.first_entry", "warning", "При применении Flow снимет с этой ноды тестовый Shadowsocks на 1234 и назначит VLESS на TCP/443. Профиль Primary сохранится. Агент снимет общие разрешения UFW для свободного 1234. Для SelfSteal останутся HTTP на 80 и локальный HTTPS на 127.0.0.1:8443.")
 		}
 	}
 }
