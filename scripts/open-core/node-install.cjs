@@ -33,9 +33,10 @@ function installation(form, domain, fingerprint, active) {
     ...(attach
       ? { remnawave_node_id: form.remnawave_node_id }
       : {
-          config_profile_uuid: form.config_profile_uuid,
+          ...(form.config_profile_uuid === '@primary'
+            ? { use_primary: true, standby: active.length === 0 }
+            : { config_profile_uuid: form.config_profile_uuid, active_inbounds: active }),
           node_port: Number(form.node_port),
-          active_inbounds: active,
           setup_ufw: form.setup_ufw !== false,
           ...(form.setup_ufw === false ? {} : Object.fromEntries(['api_sources','ssh_sources'].filter(k => form[k]?.trim()).map(k => [k, form[k].trim().split(/[\s,]+/)]))),
           publish_inkdown: Boolean(domain && form.cert_mode === 'auto_issue' && form.publish_inkdown),
@@ -79,7 +80,7 @@ function Wizard({ onClose, onCreated, ui }) {
     [revision, refresh] = useState(0),
     [pin, showKey] = useState(null),
     [confirmed, confirm] = useState(false);
-  const [active, select] = useState([]),
+  const [manual, select] = useState([]),
     [again, reload] = useState(0),
     [catalog, save] = useState(null),
     [connections, saveConns] = useState(null);
@@ -101,7 +102,9 @@ function Wizard({ onClose, onCreated, ui }) {
     existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
   const create = !resume && !attach;
-  const starter = create && profile?.name === 'Primary config' && profile.inbounds?.length === 1 &&
+  const automatic = !attach && profile?.uuid === '@primary';
+  const active = automatic ? (resume || !form.standby ? ['@local'] : []) : manual;
+  const starter = (automatic && active.length > 0) || create && profile?.name === 'Primary config' && profile.inbounds?.length === 1 &&
     active.length === 1 && active[0] === profile.inbounds[0].uuid && Number(profile.inbounds[0].port) === 1234 &&
     /^Shadowsocks_[0-9]+$/.test(profile.inbounds[0].tag) && String(profile.inbounds[0].type).toLowerCase() === 'shadowsocks';
   const siteAvailable = create && issue && port !== 443 && Number(form.node_port) !== 443 &&
@@ -109,13 +112,15 @@ function Wizard({ onClose, onCreated, ui }) {
       !['hysteria','hysteria2','hy2','tuic','wireguard'].includes(String(i.type).toLowerCase()));
   const message = (e) => e?.message || String(e || t('Не удалось выполнить запрос.', 'Request failed.'));
   const setForm = (value) => {
-    const next = typeof value === 'function' ? value(form) : value;
+    let next = typeof value === 'function' ? value(form) : value;
     if (
       next.connection_id !== conn ||
       next.config_profile_uuid !== form.config_profile_uuid ||
       next.remnawave_attach_mode !== form.remnawave_attach_mode
-    )
+    ) {
+      next = { ...next, standby: false, allow_ufw_inbounds: false };
       select([]);
+    }
     if (next.ip !== form.ip || next.domain !== form.domain || next.use_domain !== form.use_domain)
       showDNS(null);
     if (next.ip !== form.ip || next.ssh_port !== form.ssh_port || next.ssh_user !== form.ssh_user) {
@@ -157,7 +162,11 @@ function Wizard({ onClose, onCreated, ui }) {
       .get('/api/v1/remnawave/' + (attach ? 'nodes' : 'config-profiles') + suffix)
       .then((data) => {
         if (!live) return;
-        const profiles = data.config_profiles || [];
+        const profiles = attach ? [] : [
+          { uuid: '@primary', name: 'Primary config · ' + t('автоматически', 'automatic'),
+            inbounds: [{ uuid: '@local', tag: '127.0.0.1:1234', type: 'shadowsocks', port: 1234 }] },
+          ...(data.config_profiles || []),
+        ];
         const nodes = (data.nodes || []).map((n) => ({ ...n, remnawave_node_id: n.uuid }));
         save({ id: conn, nodes, profiles });
         if (!attach && profiles.length)
@@ -165,8 +174,7 @@ function Wizard({ onClose, onCreated, ui }) {
             ...f,
             config_profile_uuid:
               profiles.find((p) => p.uuid === f.config_profile_uuid)?.uuid ||
-              profiles.find(ui.primary)?.uuid ||
-              profiles[0].uuid,
+              '@primary',
           }));
       })
       .catch((e) => {
@@ -218,7 +226,7 @@ function Wizard({ onClose, onCreated, ui }) {
       name: n.name,
       ip: n.ip,
       connection_id: n.connection_id,
-      config_profile_uuid: n.config_profile_uuid,
+      config_profile_uuid: '@primary',
       node_port: String(n.node_port),
       remnawave_attach_mode: 'create_new',
       use_domain: false,
@@ -336,9 +344,11 @@ function Wizard({ onClose, onCreated, ui }) {
       const response = resume
         ? await api.post(base + 'register', {
             id: resume.id,
-            ...(form.allow_ufw_inbounds ? {allow_ufw_inbounds: true} : {}),
-            config_profile_uuid: profile.uuid,
-            active_inbounds: active,
+            ...(automatic ? { use_primary: true } : {
+              ...(form.allow_ufw_inbounds ? {allow_ufw_inbounds: true} : {}),
+              config_profile_uuid: profile.uuid,
+              active_inbounds: active,
+            }),
           })
         : await api.post(base + 'start', installation({ ...form, publish_inkdown: siteAvailable && form.publish_inkdown }, domain, pin.fingerprint, active));
       if (!response?.id || !response.recipe_id)
@@ -516,7 +526,12 @@ function Wizard({ onClose, onCreated, ui }) {
                   : stack(note(t('Нет доступных профилей.', 'No profiles available.'), 'alert'), retry),
             )
           : h('strong', null, attach ? existing?.name : profile?.name),
-        ...(!attach
+        automatic && note(t(
+          'Панель проверит Primary config и при необходимости создаст его. Тестовый вход доступен только на ноде по 127.0.0.1:1234. Клиентских подписок у него нет.',
+          'The panel checks Primary config and creates it if missing. The starter only listens on 127.0.0.1:1234 and has no customer subscriptions.')),
+        automatic && !resume && check(t('Зарегистрировать ноду в Remnawave сразу','Register in Remnawave now'),
+          !form.standby, (on) => setForm({ ...form, standby: !on })),
+        ...(!attach && !automatic
           ? (profile?.inbounds || []).map((i) =>
               check(
                 i.tag + (i.port ? ' · ' + i.port : ''),
@@ -628,7 +643,7 @@ function Wizard({ onClose, onCreated, ui }) {
                     'Install Axottle Agent, Docker and Remnanode. The node starts in standby.',
                   ),
         ),
-        resume && check(
+        resume && !automatic && check(
           t('Разрешить порты выбранных входов в действующем UFW', 'Allow selected inbounds in the active UFW firewall'),
           !!form.allow_ufw_inbounds, value => setForm({ ...form, allow_ufw_inbounds: value })),
         create && check(
@@ -710,14 +725,16 @@ function migrate(root, dest) {
   const previous = require('node:fs').existsSync(require('node:path').join(root, recent));
   const latest = '_next/static/chunks/app/new/nodes/page-afbf1c8747d7518a.js';
   const upgrade = require('node:fs').existsSync(require('node:path').join(root, latest));
-  const current = flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const page173 = '_next/static/chunks/app/new/nodes/page-080478801365cfc7.js';
+  const flow173 = require('node:fs').existsSync(require('node:path').join(root, page173));
+  const current = flow173 ? page173 : flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
   const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
       nodes: installed
-        ? [current, flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        ? [current, flow173 ? '080478801365cfc7d3015613d5a34072d82fe59c4ffdd7ef1678dab446fa4bd9' : flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
         : [
             '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
             'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',

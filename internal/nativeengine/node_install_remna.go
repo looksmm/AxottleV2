@@ -104,6 +104,9 @@ func (j *setupJob) preparePanel(ctx context.Context) error {
 	if q.Mode == "attach_existing" {
 		return errors.New("Выбранная нода отсутствует в Remnawave.")
 	}
+	if q.Primary {
+		return nil
+	}
 	var profile struct {
 		UUID     string
 		Inbounds []setupInbound
@@ -168,6 +171,15 @@ func (j *setupJob) createRemote(ctx context.Context) error {
 		return errors.New("Для регистрации в Remnawave выберите хотя бы один вход.")
 	}
 	q := j.q
+	if q.Primary {
+		in, e := j.inspectPrimary(ctx, q.Profile)
+		if e != nil {
+			return e
+		}
+		if len(q.Inbounds) != 1 || q.Inbounds[0] != in {
+			return errManualPrimary
+		}
+	}
 	payload := map[string]any{"name": q.Name, "address": q.IP, "port": q.NodePort,
 		"configProfile": map[string]any{"activeConfigProfileUuid": q.Profile, "activeInbounds": q.Inbounds}}
 	if cc := strings.ToUpper(q.Location["country_code"]); len(cc) == 2 {

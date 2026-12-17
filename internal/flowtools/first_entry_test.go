@@ -199,3 +199,23 @@ func TestFlowReapplyKeepsSite(t *testing.T) {
 		t.Fatal("lost loopback destination")
 	}
 }
+
+func TestWizardEntryAfterReserveRegistration(t *testing.T) {
+	db := engineFixture(t, "nodes agents agent_enrollment_tokens node_install_recipes decoy_site_deployments flow_generated_resources")
+	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip,domain,status,management_mode,remnawave_node_id,connection_id,node_port,config_profile_uuid)
+ VALUES('n','project','Entry','192.0.2.1','n.example.org','active','axottle_managed','remote','conn',3000,'primary');
+ INSERT INTO agents(id,node_id,auth_token_hash) VALUES('a','n','hash');
+ INSERT INTO agent_enrollment_tokens(id,node_id,project_id,token_hash,token_prefix,used_by_agent,expires_at) VALUES('orig','n','project','hash','token','a',now());
+ INSERT INTO node_install_recipes(id,node_id,mode,status,finished_at,params) VALUES
+ ('orig','n','native_ssh','success',now()-interval '1 minute','{"ip":"192.0.2.1","connection_id":"conn","node_port":3000,"remnawave_attach_mode":"create_new","deferred_registration":true}'),
+ ('reg','n','register_standby','success',now(),'{"ip":"192.0.2.1","connection_id":"conn","node_port":3000,"remnawave_attach_mode":"create_new","deferred_registration":false,"registration_agent_id":"a","active_inbounds":["local"],"config_profile_uuid":"primary"}')`)
+	n := nodeMeta{ID: "n", Domain: "n.example.org", IP: "192.0.2.1", RemnawaveNodeID: "remote"}
+	x, c, err := wizardEntry(t.Context(), db, "project", n)
+	if err != nil || x.Profile != "primary" || x.Inbound != "local" || c != "conn" {
+		t.Fatalf("wrong registration %+v %q %v", x, c, err)
+	}
+	fixtureSQL(t, db, `UPDATE node_install_recipes SET params=params-'registration_agent_id' WHERE id='reg'`)
+	if _, _, err = wizardEntry(t.Context(), db, "project", n); err == nil {
+		t.Fatal("unconfirmed second registration accepted")
+	}
+}

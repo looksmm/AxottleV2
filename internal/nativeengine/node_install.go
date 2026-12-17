@@ -73,6 +73,8 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
+	Primary bool         `json:"use_primary"`
+	Standby bool         `json:"standby"`
 	SSHFrom []netip.Addr `json:"ssh_sources"`
 	APIFrom []netip.Addr `json:"api_sources"`
 	UFW     bool         `json:"setup_ufw"`
@@ -93,6 +95,9 @@ type setupRequest struct {
 }
 
 func (q *setupRequest) normalize() bool {
+	if q.Mode == "create_new" && q.Profile == "" && q.Inbounds == nil {
+		q.Primary = true
+	}
 	q.IP = strings.TrimSpace(q.IP)
 	if !setupAddress(q.IP) {
 		return false
@@ -132,9 +137,12 @@ func (q setupRequest) valid() bool {
 	if len(q.Notes) > 4096 || q.DNS != "manual" && (q.DNS != "cloudflare_auto" || q.Domain == "") {
 		return false
 	}
+	if q.Standby && !q.Primary || q.Primary && (q.Mode != "create_new" || q.Profile != "" || len(q.Inbounds) > 0 || q.NodePort == 1234 || q.Port == 1234) {
+		return false
+	}
 	switch q.Mode {
 	case "create_new":
-		return q.Node == "" && agentIDPattern.MatchString(q.Profile) && q.NodePort > 0 && q.NodePort <= 65535 && q.NodePort != q.Port && len(q.Inbounds) <= 256
+		return q.Node == "" && (q.Primary || agentIDPattern.MatchString(q.Profile)) && q.NodePort > 0 && q.NodePort <= 65535 && q.NodePort != q.Port && len(q.Inbounds) <= 256
 	case "attach_existing":
 		return agentIDPattern.MatchString(q.Node) && len(q.Inbounds) == 0
 	}
@@ -301,6 +309,11 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		}
 	}
 	job.client = client
+	if err = job.preparePrimary(ctx); err != nil {
+		client.Close()
+		fail(422, err.Error())
+		return
+	}
 	if err = job.reserve(ctx); err != nil {
 		client.Close()
 		if errors.Is(err, errSetupConflict) {
@@ -458,6 +471,7 @@ func (j *setupJob) recordSetup(ctx context.Context, tx *sql.Tx, mode string) err
 	q := j.q
 	// No form, password, private key or invitation is written to the recipe.
 	params, _ := json.Marshal(map[string]any{
+		"use_primary": q.Primary, "registration_agent_id": j.agent,
 		"setup_ufw": q.UFW, "publish_inkdown": q.Inkdown, "deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
 		"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
 	if _, e := tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,$5,'running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params), mode); e != nil {

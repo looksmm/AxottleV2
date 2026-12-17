@@ -66,12 +66,13 @@ func (a *APIPlane) handleStandby(w http.ResponseWriter, r *http.Request, op *Ope
 		return
 	}
 	var req struct {
+		Primary  bool     `json:"use_primary"`
 		UFW      bool     `json:"allow_ufw_inbounds"`
 		ID       string   `json:"id"`
 		Profile  string   `json:"config_profile_uuid"`
 		Inbounds []string `json:"active_inbounds"`
 	}
-	if decodeJSONLimit(r, &req, 64<<10) != nil || !agentIDPattern.MatchString(req.ID) || !agentIDPattern.MatchString(req.Profile) || len(req.Inbounds) < 1 || len(req.Inbounds) > 256 {
+	if decodeJSONLimit(r, &req, 64<<10) != nil || !agentIDPattern.MatchString(req.ID) || !req.Primary && (!agentIDPattern.MatchString(req.Profile) || len(req.Inbounds) < 1 || len(req.Inbounds) > 256) || req.Primary && (req.Profile != "" || len(req.Inbounds) != 0 || req.UFW) {
 		fail(400, "Выберите резервную ноду, профиль и хотя бы один вход.")
 		return
 	}
@@ -96,13 +97,17 @@ func (a *APIPlane) handleStandby(w http.ResponseWriter, r *http.Request, op *Ope
 		fail(409, "Нода недоступна или уже регистрируется. Обновите список и проверьте связь с агентом.")
 		return
 	}
-	q := setupRequest{UFW: req.UFW, setupSSH: setupSSH{IP: n.IP}, Name: n.Name, Domain: n.Domain, DNS: "manual", Cert: "none", Mode: "create_new", NodePort: n.Port, Conn: n.Connection, Profile: req.Profile, Inbounds: req.Inbounds, Location: map[string]string{"country_code": n.country}}
+	q := setupRequest{Primary: req.Primary, UFW: req.UFW, setupSSH: setupSSH{IP: n.IP}, Name: n.Name, Domain: n.Domain, DNS: "manual", Cert: "none", Mode: "create_new", NodePort: n.Port, Conn: n.Connection, Profile: req.Profile, Inbounds: req.Inbounds, Location: map[string]string{"country_code": n.country}}
 	if !q.normalize() || !q.valid() {
 		fail(422, "Проверьте параметры ноды в карточке.")
 		return
 	}
 	j := &setupJob{registration: true, api: a, op: op, q: q, project: project, recipe: "nr_" + randomHex(12), node: n.ID, agent: n.agent, dns: a.install.dns(ctx, q)}
 	if e := j.preparePanel(ctx); e != nil {
+		fail(422, e.Error())
+		return
+	}
+	if e := j.preparePrimary(ctx); e != nil {
 		fail(422, e.Error())
 		return
 	}

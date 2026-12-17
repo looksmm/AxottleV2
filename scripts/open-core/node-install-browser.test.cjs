@@ -54,7 +54,7 @@ test(
           '/api/v1/remnawave/connections': { connections: [{ name: 'Mock', id: 'c' }] },
           '/api/v1/remnawave/config-profiles': {
             config_profiles: [
-              { name: 'Primary config', uuid: 'profile', inbounds: [{ uuid: 'in', tag: 'Shadowsocks_12345', type: 'shadowsocks', port: 1234 }] },
+              { name: 'Another profile', uuid: 'profile', inbounds: [{ uuid: 'in', tag: 'Shadowsocks_12345', type: 'shadowsocks', port: 1234 }] },
             ],
           },
           '/api/v1/nodes/install/standby': {
@@ -121,7 +121,11 @@ test(
       ready = true;
       await click('Проверить DNS ещё раз');
       await next();
-      await click('Shadowsocks_12345 · 1234');
+      const activate = page.getByLabel('Зарегистрировать ноду в Remnawave сразу');
+      assert(await activate.isChecked());
+      await activate.uncheck();
+      await page.getByText('Нода останется в резерве Axottle.',{exact:false}).waitFor();
+      await activate.check();
       await next();
       await click('Проверить ключ SSH');
       await click('Отпечаток совпадает');
@@ -141,7 +145,9 @@ test(
       assert.equal(sent.cert_mode, 'auto_issue');
       assert.equal(sent.ssh_password, 'dummy');
       assert.equal(sent.ssh_auth_mode, 'password');
-      assert.deepEqual(sent.active_inbounds, ['in']);
+      assert.equal(sent.use_primary,true);
+      assert.equal(sent.standby,false);
+      assert(!('config_profile_uuid' in sent || 'active_inbounds' in sent));
       assert.equal(sent.domain, 'node.example.org');
       assert.equal(sent.ssh_port, 22);
       assert.equal(sent.node_port, 3000);
@@ -154,9 +160,8 @@ test(
       await page.setViewportSize({ width: 390, height: 844 });
       await click('Добавить ноду');
       await click('RU-test · 1.2.3.4');
-      await page.getByText('Для регистрации выберите хотя бы один вход.').waitFor();
-      assert(await page.getByText('Продолжить', { exact: true }).last().isDisabled());
-      await click('Shadowsocks_12345 · 1234');
+      await page.getByText('Панель проверит Primary config',{exact:false}).waitFor();
+      assert(await page.getByText('Продолжить', {exact:true}).last().isEnabled());
       await next();
       await Promise.all([
         page.waitForRequest((r) => r.url().endsWith('/install/register')),
@@ -164,8 +169,7 @@ test(
       ]);
       assert.deepEqual(registered, {
         id: 'standby',
-        config_profile_uuid: 'profile',
-        active_inbounds: ['in'],
+        use_primary: true,
       });
       assert.equal(seen.filter((x) => x.endsWith('/host-key')).length, 1);
       assert.equal(seen.filter((x) => x.endsWith('/register')).length, 1);

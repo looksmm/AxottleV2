@@ -35,10 +35,16 @@ func wizardEntry(ctx context.Context, db *sql.DB, project string, n nodeMeta) (x
  coalesce((SELECT d.metadata_json->>'active_version' FROM decoy_site_deployments d WHERE d.node_id=n.id AND d.enabled AND lower(d.domain)=lower(n.domain)
  AND d.deploy_status IN ('installed','deployed','verified','verification_limited')),'')
  FROM nodes n JOIN agents a ON a.node_id=n.id
- JOIN node_install_recipes r ON r.node_id=n.id JOIN agent_enrollment_tokens t ON t.id=r.id AND t.node_id=n.id
+ JOIN node_install_recipes r ON r.node_id=n.id
+ JOIN node_install_recipes orig ON orig.node_id=n.id AND orig.mode='native_ssh' AND orig.status='success'
+ JOIN agent_enrollment_tokens t ON t.id=orig.id AND t.node_id=n.id
  WHERE n.id=$1 AND n.project_id=$2 AND n.status='active' AND n.management_mode='axottle_managed'
  AND n.remnawave_node_id=$3 AND n.domain=$4 AND n.ip=$5
- AND r.status='success' AND r.mode='native_ssh' AND t.used_by_agent=a.id AND t.project_id=n.project_id
+ AND r.status='success' AND t.used_by_agent=a.id AND t.project_id=n.project_id
+ AND (r.id=orig.id OR (r.mode='register_standby' AND r.params->>'registration_agent_id'=a.id
+ AND orig.params->>'remnawave_attach_mode'='create_new' AND orig.params->>'deferred_registration'='true'
+ AND orig.params->>'ip'=n.ip AND orig.params->>'node_port'=n.node_port::text AND orig.params->>'connection_id'=n.connection_id
+ AND orig.finished_at<=r.created_at))
  AND r.params->>'remnawave_attach_mode'='create_new' AND r.params->>'deferred_registration'='false'
  AND r.params->>'ip'=n.ip AND r.params->>'node_port'=n.node_port::text AND r.params->>'connection_id'=n.connection_id
  AND r.params->>'config_profile_uuid'=n.config_profile_uuid AND jsonb_array_length(r.params->'active_inbounds')=1
@@ -233,6 +239,17 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 					issue("flow.first_entry_conflict", "error", n.Name+" · пересоберите план для проверки стартового профиля.")
 				}
 				continue
+			}
+			if n.RemnawaveNodeID == "" {
+				var standby bool
+				err := s.Database.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes n WHERE n.id=$1 AND n.project_id=$2
+ AND n.status='active' AND n.management_mode='axottle_managed' AND n.traffic_status='standby' AND n.remnawave_node_id IS NULL
+ AND EXISTS (SELECT 1 FROM node_install_recipes r WHERE r.node_id=n.id AND r.mode='native_ssh' AND r.status='success'
+ AND r.params->>'deferred_registration'='true'))`, n.ID, project).Scan(&standby)
+				if err == nil && standby {
+					issue("flow.profile_conflict", "error", n.Name+" в резерве. В разделе «Ноды» откройте «Добавить ноду», выберите её из резерва и зарегистрируйте с Primary config. Затем пересоберите план.")
+					continue
+				}
 			}
 			remote, e := rw.boundNode(ctx, n)
 			if e != nil {
