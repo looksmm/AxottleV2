@@ -191,7 +191,7 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	command := sshReadiness
-	if q.Mode == "relay" {
+	if q.Mode == "relay" && q.RelayBackend.Effective() == "systemd" {
 		command += "test -x /usr/lib/systemd/systemd-socket-proxyd || exit 46\n"
 	}
 	if q.Mode == "create_new" || q.Mode == "relay" {

@@ -262,7 +262,7 @@ async function configuratorEditor(box, flow) {
       const select=element('select','','xj-select');
       const add=(value,text)=>{const opt=element('option',text);opt.value=value;select.append(opt);};
       add('','Напрямую к мосту');
-      for(const b of choices)add(b.id,b.name+' · '+b.listen_ip+':'+b.port+' → '+b.server_name+':443');
+      for(const b of choices)add(b.id,b.name+' · '+(b.backend==='nginx'?'Nginx Stream':'systemd')+' · '+b.listen_ip+':'+b.port+' → '+b.server_name+':443');
       if(pairs[id]&&!choices.some(b=>b.id===pairs[id]))add(pairs[id],'Недоступен · '+pairs[id]);
       select.value=pairs[id]||'';
       select.disabled=busy;

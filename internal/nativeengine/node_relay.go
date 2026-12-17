@@ -28,10 +28,10 @@ func resolveRelay(ctx context.Context, db tcprelay.Rows, project, conn, ip strin
 }
 
 func saveRelay(ctx context.Context, tx *sql.Tx, id, target string, c tcprelay.Config) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO core_tcp_relays(node_id,target_id,listen_ip,port,target_ip,server_name,max_connections,state)
- VALUES($1,$2,$3,$4,$5,$6,$7,'pending') ON CONFLICT(node_id) DO UPDATE SET
- target_id=$2,listen_ip=$3,port=$4,target_ip=$5,server_name=$6,max_connections=$7,state='pending',updated_at=now()`,
-		id, target, c.ListenIP, c.Port, c.TargetIP, c.ServerName, c.Limit)
+	_, err := tx.ExecContext(ctx, `INSERT INTO core_tcp_relays(node_id,target_id,listen_ip,port,target_ip,server_name,max_connections,state,backend)
+ VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8) ON CONFLICT(node_id) DO UPDATE SET
+ target_id=$2,listen_ip=$3,port=$4,target_ip=$5,server_name=$6,max_connections=$7,backend=$8,state='pending',updated_at=now()`,
+		id, target, c.ListenIP, c.Port, c.TargetIP, c.ServerName, c.Limit, c.Backend.Effective())
 	return err
 }
 
@@ -40,7 +40,9 @@ func (j *setupJob) installRelay(ctx context.Context) error { return j.changeRela
 func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 	// Keep the project-wide apply lock on a separate connection. The intent
 	// must survive a disconnected browser or a Core restart during a systemd job.
-	lock, err := j.api.db.BeginTx(ctx, nil)
+	lifetime, cancelLock := context.WithTimeout(context.WithoutCancel(ctx), 7*time.Minute)
+	defer cancelLock()
+	lock, err := j.api.db.BeginTx(lifetime, nil)
 	if err != nil {
 		return err
 	}
@@ -57,12 +59,12 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 	var c tcprelay.Config
 	var target, state string
 	var ssh int
-	err = tx.QueryRowContext(ctx, `SELECT r.target_id,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.state,n.connection_id,n.ip,n.ssh_port,a.id
+	err = tx.QueryRowContext(ctx, `SELECT r.target_id,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.state,n.connection_id,n.ip,n.ssh_port,a.id
  FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
  JOIN agents a ON a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes'
  WHERE n.id=$1 AND n.project_id=$2 AND n.status='active' AND n.management_mode='axottle_managed' AND n.node_type='relay'
  AND n.runtime_mode='systemd_relay' AND coalesce(n.remnawave_node_id,'')='' AND ($3='' OR a.id=$3)
- ORDER BY a.last_heartbeat_at DESC LIMIT 1 FOR UPDATE OF r`, j.node, j.project, j.agent).Scan(&target, &c.ListenIP, &c.Port, &c.TargetIP, &c.ServerName, &c.Limit, &state, &j.q.Conn, &j.q.IP, &ssh, &j.agent)
+ ORDER BY a.last_heartbeat_at DESC LIMIT 1 FOR UPDATE OF r`, j.node, j.project, j.agent).Scan(&target, &c.ListenIP, &c.Port, &c.TargetIP, &c.ServerName, &c.Limit, &c.Backend, &state, &j.q.Conn, &j.q.IP, &ssh, &j.agent)
 	if err != nil {
 		return errors.New("Для управления Relay нужен зарегистрированный агент в сети")
 	}
@@ -70,6 +72,15 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM agent_tasks WHERE node_id=$1 AND kind IN ('relay.apply','relay.remove') AND status IN ('pending','leased','running'))`, j.node).Scan(&busy)
 	if err != nil || busy {
 		return errors.New("Дождитесь подтверждения предыдущей операции агента")
+	}
+	previous := c.Backend
+	switching := action == "relay-switch"
+	if switching {
+		if state != "verified" && state != "pending" || j.q.RelayBackend == "" || !j.q.RelayBackend.Valid() || j.q.RelayBackend == previous {
+			return errors.New("Проверьте текущую службу и обновите карточку Relay")
+		}
+		// Never change a destination, port, or limit underneath a published Flow.
+		c.Backend = j.q.RelayBackend
 	}
 	removing := action == "relay-remove"
 	if removing {
@@ -96,10 +107,19 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 		if e != nil {
 			return e
 		}
+		next.Backend = c.Backend
 		if state != "disabled" && c != next {
 			return tcprelay.ErrBinding
 		}
+		if switching {
+			if _, err = tx.ExecContext(ctx, "UPDATE core_tcp_relays SET backend=$2,state='pending',updated_at=now() WHERE node_id=$1", j.node, c.Backend); err != nil {
+				return err
+			}
+		}
 		if state == "disabled" {
+			if j.q.RelayBackend != "" {
+				next.Backend = j.q.RelayBackend
+			}
 			c = next
 			if err = saveRelay(ctx, tx, j.node, j.q.RelayTarget, c); err != nil {
 				return err
@@ -124,32 +144,66 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 	if removing {
 		kind, final, flag = "relay.remove", "disabled", "removed"
 	}
-	result, e := j.task(ctx, kind, map[string]any{"listen_ip": c.ListenIP, "port": c.Port, "target_ip": c.TargetIP, "server_name": c.ServerName, "limit": c.Limit}, "")
-	if e == nil && result[flag] != true {
-		e = errors.New("Агент не подтвердил операцию Relay")
+	// Keep the lock and finish verification even if the browser disconnects.
+	run, stop := context.WithTimeout(context.WithoutCancel(ctx), 6*time.Minute)
+	defer stop()
+	perform := func(cfg tcprelay.Config, task, expect string) error {
+		payload := map[string]any{"listen_ip": cfg.ListenIP, "port": cfg.Port, "target_ip": cfg.TargetIP, "server_name": cfg.ServerName, "limit": cfg.Limit}
+		// Older agents reject unknown fields on their strict task decoder.
+		if cfg.Backend == tcprelay.Nginx {
+			payload["backend"] = string(cfg.Backend)
+		}
+		result, e := j.task(run, task, payload, "")
+		if e != nil {
+			return e
+		}
+		backend, _ := result["backend"].(string)
+		if result[expect] != true || tcprelay.Backend(backend).Effective() != cfg.Backend.Effective() {
+			return errors.New("Агент не подтвердил выбранную службу Relay. Проверьте версию агента")
+		}
+		if expect == "verified" {
+			return j.api.install.verifyRelay(run, cfg)
+		}
+		return nil
 	}
-	if e == nil && !removing {
-		e = j.api.install.verifyRelay(ctx, c)
+	outcome := perform(c, kind, flag)
+	if outcome != nil {
+		if !switching {
+			return outcome
+		}
+		// After a lost reply the agent may already have rolled back. An unfinished
+		// change must not race a second task or be labelled verified.
+		if e := lock.QueryRowContext(run, `SELECT EXISTS(SELECT FROM agent_tasks WHERE node_id=$1 AND kind='relay.apply' AND status IN ('pending','leased','running'))`, j.node).Scan(&busy); e != nil || busy {
+			return outcome
+		}
+		c.Backend = previous
+		if e := perform(c, "relay.inspect", "verified"); e != nil {
+			if e = perform(c, "relay.apply", "verified"); e != nil {
+				return errors.Join(outcome, errors.New("Не удалось подтвердить восстановление прежней службы. Повторите проверку"), e)
+			}
+		}
+		outcome = errors.Join(outcome, errors.New("Прежняя служба восстановлена и проверена"))
 	}
-	if e != nil {
-		return e
-	}
-	if _, err = lock.ExecContext(ctx, `UPDATE core_tcp_relays SET state=$2,updated_at=now() WHERE node_id=$1`, j.node, final); err != nil {
+	if _, err = lock.ExecContext(run, `UPDATE core_tcp_relays SET state=$2,backend=$3,updated_at=now() WHERE node_id=$1`, j.node, final, c.Backend); err != nil {
 		return err
 	}
-	return lock.Commit()
+	if err = lock.Commit(); err != nil {
+		return err
+	}
+	return outcome
 }
 
 func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Operator, pid, action string) {
 	var q struct {
-		ID     string `json:"node_id"`
-		Conn   string `json:"connection_id"`
-		Target string `json:"target_id"`
-		Port   int    `json:"port"`
-		Limit  int    `json:"limit"`
+		ID      string           `json:"node_id"`
+		Conn    string           `json:"connection_id"`
+		Target  string           `json:"target_id"`
+		Port    int              `json:"port"`
+		Limit   int              `json:"limit"`
+		Backend tcprelay.Backend `json:"backend"`
 	}
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
-	if decodeJSONLimit(r, &q, 2048) != nil {
+	if decodeJSONLimit(r, &q, 2048) != nil || !q.Backend.Valid() {
 		fail(400, "Проверьте параметры Relay")
 		return
 	}
@@ -177,14 +231,14 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 			Checked *time.Time `json:"checked_at,omitempty"`
 			Healthy *bool      `json:"healthy,omitempty"`
 		}
-		err := a.db.QueryRowContext(ctx, `SELECT r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.updated_at,
+		err := a.db.QueryRowContext(ctx, `SELECT r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
   w.finished_at, w.status='succeeded' AND coalesce(w.result_json->>'verified','false')='true'
   FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
   LEFT JOIN LATERAL (SELECT t.finished_at,t.status,t.result_json FROM agent_tasks t
     WHERE t.node_id=n.id AND t.kind='relay.inspect' AND t.created_by='axottle-watch'
-    AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
+    AND coalesce(t.payload_json->>'backend','systemd')=r.backend AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
     ORDER BY t.created_at DESC LIMIT 1) w ON true
-  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Updated, &item.Checked, &item.Healthy)
+  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy)
 		if err != nil {
 			fail(404, "Relay не найден")
 			return
@@ -196,11 +250,11 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 		fail(503, "Служба установки недоступна")
 		return
 	}
-	if action != "relay-verify" && action != "relay-remove" {
+	if action != "relay-verify" && action != "relay-remove" && action != "relay-switch" {
 		fail(400, "Неизвестная операция")
 		return
 	}
-	job := setupJob{api: a, project: pid, node: q.ID, op: op, q: setupRequest{NodePort: q.Port, RelayLimit: q.Limit, RelayTarget: q.Target}}
+	job := setupJob{api: a, project: pid, node: q.ID, op: op, q: setupRequest{RelayBackend: q.Backend, NodePort: q.Port, RelayLimit: q.Limit, RelayTarget: q.Target}}
 	e := job.changeRelay(ctx, action)
 	a.recordAudit(ctx, op, action, "node", q.ID, "", "Управление TCP-ретранслятором", e == nil)
 	if e != nil {

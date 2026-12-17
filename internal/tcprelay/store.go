@@ -10,7 +10,8 @@ const Schema = `CREATE TABLE IF NOT EXISTS core_tcp_relays(
  node_id text PRIMARY KEY, target_id text NOT NULL, listen_ip text NOT NULL, port integer NOT NULL,
  target_ip text NOT NULL, server_name text NOT NULL, max_connections integer NOT NULL,
  state text NOT NULL CHECK(state IN ('pending','verified','disabled','removing')),
- updated_at timestamptz NOT NULL DEFAULT now())`
+ updated_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE core_tcp_relays ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'systemd' CHECK (backend IN ('systemd','nginx'))`
 
 type Target struct {
 	ID     string `json:"id"`
@@ -72,7 +73,7 @@ type Binding struct {
 // captured when the agent verified the pair. A changed IP requires revalidation.
 func Available(ctx context.Context, db Rows, project string) ([]Binding, error) {
 	rows, err := db.QueryContext(ctx, `WITH targets AS (`+targetsSQL+`)
- SELECT n.id,n.name,t.id,t.name,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections
+ SELECT n.id,n.name,t.id,t.name,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend
  FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
  JOIN targets t ON t.id=r.target_id AND t.ip=r.target_ip AND t.domain=r.server_name AND t.connection_id=n.connection_id
  WHERE n.project_id=$1 AND n.node_type='relay' AND n.runtime_mode='systemd_relay'
@@ -87,7 +88,7 @@ func Available(ctx context.Context, db Rows, project string) ([]Binding, error) 
 	out := []Binding{}
 	for rows.Next() {
 		var b Binding
-		if err := rows.Scan(&b.ID, &b.Name, &b.Target, &b.Bridge, &b.ListenIP, &b.Port, &b.TargetIP, &b.ServerName, &b.Limit); err != nil {
+		if err := rows.Scan(&b.ID, &b.Name, &b.Target, &b.Bridge, &b.ListenIP, &b.Port, &b.TargetIP, &b.ServerName, &b.Limit, &b.Backend); err != nil {
 			return nil, err
 		}
 		if b.Valid() {
@@ -110,6 +111,9 @@ func Resolve(ctx context.Context, db Rows, project string, selections map[string
 	out := map[string]Binding{}
 	for _, b := range options {
 		if selections[b.Target] == b.ID {
+			// Service choice does not affect the address, keys or revision
+			// of a published client route. Keep it in the UI choices only.
+			b.Backend = ""
 			out[b.Target] = b
 		}
 	}

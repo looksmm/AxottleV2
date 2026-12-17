@@ -14,12 +14,29 @@ import (
 	"time"
 )
 
+// An omitted backend keeps the wire format of the original socket-proxyd agent.
+type Backend string
+
+const (
+	Systemd Backend = "systemd"
+	Nginx   Backend = "nginx"
+)
+
+func (b Backend) Effective() Backend {
+	if b == "" {
+		return Systemd
+	}
+	return b
+}
+func (b Backend) Valid() bool { return b.Effective() == Systemd || b == Nginx }
+
 type Config struct {
-	ListenIP   string `json:"listen_ip"`
-	Port       int    `json:"port"`
-	TargetIP   string `json:"target_ip"`
-	ServerName string `json:"server_name"`
-	Limit      int    `json:"limit"`
+	Backend    Backend `json:"backend,omitempty"`
+	ListenIP   string  `json:"listen_ip"`
+	Port       int     `json:"port"`
+	TargetIP   string  `json:"target_ip"`
+	ServerName string  `json:"server_name"`
+	Limit      int     `json:"limit"`
 }
 
 var domain = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -40,7 +57,7 @@ func Public(ip string) bool {
 }
 
 func (c Config) Valid() bool {
-	return Public(c.ListenIP) && Public(c.TargetIP) && c.TargetIP != c.ListenIP &&
+	return c.Backend.Valid() && Public(c.ListenIP) && Public(c.TargetIP) && c.TargetIP != c.ListenIP &&
 		(c.Port == 443 || c.Port >= 1024 && c.Port <= 65535) && c.Limit >= 16 && c.Limit <= 4096 &&
 		len(c.ServerName) <= 253 && domain.MatchString(c.ServerName) && !strings.HasSuffix(c.ServerName, ".local") && !strings.HasSuffix(c.ServerName, ".internal")
 }

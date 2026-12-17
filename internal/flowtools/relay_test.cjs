@@ -13,7 +13,7 @@ test('Relay panel and Flow share only an explicit project-scoped binding',
   page.on('pageerror',e=>errors.push(String(e)));
   const pair={id:'relay',target_id:'ru',bridge:'RU-test',name:'Relay-1',
     listen_ip:'192.0.2.1',port:8443,target_ip:'192.0.2.2',server_name:'test.example.org',
-    state:'verified',connection_id:'c',limit:256,updated_at:'2026-01-01T10:00:00Z'};
+    backend:'systemd',state:'verified',connection_id:'c',limit:256,updated_at:'2026-01-01T10:00:00Z'};
   const data={mode:'inject_hosts',tcp_relays:{},relay_options:[pair]};
   await page.route('**/*',async r=>{
     const req=r.request(),url=new URL(req.url()),path=url.pathname;
@@ -31,6 +31,11 @@ test('Relay panel and Flow share only an explicit project-scoped binding',
     if(path.endsWith('/nodes/relay'))return r.fulfill({json:{node_type:'relay'}});
     if(path.endsWith('relay-status'))return r.fulfill({json:pair});
     if(path.endsWith('relay-targets'))return r.fulfill({json:{targets:[{id:'ru',domain:pair.server_name,name:pair.bridge}]}});
+    if(path.endsWith('relay-switch')){
+      const body=req.postDataJSON();
+      writes.push(body);pair.backend=body.backend;
+      return r.fulfill({json:{ok:true}});
+    }
     if(path.endsWith('relay-remove')){
       if(data.tcp_relays.ru)return r.fulfill({status:409,json:{error:'Сначала переведите связанные Flow'}});
       pair.state='disabled';
@@ -58,6 +63,13 @@ test('Relay panel and Flow share only an explicit project-scoped binding',
   await page.getByText('Настройки сохранены.',{exact:false}).waitFor();
   assert.deepEqual(writes,[{tcp_relays:{ru:'relay'}}]);
   page.on('dialog',d=>d.accept());
+  for(const backend of ['nginx','systemd']){
+    await page.getByLabel('Служба TCP').selectOption(backend);
+    await page.getByText('Переключить службу',{exact:true}).click();
+    await page.getByText('Переключить службу',{exact:true}).waitFor({state:'hidden'});
+    assert.deepEqual(writes.at(-1),{node_id:'relay',backend});
+    assert.equal(data.tcp_relays.ru,'relay');
+  }
   await page.getByText('Отключить',{exact:true}).click();
   await page.getByText('Сначала переведите связанные Flow').waitFor();
   data.relay_options=[];
@@ -68,6 +80,6 @@ test('Relay panel and Flow share only an explicit project-scoped binding',
   await page.getByText('Отключить',{exact:true}).click();
   await page.getByText('Включить и проверить').click();
   await page.getByText('Проверить и восстановить').waitFor();
-  assert.deepEqual(writes.at(-1),{node_id:'relay',target_id:'ru',port:8443,limit:256});
+  assert.deepEqual(writes.at(-1),{node_id:'relay',target_id:'ru',port:8443,limit:256,backend:'systemd'});
   assert.deepEqual(errors,[]);
 });

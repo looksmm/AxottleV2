@@ -198,6 +198,8 @@ test(
       await click('Пароль');
       await page.fill('#node-ssh-password','dummy');
       await next();
+      await click('systemd-socket-proxyd');
+      await click('Nginx Stream');
       await click('RU-bridge');
       await page.getByLabel('Входной порт TCP').fill('22');
       assert(await page.getByText('Продолжить',{exact:true}).last().isDisabled());
@@ -213,6 +215,7 @@ test(
       assert.equal(body.relay_target_id,'bridge');
       assert.equal(body.node_port,8443);
       assert.equal(body.relay_limit,256);
+      assert.equal(body.relay_backend,'nginx');
       assert.equal(body.cert_mode,'none');
       assert(!('use_primary' in body || 'config_profile_uuid' in body || 'setup_ufw' in body || 'active_inbounds' in body));
       assert.equal(err.length, 0);

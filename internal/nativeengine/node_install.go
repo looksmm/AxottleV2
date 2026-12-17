@@ -79,14 +79,15 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
-	RelayTarget string       `json:"relay_target_id"`
-	RelayLimit  int          `json:"relay_limit"`
-	Primary     bool         `json:"use_primary"`
-	Standby     bool         `json:"standby"`
-	SSHFrom     []netip.Addr `json:"ssh_sources"`
-	APIFrom     []netip.Addr `json:"api_sources"`
-	UFW         bool         `json:"setup_ufw"`
-	Inkdown     bool         `json:"publish_inkdown"`
+	RelayBackend tcprelay.Backend `json:"relay_backend,omitempty"`
+	RelayTarget  string           `json:"relay_target_id"`
+	RelayLimit   int              `json:"relay_limit"`
+	Primary      bool             `json:"use_primary"`
+	Standby      bool             `json:"standby"`
+	SSHFrom      []netip.Addr     `json:"ssh_sources"`
+	APIFrom      []netip.Addr     `json:"api_sources"`
+	UFW          bool             `json:"setup_ufw"`
+	Inkdown      bool             `json:"publish_inkdown"`
 	setupSSH
 	Notes    string            `json:"notes"`
 	Name     string            `json:"name"`
@@ -148,12 +149,12 @@ func (q setupRequest) valid() bool {
 	if q.Standby && !q.Primary || q.Primary && (q.Mode != "create_new" || q.Profile != "" || len(q.Inbounds) > 0 || q.NodePort == 1234 || q.Port == 1234) {
 		return false
 	}
-	if q.Mode != "relay" && (q.RelayTarget != "" || q.RelayLimit != 0) {
+	if q.Mode != "relay" && (q.RelayTarget != "" || q.RelayLimit != 0 || q.RelayBackend != "") {
 		return false
 	}
 	switch q.Mode {
 	case "relay":
-		return agentIDPattern.MatchString(q.RelayTarget) && q.Node == "" && q.Profile == "" && len(q.Inbounds) == 0 && q.Cert == "none" && q.DNS == "manual" && !q.Primary && !q.Standby && q.NodePort != q.Port && tcprelay.Public(q.IP) && (q.NodePort == 443 || q.NodePort >= 1024 && q.NodePort <= 65535) && q.RelayLimit >= 16 && q.RelayLimit <= 4096
+		return q.RelayBackend.Valid() && agentIDPattern.MatchString(q.RelayTarget) && q.Node == "" && q.Profile == "" && len(q.Inbounds) == 0 && q.Cert == "none" && q.DNS == "manual" && !q.Primary && !q.Standby && q.NodePort != q.Port && tcprelay.Public(q.IP) && (q.NodePort == 443 || q.NodePort >= 1024 && q.NodePort <= 65535) && q.RelayLimit >= 16 && q.RelayLimit <= 4096
 	case "create_new":
 		return q.Node == "" && (q.Primary || agentIDPattern.MatchString(q.Profile)) && q.NodePort > 0 && q.NodePort <= 65535 && q.NodePort != q.Port && len(q.Inbounds) <= 256
 	case "attach_existing":
@@ -642,7 +643,10 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 	}
 	timeout := 10 * time.Minute
 	if strings.HasPrefix(kind, "relay.") {
-		timeout = 55 * time.Second
+		timeout = 90 * time.Second
+		if kind == "relay.apply" && payload["backend"] == string(tcprelay.Nginx) {
+			timeout = 4 * time.Minute
+		}
 	}
 	if kind == "remnanode.install" {
 		timeout = 46 * time.Minute

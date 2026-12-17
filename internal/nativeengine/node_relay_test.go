@@ -1,7 +1,9 @@
 package nativeengine
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -15,6 +17,10 @@ func TestRelayInstallIsolation(t *testing.T) {
 	if !q.normalize() || !q.valid() {
 		t.Fatal("valid relay rejected")
 	}
+	q.RelayBackend = tcprelay.Nginx
+	if !q.valid() {
+		t.Fatal("nginx rejected")
+	}
 	j := setupJob{q: q}
 	if j.deferred() {
 		t.Fatal("treated as standby")
@@ -27,7 +33,7 @@ func TestRelayInstallIsolation(t *testing.T) {
 		t.Fatal(kinds)
 	}
 	for _, change := range []func(*setupRequest){
-		func(v *setupRequest) { v.Primary = true }, func(v *setupRequest) { v.NodePort = v.Port }, func(v *setupRequest) { v.Mode = "create_new"; v.Primary = true },
+		func(v *setupRequest) { v.RelayBackend = "unknown" }, func(v *setupRequest) { v.Primary = true }, func(v *setupRequest) { v.NodePort = v.Port }, func(v *setupRequest) { v.Mode = "create_new"; v.Primary = true },
 		func(v *setupRequest) { v.UFW = true }, func(v *setupRequest) { v.Profile = "external" }, func(v *setupRequest) { v.RelayLimit = 65535 },
 	} {
 		other := q
@@ -102,6 +108,54 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	if err = j.changeRelay(ctx, "relay-remove"); err == nil || !strings.Contains(err.Error(), "связанные Flow") {
 		t.Fatalf("missing delete guard: %v", err)
 	}
+	// The running Flow must keep its endpoint and client revision when
+	// switching backends. Simulate an agent with a deterministic proof.
+	exec(`CREATE FUNCTION relay_proof() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+  NEW.status:='succeeded';
+  NEW.result_json:=jsonb_build_object('verified',true,'backend',coalesce(NEW.payload_json->>'backend','systemd'));
+  NEW.finished_at:=now();
+  RETURN NEW;
+ END; $$;
+ CREATE TRIGGER proof BEFORE INSERT ON agent_tasks FOR EACH ROW EXECUTE FUNCTION relay_proof();`)
+	j.api.install = &nodeInstaller{verifyRelay: func(_ context.Context, c tcprelay.Config) error {
+		if c.TargetIP != "5.6.7.8" || c.Port != 8443 || c.Limit != 256 {
+			t.Fatal("endpoint modified")
+		}
+		if c.Backend == tcprelay.Nginx {
+			return errors.New("injected external failure")
+		}
+		return nil
+	}}
+	j.q.RelayBackend = tcprelay.Nginx
+	if e := j.changeRelay(ctx, "relay-switch"); e == nil || !strings.Contains(e.Error(), "Прежняя служба восстановлена") {
+		t.Fatalf("rollback: %v", e)
+	}
+	check := func(want tcprelay.Backend) {
+		t.Helper()
+		choices, e := tcprelay.Available(ctx, db, "p")
+		if e != nil || len(choices) != 1 || choices[0].Backend != want {
+			t.Fatalf("bad backend: %+v %v", choices, e)
+		}
+		resolved, e := tcprelay.Resolve(ctx, db, "p", map[string]string{"bridge": "n"})
+		if e != nil || resolved["bridge"].Config != cfg {
+			t.Fatalf("user binding changed: %+v %v", resolved, e)
+		}
+	}
+	check(tcprelay.Systemd)
+	j.api.install.verifyRelay = func(context.Context, tcprelay.Config) error { return nil }
+	if e := j.changeRelay(ctx, "relay-switch"); e != nil {
+		t.Fatal(e)
+	}
+	check(tcprelay.Nginx)
+	if e := j.changeRelay(ctx, "relay-switch"); e == nil {
+		t.Fatal("accepted duplicate switch")
+	}
+	j.q.RelayBackend = tcprelay.Systemd
+	if e := j.changeRelay(ctx, "relay-switch"); e != nil {
+		t.Fatal(e)
+	}
+	check(tcprelay.Systemd)
 	exec("UPDATE nodes SET ip='5.6.7.9' WHERE id='bridge'")
 	update(valid, true, 409)
 	update(`{"tcp_relays":{}}`, true, 200)

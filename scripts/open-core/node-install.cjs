@@ -32,7 +32,7 @@ function installation(form, domain, fingerprint, active) {
     connection_id: form.connection_id,
     remnawave_attach_mode: form.remnawave_attach_mode,
     ...(relay
-      ? { relay_target_id: form.relay_target_id, relay_limit: Number(form.relay_limit), node_port: Number(form.relay_port) }
+      ? { relay_backend:form.relay_backend||'nginx', relay_target_id: form.relay_target_id, relay_limit: Number(form.relay_limit), node_port: Number(form.relay_port) }
       : attach
       ? { remnawave_node_id: form.remnawave_node_id }
       : {
@@ -494,8 +494,8 @@ function Wizard({ onClose, onCreated, ui }) {
           hint:t('Remnanode и профили Remnawave','Remnanode and Remnawave profiles'),
           onSelect:()=>{if(relay)setForm({...form,remnawave_attach_mode:'create_new',use_domain:ui.defaults.use_domain});}}),
         h(Choice,{title:t('TCP-ретранслятор','TCP relay'),selected:relay,
-          hint:t('Агент и systemd. Без Docker, Remnanode и ключей REALITY.','Agent and systemd only. No Docker, Remnanode or REALITY keys.'),
-          onSelect:()=>setForm({...form,remnawave_attach_mode:'relay',use_domain:false,relay_port:form.relay_port||443,relay_limit:form.relay_limit||256})}),
+          hint:t('Nginx Stream или systemd. Без Docker и Remnanode.','Nginx Stream or systemd. No Docker or Remnanode.'),
+          onSelect:()=>setForm({...form,remnawave_attach_mode:'relay',use_domain:false,relay_backend:form.relay_backend||'nginx',relay_port:form.relay_port||443,relay_limit:form.relay_limit||256})}),
       );
       break;
     case 'access':
@@ -507,6 +507,13 @@ function Wizard({ onClose, onCreated, ui }) {
           connections?.length>1 && h(Select,{ariaLabel:'Remnawave',value:conn,
             options:connections.map(c=>({value:c.id,label:c.name})),
             onChange:id=>setForm({...form,connection_id:id,relay_target_id:''})}),
+          h(Choice,{title:'Nginx Stream',selected:form.relay_backend!=='systemd',
+            hint:t('По умолчанию. Отдельная служба TCP. Пакеты nginx и libnginx-mod-stream установятся через APT.','Default. Dedicated TCP service. APT installs nginx and libnginx-mod-stream.'),
+            onSelect:()=>setForm({...form,relay_backend:'nginx'})}),
+          h(Choice,{title:'systemd-socket-proxyd',selected:form.relay_backend==='systemd',
+            hint:t('Штатный TCP-ретранслятор systemd без установки Nginx.','Built-in systemd forwarding without installing Nginx.'),
+            onSelect:()=>setForm({...form,relay_backend:'systemd'})}),
+          h('strong',null,t('Мост назначения','Destination bridge')),
           !rows && note(t('Ищем действующие входы…','Loading active entries…')),
           rows && !rows.targets?.length && stack(note(t('Нет действующих мостов VLESS XHTTP + REALITY на 443.','No active VLESS XHTTP + REALITY bridges on 443.'),'alert'),retry),
           ...(rows?.targets||[]).map(n=>h(Choice,{key:n.id,title:n.name,selected:target?.id===n.id,
@@ -662,10 +669,10 @@ function Wizard({ onClose, onCreated, ui }) {
         body=stack(
           h(Summary,{rows:[
             [t('Имя','Name'),form.name],['SSH',user+'@'+ip+' · '+port],[t('Ключ SSH','Host key'),pin?.fingerprint],
-            ['TCP',ip+':'+form.relay_port],[t('Мост','Bridge'),target?.name+' · '+target?.ip+':443'],
+            [t('Служба','Service'),form.relay_backend==='systemd'?'systemd-socket-proxyd':'Nginx Stream'],['TCP',ip+':'+form.relay_port],[t('Мост','Bridge'),target?.name+' · '+target?.ip+':443'],
             ['SNI',target?.domain],[t('Лимит соединений','Connection limit'),String(form.relay_limit)]
           ].map(([label,value],i)=>({label,value,id:String(i)}))}),
-          note(t('Установим подписанный агент и TCP-ретранслятор systemd. Проверим TLS до моста и через ретранслятор.','Install the signed agent and systemd relay. Verify TLS directly and through the relay.')),
+          note(t('Установим подписанный агент и выбранную службу TCP. Проверим TLS до моста и через ретранслятор.','Install the signed agent and the selected TCP relay. Verify TLS directly and through the relay.')),
           note(t('Фаервол и подписки останутся без изменений. Выберите ретранслятор в настройках Flow после проверки.','Firewall and subscriptions stay unchanged. Select the relay in Flow settings after verification.')));
         break;
       }
@@ -828,14 +835,16 @@ function migrate(root, dest) {
   const flow174 = require('node:fs').existsSync(require('node:path').join(root, page174));
   const page178 = '_next/static/chunks/app/new/nodes/page-73c11c428a9a7274.js';
   const flow178 = require('node:fs').existsSync(require('node:path').join(root, page178));
-  const current = flow178 ? page178 : flow174 ? page174 : flow173 ? page173 : flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const page183 = '_next/static/chunks/app/new/nodes/page-892898fa7168c1a7.js';
+  const flow183 = require('node:fs').existsSync(require('node:path').join(root, page183));
+  const current = flow183 ? page183 : flow178 ? page178 : flow174 ? page174 : flow173 ? page173 : flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
   const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
       nodes: installed
-        ? [current, flow178 ? '73c11c428a9a72740b10f79a16ac9634ee746d2df20084bea337f283f6a3894f' : flow174 ? '45819e0858c1c5b1daca70a92d608ffc6571cc0f077b335a8b271d8162a62f5c' : flow173 ? '080478801365cfc7d3015613d5a34072d82fe59c4ffdd7ef1678dab446fa4bd9' : flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        ? [current, flow183 ? '892898fa7168c1a704ed826734b6c50fe869772d3ca877b4bdf38b303565a14a' : flow178 ? '73c11c428a9a72740b10f79a16ac9634ee746d2df20084bea337f283f6a3894f' : flow174 ? '45819e0858c1c5b1daca70a92d608ffc6571cc0f077b335a8b271d8162a62f5c' : flow173 ? '080478801365cfc7d3015613d5a34072d82fe59c4ffdd7ef1678dab446fa4bd9' : flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
         : [
             '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
             'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',

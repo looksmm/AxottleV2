@@ -88,7 +88,7 @@ func TestRelaySystemdLoopback(t *testing.T) {
 	}
 	m := relayManager{"/etc/systemd/system", fmt.Sprintf("axottle-test-relay-%d", os.Getpid()), "test", runSystemctl, probe}
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if e := m.run(ctx, c, "relay.remove"); e != nil {
 			t.Error(e)
@@ -126,6 +126,36 @@ func TestRelaySystemdLoopback(t *testing.T) {
 	}
 	if err = probe(t.Context(), true); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getenv("AXOTTLE_STREAM_LAB") == "install-packages" {
+		ngx := c
+		ngx.Backend = tcprelay.Nginx
+		// A failed post-switch TLS proof must leave the previous socket usable.
+		failed := false
+		m.probe = func(ctx context.Context, public bool) error {
+			if public && !failed {
+				failed = true
+				return errors.New("injected local mismatch")
+			}
+			return probe(ctx, public)
+		}
+		if err = m.run(t.Context(), ngx, "relay.apply"); err == nil || !strings.Contains(err.Error(), "Прежняя служба восстановлена") {
+			t.Fatalf("restore after bad proof: %v", err)
+		}
+		m.probe = probe
+		for _, cfg := range []tcprelay.Config{c, ngx, ngx, c, ngx} {
+			if err = m.run(t.Context(), cfg, "relay.apply"); err != nil {
+				t.Fatalf("apply %s: %v", cfg.Backend, err)
+			}
+			if err = m.run(t.Context(), cfg, "relay.inspect"); err != nil {
+				t.Fatalf("inspect %s: %v", cfg.Backend, err)
+			}
+			if err = probe(t.Context(), true); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("%s HTTPS ok", cfg.Backend.Effective())
+		}
+		c = ngx
 	}
 	if err = m.run(t.Context(), c, "relay.remove"); err != nil {
 		t.Fatal(err)

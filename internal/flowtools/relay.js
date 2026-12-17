@@ -10,6 +10,7 @@ function mountTCPRelay(container,node) {
     const body=element('div','','axo-cfg-presets');
     const buttons=element('div','','flex flex-wrap items-center gap-2');
     box.append(element('h3','TCP-ретранслятор'),body,status,buttons);
+    const backends=[['nginx','Nginx Stream'],['systemd','systemd-socket-proxyd']];
     let busy=false;
     async function request(action,payload={}){
       if(!live())throw Error('Карточка закрыта.');
@@ -27,12 +28,14 @@ function mountTCPRelay(container,node) {
       button.onclick=async()=>{
         if(busy||!live())return;
         busy=true;
-        for(const b of buttons.children)b.disabled=true;
+        const controls=box.querySelectorAll('button:not(:disabled),select:not(:disabled),input:not(:disabled)');
+        for(const b of controls)b.disabled=true;
         try{await run();}
-        catch(e){if(live())status.textContent=e.message;}
-        finally{busy=false;for(const b of buttons.children)b.disabled=false;}
+        catch(e){if(live()){try{await load();}catch{}status.textContent=e.message;}}
+        finally{busy=false;for(const b of controls)b.disabled=false;}
       };
       buttons.append(button);
+      return button;
     }
     function input(text,value,options){
       const label=element('label','','xj-field');
@@ -56,9 +59,11 @@ function mountTCPRelay(container,node) {
       const labels={pending:'Ожидает проверки',verified:'Проверка TLS пройдена',disabled:'Отключён',removing:'Отключение не подтверждено'};
       status.textContent=(labels[d.state]||'Нет данных')+' · '+opsDate(d.updated_at);
       if(d.checked_at){
-        const label=d.healthy?'TLS через мост подтверждён':'Проверка сокета или TLS не пройдена';
+        const label=d.healthy?'TLS через мост подтверждён':'Проверка службы или TLS не пройдена';
         body.append(element('p','Watch · '+label+' · '+opsDate(d.checked_at),'xj-muted'));
       }
+      const current=d.backend||'systemd';
+      const service=input('Служба TCP',current,backends);
       if(d.state==='disabled'){
         const data=await request('targets',{connection_id:d.connection_id});
         if(!live())return;
@@ -69,7 +74,7 @@ function mountTCPRelay(container,node) {
         action('Включить и проверить',async()=>{
           if(!target.value)throw Error('Выберите действующий мост.');
           status.textContent='Проверяем подключение…';
-          await request('verify',{target_id:target.value,port:Number(port.value),limit:Number(limit.value)});
+          await request('verify',{backend:service.value,target_id:target.value,port:Number(port.value),limit:Number(limit.value)});
           await load();
         },'primary');
         return;
@@ -77,12 +82,27 @@ function mountTCPRelay(container,node) {
       body.append(element('strong',d.listen_ip+':'+d.port+' → '+d.server_name+':443'),
         element('p','Мост '+d.target_ip+' · до '+d.limit+' соединений · TCP NoDelay','xj-muted'),
         element('p','Для изменения моста или порта сначала отключите службу. Действующие привязки Flow защищены.','xj-muted'));
+      if(d.state!=='removing'){
+        const hint=element('p','','xj-muted');
+        body.append(hint);
+        const switcher=action('Переключить службу',async()=>{
+          if(service.value===current || !window.confirm('Переключить все соединения этой ноды на '+service.selectedOptions[0].textContent+'? Клиентам потребуется переподключение.'))return;
+          status.textContent='Подготавливаем службу и проверяем TLS. Установка пакетов может занять несколько минут…';
+          await request('switch',{backend:service.value});
+          await load();
+        },'primary');
+        service.onchange=()=>{
+          switcher.hidden=service.value===current;
+          hint.textContent=switcher.hidden?'':(service.value==='nginx'?'Если нужно, агент установит nginx и libnginx-mod-stream через APT. ':'')+'Соединения прервутся на время переключения. Адрес клиента, мост и настройки Flow сохранятся.';
+        };
+        service.onchange();
+      }else service.disabled=true;
       if(d.state!=='removing')action('Проверить и восстановить',async()=>{
         status.textContent='Агент проверяет службу и подключение к мосту…';
         await request('verify');await load();
       });
       action('Отключить',async()=>{
-        if(!window.confirm('Остановить TCP-ретранслятор и удалить его службу и сокет? Агент останется на ноде.'))return;
+        if(!window.confirm('Остановить TCP-ретранслятор и удалить его файлы службы? Агент останется на ноде.'))return;
         status.textContent='Проверяем привязки и отключаем службу…';
         await request('remove');await load();
       });

@@ -23,6 +23,14 @@ func TestWatchRelayWithoutRemnanode(t *testing.T) {
 	if result := probes[0].evaluate(now, job{}, done); len(result) != 1 || result[0].Failed {
 		t.Fatal(result)
 	}
+	probes[0].RelayBackend = tcprelay.Nginx
+	if !probes[0].evaluate(now, job{}, done)[0].Failed {
+		t.Fatal("old result accepted after switch")
+	}
+	done.Result = []byte(`{"verified":true,"backend":"nginx"}`)
+	if probes[0].evaluate(now, job{}, done)[0].Failed {
+		t.Fatal("nginx probe rejected")
+	}
 	done.Result = []byte(`{}`)
 	if result := probes[0].evaluate(now, job{}, done); len(result) != 1 || !result[0].Failed {
 		t.Fatal(result)
