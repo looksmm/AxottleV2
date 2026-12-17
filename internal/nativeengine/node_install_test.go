@@ -59,7 +59,7 @@ func TestManualDNS(t *testing.T) {
 }
 
 // Real SSH transport against an ephemeral local server. No shell is executed.
-func setupTestSSH(t *testing.T, s *nodeInstaller, script chan<- string, authCalls *atomic.Int32) string {
+func setupTestSSH(t *testing.T, s *nodeInstaller, script chan<- string, authCalls *atomic.Int32, failTools *atomic.Bool) string {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -112,12 +112,21 @@ func setupTestSSH(t *testing.T, s *nodeInstaller, script chan<- string, authCall
 					}
 					req.Reply(true, nil)
 					raw, _ := io.ReadAll(link)
-					if len(raw) > 0 {
+					var status uint32
+					if bytes.Contains(req.Payload, []byte("AXO_MISSING")) {
+						if len(raw) != 0 {
+							t.Error("credentials sent to package manager")
+						}
+						if failTools != nil && failTools.Swap(false) {
+							io.WriteString(link, "untrusted output\nAXO_MISSING python3 sample-pass\n")
+							status = 61
+						}
+					} else if len(raw) > 0 {
 						script <- string(raw)
 					} else {
 						io.WriteString(link, "x86 login banner\namd64\n")
 					}
-					link.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+					link.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 					link.Close()
 				}
 			}()
@@ -128,7 +137,7 @@ func setupTestSSH(t *testing.T, s *nodeInstaller, script chan<- string, authCall
 func TestInstallSSHKeyMismatch(t *testing.T) {
 	s := &nodeInstaller{}
 	var sent atomic.Int32
-	expected := setupTestSSH(t, s, nil, &sent)
+	expected := setupTestSSH(t, s, nil, &sent, nil)
 	q := setupSSH{IP: "1.2.3.4", Port: 22, User: "root", Auth: "password", Password: "sample-pass"}
 	if _, pin, e := s.connect(t.Context(), q, true); e != nil || pin != expected {
 		t.Fatal(e)
@@ -230,7 +239,8 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 	}
 	var calls atomic.Int32
 	script := make(chan string, 1)
-	pin := setupTestSSH(t, s, script, &calls)
+	var failTools atomic.Bool
+	pin := setupTestSSH(t, s, script, &calls, &failTools)
 	addrs := []string{"1.2.3.4"}
 	s.lookup = func(context.Context, string) ([]string, error) { return addrs, nil }
 	var auth string
@@ -294,6 +304,25 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 	if calls.Load() != 0 {
 		t.Fatal("unexpected SSH login")
 	}
+	// No bundle or invitation may be sent when package preparation failed.
+	failTools.Store(true)
+	prep := call("POST", base+"start", q, 202)
+	var prepError string
+	for i := 0; i < 100; i++ {
+		err := db.QueryRow(`SELECT r.error FROM node_install_recipes r
+			JOIN agent_enrollment_tokens t ON t.id=r.id
+			JOIN node_install_steps s ON s.recipe_id=r.id AND s.type='agent.dependencies'
+			JOIN node_install_steps b ON b.recipe_id=r.id AND b.type='agent.ssh_install'
+			WHERE r.id=$1 AND r.status='failed' AND t.revoked_at IS NOT NULL AND t.used_at IS NULL
+			AND s.status='failed' AND b.status='skipped'`, prep["recipe_id"]).Scan(&prepError)
+		if err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if prepError != toolSetupError(61, []byte("\nAXO_MISSING python3\n")).Error() || len(script) != 0 {
+		t.Fatal("unexpected tool failure or premature enrollment", prepError)
+	}
 	// Failed downloads must revoke an unused invitation, keep only the safe
 	// selection and allow a fresh attempt without a second node row.
 	original := s.bundle
@@ -305,6 +334,9 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		return original(ctx, arch)
 	}
 	failed := call("POST", base+"start", q, 202)
+	if failed["id"] != prep["id"] {
+		t.Fatal("tool failure retry created a second node")
+	}
 	var revoked bool
 	for i := 0; i < 100; i++ {
 		err := db.QueryRow(`SELECT t.revoked_at IS NOT NULL AND t.used_at IS NULL AND r.status='failed' AND r.error='release unavailable' FROM agent_enrollment_tokens t JOIN node_install_recipes r ON r.id=t.id WHERE r.id=$1`, failed["recipe_id"]).Scan(&revoked)
@@ -443,7 +475,8 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 			t.Fatal("registration pending after success")
 		}
 	}
-	if created.Load() != 1 || calls.Load() != 2 {
+	// One login per explicit start (packages fail, download fails, success).
+	if created.Load() != 1 || calls.Load() != 3 {
 		t.Fatal("unexpected SSH or registration count")
 	}
 	var count int

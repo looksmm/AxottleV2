@@ -366,6 +366,7 @@ func (j *setupJob) steps() []setupStep {
 		return []setupStep{create, verify}
 	}
 	steps := []setupStep{
+		{"agent.dependencies", "Проверка и установка недостающих пакетов для агента", j.prepareTools},
 		{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
 		{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat},
 	}

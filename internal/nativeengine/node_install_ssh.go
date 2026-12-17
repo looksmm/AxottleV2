@@ -140,7 +140,6 @@ const sshReadiness = `set -eu
 [ "$(id -u)" = 0 ] || exit 40
 test -d /run/systemd/system || exit 41
 case "$(uname -sm)" in "Linux x86_64") arch=amd64;; "Linux aarch64") arch=arm64;; *) exit 42;; esac
-for cmd in tar curl python3 openssl sha256sum flock systemctl; do command -v "$cmd" >/dev/null || exit 43; done
 test ! -e /var/lib/axottle-agent/state.json && test ! -e /etc/axottle-agent/source-policy.json || exit 44
 `
 
@@ -166,7 +165,7 @@ func setupRun(ctx context.Context, client *ssh.Client, user, command string, std
 	defer session.Close()
 	session.Stdin = stdin
 	session.Stdout = stdout
-	// Both commands are fixed programs. Never interpolate login data or
+	// All commands are fixed programs. Never interpolate login data or
 	// addresses into the remote command, nor persist arbitrary server output.
 	prefix := "/bin/bash -c "
 	if user != "root" {
@@ -175,11 +174,10 @@ func setupRun(ctx context.Context, client *ssh.Client, user, command string, std
 	return session.Run(prefix + "'" + strings.ReplaceAll(command, "'", "'\\''") + "'")
 }
 
-// SSH stdout is untrusted. Keep only the last few bytes of the architecture
-// probe, never the output of the installer or its environment.
-type setupArch [6]byte
+// SSH stdout is untrusted. Only keep a bounded suffix for fixed probes.
+type setupTail []byte
 
-func (a *setupArch) Write(p []byte) (int, error) {
+func (a setupTail) Write(p []byte) (int, error) {
 	n := len(p)
 	if n > len(a) {
 		p = p[n-len(a):]
@@ -196,8 +194,8 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 	if q.Mode == "create_new" {
 		command += "test ! -e /opt/remnanode/.env && test ! -e /opt/remnanode/docker-compose.yml || exit 45\n"
 	}
-	var arch setupArch
-	err := setupRun(ctx, client, q.User, command+"echo \"$arch\"\n", nil, &arch)
+	arch := make(setupTail, 6)
+	err := setupRun(ctx, client, q.User, command+"echo \"$arch\"\n", nil, arch)
 	if err == nil {
 		switch string(arch[:]) {
 		case "amd64\n", "arm64\n":
@@ -210,8 +208,6 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 		switch e.ExitStatus() {
 		case 41, 42:
 			return "", errors.New("Нужен Linux с systemd на amd64 или arm64.")
-		case 43:
-			return "", errors.New("На сервере нужны tar, curl, python3, openssl, sha256sum, flock и systemctl.")
 		case 44:
 			return "", errors.New("Сервер уже зарегистрирован. Проверьте существующую ноду.")
 		case 45:
