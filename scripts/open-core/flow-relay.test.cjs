@@ -4,6 +4,112 @@ const fs = require('fs'),
 const { test } = require('node:test');
 const os = require('node:os');
 const { migrate } = require('./flow-relay.cjs');
+
+const {
+  blocks,
+  visibleBlocks,
+  addBlock,
+  removePair,
+} = require('../../web/admin/components/new/flow-studio/blocks.ts');
+const scope = {
+  pool: false,
+  poolTypes: new Set(['transit_node', 'route_rule']),
+  standalone: false,
+  readOnly: false,
+  canSelectRelay: true,
+};
+const make = { id: () => 'new-id', edge: (source, target) => ({ id: source + '>' + target, source, target }) };
+const node = (id, blockType, payload = {}) => ({ id, position: { x: 0, y: 0 }, data: { blockType, payload } });
+const sample = {
+  nodes: [
+    node('root', 'gateway_root'),
+    node('e', 'entry_node', { assigned_node_ids: ['ru'] }),
+    node('z', 'internet'),
+  ],
+  edges: [make.edge('root', 'e'), make.edge('e', 'z')],
+};
+const insert = (key, edit, options = {}, graph = sample) =>
+  addBlock(graph, { ...scope, ...options }, key, { x: 300, y: 0 }, make, (k) => k, edit);
+const pair = { target_id: 'ru', relay_id: 'wl', expected_id: '', backend: 'nginx' };
+
+test('The catalog defines all Flow presets and creates fresh data and appropriate links', () => {
+  const keys = visibleBlocks(scope).map((b) => b.key);
+  assert.deepEqual(keys, [
+    'entry_node',
+    'transit_node',
+    'external_ingress',
+    'l4_relay',
+    'tcp_relay_nginx',
+    'tcp_relay_systemd',
+    'external_transit_node',
+    'warp',
+    'external_proxy',
+    'blackhole',
+    'openflux',
+  ]);
+  const before = structuredClone(sample);
+  for (const item of blocks.filter((b) => !b.poolOnly)) {
+    const edit = item.backend ? { ...pair, backend: item.backend } : undefined;
+    const a = insert(item.key, edit),
+      b = insert(item.key, edit);
+    assert.equal(a.node.data.blockType, item.type || item.key);
+    assert.equal(a.graph.nodes.length, 4);
+    assert.notEqual(a.node.data.payload, b.node.data.payload);
+    assert.equal(a.openEditor, !!item.openEditor);
+    if (item.connect === 'internet') assert.equal(a.graph.edges.at(-1).target, 'z');
+    if (item.connect === 'gateway') assert.equal(a.graph.edges.at(-1).source, 'root');
+  }
+  assert.deepEqual(insert('l4_relay').node.data.payload, { haproxy_resource_id: '' });
+  assert.deepEqual(sample, before);
+});
+
+test('Neither a click nor forged drag data can add protected blocks or bypass scope', () => {
+  for (const key of [
+    '__proto__',
+    'internet',
+    'gateway',
+    'gateway_root',
+    'pool_output',
+    'route_rule',
+    'tcp_relay',
+    'tcp_relay_nginx',
+  ])
+    assert.equal(insert(key), null);
+  for (const item of blocks) assert.equal(insert(item.key, undefined, { readOnly: true }), null);
+  assert.equal(insert('entry_node', undefined, { standalone: true }), null);
+  assert.equal(insert('tcp_relay_nginx', pair, { canSelectRelay: false }), null);
+  assert.equal(insert('tcp_relay_nginx', pair, { readOnly: true }), null);
+  assert.equal(insert('tcp_relay_nginx', pair, { pool: true, poolTypes: new Set(['tcp_relay_nginx']) }), null);
+  const pool = { pool: true };
+  assert.deepEqual(
+    visibleBlocks({ ...scope, ...pool }).map((b) => b.key),
+    ['transit_node', 'route_rule'],
+  );
+  const g = { nodes: [node('root', 'gateway_root'), node('out', 'pool_output')], edges: [] };
+  const transit = insert('transit_node', undefined, pool, g);
+  assert.deepEqual(
+    transit.graph.edges.map((e) => e.id),
+    ['root>new-id', 'new-id>out'],
+  );
+  assert.equal(insert('route_rule', undefined, pool, g).node.data.payload.priority, 100);
+});
+
+test('Replacing or removing a pair preserves unrelated links and checks the expected binding', () => {
+  const first = insert('tcp_relay_nginx', pair);
+  assert.equal(insert('tcp_relay_systemd', pair), null);
+  assert.equal(insert('tcp_relay_nginx', pair, {}, first.graph), null);
+  const edit = { ...pair, relay_id: 'second', expected_id: 'wl', backend: 'systemd' };
+  const second = insert('tcp_relay_systemd', edit, {}, first.graph);
+  assert.equal(second.node.id, first.node.id);
+  assert.deepEqual(second.node.position, first.node.position);
+  assert.equal(removePair(second.graph, { ...edit, remove: true }, make), null);
+  const restored = removePair(second.graph, { ...edit, remove: true, expected_id: 'second' }, make);
+  assert.deepEqual(restored.edges.map((e) => [e.source, e.target]).sort(), [
+    ['e', 'z'],
+    ['root', 'e'],
+  ]);
+  assert.equal(restored.edges.find((e) => e.source === 'root').data.locked, true);
+});
 const fixture = process.env.AXOTTLE_UI_185_FIXTURE;
 test(
   'Native Flow palette saves real nodes and edges, including roundtrip, conflict and removal',
@@ -14,6 +120,16 @@ test(
     t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
     const ui = path.join(temp, 'ui');
     migrate(fixture, ui);
+    const chunks = path.join(ui, '_next/static/chunks');
+    const js = fs.readFileSync(
+      path.join(
+        chunks,
+        fs.readdirSync(chunks).find((n) => n.startsWith('8944.')),
+      ),
+      'utf8',
+    );
+    assert.doesNotMatch(js, /relayStudio\.|_0x574f92|_0x23f35f|_0x850d6c/);
+    assert.match(js, /data-flow-palette/);
     const op = {
       username: 'root',
       id: 'u',
@@ -183,6 +299,10 @@ test(
         'Nginx Stream',
       );
       assert.equal(await button('systemd').getAttribute('draggable'), 'true');
+      const palette = page.locator('[data-flow-palette="axottle"]');
+      assert.equal(await palette.count(), 1);
+      assert.equal(await palette.locator('button[data-onboarding]').count(), 11);
+      assert.equal(await palette.locator('[data-onboarding="canvas.palette.entry_node"]').isDisabled(), true);
       const verify = (backend, id) => {
         const relay = graph.blocks.find((b) => b.type === 'tcp_relay');
         assert.equal(graph.blocks.length, id ? 4 : 3);
@@ -247,6 +367,19 @@ test(
       await page.getByText(/Нет проверенных пар/).waitFor();
       await cancel();
       await page.setViewportSize({ width: 1440, height: 960 });
+      await page.reload();
+      await button('systemd').waitFor();
+      const savedGraph = () =>
+        page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/graph'));
+      await Promise.all([
+        savedGraph(),
+        button('HAProxy', palette).dragTo(canvas, { targetPosition: { x: 115, y: 145 } }),
+      ]);
+      assert.equal(graph.blocks.filter((b) => b.type === 'l4_relay').length, 1);
+      assert.equal(graph.blocks.find((b) => b.type === 'l4_relay').data.haproxy_resource_id, '');
+      await Promise.all([savedGraph(), palette.locator('[data-onboarding="canvas.palette.blackhole"]').click()]);
+      assert.equal(graph.blocks.find((b) => b.type === 'blackhole').data.response_type, 'none');
+      assert.equal(graph.blocks.filter((b) => b.type === 'l4_relay').length, 1);
       delete cfg.tcp_relays;
       await page.reload();
       await button('HAProxy').waitFor();
