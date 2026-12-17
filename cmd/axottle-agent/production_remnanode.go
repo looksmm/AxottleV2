@@ -130,6 +130,8 @@ func nodeComposeBody(q installRemnaRequest) (string, error) {
 	return b.String(), nil
 }
 func installRemnaNode(ctx context.Context, p nativePolicy, t productionTask) (remnaNodeResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 13*time.Minute)
+	defer cancel()
 	r := remnaNodeResult{Directory: nodeProject}
 	var q installRemnaRequest
 	if e := strictTask(t.Payload, &q); e != nil {

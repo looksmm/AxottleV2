@@ -111,7 +111,13 @@ func (r packageRuntime) ensure(ctx context.Context, name string) (packageState, 
 	if state.Installed && hasBinary() {
 		return state, false, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	timeout := 5 * time.Minute
+	if name == "docker.io" {
+		// The initial Docker download can be substantially larger than the
+		// security packages. Leave time for Compose and the node image.
+		timeout = 9 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err = r.apt(ctx, "update"); err != nil {
 		if retryErr := r.apt(ctx, "-o", "Acquire::ForceIPv4=true", "update"); retryErr != nil {

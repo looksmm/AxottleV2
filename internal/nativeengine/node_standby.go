@@ -62,7 +62,12 @@ func (a *APIPlane) handleStandby(w http.ResponseWriter, r *http.Request, op *Ope
 			fail(500, "Не удалось получить резервные ноды.")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"nodes": list})
+		resumable, err := a.resumeCandidates(ctx, project)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"nodes": list, "resumable": resumable})
 		return
 	}
 	var req struct {

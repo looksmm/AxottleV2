@@ -734,6 +734,8 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 		    agent_id = $2,
 		    leased_at = now(),
 		    lease_expires_at = now() + CASE
+		        WHEN created_by='axottle-install' AND kind='remnanode.install' THEN interval '14 minutes'
+		        WHEN created_by='axottle-install' AND kind='ufw.bootstrap' THEN interval '10 minutes'
 		        WHEN created_by='axottle-availability' AND kind='availability.check' THEN interval '35 seconds'
                 WHEN created_by = 'axottle-abuse' AND kind = 'conntrack.snapshot' THEN interval '30 seconds'
 		        WHEN created_by = 'axottle-watch' AND kind IN ('listener.inspect','warp.status') THEN interval '30 seconds'

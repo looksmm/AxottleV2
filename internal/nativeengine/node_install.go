@@ -204,8 +204,16 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		fail(503, "Служба установки недоступна.")
 		return
 	}
+	if action == "resume" {
+		a.resumeInstall(w, r, op, pid)
+		return
+	}
 	if action == "standby" || action == "register" {
 		a.handleStandby(w, r, op, pid, action)
+		return
+	}
+	if action == "resume" {
+		a.resumeInstall(w, r, op, pid)
 		return
 	}
 	var q setupRequest
@@ -333,6 +341,7 @@ type setupJob struct {
 	ports                                []setupPort
 	siteRequest                          *http.Request
 	registration                         bool
+	resumeOrder                          int
 	api                                  *APIPlane
 	op                                   *Operator
 	q                                    setupRequest
@@ -493,12 +502,26 @@ func (j *setupJob) run() {
 		defer j.client.Close()
 	}
 	status, msg := "success", ""
-	for i, step := range j.steps() {
+	steps := j.steps()
+	offset := 0
+	if j.resumeOrder > 0 {
+		// Earlier versions have fewer SSH steps. Use the original journal's
+		// order and match every remaining step by type as well.
+		offset = j.resumeOrder - 1
+		for len(steps) > 0 && steps[0].kind != "remnanode.install" {
+			steps = steps[1:]
+		}
+		if len(steps) == 0 {
+			status, msg = "failed", "Не найден этап установки Remnanode."
+		}
+	}
+	for i, step := range steps {
+		order := offset + i + 1
 		result, err := j.api.db.ExecContext(ctx, `
    UPDATE node_install_steps SET status='running',started_at=now()
-   WHERE recipe_id=$1 AND step_order=$2 AND EXISTS(
+   WHERE recipe_id=$1 AND step_order=$2 AND type=$5 AND status='pending' AND EXISTS(
     SELECT 1 FROM node_install_recipes r JOIN nodes n ON n.id=r.node_id
-    WHERE r.id=$1 AND r.status='running' AND n.project_id=$3 AND n.status<>'removed' AND n.connection_id=$4)`, j.recipe, i+1, j.project, j.q.Conn)
+    WHERE r.id=$1 AND r.status='running' AND n.project_id=$3 AND n.status<>'removed' AND n.connection_id=$4)`, j.recipe, order, j.project, j.q.Conn, step.kind)
 		if err != nil || !oneSetupRow(result) {
 			status, msg = "failed", "Нода удалена, изменена или журнал недоступен."
 			break
@@ -507,7 +530,7 @@ func (j *setupJob) run() {
 		if e := step.do(ctx); e != nil {
 			status, outcome, msg = "failed", "failed", e.Error()
 		}
-		if _, err = j.api.db.ExecContext(ctx, `UPDATE node_install_steps SET status=$3,error=$4,finished_at=now() WHERE recipe_id=$1 AND step_order=$2`, j.recipe, i+1, outcome, msg); err != nil {
+		if _, err = j.api.db.ExecContext(ctx, `UPDATE node_install_steps SET status=$3,error=$4,finished_at=now() WHERE recipe_id=$1 AND step_order=$2`, j.recipe, order, outcome, msg); err != nil {
 			status, msg = "failed", "Запись этапа в журнал не удалась."
 		}
 		if status != "success" {
@@ -582,11 +605,18 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 	if err != nil {
 		return nil, errors.New("Не удалось поставить задачу агенту.")
 	}
-	_, res, detail, err := j.api.waitAgentTask(ctx, j.node, id, 10*time.Minute)
+	timeout := 10 * time.Minute
+	if kind == "remnanode.install" {
+		timeout = 14 * time.Minute
+	}
+	_, res, detail, err := j.api.waitAgentTask(ctx, j.node, id, timeout)
 	if err != nil && kind == "ufw.bootstrap" && detail != "" && len(detail) <= 512 {
 		return nil, errors.New("UFW · " + detail)
 	}
 	if err != nil {
+		if kind == "remnanode.install" && strings.Contains(detail, "docker.io") && strings.Contains(detail, "context deadline exceeded") {
+			return nil, errors.New("Истекло время установки Docker. Проверьте доступность репозиториев и продолжите установку через «Добавить ноду». Агент уже установлен.")
+		}
 		clean, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
 		_, _ = j.api.db.ExecContext(clean, `UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now() WHERE id=$1 AND status IN ('pending','leased')`, id)

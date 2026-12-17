@@ -86,6 +86,8 @@ function Wizard({ onClose, onCreated, ui }) {
     [connections, saveConns] = useState(null);
   const [standby, setStandby] = useState([]),
     [resume, setResume] = useState(null),
+    [unfinished, setUnfinished] = useState([]),
+    [retryID, setRetryID] = useState(null),
     [listError, setListError] = useState(false);
   const sending = useRef(false);
   const conn = form.connection_id,
@@ -209,7 +211,11 @@ function Wizard({ onClose, onCreated, ui }) {
     api
       .post(base + 'standby', {})
       .then((r) => {
-        if (live) setStandby(r.nodes || []);
+        if (live) {
+          setStandby(r.nodes || []);
+          setUnfinished(r.resumable || []);
+          setRetryID(null);
+        }
       })
       .catch((e) => {
         if (live && e?.status !== 403) setListError(true);
@@ -218,6 +224,27 @@ function Wizard({ onClose, onCreated, ui }) {
       live = false;
     };
   }, [again]);
+  async function retryInstall(n) {
+    if (!n.online || sending.current || busy || retryID !== n.failed_task_id) return;
+    sending.current = true;
+    lock(true);
+    fail('');
+    try {
+      const result = await api.post(base + 'resume', {
+        recipe_id: n.recipe_id,
+        failed_task_id: n.failed_task_id,
+      });
+      if (result?.id !== n.id || result.recipe_id !== n.recipe_id)
+        throw Error(t('Проверьте журнал ноды.', 'Check the node log.'));
+      onCreated(n.id);
+      onClose();
+    } catch (e) {
+      fail(message(e));
+      lock(false);
+      sending.current = false;
+      reload((v) => v + 1);
+    }
+  }
   function register(n) {
     if (!n.online || busy) return;
     setResume(n);
@@ -399,6 +426,27 @@ function Wizard({ onClose, onCreated, ui }) {
   switch (step) {
     case 'name':
       body = stack(
+        !!unfinished.length &&
+          stack(
+            h('strong', null, t('Незавершённые установки', 'Incomplete installations')),
+            note(t('Агент уже установлен. Продолжим с Docker и Remnanode, сохранив пройденные этапы.',
+              'The agent is installed. Resume at Docker and Remnanode, keeping completed steps.')),
+            ...unfinished.map((n) => h('div', {key:n.recipe_id, className:'space-y-2'},
+              btn(n.name + ' · ' + n.ip + (n.online ? '' : t(' · Агент не на связи', ' · Agent offline')),
+                () => setRetryID(retryID === n.failed_task_id ? null : n.failed_task_id), !n.online),
+              retryID === n.failed_task_id && stack(
+                note([
+                  'Remnanode ' + n.node_port,
+                  n.use_primary ? 'Primary config' : t('Сохранённый профиль', 'Saved profile'),
+                  n.deferred_registration ? t('Оставить в резерве', 'Keep in standby') : t('Регистрация в Remnawave', 'Register in Remnawave'),
+                  n.publish_inkdown && ('Inkdown · ' + n.domain),
+                ].filter(Boolean).join(' · ')),
+                btn(t('Продолжить установку', 'Resume installation'), () => retryInstall(n), !n.online, 'primary'),
+              ),
+            )),
+            unfinished.some((n) => !n.online) && retry,
+            !standby.length && h('strong', null, t('Новая нода', 'New node')),
+          ),
         !!standby.length &&
           stack(
             h('strong', null, t('Завершить регистрацию в Remnawave', 'Complete Remnawave registration')),
@@ -643,6 +691,9 @@ function Wizard({ onClose, onCreated, ui }) {
                     'Install Axottle Agent, Docker and Remnanode. The node starts in standby.',
                   ),
         ),
+        !resume && note(t(
+          'Перед запуском агента проверим системные утилиты и установим недостающие пакеты через APT или DNF.',
+          'Before starting the agent, check system tools and install missing packages using APT or DNF.')),
         resume && !automatic && check(
           t('Разрешить порты выбранных входов в действующем UFW', 'Allow selected inbounds in the active UFW firewall'),
           !!form.allow_ufw_inbounds, value => setForm({ ...form, allow_ufw_inbounds: value })),
@@ -727,14 +778,16 @@ function migrate(root, dest) {
   const upgrade = require('node:fs').existsSync(require('node:path').join(root, latest));
   const page173 = '_next/static/chunks/app/new/nodes/page-080478801365cfc7.js';
   const flow173 = require('node:fs').existsSync(require('node:path').join(root, page173));
-  const current = flow173 ? page173 : flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const page174 = '_next/static/chunks/app/new/nodes/page-45819e0858c1c5b1.js';
+  const flow174 = require('node:fs').existsSync(require('node:path').join(root, page174));
+  const current = flow174 ? page174 : flow173 ? page173 : flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
   const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
       nodes: installed
-        ? [current, flow173 ? '080478801365cfc7d3015613d5a34072d82fe59c4ffdd7ef1678dab446fa4bd9' : flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        ? [current, flow174 ? '45819e0858c1c5b1daca70a92d608ffc6571cc0f077b335a8b271d8162a62f5c' : flow173 ? '080478801365cfc7d3015613d5a34072d82fe59c4ffdd7ef1678dab446fa4bd9' : flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
         : [
             '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
             'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',

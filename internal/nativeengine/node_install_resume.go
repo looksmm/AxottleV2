@@ -1,0 +1,186 @@
+package nativeengine
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+)
+
+// Only resume a confirmed failure of the original agent, never a lost task
+// response or a possible create-node call. Older recipes predate agent.dependencies.
+const resumableInstall = `
+ SELECT n.id,n.name,n.ip,coalesce(n.domain,''),n.node_port,n.connection_id,n.config_profile_uuid,coalesce(n.country_code,''),a.id,
+ coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes',false),
+ r.id,r.params::text,s.step_order,t.id
+ FROM nodes n JOIN agents a ON a.node_id=n.id AND a.role='node'
+ JOIN node_install_recipes r ON r.node_id=n.id AND r.mode='native_ssh' AND r.status='failed'
+ JOIN agent_enrollment_tokens e ON e.id=r.id AND e.node_id=n.id AND e.used_by_agent=a.id AND e.project_id=n.project_id
+ JOIN node_install_steps s ON s.recipe_id=r.id AND s.type='remnanode.install' AND s.status='failed'
+ JOIN agent_tasks t ON t.node_id=n.id AND t.agent_id=a.id AND t.kind='remnanode.install'
+ AND t.created_by='axottle-install' AND t.status='failed' AND t.created_at BETWEEN s.started_at AND s.finished_at
+ AND t.payload_json->>'axottle_expected_agent_id'=a.id AND t.payload_json->>'node_port'=n.node_port::text
+ WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' AND n.traffic_status='standby'
+ AND n.remnawave_node_id IS NULL AND r.params->>'remnawave_attach_mode'='create_new'
+ AND r.params->>'ip'=n.ip AND r.params->>'connection_id'=n.connection_id
+ AND r.params->>'node_port'=n.node_port::text AND r.params->>'config_profile_uuid'=n.config_profile_uuid
+ AND NOT EXISTS (SELECT 1 FROM node_install_recipes x WHERE x.node_id=n.id AND x.id<>r.id AND (x.status='running' OR x.created_at>=r.created_at))
+ AND NOT EXISTS (SELECT 1 FROM node_install_steps x WHERE x.recipe_id=r.id AND
+ ((x.step_order<s.step_order AND x.status<>'success') OR (x.step_order>s.step_order AND x.status<>'skipped')))
+ AND NOT EXISTS (SELECT 1 FROM agent_tasks x WHERE x.node_id=n.id AND x.kind='remnanode.install'
+ AND x.id<>t.id AND (x.status IN ('pending','leased','running') OR x.created_at>=t.created_at))`
+
+type resumeCandidate struct {
+	reserveNode
+	Recipe   string `json:"recipe_id"`
+	Task     string `json:"failed_task_id"`
+	Site     bool   `json:"publish_inkdown"`
+	Primary  bool   `json:"use_primary"`
+	Deferred bool   `json:"deferred_registration"`
+	params   string
+	order    int
+}
+
+func (n *resumeCandidate) read(row interface{ Scan(...any) error }) error {
+	if err := row.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.Port, &n.Connection, &n.Profile, &n.country, &n.agent, &n.Online, &n.Recipe, &n.params, &n.order, &n.Task); err != nil {
+		return err
+	}
+	var saved struct {
+		Site     bool `json:"publish_inkdown"`
+		Primary  bool `json:"use_primary"`
+		Deferred bool `json:"deferred_registration"`
+	}
+	if err := json.Unmarshal([]byte(n.params), &saved); err != nil {
+		return err
+	}
+	n.Site, n.Primary, n.Deferred = saved.Site, saved.Primary, saved.Deferred
+	return nil
+}
+
+func (a *APIPlane) resumeCandidates(ctx context.Context, project string) ([]resumeCandidate, error) {
+	rows, err := a.db.QueryContext(ctx, resumableInstall+" ORDER BY n.name,n.id", project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []resumeCandidate{}
+	for rows.Next() {
+		var n resumeCandidate
+		if e := n.read(rows); e != nil {
+			return nil, e
+		}
+		list = append(list, n)
+	}
+	return list, rows.Err()
+}
+
+func (a *APIPlane) resumeInstall(w http.ResponseWriter, r *http.Request, op *Operator, project string) {
+	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
+	if !op.Can("nodes.edit") {
+		fail(403, "Нужно право редактирования нод.")
+		return
+	}
+	var input struct {
+		Recipe string `json:"recipe_id"`
+		Task   string `json:"failed_task_id"`
+	}
+	if decodeJSONLimit(r, &input, 1024) != nil || !agentIDPattern.MatchString(input.Recipe) || !agentIDPattern.MatchString(input.Task) {
+		fail(400, "Выберите незавершённую установку.")
+		return
+	}
+	const one = resumableInstall + " AND r.id=$2 AND t.id=$3"
+	ctx := r.Context()
+	var n resumeCandidate
+	if err := n.read(a.db.QueryRowContext(ctx, one, project, input.Recipe, input.Task)); err != nil || !n.Online {
+		fail(409, "Нода недоступна, установка уже продолжена или параметры изменились. Обновите список.")
+		return
+	}
+	if n.Site && !op.Can("selfsteal.manage") {
+		fail(403, "Нужно право управления SelfSteal.")
+		return
+	}
+	select {
+	case a.install.slots <- struct{}{}:
+	default:
+		fail(429, "Уже выполняются другие установки.")
+		return
+	}
+	started := false
+	defer func() {
+		if !started {
+			<-a.install.slots
+		}
+	}()
+	// Do not accept new configuration or authentication material from the browser.
+	var q setupRequest
+	if json.Unmarshal([]byte(n.params), &q) != nil || n.Deferred != (len(q.Inbounds) == 0) || !agentIDPattern.MatchString(q.Profile) {
+		fail(409, "Не удалось проверить сохранённые параметры.")
+		return
+	}
+	q.Name, q.Domain, q.Location = n.Name, n.Domain, map[string]string{"country_code": n.country}
+	q.Cert, q.DNS = "none", "manual"
+	if n.Site {
+		q.Cert = "auto_issue"
+	}
+	// Primary has already been resolved. Validate the exact saved UUIDs instead
+	// of selecting or creating a replacement profile.
+	q.Primary = false
+	if !q.normalize() || !q.valid() {
+		fail(409, "Проверьте параметры ноды в карточке.")
+		return
+	}
+	j := &setupJob{api: a, op: op, q: q, project: project, recipe: n.Recipe, node: n.ID, agent: n.agent, resumeOrder: n.order, dns: a.install.dns(ctx, q)}
+	if n.Site {
+		if !j.dns.Ready {
+			fail(409, j.dns.Message)
+			return
+		}
+		j.siteRequest = siteRequest(r, project)
+	}
+	if err := j.preparePanel(ctx); err != nil {
+		fail(422, err.Error())
+		return
+	}
+	if n.Primary {
+		in, err := j.inspectPrimary(ctx, n.Profile)
+		if err != nil || !n.Deferred && (len(q.Inbounds) != 1 || q.Inbounds[0] != in) {
+			fail(409, errManualPrimary.Error())
+			return
+		}
+		j.q.Primary = true
+	}
+	if err := j.reopenInstall(ctx, n); err != nil {
+		fail(409, "Параметры изменились или установка уже запущена. Обновите список.")
+		return
+	}
+	started = true
+	a.recordAudit(ctx, op, "node.install.resume", "node", n.ID, n.Name, "Продолжена установка Remnanode через агент", true)
+	go func() { defer func() { <-a.install.slots }(); j.run() }()
+	writeJSON(w, 202, map[string]string{"id": n.ID, "recipe_id": n.Recipe, "status": "running"})
+}
+
+func (j *setupJob) reopenInstall(ctx context.Context, before resumeCandidate) error {
+	tx, err := j.api.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('axottle.node.setup'))"); err != nil {
+		return err
+	}
+	var now resumeCandidate
+	if err = now.read(tx.QueryRowContext(ctx, resumableInstall+" AND r.id=$2 AND t.id=$3 FOR UPDATE OF n,r,s", j.project, before.Recipe, before.Task)); err != nil || now != before {
+		return errSetupConflict
+	}
+	// Keep the original enrollment and successful steps for standby and UFW
+	// ownership checks. The old task and its diagnostics stay in the agent log.
+	if _, err = tx.ExecContext(ctx, `UPDATE node_install_steps SET status='pending',started_at=NULL,finished_at=NULL,error=NULL
+ WHERE recipe_id=$1 AND step_order>=$2 AND status IN ('failed','skipped')`, before.Recipe, before.order); err != nil {
+		return err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE node_install_recipes SET status='running',finished_at=NULL,error=NULL,updated_at=now()
+ WHERE id=$1 AND status='failed'`, before.Recipe)
+	if err != nil || !oneSetupRow(result) {
+		return errSetupConflict
+	}
+	return tx.Commit()
+}

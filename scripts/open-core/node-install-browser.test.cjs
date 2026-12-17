@@ -34,7 +34,7 @@ test(
       err = [];
     let ready = false,
       sent,
-      registered;
+      resumed, registered;
     page.on('pageerror', (e) => {
       err.push(e.message);
     });
@@ -57,7 +57,10 @@ test(
               { name: 'Another profile', uuid: 'profile', inbounds: [{ uuid: 'in', tag: 'Shadowsocks_12345', type: 'shadowsocks', port: 1234 }] },
             ],
           },
+          '/api/v1/nodes/install/resume': { id: 'existing', recipe_id: 'nr_failed' },
           '/api/v1/nodes/install/standby': {
+            resumable: [{id:'existing',recipe_id:'nr_failed',failed_task_id:'tk_failed',name:'Retry-test',
+              ip:'192.0.2.45',node_port:3000,domain:'retry.example.org',use_primary:true,publish_inkdown:true,online:true}],
             nodes: [
               {
                 id: 'standby',
@@ -91,6 +94,7 @@ test(
           },
           '/api/v1/core/status': { status: 'ok', native_engine: true },
         };
+        if (k.endsWith('/install/resume')) resumed = r.request().postDataJSON();
         if (k.endsWith('/install/register')) registered = r.request().postDataJSON();
         if (k.endsWith('/install/start')) sent = r.request().postDataJSON();
         return r.fulfill({ json: fixtures[k] || {} });
@@ -173,6 +177,17 @@ test(
       });
       assert.equal(seen.filter((x) => x.endsWith('/host-key')).length, 1);
       assert.equal(seen.filter((x) => x.endsWith('/register')).length, 1);
+      await page.goto('https://test.invalid/new/nodes');
+      await click('Добавить ноду');
+      await click('Retry-test · 192.0.2.45');
+      await page.getByText('Inkdown · retry.example.org', {exact:false}).waitFor();
+      assert.equal(resumed, undefined);
+      await Promise.all([
+        page.waitForRequest((r) => r.url().endsWith('/install/resume')),
+        click('Продолжить установку'),
+      ]);
+      assert.deepEqual(resumed, {recipe_id:'nr_failed',failed_task_id:'tk_failed'});
+      assert.equal(seen.filter((x) => x.endsWith('/host-key')).length, 1);
       assert.equal(err.length, 0);
     } finally {
       await b.close();

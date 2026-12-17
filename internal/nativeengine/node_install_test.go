@@ -400,6 +400,39 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		} else if payload["secret_key"] != "example-node-secret" {
 			t.Fatal("missing remnanode credential")
 		}
+		if kind == "remnanode.install" {
+			old := task["id"].(string)
+			call("POST", "/agent/v1/tasks/"+old+"/result", map[string]any{"status": "failed", "error_message": "install docker.io: context deadline exceeded"}, 200)
+			for i := 0; i < 100; i++ {
+				var failed bool
+				if e := db.QueryRow("SELECT status='failed' AND error LIKE '%Docker%' FROM node_install_recipes WHERE id=$1", start["recipe_id"]).Scan(&failed); e == nil && failed {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if !standby {
+				// Pre-1.1.36 journals do not contain the tools step.
+				exec(fmt.Sprintf("DELETE FROM node_install_steps WHERE recipe_id='%s' AND type='agent.dependencies'; UPDATE node_install_steps SET step_order=step_order-1 WHERE recipe_id='%s'", start["recipe_id"], start["recipe_id"]))
+			}
+			row := call("POST", base+"standby", map[string]string{}, 200)
+			items := row["resumable"].([]any)
+			if len(items) != 1 || items[0].(map[string]any)["failed_task_id"] != old {
+				t.Fatal("missing retry", row)
+			}
+			body := map[string]any{"recipe_id": start["recipe_id"], "failed_task_id": old}
+			call("POST", base+"resume", map[string]any{"recipe_id": start["recipe_id"], "failed_task_id": "stale"}, 409)
+			exec("UPDATE nodes SET ip='4.4.4.4' WHERE id='" + node + "'")
+			call("POST", base+"resume", body, 409)
+			exec("UPDATE nodes SET ip='1.2.3.4' WHERE id='" + node + "'")
+			if call("POST", base+"resume", body, 202)["id"] != node {
+				t.Fatal("wrong node")
+			}
+			call("POST", base+"resume", body, 409)
+			task = call("GET", "/agent/v1/tasks/poll?wait=4", nil, 200)
+			if task["kind"] != kind || task["id"] == old || task["payload"].(map[string]any)["secret_key"] != "example-node-secret" {
+				t.Fatal("retry must only enqueue a fresh Remnanode task")
+			}
+		}
 		call("POST", "/agent/v1/tasks/"+task["id"].(string)+"/result", map[string]any{"status": "succeeded", "result": res}, 200)
 	}
 	waitRecipe := func(id any) {
