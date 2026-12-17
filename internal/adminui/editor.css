@@ -100,13 +100,30 @@ axottle-geo-assets #output {
   margin: -4px;
 }
 .axo-panel-editor .countries {
-  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
   margin-top: 8px;
+}
+.axo-panel-editor .countries .country-flag {
+  flex: none;
+  width: 21px;
+  height: 15px;
+  overflow: hidden;
+  border-radius: 3px;
+  line-height: 15px;
+  box-shadow: 0 0 0 1px var(--axo-border);
+}
+.axo-panel-editor .countries .country-flag svg {
+  display: block;
+  width: 100%;
 }
 .axo-panel-editor :is(.countries, .choices) label {
   border: 1px solid var(--axo-border);
   border-radius: var(--axo-radius-sm);
   padding: 10px 12px;
+}
+.axo-panel-editor .countries label.option {
+  gap: 6px;
+  padding-inline: 8px;
 }
 .axo-panel-editor :is(.countries, .choices) label:has(input:checked) {
   background: var(--axo-accent-soft);

@@ -48,7 +48,7 @@
   margin-top: 3px;
   letter-spacing: 0;
 }
-.flag,
+.country-flag,
 .service-icon {
   width: 26px;
   height: 18px;
@@ -56,9 +56,7 @@
   place-items: center;
   flex-shrink: 0;
   border-radius: 4px;
-  box-shadow:
-    inset 0 0 0 1px #0e162215,
-    0 1px 2px #0a18360c;
+  box-shadow: 0 1px 2px #0a18360c;
 }
 .service-icon {
   height: 26px;
@@ -67,18 +65,10 @@
   color: var(--accent);
   box-shadow: none;
 }
-.NL {
-  background: linear-gradient(to bottom, #cf3045 33.33%, #fff 33.33% 66.66%, #224a96 66.66%);
-}
-.DE {
-  background: linear-gradient(to bottom, #242329 33.33%, #e02c3d 33.33% 66.66%, #ffcc36 66.66%);
-}
-.PL {
-  background: linear-gradient(to bottom, #fff 50%, #e52d50 50%);
-}
 .bars {
+  --gap: 3px;
   display: flex;
-  gap: 3px;
+  gap: var(--gap);
   height: 23px;
   flex: 1;
   min-width: 0;
@@ -100,7 +90,7 @@ i.missing {
   opacity: 0.6;
 }
 .bars.len90 {
-  gap: 1px;
+  --gap: 1px;
 }
 .bars.len90 i {
   border-radius: 1px;
@@ -282,7 +272,7 @@ i.missing {
     font-size: 12px;
     margin-top: 1px;
   }
-  .flag {
+  .country-flag {
     width: 23px;
     height: 16px;
   }
@@ -439,9 +429,6 @@ body:not([data-state='0']) .scenery:after {
       linear-gradient(to bottom, transparent 62%, #f2f7fc26 75%, #f2f7fc 91%);
   }
 }
-.RU {
-  background: linear-gradient(to bottom, #fff 33.33%, #2454a2 33.33% 66.66%, #ce3446 66.66%);
-}
 #range {
   margin: 10px 0 0;
   color: var(--muted);
@@ -450,8 +437,37 @@ body:not([data-state='0']) .scenery:after {
 .bars i {
   overflow: hidden;
 }
-.bars i.before {
-  background: linear-gradient(transparent 46%, var(--line) 46% 54%, transparent 54%);
+.line .bars i {
+  flex: 0 0 calc((100% + var(--gap)) / var(--days) - var(--gap));
+}
+.observing,
+.waiting {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  line-height: 1.2;
+  color: var(--muted);
+}
+.observing {
+  container: launch / inline-size;
+  justify-content: flex-end;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.observing span {
+  padding-right: 7px;
+}
+@container launch (max-width: 65px) {
+  .observing span {
+    display: none;
+  }
+}
+#modalName {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .bars svg {
   display: block;
@@ -581,10 +597,22 @@ body[data-state='1'] .cloudHero p {
 #notices p {
   margin: 4px 0 0;
 }
-.flag {
-  font-size: 11px;
-  color: var(--muted);
-  font-weight: 600;
+.country-flag {
+  overflow: hidden;
+  font-size: 16px;
+  line-height: 1;
+}
+.country-flag svg {
+  grid-area: 1 / 1;
+  width: 100%;
+}
+.country-flag::after {
+  content: '';
+  grid-area: 1 / 1;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px #0e162215;
 }
 .nme {
   min-width: 0;

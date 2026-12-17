@@ -7,12 +7,26 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/adminui"
+	"github.com/looksmm/axottle/internal/countryflags"
 )
 
 //go:embed admin.js
 var editorSource []byte
 
-var editor = adminui.Editor(editorSource)
+//go:embed flags.js
+var flagsSource []byte
+
+// Keep the same two public URLs even on installations with strict proxy
+// allowlists. Both scripts use the same local artwork and country names.
+func withFlags(source []byte) []byte {
+	return bytes.Join([][]byte{
+		[]byte("'use strict';\nconst flagCatalog = "), []byte(countryflags.Catalog),
+		[]byte(";\n"), flagsSource, []byte("\n"), source,
+	}, nil)
+}
+
+var editor = adminui.Editor(withFlags(editorSource))
+var statusScript = withFlags(horizonFile("site.js"))
 
 //go:embed legacy.js
 var adapter []byte

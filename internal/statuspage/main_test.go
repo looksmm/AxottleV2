@@ -131,6 +131,28 @@ func TestPublicSurface(t *testing.T) {
 	}
 }
 
+func TestSharedFlagsInPublicAndAdminScripts(t *testing.T) {
+	for _, path := range []string{"/site.js", "/axottle-assets/statuspage.js", oldChunk, newChunk} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		if path == "/site.js" {
+			new(api).ServeHTTP(w, req)
+		} else if !AdminAsset(w, req) {
+			t.Fatalf("missing admin asset %s", path)
+		}
+		src := w.Body.Bytes()
+		if w.Code != 200 || bytes.Count(src, []byte("const flagCatalog = ")) != 1 ||
+			!bytes.Contains(src, []byte("function countryFlag(")) || !bytes.Contains(src, []byte("countryFlag(k)")) {
+			t.Fatalf("country flags not wired into %s", path)
+		}
+		for _, k := range []string{"nl", "de", "pl", "ee", "fi", "tr", "us", "ru"} {
+			if !bytes.Contains(src, []byte(`"`+k+`": "<svg `)) {
+				t.Errorf("%s missing local artwork for %s", path, k)
+			}
+		}
+	}
+}
+
 func TestDomainProbe(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

@@ -57,7 +57,11 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		h.Set("Cache-Control", "no-cache")
 		body = statusStyles
-	case "/", "/site.js", "/horizon.js", "/mark.svg", "/fonts.txt", "/manrope-ru.woff2", "/manrope-latin.woff2", "/onest-ru.woff2", "/onest-latin.woff2":
+	case "/site.js":
+		h.Set("Content-Type", "text/javascript; charset=utf-8")
+		h.Set("Cache-Control", "no-cache")
+		body = statusScript
+	case "/", "/horizon.js", "/mark.svg", "/fonts.txt", "/manrope-ru.woff2", "/manrope-latin.woff2", "/onest-ru.woff2", "/onest-latin.woff2":
 		file := r.URL.Path
 		if file == "/" {
 			file = "/index.html"

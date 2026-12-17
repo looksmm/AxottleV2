@@ -6,7 +6,6 @@
       /[&<>"']/g,
       (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
     );
-  const region = new Intl.DisplayNames('ru', { type: 'region' });
   const lock = (v) => (v ? '' : 'disabled');
   const checked = (v) => (v ? 'checked' : '');
   const workspace = () => sessionStorage.getItem('axo.workspace') || '';
@@ -185,8 +184,10 @@
               checked(d.countries.includes(k)) +
               ' ' +
               lock(r.edit) +
-              '><span class="name">' +
-              esc(region.of(k)) +
+              '>' +
+              countryFlag(k) +
+              '<span class="name">' +
+              esc(countryName(k)) +
               (o.countries.includes(k) ? '' : ' · нет нод') +
               '</span></label>',
           )

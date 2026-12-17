@@ -29,9 +29,7 @@ const date = (t) =>
   new Date(t).toLocaleDateString('ru-RU', { ...timeOpts, day: 'numeric', month: 'short' }).replace(/\.$/, '');
 const day = (t) => new Date(t).toLocaleDateString('sv-SE', timeOpts);
 const known = (k) => k === 'subscription' || /^[A-Z]{2}$/.test(k);
-const nameOf = (k) =>
-  ({ subscription: 'Домен подписок', NL: 'Нидерланды', DE: 'Германия', PL: 'Польша', RU: 'Россия' })[k] ||
-  new Intl.DisplayNames('ru', { type: 'region' }).of(k);
+const nameOf = (k) => (k === 'subscription' ? 'Домен подписок' : countryName(k));
 const statusOf = (c) => (stale ? 'unknown' : c.state);
 const source = (c) =>
   c.key === 'subscription'
@@ -57,24 +55,24 @@ function timeline() {
     (t) => day(t) >= first,
   );
 }
-function stats(c, days) {
+function stats(c, days, compact = false) {
+  const observed = c.days.length ? days.filter((t) => day(t) >= c.days[0].date) : [];
   const dates = new Map(c.days.map((d) => [d.date, d]));
   let bars = '',
     total = 0,
     passed = 0,
     missed = 0,
     details = '';
-  for (const t of days) {
-    const key = day(t),
-      d = dates.get(key);
-    if (!d && (!c.days.length || key < c.days[0].date)) {
-      bars += `<i class="before" title="${date(t)} · наблюдение ещё не началось"></i>`;
-      continue;
-    }
+  for (const t of observed) {
+    const d = dates.get(day(t));
     const samples = d ? d.ok + d.failed : 0;
     const missing = d?.missing || 0;
     const cls = d?.failed ? 'fail' : !samples ? 'missing' : '';
-    const text = samples ? `Успешно ${d.ok} · Сбои ${d.failed} · Пропуски ${missing}` : 'Нет данных';
+    const text = samples
+      ? `Успешно ${d.ok} · Сбои ${d.failed} · Пропуски ${missing}`
+      : missing
+        ? `Нет данных · Пропуски ${missing}`
+        : 'Нет данных';
     const lost =
       missing && samples
         ? `<svg width="100%" height="100%"><rect width="100%" height="${(100 * missing) / (samples + missing)}%"/></svg>`
@@ -92,21 +90,25 @@ function stats(c, days) {
       : (passed === total
           ? '100'
           : (Math.floor((10000 * passed) / total) / 100).toFixed(2).replace('.', ',')) + '%';
+  const start = observed[0];
+  if (!observed.length) {
+    bars = '<span class="waiting">Ждём первую проверку</span>';
+  } else if (compact && observed.length < days.length) {
+    bars = `<span class="observing"><span>С ${date(start)}</span></span>` + bars;
+  }
   return {
     value,
     total,
     missed,
     details,
-    bars: `<span class="bars${days.length > 45 ? ' len90' : ''}" aria-hidden="true">${bars}</span>`,
+    start,
+    bars: `<span class="bars${(compact ? days : observed).length > 45 ? ' len90' : ''}">${bars}</span>`,
   };
 }
 function row(c, days) {
   const k = c.key,
-    r = stats(c, days);
-  const icon =
-    k === 'subscription'
-      ? `<span class="service-icon">${ico('link', 18)}</span>`
-      : `<span class="flag ${k}" aria-hidden="true">${['NL', 'RU', 'DE', 'PL'].includes(k) ? '' : k}</span>`;
+    r = stats(c, days, true);
+  const icon = k === 'subscription' ? `<span class="service-icon">${ico('link', 18)}</span>` : countryFlag(k);
   return `<button class="line" data-pop="${k}"><span class="id">${icon}<span class="nme">${nameOf(k)}</span></span>${badge(statusOf(c))}${r.bars}<strong title="${r.total < 60 ? 'Меньше 60 проверок' : 'Доля успешных проверок'}">${r.value}</strong>${ico('arrow', 17)}</button>`;
 }
 function history(limit = 50) {
@@ -228,9 +230,7 @@ function render() {
   const days = timeline();
   const range = $('#range');
   range.hidden = days.length === 0 || days.length === period;
-  range.textContent = range.hidden
-    ? ''
-    : `Наблюдаем с ${date(days[0])} · пока собрано ${days.length} из ${period} дней`;
+  range.textContent = range.hidden ? '' : `История с ${date(days[0])} · ${days.length} из ${period} дней`;
   let list = '';
   for (const [name, subset] of [
     ['Локации', items.filter((c) => c.key !== 'subscription')],
@@ -241,6 +241,8 @@ function render() {
         `<div class="category ${list ? 'sep' : ''}">${name}</div>` + subset.map((c) => row(c, days)).join('');
   }
   const focus = document.activeElement?.dataset.pop;
+  // Keep the same width per calendar day across rows without placeholder cells.
+  $('#items').style.setProperty('--days', Math.max(days.length, 1));
   $('#items').innerHTML = list || '<p class="hint">Связь с мониторингом временно недоступна.</p>';
   $('#events').innerHTML = history(4);
   if (focus && known(focus) && !modal.open)
@@ -268,7 +270,7 @@ function popup(k) {
   } else if (k === 'about') {
     title = 'Как устроены проверки';
     body = `<p>Раз в минуту обновляем сводку. ${snapshot?.detailed === false ? 'Для локаций проверяем связь с агентами. Это не подтверждает подключение через VPN.' : 'Для локаций проверяем связь с агентами, состояние служб и сетевые входы. Проверки входов проводятся отдельно, раз в несколько минут.'}</p>
-  <div class="detail">Зелёный цвет означает, что сбоев не зафиксировано. Оранжевый отмечает день с перебоями. Серая часть деления показывает долю пропущенных проверок. Точные числа доступны по нажатию на строку.</div>
+  <div class="detail">Каждое деление — один день наблюдений. Зелёный цвет означает, что сбоев не зафиксировано. Оранжевый отмечает день с перебоями. Серая часть деления показывает долю пропущенных проверок. Дни до начала наблюдений не учитываем. Выберите строку, чтобы увидеть подробности.</div>
   <p>Процент показывает долю успешных проверок за выбранный период. Пропуски не учитываем. До накопления 60 проверок показываем прочерк.</p>
   <p>Если данные перестают поступать, показываем это отдельно. Отсутствие данных само по себе не подтверждает сбой.</p>`;
   } else {
@@ -277,11 +279,11 @@ function popup(k) {
       modal.close();
       return;
     }
-    title = nameOf(k);
+    title = countryFlag(k) + nameOf(k);
     const days = timeline(),
       r = stats(c, days);
     body = `<p>${source(c)}</p><div class="d-head">${badge(statusOf(c))}<b>${r.value}</b></div>${r.bars}
-    <div class="d-foot"><span>${days.length > 1 ? date(days[0]) : ''}</span><span>Сегодня</span></div>
+    ${r.start === undefined ? '' : `<div class="d-foot"><span>${date(r.start)}</span>${r.start === days.at(-1) ? '' : '<span>Сегодня</span>'}</div>`}
     <div class="detail">Проверок с результатом — ${r.total}. Пропущено — ${r.missed}.${r.total < 60 ? ' Процент появится после 60 проверок.' : ''}</div>
     ${r.details ? `<ul class="breakdown">${r.details}</ul>` : ''}`;
     if (['down', 'partial'].includes(statusOf(c)) && c.key !== 'subscription') {
