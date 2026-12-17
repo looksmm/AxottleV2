@@ -163,7 +163,7 @@ func TestAbuseQueuePostgres(t *testing.T) {
 	}
 	lease := func(kind string, seconds int) string {
 		t.Helper()
-		task, err := p.leaseNextTask(ctx, ident)
+		task, err := p.leaseNextTask(ctx, ident, "")
 		if err != nil || task == nil || task.Kind != kind {
 			t.Fatalf("want %s, got %+v: %v", kind, task, err)
 		}

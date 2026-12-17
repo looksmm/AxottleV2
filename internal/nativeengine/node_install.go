@@ -352,8 +352,8 @@ type setupJob struct {
 }
 
 type installKey struct {
-	agent, node, secret string
-	port                int
+	agent, node, secret, pollID string
+	port                        int
 }
 
 type setupStep struct {
@@ -595,7 +595,7 @@ func waitInstall(ctx context.Context, d time.Duration) bool {
 func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any, secret string) (map[string]any, error) {
 	id := "tk_" + randomHex(12)
 	if secret != "" {
-		j.api.agents.installKeys.Store(id, installKey{j.agent, j.node, secret, j.q.NodePort})
+		j.api.agents.installKeys.Store(id, installKey{agent: j.agent, node: j.node, secret: secret, port: j.q.NodePort})
 		defer j.api.agents.installKeys.Delete(id)
 	}
 	payload["axottle_expected_agent_id"] = j.agent
@@ -619,7 +619,10 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 		}
 		clean, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
-		_, _ = j.api.db.ExecContext(clean, `UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now() WHERE id=$1 AND status IN ('pending','leased')`, id)
+		canceled, cancelErr := j.api.db.ExecContext(clean, `UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now() WHERE id=$1 AND status IN ('pending','leased')`, id)
+		if kind == "remnanode.install" && cancelErr == nil && oneSetupRow(canceled) {
+			return nil, errors.New("Нет подтверждения задачи " + id + ". Откройте «Добавить ноду → Незавершённые установки». Перед повтором агент проверит наличие Remnanode.")
+		}
 		return nil, errors.New("Нет подтверждения выполнения. Проверьте задачу " + id + " в журнале агента.")
 	}
 	return res, nil

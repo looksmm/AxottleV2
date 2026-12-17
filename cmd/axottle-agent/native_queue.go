@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -152,8 +153,8 @@ func nativeHeartbeat(ctx context.Context, c *http.Client, origin, key string, po
 	return nil
 }
 
-func pollNativeTask(ctx context.Context, c *http.Client, origin, key string) (*productionTask, error) {
-	res, err := nativeRequest(ctx, c, origin, key, "GET", "/agent/v1/tasks/poll?wait=25", nil)
+func pollNativeTask(ctx context.Context, c *http.Client, origin, key, pollID string) (*productionTask, error) {
+	res, err := nativeRequest(ctx, c, origin, key, "GET", "/agent/v1/tasks/poll?wait=25&poll_id="+pollID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +193,7 @@ func nativeQueueOnce(ctx context.Context, c *http.Client, origin, key string, po
 	if err := nativeHeartbeat(ctx, c, origin, key, policy); err != nil {
 		return err
 	}
-	task, err := pollNativeTask(ctx, c, origin, key)
+	task, err := pollNativeTask(ctx, c, origin, key, rand.Text())
 	if err != nil {
 		return err
 	}
@@ -216,6 +217,7 @@ func serveNativeQueue(ctx context.Context, c *http.Client, origin, key string, p
 }
 
 func runNativeTasks(ctx context.Context, c *http.Client, origin, key string, policy nativePolicy, heartbeatInLoop bool) error {
+	pollID := rand.Text()
 	lastHeartbeat := time.Time{}
 	var task *productionTask
 	var result productionResult
@@ -229,7 +231,12 @@ func runNativeTasks(ctx context.Context, c *http.Client, origin, key string, pol
 			}
 		}
 		if err == nil && task == nil {
-			task, err = pollNativeTask(ctx, c, origin, key)
+			task, err = pollNativeTask(ctx, c, origin, key, pollID)
+			// Keep the nonce only across transport or decoding failures. Rotate it
+			// before execution, even if sending the result subsequently fails.
+			if err == nil {
+				pollID = rand.Text()
+			}
 			if err == nil && task != nil {
 				result = executeProductionTask(ctx, *task, policy)
 			}

@@ -246,5 +246,10 @@ func runEnrolledNative(ctx context.Context, args []string) error {
 			}
 		}
 	})
-	return runNativeTasks(ctx, c, origin, s.Token, p.nativePolicy, false)
+	queue, err := nativeQueueClient(32 * time.Second)
+	if err != nil {
+		return err
+	}
+	defer queue.CloseIdleConnections()
+	return runNativeTasks(ctx, queue, origin, s.Token, p.nativePolicy, false)
 }

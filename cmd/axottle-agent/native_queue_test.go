@@ -38,7 +38,7 @@ func TestNativeQueueReportsFailuresToTheSameTask(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	if nativeQueueOnce(t.Context(), server.Client(), server.URL, "fixture", nativePolicy{}) == nil || len(paths) != 3 || paths[1] != "GET /agent/v1/tasks/poll?wait=25" {
+	if nativeQueueOnce(t.Context(), server.Client(), server.URL, "fixture", nativePolicy{}) == nil || len(paths) != 3 || !strings.HasPrefix(paths[1], "GET /agent/v1/tasks/poll?wait=25&poll_id=") {
 		t.Fatal(paths)
 	}
 }
@@ -144,5 +144,51 @@ func TestClosedTaskReleasesQueue(t *testing.T) {
 	defer s.Close()
 	if e := serveNativeQueue(ctx, s.Client(), s.URL, "fixture", nativePolicy{}); e != nil || polls != 2 {
 		t.Fatal(e, polls)
+	}
+}
+
+func TestNativeQueuePollIDRotatesOnlyAfterReceipt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	ids := make(chan string, 3)
+	polls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/agent/v1/tasks/poll" {
+			w.WriteHeader(204)
+			return
+		}
+		ids <- r.URL.Query().Get("poll_id")
+		polls++
+		switch polls {
+		case 1:
+			io.WriteString(w, `{"id":`)
+		case 2:
+			io.WriteString(w, `{"id":"retry","kind":"unsupported","payload":{}}`)
+		default:
+			cancel()
+		}
+	}))
+	defer server.Close()
+	runNativeTasks(ctx, server.Client(), server.URL, "fixture", nativePolicy{}, false)
+	if len(ids) != 3 {
+		t.Fatal("unexpected polls", len(ids))
+	}
+	a, b, c := <-ids, <-ids, <-ids
+	if len(a) < 20 || a != b || b == c {
+		t.Fatal("wrong poll id rotation")
+	}
+}
+
+func TestQueueIsolatedTransport(t *testing.T) {
+	for _, mode := range []string{"", "ipv6-http1"} {
+		t.Setenv("AXOTTLE_AGENT_PANEL_TRANSPORT", mode)
+		c, err := nativeQueueClient(32 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr := c.Transport.(*http.Transport)
+		if !tr.Protocols.HTTP1() || tr.Protocols.HTTP2() || !tr.DisableKeepAlives || c.CheckRedirect == nil || tr.DialContext == nil {
+			t.Fatal("unsafe queue transport", mode)
+		}
 	}
 }

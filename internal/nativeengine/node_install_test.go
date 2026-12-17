@@ -265,6 +265,9 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 			t.Fatalf("%s %d expected %d: %.200s", path, w.Code, want, w.Body.String())
 		}
 		var doc map[string]any
+		if want == 204 {
+			return nil
+		}
 		if json.Unmarshal(w.Body.Bytes(), &doc) != nil {
 			t.Fatal(path)
 		}
@@ -381,7 +384,8 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		if attach {
 			break
 		}
-		task := call("GET", "/agent/v1/tasks/poll?wait=4", nil, 200)
+		const poll = "/agent/v1/tasks/poll?wait=4&poll_id=AGENT_REQUEST_NONCE_12345"
+		task := call("GET", poll, nil, 200)
 		if task["kind"] != kind {
 			t.Fatal("wrong task", task["kind"])
 		}
@@ -402,6 +406,14 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		}
 		if kind == "remnanode.install" {
 			old := task["id"].(string)
+			replay := call("GET", poll, nil, 200)
+			if replay["id"] != old || replay["payload"].(map[string]any)["secret_key"] != payload["secret_key"] {
+				t.Fatal("lost poll was not replayed")
+			}
+			call("GET", "/agent/v1/tasks/poll?wait=0&poll_id=ANOTHER_AGENT_REQUEST_345", nil, 204)
+			call("GET", "/agent/v1/tasks/poll?wait=0", nil, 204)
+			exec("UPDATE agent_tasks SET lease_expires_at=now()+interval '5 minutes' WHERE id='" + old + "'")
+			call("GET", strings.Replace(poll, "wait=4", "wait=0", 1), nil, 204)
 			call("POST", "/agent/v1/tasks/"+old+"/result", map[string]any{"status": "failed", "error_message": "install docker.io: context deadline exceeded"}, 200)
 			for i := 0; i < 100; i++ {
 				var failed bool
@@ -410,7 +422,9 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			if !standby {
+			if standby {
+				exec("UPDATE agent_tasks SET status='canceled' WHERE id='" + old + "'")
+			} else {
 				// Pre-1.1.36 journals do not contain the tools step.
 				exec(fmt.Sprintf("DELETE FROM node_install_steps WHERE recipe_id='%s' AND type='agent.dependencies'; UPDATE node_install_steps SET step_order=step_order-1 WHERE recipe_id='%s'", start["recipe_id"], start["recipe_id"]))
 			}
@@ -424,7 +438,32 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 			exec("UPDATE nodes SET ip='4.4.4.4' WHERE id='" + node + "'")
 			call("POST", base+"resume", body, 409)
 			exec("UPDATE nodes SET ip='1.2.3.4' WHERE id='" + node + "'")
-			if call("POST", base+"resume", body, 202)["id"] != node {
+			if standby {
+				// A canceled installer may have completed locally. Check with the original
+				// agent each time, before changing any steps in the recipe.
+				for _, state := range []string{"active", "unknown", "absent"} {
+					wire, _ := json.Marshal(body)
+					req := httptest.NewRequest("POST", base+"resume", bytes.NewReader(wire))
+					req.Header.Set(nativeSessionHeader, "setup-test")
+					req.Header.Set("X-Axottle-Project", "p")
+					rec := httptest.NewRecorder()
+					done := make(chan bool, 1)
+					go func() { done <- api.Handle(rec, req) }()
+					check := call("GET", "/agent/v1/tasks/poll?wait=4", nil, 200)
+					if check["kind"] != "service.status" || check["payload"].(map[string]any)["axottle_expected_agent_id"] != registeredID {
+						t.Fatal("missing agent check")
+					}
+					result := map[string]any{"services": []map[string]string{{"name": "docker:remnanode", "state": state}}}
+					call("POST", "/agent/v1/tasks/"+check["id"].(string)+"/result", map[string]any{"status": "succeeded", "result": result}, 200)
+					want := 409
+					if state == "absent" {
+						want = 202
+					}
+					if !<-done || rec.Code != want {
+						t.Fatal(state, rec.Code, rec.Body.String())
+					}
+				}
+			} else if call("POST", base+"resume", body, 202)["id"] != node {
 				t.Fatal("wrong node")
 			}
 			call("POST", base+"resume", body, 409)

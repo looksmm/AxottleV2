@@ -45,3 +45,17 @@ func nativePanelClient(timeout time.Duration) (*http.Client, error) {
 	}
 	return &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
+
+// Long polls and task receipts should not share a stalled HTTP/2 session
+// with telemetry. Keep the configured dialer, TLS and redirect policy.
+func nativeQueueClient(timeout time.Duration) (*http.Client, error) {
+	c, err := nativePanelClient(timeout)
+	if err != nil {
+		return nil, err
+	}
+	tr := c.Transport.(*http.Transport)
+	tr.Protocols.SetHTTP2(false)
+	tr.HTTP2 = nil
+	tr.DisableKeepAlives = true
+	return c, nil
+}

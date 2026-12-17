@@ -4,20 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 )
 
-// Only resume a confirmed failure of the original agent, never a lost task
-// response or a possible create-node call. Older recipes predate agent.dependencies.
+// Only the enrolled agent may resume before registration. A canceled lease
+// requires fresh evidence from the node before the recipe can be reopened.
 const resumableInstall = `
  SELECT n.id,n.name,n.ip,coalesce(n.domain,''),n.node_port,n.connection_id,n.config_profile_uuid,coalesce(n.country_code,''),a.id,
  coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes',false),
- r.id,r.params::text,s.step_order,t.id
+ r.id,r.params::text,s.step_order,t.id,t.status
  FROM nodes n JOIN agents a ON a.node_id=n.id AND a.role='node'
  JOIN node_install_recipes r ON r.node_id=n.id AND r.mode='native_ssh' AND r.status='failed'
  JOIN agent_enrollment_tokens e ON e.id=r.id AND e.node_id=n.id AND e.used_by_agent=a.id AND e.project_id=n.project_id
  JOIN node_install_steps s ON s.recipe_id=r.id AND s.type='remnanode.install' AND s.status='failed'
  JOIN agent_tasks t ON t.node_id=n.id AND t.agent_id=a.id AND t.kind='remnanode.install'
- AND t.created_by='axottle-install' AND t.status='failed' AND t.created_at BETWEEN s.started_at AND s.finished_at
+ AND t.created_by='axottle-install' AND t.status IN ('failed','canceled') AND t.created_at BETWEEN s.started_at AND s.finished_at
  AND t.payload_json->>'axottle_expected_agent_id'=a.id AND t.payload_json->>'node_port'=n.node_port::text
  WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' AND n.traffic_status='standby'
  AND n.remnawave_node_id IS NULL AND r.params->>'remnawave_attach_mode'='create_new'
@@ -31,17 +32,17 @@ const resumableInstall = `
 
 type resumeCandidate struct {
 	reserveNode
-	Recipe   string `json:"recipe_id"`
-	Task     string `json:"failed_task_id"`
-	Site     bool   `json:"publish_inkdown"`
-	Primary  bool   `json:"use_primary"`
-	Deferred bool   `json:"deferred_registration"`
-	params   string
-	order    int
+	Recipe             string `json:"recipe_id"`
+	Task               string `json:"failed_task_id"`
+	Site               bool   `json:"publish_inkdown"`
+	Primary            bool   `json:"use_primary"`
+	Deferred           bool   `json:"deferred_registration"`
+	params, taskStatus string
+	order              int
 }
 
 func (n *resumeCandidate) read(row interface{ Scan(...any) error }) error {
-	if err := row.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.Port, &n.Connection, &n.Profile, &n.country, &n.agent, &n.Online, &n.Recipe, &n.params, &n.order, &n.Task); err != nil {
+	if err := row.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.Port, &n.Connection, &n.Profile, &n.country, &n.agent, &n.Online, &n.Recipe, &n.params, &n.order, &n.Task, &n.taskStatus); err != nil {
 		return err
 	}
 	var saved struct {
@@ -148,6 +149,15 @@ func (a *APIPlane) resumeInstall(w http.ResponseWriter, r *http.Request, op *Ope
 		}
 		j.q.Primary = true
 	}
+	if n.taskStatus == "canceled" {
+		probe, stop := context.WithTimeout(ctx, 22*time.Second)
+		result, err := j.task(probe, "service.status", map[string]any{"services": []string{"docker:remnanode"}}, "")
+		stop()
+		if err != nil || !remnanodeAbsent(result) {
+			fail(409, "Агент не подтвердил отсутствие контейнера Remnanode. Проверьте службы ноды перед повторной установкой.")
+			return
+		}
+	}
 	if err := j.reopenInstall(ctx, n); err != nil {
 		fail(409, "Параметры изменились или установка уже запущена. Обновите список.")
 		return
@@ -156,6 +166,15 @@ func (a *APIPlane) resumeInstall(w http.ResponseWriter, r *http.Request, op *Ope
 	a.recordAudit(ctx, op, "node.install.resume", "node", n.ID, n.Name, "Продолжена установка Remnanode через агент", true)
 	go func() { defer func() { <-a.install.slots }(); j.run() }()
 	writeJSON(w, 202, map[string]string{"id": n.ID, "recipe_id": n.Recipe, "status": "running"})
+}
+
+func remnanodeAbsent(result map[string]any) bool {
+	services, _ := result["services"].([]any)
+	if len(services) != 1 {
+		return false
+	}
+	service, _ := services[0].(map[string]any)
+	return service["name"] == "docker:remnanode" && service["state"] == "absent"
 }
 
 func (j *setupJob) reopenInstall(ctx context.Context, before resumeCandidate) error {

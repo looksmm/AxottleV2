@@ -588,6 +588,11 @@ func (p *AgentPlane) handleTaskPoll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
+	pollID := r.URL.Query().Get("poll_id")
+	if pollID != "" && (len(pollID) < 20 || len(pollID) > 64 || !agentIDPattern.MatchString(pollID)) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid poll id"})
+		return
+	}
 	waitSec := 25
 	if raw := strings.TrimSpace(r.URL.Query().Get("wait")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
@@ -602,7 +607,7 @@ func (p *AgentPlane) handleTaskPoll(w http.ResponseWriter, r *http.Request) {
 
 	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
 	for {
-		task, err := p.leaseNextTask(r.Context(), ident)
+		task, err := p.leaseNextTask(r.Context(), ident, pollID)
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -658,7 +663,20 @@ func validateTaskSize(id, kind string, payload json.RawMessage) error {
 	return nil
 }
 
-func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*leasedTaskEnvelope, error) {
+func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pollID string) (*leasedTaskEnvelope, error) {
+	// Only replay a lost response to the same poll of the enrolled agent.
+	// The secret and the poll binding expire with the live setup job.
+	var replay string
+	if pollID != "" && ident.Role == "node" {
+		p.installKeys.Range(func(id, value any) bool {
+			k := value.(installKey)
+			if k.pollID == pollID && k.agent == ident.ID && k.node == ident.NodeID {
+				replay = id.(string)
+				return false
+			}
+			return true
+		})
+	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -666,7 +684,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 	defer func() { _ = tx.Rollback() }()
 
 	var query string
-	var arg string
+	var args []any
 	if ident.Role == "remnawave" && ident.RemnawaveConnectionID != "" {
 		query = `
 			SELECT id, kind, payload_json::text
@@ -676,21 +694,23 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 			ORDER BY created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED`
-		arg = ident.RemnawaveConnectionID
+		args = []any{ident.RemnawaveConnectionID}
 	} else {
 		query = `
 			SELECT id, kind, payload_json::text
 			FROM agent_tasks
 			WHERE node_id = $1
-			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install'))
-			ORDER BY created_at ASC
+			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install')
+			       OR (id=$2 AND kind='remnanode.install' AND created_by='axottle-install' AND agent_id=$3
+			           AND status='leased' AND lease_expires_at > now() + interval '13 minutes' AND created_at > now() - interval '1 minute'))
+			ORDER BY (id=$2) DESC, created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED`
-		arg = ident.NodeID
+		args = []any{ident.NodeID, replay, ident.ID}
 	}
 
 	var id, kind, payloadRaw string
-	err = tx.QueryRowContext(ctx, query, arg).Scan(&id, &kind, &payloadRaw)
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&id, &kind, &payloadRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -711,6 +731,16 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity) (*l
 				return nil, err
 			}
 			payloadRaw = string(wire)
+			if id == replay {
+				// Don't extend the deadline or enqueue another operation.
+				return &leasedTaskEnvelope{ID: id, Kind: kind, Payload: wire}, nil
+			}
+			k.pollID = pollID
+			if !p.installKeys.CompareAndSwap(id, key, k) {
+				return nil, errors.New("installation no longer active")
+			}
+		} else if id == replay {
+			return nil, nil
 		}
 	}
 	// Older panels and external producers may have queued oversized tasks.

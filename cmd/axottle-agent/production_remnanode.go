@@ -51,11 +51,12 @@ func nodeDocker(ctx context.Context, args ...string) (string, error) {
 }
 func ensureNodeCompose(ctx context.Context) (bool, error) {
 	installed := false
+	refreshed := false
 	if _, e := exec.LookPath("docker"); e != nil {
 		if e = nodePackageSupport(); e != nil {
 			return false, e
 		}
-		if _, _, e = systemPackages().ensure(ctx, "docker.io"); e != nil {
+		if _, refreshed, e = systemPackages().ensure(ctx, "docker.io"); e != nil {
 			return false, e
 		}
 		installed = true
@@ -69,9 +70,12 @@ func ensureNodeCompose(ctx context.Context) (bool, error) {
 		if e = nodePackageSupport(); e != nil {
 			return installed, e
 		}
-		if e = runNodeAPT(ctx, "update"); e != nil {
-			if retryErr := runNodeAPT(ctx, "-o", "Acquire::ForceIPv4=true", "update"); retryErr != nil {
-				return installed, e
+		// A fresh docker.io install already refreshed the package index.
+		if !refreshed {
+			if e = runNodeAPT(ctx, "update"); e != nil {
+				if retryErr := runNodeAPT(ctx, "-o", "Acquire::ForceIPv4=true", "update"); retryErr != nil {
+					return installed, e
+				}
 			}
 		}
 		distro := kernelText("/usr/lib/os-release")
