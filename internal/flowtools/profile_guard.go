@@ -211,8 +211,10 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 				return zero, drift
 			}
 		}
-		slices.Sort(ids)
 	}
+	// inboundIDs returns sorted UUIDs. A new transit profile can already have
+	// multiple inbounds when replacing the wizard's starter.
+	slices.Sort(ids)
 	if g.starter != nil {
 		if _, err = g.starter.verify(ctx, c, before, g.meta); err != nil {
 			return zero, err

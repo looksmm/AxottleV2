@@ -182,6 +182,71 @@ func TestFlowSiteApply(t *testing.T) {
 	}
 }
 
+func TestFirstExitActiveInboundSet(t *testing.T) {
+	for _, mode := range []string{"reordered", "missing", "extra", "replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			x, meta, n, old, _ := starterFixture()
+			x.Transit = true
+			g := &profileGuard{node: n, starter: &x, meta: meta}
+			// Remnawave returns profile order, independent of the UUID order.
+			refs := []remnaInboundRef{{"z", "exit-direct"}, {"a", "exit-client"}}
+			config := map[string]any{"inbounds": []any{
+				map[string]any{"tag": refs[0].Tag, "protocol": "vless", "port": 2053},
+				map[string]any{"tag": refs[1].Tag, "protocol": "vless", "port": 12053},
+			}}
+			next := remnaConfigProfile{UUID: "fresh", Name: "axottle-exit-test", Config: config, Inbounds: refs}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var v any
+				switch r.Method + " " + r.URL.Path {
+				case "GET /api/nodes/remote":
+					v = n
+				case "GET /api/config-profiles/old":
+					v = old
+				case "GET /api/internal-squads":
+					v = map[string]any{"internalSquads": []any{}}
+				case "GET /api/hosts":
+					v = []any{}
+				case "POST /api/config-profiles":
+					v = next
+				case "PATCH /api/nodes":
+					var body struct {
+						ConfigProfile struct{ ActiveInbounds []string }
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.ConfigProfile.ActiveInbounds) != 2 {
+						t.Error("expected both inbounds")
+					}
+					n.ConfigProfile.ActiveConfigProfileUUID = next.UUID
+					n.ConfigProfile.ActiveInbounds = append([]remnaInboundRef(nil), refs...)
+					switch mode {
+					case "missing":
+						n.ConfigProfile.ActiveInbounds = refs[:1]
+					case "extra":
+						n.ConfigProfile.ActiveInbounds = append(n.ConfigProfile.ActiveInbounds, remnaInboundRef{"b", "other"})
+					case "replaced":
+						n.ConfigProfile.ActiveInbounds[0].UUID = "b"
+					}
+					v = n
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(404)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"response": v})
+			}))
+			defer srv.Close()
+			rw := &remnawaveClient{base: srv.URL, http: srv.Client()}
+			got, err := rw.saveBoundProfile(t.Context(), g, next.Name, config)
+			if mode == "reordered" {
+				if err != nil || got.UUID != next.UUID || g.starter != nil || !sameBinding(g.node, n) {
+					t.Fatalf("valid first binding was not confirmed: %v", err)
+				}
+			} else if err == nil || g.starter == nil {
+				t.Fatal("accepted a different active inbound set")
+			}
+		})
+	}
+}
+
 func TestFlowReapplyKeepsSite(t *testing.T) {
 	_, meta, _, _, config := starterFixture()
 	next := cloneMap(config)
