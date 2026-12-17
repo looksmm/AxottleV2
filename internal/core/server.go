@@ -476,6 +476,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/tasks/sync") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
 		}
+		if s.engine == nil && s.localReality.PoolRollout(w, request, s.readJSON) {
+			return
+		}
 		if s.apiPlane.Handle(w, request) {
 			return
 		}

@@ -510,6 +510,7 @@ function opsControls(){
   connectFleetUpdate();
   mountRealityDefaults();
   const flow=url.match(flowPath)?.[1];
+  if(typeof mountPoolRollout==='function')mountPoolRollout(flow&&isTransitPoolView()?flow:'');
   if(flow){
     const main=document.querySelector('main');if(main&&!isTransitPoolView())void showPendingApply(flow,main);
     mountPoolGeoTab(flow);
@@ -595,6 +596,8 @@ function watchNativeRequests(){
   const send=graphVersions(typeof panelReads==='function'?panelReads(rawFetch):rawFetch);
   window.fetch=function(input,init={}){
     try{
+      const saved=typeof poolSaveNotification==='function'?poolSaveNotification(input,init):null;
+      if(saved)return send(input,init).then(result=>{saved(result);return result;});
       const warp=typeof nativeWarpStatus==='function'?nativeWarpStatus(input,init):null;
       if(warp)return waitWarpStatus(send,init,warp);
       const site=typeof nativeSiteInstall==='function'?nativeSiteInstall(input,init):null;

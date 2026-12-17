@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 15
+const directDeliveryVersion = 16
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -141,6 +141,7 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		return nil, false
 	}
 	var cached struct {
+		PoolVersions    map[string]string   `json:"pool_versions"`
 		SiteChecks      map[string]bool     `json:"site_checks"`
 		GeoDirect       *geoassets.Policy   `json:"geo_direct"`
 		DeliveryVersion int                 `json:"delivery_version"`
@@ -156,6 +157,14 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		return nil, false
 	}
 	if cached.Compiler == "direct-go" {
+		if len(cached.PoolVersions) > 0 {
+			for id, want := range cached.PoolVersions {
+				pool, err := loadCompilePool(ctx, db, project, id)
+				if err != nil || poolDigest(pool) != want {
+					return nil, false
+				}
+			}
+		}
 		if len(cached.Roles) > 0 {
 			roles, e := loadNodeRoles(ctx, db, project)
 			if e != nil {
@@ -246,12 +255,13 @@ type dcEdge struct {
 }
 
 type dcPool struct {
-	ID      string
-	Name    string
-	Policy  map[string]any
-	Blocks  []dcBlock
-	Edges   []dcEdge
-	Members map[string]dcPoolMember
+	UpdatedAt time.Time
+	ID        string
+	Name      string
+	Policy    map[string]any
+	Blocks    []dcBlock
+	Edges     []dcEdge
+	Members   map[string]dcPoolMember
 }
 
 type dcPoolMember struct {
@@ -582,37 +592,9 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 	// Load referenced transit pools.
 	in.Pools = map[string]dcPool{}
 	for gid := range poolIDs {
-		var p dcPool
-		var polRaw, gRaw string
-		if err := db.QueryRowContext(ctx, `
-			SELECT id, name, coalesce(policy_json::text,'{}'), coalesce(graph_json::text,'{}')
-			FROM node_groups WHERE id=$1`, gid,
-		).Scan(&p.ID, &p.Name, &polRaw, &gRaw); err != nil {
-			return in, false, nil
-		}
-		p.Policy = map[string]any{}
-		_ = json.Unmarshal([]byte(polRaw), &p.Policy)
-		var graphDoc struct {
-			Blocks []dcBlock `json:"blocks"`
-			Edges  []dcEdge  `json:"edges"`
-		}
-		if gRaw != "" && gRaw != "{}" {
-			_ = json.Unmarshal([]byte(gRaw), &graphDoc)
-		}
-		p.Blocks = graphDoc.Blocks
-		p.Edges = graphDoc.Edges
-		p.Members = map[string]dcPoolMember{}
-		mRows, err := db.QueryContext(ctx, `
-			SELECT node_id, enabled, drained, priority, weight
-			FROM node_group_members WHERE group_id=$1`, gid)
-		if err == nil {
-			for mRows.Next() {
-				var m dcPoolMember
-				if mRows.Scan(&m.NodeID, &m.Enabled, &m.Drained, &m.Priority, &m.Weight) == nil {
-					p.Members[m.NodeID] = m
-				}
-			}
-			_ = mRows.Close()
+		p, err := loadCompilePool(ctx, db, project, gid)
+		if err != nil {
+			return in, true, fmt.Errorf("read transit pool: %w", err)
 		}
 		in.Pools[gid] = p
 	}
@@ -1253,8 +1235,10 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	// Include delivery in the revision even for relay-only and single-entry plans.
 
+	poolVersions := poolDigests(in.Pools)
 	revBytes, _ := json.Marshal(map[string]any{
 		"delivery_version": directDeliveryVersion,
+		"pool_versions":    poolVersions,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"bundle_id":         in.Bundle.ID,
 		"internal_squad_id": in.Bundle.InternalSquadID,
@@ -1284,6 +1268,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"id":               dcRandomHex16(),
 		"compiler":         "direct-go",
 		"delivery_version": directDeliveryVersion,
+		"pool_versions":    poolVersions,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"revision":               revision,
 		"bundle_id":              in.Bundle.ID,

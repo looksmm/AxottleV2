@@ -735,7 +735,11 @@ func TestExtractInjectTopologyAndBuildTemplates(t *testing.T) {
 
 	xSpec := clientTransportSpec{Network: "xhttp", Path: "/", Fingerprint: "firefox"}
 	exitRoutes := buildExitRouteMap("6eec5da2535abf6bd5ed329bd5c6dd24", entryOutbounds)
-	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, liveExits, nodes, relays, xSpec, exitRoutes)
+	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, liveExits, nodes, relays, xSpec, exitRoutes, map[string]transitBinding{
+		"tr-ne1-warp": {"ne1", "exit-NE-1-2053-warp", "p-ne1", "in-ne1-w"},
+		"tr-ne1-dir":  {"ne1", "exit-NE-1-2053-direct", "p-ne1", "in-ne1-d"},
+		"tr-ge4-dir":  {"ge4", "exit-GE-4-2053-direct", "p-ge4", "in-ge4-d"},
+	})
 	if len(topo.PrimaryExits) != 2 || len(topo.AIExits) != 1 || len(topo.AIDomains) != 2 || len(topo.Relays) != 1 {
 		t.Fatalf("unexpected topology: %+v", topo)
 	}

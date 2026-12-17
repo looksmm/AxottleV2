@@ -201,6 +201,7 @@ func extractInjectTopology(
 	relays []injectRelayTarget,
 	clientTransport clientTransportSpec,
 	exitRouteByTag map[string]int,
+	bindings map[string]transitBinding,
 ) injectTopology {
 	topo := injectTopology{Relays: relays}
 	if entryProfile == nil {
@@ -222,10 +223,6 @@ func extractInjectTopology(
 		nid := nids[0]
 		nm := nodes[nid]
 		liveList := liveExits[nid]
-		ss, _ := o["streamSettings"].(map[string]any)
-		rs, _ := ss["realitySettings"].(map[string]any)
-		wantSNI := stringVal(rs["serverName"])
-		wantSID := stringVal(rs["shortId"])
 		wantPort := 0
 		if st, ok := o["settings"].(map[string]any); ok {
 			if vn := sliceAny(st["vnext"]); len(vn) > 0 {
@@ -234,7 +231,19 @@ func extractInjectTopology(
 				}
 			}
 		}
-		chosen := matchLiveTransitInbound(liveList, wantPort, wantSNI, wantSID)
+		// Use the exact binding selected for the relay by the compiled block.
+		// Re-matching by SNI or short ID can silently change the exit role.
+		binding, ok := bindings[tag]
+		var chosen *activeTransitInbound
+		if ok && binding.node == nid {
+			for i := range liveList {
+				c := &liveList[i]
+				if c.isTransit() && c.Tag == binding.tag && c.ProfileUUID == binding.profile && c.InboundUUID == binding.inbound {
+					chosen = c
+					break
+				}
+			}
+		}
 		if chosen == nil || chosen.InboundUUID == "" || chosen.ProfileUUID == "" || chosen.Port != wantPort {
 			topo.missingBindings = append(topo.missingBindings, tag)
 			continue

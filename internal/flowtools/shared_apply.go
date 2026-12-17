@@ -51,8 +51,9 @@ func (s *LocalReality) SharedTransitApply(w http.ResponseWriter, r *http.Request
 	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
 	var reqInput struct {
-		Plan     string `json:"expected_compile_plan_id"`
-		Revision string `json:"expected_compile_revision"`
+		PoolUpdate *poolUpdate `json:"pool_update"`
+		Plan       string      `json:"expected_compile_plan_id"`
+		Revision   string      `json:"expected_compile_revision"`
 	}
 	if json.Unmarshal(bodyBytes, &reqInput) != nil || !identifier.MatchString(reqInput.Plan) || !identifier.MatchString(reqInput.Revision) {
 		next.ServeHTTP(w, r)
@@ -81,7 +82,7 @@ func (s *LocalReality) SharedTransitApply(w http.ResponseWriter, r *http.Request
 		actor.Username = "admin"
 	}
 
-	handled, err := s.trySharedTransitApply(r, read, w, project, flow, reqInput.Plan, reqInput.Revision, actor.Username, r.Header.Get("X-Request-ID"))
+	handled, err := s.trySharedTransitApply(r, read, w, project, flow, reqInput.Plan, reqInput.Revision, actor.Username, r.Header.Get("X-Request-ID"), reqInput.PoolUpdate)
 	if !handled {
 		r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		next.ServeHTTP(w, r)
@@ -403,7 +404,7 @@ func rewriteSharedTransitPlanJSON(raw []byte, plan compiledPlanDoc, ufwOpen func
 	return out, true, err
 }
 
-func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w http.ResponseWriter, project, flow, planID, revision, actor, requestID string) (bool, error) {
+func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w http.ResponseWriter, project, flow, planID, revision, actor, requestID string, update *poolUpdate) (bool, error) {
 	ctx := r.Context()
 	started := time.Now()
 	plan, err := loadCompiledPlan(ctx, s.Database, project, flow, planID, revision)
@@ -519,6 +520,14 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		if !found || !supported || stringVal(fresh["status"]) != "compiled" || current.Configurator != cfg || !current.GeoDirect.Equal(plan.GeoDirect) || stringVal(fresh["revision"]) != plan.Revision {
 			response(w, http.StatusConflict, map[string]string{"message": "После компиляции изменились граф, пул, настройки конфигуратора или GeoAssets. Пересоберите план."})
+			return true, nil
+		}
+	}
+	// A bulk action must never publish edits made since the pool list
+	// was opened. Check again under the same project lock as ordinary Apply.
+	if update != nil {
+		if recovering || plan.Compiler != "direct-go" || !validPoolUpdate(ctx, s.Database, project, flow, *update) {
+			response(w, http.StatusConflict, map[string]string{"code": "pool.update_changed", "message": "Состав пула или Flow изменился. Обновите список."})
 			return true, nil
 		}
 	}
@@ -975,7 +984,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			VlessRouteID: routeID,
 		})
 	}
-	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, activeTransit, nodesByID, relays, clientTransport, exitRouteByTag)
+	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, activeTransit, nodesByID, relays, clientTransport, exitRouteByTag, access.selected)
 	templateUUID, hiddenCount, err := reconcileConfiguratorClientDelivery(ctx, rw, s.Database, flow, configMode, bundle, hostsBefore, topo, clientTransport)
 	if err != nil {
 		return true, fmt.Errorf("configure client delivery (%s): %w", configMode, err)
@@ -3671,6 +3680,9 @@ func loadAllActiveTransitInbounds(ctx context.Context, db *sql.DB, project strin
 			return nil, err
 		}
 		var frag struct {
+			Routing struct {
+				Rules []map[string]any `json:"rules"`
+			} `json:"routing"`
 			Inbounds []struct {
 				Tag, Listen string
 				Port        int
@@ -3701,7 +3713,9 @@ func loadAllActiveTransitInbounds(ctx context.Context, db *sql.DB, project strin
 			if len(in.Stream.Reality.ShortIDs) > 0 {
 				sid = in.Stream.Reality.ShortIDs[0]
 			}
-			key := fmt.Sprintf("%s|%d|%s|%s", nodeID, in.Port, sid, in.Listen)
+			port := externalPortOfExitInbound(map[string]any{"listen": in.Listen, "port": in.Port, "tag": in.Tag})
+			warp := inboundUsesWarp(in.Tag, frag.Routing.Rules)
+			key := fmt.Sprintf("%s|%d|%s|%s|%v", nodeID, port, sid, in.Tag, warp)
 			if seen[key] {
 				continue
 			}
@@ -3711,7 +3725,8 @@ func loadAllActiveTransitInbounds(ctx context.Context, db *sql.DB, project strin
 				Tag:             in.Tag,
 				ClientTransport: strings.Contains(in.Tag, "-client-"),
 				Listen:          in.Listen,
-				Port:            in.Port,
+				Port:            port,
+				IsWarp:          warp,
 				PrivateKey:      in.Stream.Reality.PrivateKey,
 				ShortID:         sid,
 			}
@@ -4000,7 +4015,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		wantWarp := inboundUsesWarp(oldTag, planRules)
 		sids := inboundShortIDs(m)
 		if len(sids) > 0 {
-			if prior, ok := existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])]; ok {
+			if prior, ok := existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])]; ok && inboundUsesWarp(stringVal(prior["tag"]), existingRules) == wantWarp {
 				selected[stringVal(prior["tag"])] = true
 				continue
 			}
@@ -4026,7 +4041,15 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		if len(sids) > 0 {
 			wantSID = sids[0]
 		}
-		matchedLive := matchLiveTransitInbound(liveList, port, nm.Domain, wantSID)
+		// A second role on the same host must not inherit the first
+		// listener's REALITY identity. Xray accepts the first matching hop.
+		var candidates []activeTransitInbound
+		for _, live := range liveList {
+			if live.Port == port && live.IsWarp == wantWarp && live.isTransit() {
+				candidates = append(candidates, live)
+			}
+		}
+		matchedLive := matchLiveTransitInbound(candidates, port, nm.Domain, wantSID)
 		ensureTransitInboundCredentials(m, matchedLive, transitClientUUID, nm.Domain)
 
 		finalInbounds = append(finalInbounds, m)
@@ -4093,6 +4116,10 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 				neededWarpPrefixes[warpPrefix(ot)] = true
 			}
 		}
+	}
+
+	if err := separateExitCredentials(finalInbounds, finalRules, selected); err != nil {
+		return nil, nil, nil, nil, err
 	}
 
 	// When directClientAccess (inject_hosts) is enabled and the Flow's entry block
@@ -4564,6 +4591,49 @@ func inboundVlessFlow(network string, settings map[string]any) string {
 		return transitVlessFlow(network, &v)
 	}
 	return transitVlessFlow(network, nil)
+}
+
+// Repair old merged profiles where a new WARP hop copied the public
+// DIRECT credentials. Only the selected, shadowed transit listener may
+// change. Existing client transports and the ordinary path keep their keys.
+func separateExitCredentials(inbounds, rules []map[string]any, selected map[string]bool) error {
+	type credential struct {
+		port     int
+		key, sid string
+	}
+	direct := map[credential]bool{}
+	for _, in := range inbounds {
+		tag := stringVal(in["tag"])
+		if !isTransitTag(tag) || inboundUsesWarp(tag, rules) {
+			continue
+		}
+		ss, _ := in["streamSettings"].(map[string]any)
+		rs, _ := ss["realitySettings"].(map[string]any)
+		for _, sid := range inboundShortIDs(in) {
+			direct[credential{externalPortOfExitInbound(in), stringVal(rs["privateKey"]), sid}] = true
+		}
+	}
+	for _, in := range inbounds {
+		tag := stringVal(in["tag"])
+		if !selected[tag] || !isTransitTag(tag) || !inboundUsesWarp(tag, rules) {
+			continue
+		}
+		ss, _ := in["streamSettings"].(map[string]any)
+		rs, _ := ss["realitySettings"].(map[string]any)
+		for _, sid := range inboundShortIDs(in) {
+			if !direct[credential{externalPortOfExitInbound(in), stringVal(rs["privateKey"]), sid}] {
+				continue
+			}
+			priv, newSID, err := generateRealityCredentials()
+			if err != nil {
+				return err
+			}
+			rs["privateKey"] = priv
+			rs["shortIds"] = []any{newSID}
+			break
+		}
+	}
+	return nil
 }
 
 func ensureTransitInboundCredentials(in map[string]any, live *activeTransitInbound, clientUUID, domain string) {

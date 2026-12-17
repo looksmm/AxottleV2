@@ -147,7 +147,8 @@ func testTemplateDelivery(t *testing.T, geo *geoassets.Policy) {
 					o["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)["shortId"] = "<auto>"
 				}
 			}
-			outs, rules, bals, _, err := rebindTransitOutbounds(e, tr, exits, in.Nodes, &transitAccess{vless: "11111111-2222-4333-8444-555555555555"})
+			access := &transitAccess{vless: "11111111-2222-4333-8444-555555555555"}
+			outs, rules, bals, _, err := rebindTransitOutbounds(e, tr, exits, in.Nodes, access)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,7 +161,7 @@ func testTemplateDelivery(t *testing.T, geo *geoassets.Policy) {
 					t.Fatal("pool overrode Flow strategy", b)
 				}
 			}
-			topo := extractInjectTopology(e, outs, rules, bals, exits, in.Nodes, []injectRelayTarget{{NodeID: "node-ru5"}}, spec, buildExitRouteMap(in.Bundle.ID, outs))
+			topo := extractInjectTopology(e, outs, rules, bals, exits, in.Nodes, []injectRelayTarget{{NodeID: "node-ru5"}}, spec, buildExitRouteMap(in.Bundle.ID, outs), access.selected)
 			if len(topo.PrimaryExits) != 2 || len(topo.AIExits) != 1 || !topo.AIExits[0].IsWarp {
 				t.Fatalf("incorrect split: %d / %d", len(topo.PrimaryExits), len(topo.AIExits))
 			}
