@@ -117,6 +117,7 @@ func flowAccess(r *http.Request, read Reader, flow, project string) int {
 }
 
 type compiledPlanDoc struct {
+	RelayPaths   flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 	Relays       map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
 	FirstEntries map[string]firstEntry       `json:"first_entries"`
 	GeoDirect    *geoassets.Policy           `json:"geo_direct"`
@@ -512,6 +513,12 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, nil
 		}
 	}
+	// Capture the draft before refreshing the plan and probing remote endpoints.
+	// An edit during network I/O must remain dirty instead of entering the receipt.
+	draftGraphRaw, err := loadDraftGraph(ctx, s.Database, bundle.DraftVersionID)
+	if err != nil {
+		return true, fmt.Errorf("load draft graph: %w", err)
+	}
 	if !recovering && plan.Compiler == "direct-go" {
 		current, found, err := loadDirectCompileInput(ctx, s.Database, project, flow)
 		if err != nil {
@@ -526,15 +533,19 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, nil
 		}
 	}
-	approved, err := cfg.Relays.Resolve(ctx, lock, project)
+	approved, err := plan.RelayPaths.Resolve(ctx, lock, project, cfg.Relays)
 	if err != nil || !maps.Equal(plan.Relays, approved) || len(approved) > 0 && plan.Compiler != "direct-go" {
 		return true, tcprelay.ErrBinding
+	}
+	probe := s.probeRelay
+	if probe == nil {
+		probe = func(ctx context.Context, b tcprelay.Binding) error { return b.Probe(ctx, true) }
 	}
 	for id, b := range approved {
 		if !slices.Contains(entryProfile.NodeIDs, id) {
 			return true, tcprelay.ErrBinding
 		}
-		if err := b.Probe(ctx, true); err != nil {
+		if err := probe(ctx, b); err != nil {
 			return true, fmt.Errorf("Relay %s: %w", b.Name, err)
 		}
 	}
@@ -554,10 +565,6 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				return true, nil
 			}
 		}
-	}
-	draftGraphRaw, err := loadDraftGraph(ctx, s.Database, bundle.DraftVersionID)
-	if err != nil {
-		return true, fmt.Errorf("load draft graph: %w", err)
 	}
 	nodesByID, err := loadProjectNodes(ctx, s.Database, project)
 	if err != nil {

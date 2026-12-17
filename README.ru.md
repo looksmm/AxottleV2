@@ -2,7 +2,7 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Всё сложное — проще." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.45</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.46</strong></a></p>
 <p align="center"><strong>Всё сложное — проще.</strong></p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/source-runtime.md">Сборка из исходников</a></p>
 

@@ -159,6 +159,19 @@ func save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *strin
 	if err = tx.QueryRowContext(ctx, `SELECT id FROM connection_bundles WHERE id=$1 AND project_id=$2 FOR UPDATE`, flow, project).Scan(&lockedID); err != nil {
 		return cfg, at, err
 	}
+	if edit != nil || relays != nil {
+		var native bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM connection_bundles b JOIN flow_graphs g ON g.bundle_id=b.id AND g.version_id=b.draft_version_id JOIN flow_blocks f ON f.graph_id=g.id WHERE b.id=$1 AND f.type='tcp_relay')`, flow).Scan(&native); err != nil {
+			return cfg, at, err
+		}
+		if native {
+			return cfg, at, errRelayChanged
+		}
+		// Invalidate the graph stamp held by any editor viewing legacy pairs.
+		if _, err = tx.ExecContext(ctx, `UPDATE flow_graphs g SET updated_at=greatest(clock_timestamp(),g.updated_at+interval '1 microsecond') FROM connection_bundles b WHERE g.bundle_id=b.id AND b.id=$1 AND g.version_id=b.draft_version_id`, flow); err != nil {
+			return cfg, at, err
+		}
+	}
 	if edit != nil {
 		relays, err = edit.apply(ctx, tx, project, flow)
 		if err != nil {

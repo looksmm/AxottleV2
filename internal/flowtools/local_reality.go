@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/enginebridge"
+	"github.com/looksmm/axottle/internal/tcprelay"
 )
 
 // All dial parameters come from the current Engine plan. The browser only
@@ -380,12 +381,13 @@ type localJob struct {
 	expires                                             time.Time
 }
 type LocalReality struct {
-	Secrets  *secretstore.Service
-	Database *sql.DB
-	PostTask func(*http.Request, string, any, any) int
-	mu       sync.Mutex
-	jobs     map[string]*localJob
-	previews map[planKey]*preflightRun
+	probeRelay func(context.Context, tcprelay.Binding) error
+	Secrets    *secretstore.Service
+	Database   *sql.DB
+	PostTask   func(*http.Request, string, any, any) int
+	mu         sync.Mutex
+	jobs       map[string]*localJob
+	previews   map[planKey]*preflightRun
 }
 
 func (s *LocalReality) localPlan(r *http.Request, read Reader, flow string, diagnostic bool) (realityPlan, []localSelection, int) {

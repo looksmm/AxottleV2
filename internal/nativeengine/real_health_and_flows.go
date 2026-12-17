@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/looksmm/axottle/internal/flowconfig"
 )
 
 // handleRealHealthAndFlows serves real Postgres-backed health actions (list/get/
@@ -943,6 +945,9 @@ func (a *APIPlane) handleGetUnitComponents(w http.ResponseWriter, r *http.Reques
 }
 
 func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, versionID, workState, projectID string) error {
+	if err := a.ensureConfiguratorTable(ctx); err != nil {
+		return err
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -965,37 +970,26 @@ func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, ve
 	if workState == "clean" {
 		versionID = active
 	}
-	var snapRaw string
+	var snapRaw, sourcePlan string
 	err = tx.QueryRowContext(ctx, `
-		SELECT coalesce(graph_snapshot_json::text,'')
-		FROM connection_bundle_versions
+		SELECT coalesce(graph_snapshot_json::text,''),coalesce(to_jsonb(v)->>'compile_plan_id','')
+		FROM connection_bundle_versions v
 		WHERE bundle_id = $1 AND id = $2`, unitID, versionID,
-	).Scan(&snapRaw)
+	).Scan(&snapRaw, &sourcePlan)
 	if err != nil || strings.TrimSpace(snapRaw) == "" || snapRaw == "{}" {
 		return errors.New("version snapshot not found")
 	}
 
 	var snap struct {
-		Layout json.RawMessage `json:"layout"`
-		Blocks []struct {
-			ID        string         `json:"id"`
-			Type      string         `json:"type"`
-			PositionX float64        `json:"position_x"`
-			PositionY float64        `json:"position_y"`
-			Status    string         `json:"status"`
-			Data      map[string]any `json:"data"`
-		} `json:"blocks"`
-		Edges []struct {
-			ID            string         `json:"id"`
-			SourceBlockID string         `json:"source_block_id"`
-			TargetBlockID string         `json:"target_block_id"`
-			EdgeType      string         `json:"edge_type"`
-			Priority      int            `json:"priority"`
-			Condition     map[string]any `json:"condition"`
-		} `json:"edges"`
+		Layout json.RawMessage         `json:"layout"`
+		Blocks []flowconfig.GraphBlock `json:"blocks"`
+		Edges  []flowconfig.GraphEdge  `json:"edges"`
 	}
 	if err := json.Unmarshal([]byte(snapRaw), &snap); err != nil {
 		return fmt.Errorf("invalid snapshot json: %w", err)
+	}
+	if err := flowconfig.RestoreRelays(ctx, tx, unitID, sourcePlan, snap.Blocks); err != nil {
+		return err
 	}
 	for _, b := range snap.Blocks {
 		if e := lockFlowPoint(ctx, tx, projectID, b.Data); e != nil {

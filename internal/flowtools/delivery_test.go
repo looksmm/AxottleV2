@@ -321,7 +321,7 @@ func TestDeliveryRejectsIncompleteBindingsBeforeHostWrites(t *testing.T) {
 }
 
 func TestDeliveryCacheRequiresCurrentBalancer(t *testing.T) {
-	db := engineFixture(t, "connection_bundles flow_compile_plans")
+	db := engineFixture(t, "connection_bundles flow_compile_plans flow_graphs")
 	fixtureSQL(t, db, `INSERT INTO connection_bundles(id,project_id,name,draft_version_id,balancer_settings_json)
  VALUES ('flow','project','Demo','draft','{"strategy":{"type":"leastLoad"}}');
  INSERT INTO flow_compile_plans(id,bundle_id,version_id,summary_json)

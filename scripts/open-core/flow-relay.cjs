@@ -3,10 +3,93 @@
 const vm = require('node:vm');
 const { prepareExport } = require('./static-export.cjs');
 
-// The inlet owns its relay. Render them together so moving the inlet, undo,
-// graph serialization and rule ordering still use the original graph IDs.
-// Only the per-Flow configurator can write the actual TCP binding.
-function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Block, theme, icons }) {
+// Split the system link, keeping unrelated edges, route rules and entry
+// payloads intact. The saved block contains only references to inventory.
+function editGraph(nodes, edges, edit, id, edge, point) {
+  const { target_id: target, relay_id: relay, backend, expected_id: expected, remove } = edit;
+  const root = nodes.find((n) => n.data.blockType === 'gateway_root');
+  const entries = nodes.filter(
+    (n) => n.data.blockType === 'entry_node' && n.data.payload?.assigned_node_ids?.includes(target),
+  );
+  const old = nodes.filter((n) => n.data.blockType === 'tcp_relay' && n.data.payload?.target_id === target);
+  const current = old[0];
+  if (
+    old.length > 1 ||
+    (current?.data.payload.relay_id || '') !== expected ||
+    (!remove && (!root || entries.length !== 1))
+  )
+    return null;
+  const entry = entries[0];
+  const rid = current?.id || id();
+  const source = edges.find((e) => e.target === rid && e.source === root?.id);
+  const dest = edges.find((e) => e.source === rid && e.target === entry?.id);
+  const direct = edges.find((e) => e.source === root?.id && e.target === entry?.id);
+  const rest = edges.filter((e) => e.source !== rid && e.target !== rid);
+  if (remove) {
+    if (!current) return null;
+    if (root && entry && !rest.some((e) => e.target === entry.id))
+      rest.push({
+        ...(source || edge(root.id, entry.id)),
+        target: entry.id,
+        deletable: false,
+        data: { locked: true, system: true },
+      });
+    return { nodes: nodes.filter((n) => n.id !== rid), edges: rest };
+  }
+  const payload = { target_id: target, relay_id: relay, backend };
+  let position = current?.position || point;
+  if (!position) {
+    const x = Math.min(root.position.x, entry.position.x - 530);
+    if (x !== root.position.x)
+      nodes = nodes.map((n) => (n === root ? { ...root, position: { ...root.position, x } } : n));
+    position = { x: x + 245, y: entry.position.y };
+  }
+  if (!current) {
+    position = { ...position };
+    while (
+      nodes.some((n) => Math.abs(n.position.x - position.x) < 225 && Math.abs(n.position.y - position.y) < 112)
+    )
+      position.y -= 140;
+  }
+  const next = {
+    id: rid,
+    type: 'block',
+    position,
+    deletable: false,
+    data: {
+      blockType: 'tcp_relay',
+      label: backend === 'nginx' ? 'Nginx Stream' : 'systemd',
+      status: 'ok',
+      payload,
+    },
+  };
+  const before = source || direct || edge(root.id, rid);
+  const after = dest || edge(rid, entry.id);
+  return {
+    nodes: current ? nodes.map((n) => (n === current ? next : n)) : [...nodes, next],
+    edges: [
+      ...rest.filter((e) => e !== direct),
+      { ...before, target: rid, deletable: true, data: {} },
+      { ...after, deletable: true, data: {} },
+    ],
+  };
+}
+
+function studio({
+  R,
+  Button,
+  Modal,
+  Field,
+  Select,
+  useLocale,
+  CanvasContext,
+  Block,
+  theme,
+  icons,
+  Handle,
+  Position,
+  update,
+}) {
   const h = R.createElement,
     Context = R.createContext(null);
   const names = { nginx: 'Nginx Stream', systemd: 'systemd' };
@@ -15,10 +98,23 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
   const inlet = (n) => n.data.blockType === 'entry_node';
   const assignments = (n) => n.data.payload?.assigned_node_ids || [];
   const pairFor = (data, target) =>
-    data.relay_options?.find((o) => o.target_id === target && o.id === data.tcp_relays[target]);
+    data.relay_options?.find((o) => o.target_id === target && o.id === data.pairs[target]);
   const stop = (e) => e.stopPropagation();
 
-  function Provider({ value, children, flow, project, nodes, enabled, dirty, flush, changed, compact }) {
+  function Provider({
+    value,
+    children,
+    flow,
+    project,
+    nodes,
+    edges,
+    enabled,
+    dirty,
+    flush,
+    commit,
+    toPoint,
+    compact,
+  }) {
     const { lang } = useLocale(),
       t = (ru, en) => (lang === 'en' ? en : ru);
     const [data, setData] = R.useState(null),
@@ -34,23 +130,18 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
     const entries = nodes.filter(inlet),
       targets = entries.flatMap(assignments);
     const signature = JSON.stringify(targets);
-    const pairs = active?.tcp_relays || {};
+    const relays = nodes.filter((n) => n.data.blockType === 'tcp_relay');
+    const pairs = Object.fromEntries(relays.map((n) => [n.data.payload.target_id, n.data.payload.relay_id]));
     const orphaned = Object.keys(pairs).filter((id) => !targets.includes(id));
-    async function request(edit) {
-      const headers = { 'X-Axottle-Project': project };
-      if (edit) headers['Content-Type'] = 'application/json';
+    const view = active && { ...active, pairs };
+    async function request() {
       const r = await fetch('/api/v1/connection-units/' + encodeURIComponent(flow) + '/configurator', {
-        headers,
+        headers: { 'X-Axottle-Project': project },
         cache: 'no-store',
-        method: edit ? 'PUT' : 'GET',
-        body: edit ? JSON.stringify({ relay_edit: edit }) : undefined,
       });
       const result = await r.json().catch(() => ({}));
       if (!r.ok || result.flow_id !== flow)
         throw Error(result.error || t('Не удалось загрузить привязки Flow.', 'Unable to load Flow bindings.'));
-      if (edit && (!result.tcp_relays || (result.tcp_relays[edit.target_id] || '') !== (edit.relay_id || ''))) {
-        throw Error(t('Изменение не подтверждено. Обновите список.', 'Change unconfirmed. Refresh the list.'));
-      }
       return { ...result, key };
     }
     async function refresh(save = false) {
@@ -88,10 +179,10 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
       window.addEventListener('focus', wake);
       return () => window.removeEventListener('focus', wake);
     }, [key, enabled, !!choice]);
-    function open(backend, target = '', block = '') {
+    function open(backend, target = '', block = '', point) {
       if (!enabled || writing.current) return;
       report('');
-      choose({ backend, target, block, key });
+      choose({ backend, target, block, key, point });
       void refresh();
     }
     async function save(edit) {
@@ -101,11 +192,23 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
       setError('');
       const token = ++serial.current;
       try {
-        const next = await request(edit);
+        const next = update(nodes, edges, edit, choice.point);
+        if (!next)
+          throw Error(
+            t(
+              'Проверьте шлюз и назначение моста. Обновите схему.',
+              'Check the gateway and bridge assignment. Reload the canvas.',
+            ),
+          );
+        if (!(await commit(next)))
+          throw Error(
+            t(
+              'Схема не сохранена. Проверьте ошибку редактора и обновите схему.',
+              'Graph not saved. Check the editor error and reload the canvas.',
+            ),
+          );
         if (token !== serial.current) return;
-        setData(next);
         choose(null);
-        changed?.();
         report(
           t(
             'Привязка сохранена. Пересоберите план и примените Flow.',
@@ -121,7 +224,21 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
     }
     const ui =
       enabled && flow && (active?.tcp_relays || error)
-        ? { t, open, notice, compact, data: active, entries, pairs, orphaned, error, loading, refresh }
+        ? {
+            t,
+            open,
+            notice,
+            compact,
+            data: view,
+            entries,
+            edges,
+            pairs,
+            orphaned,
+            toPoint,
+            error,
+            loading,
+            refresh,
+          }
         : null;
     return h(
       CanvasContext.Provider,
@@ -135,7 +252,7 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
             ...ui,
             t,
             choice,
-            data: active,
+            data: view,
             entries,
             pairs,
             loading,
@@ -222,71 +339,68 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
         stop(e);
         if (!ui || !onDrop) return;
         const id = e.target.closest?.('.react-flow__node')?.dataset.id;
-        ui.open(selected, '', ui.entries.find((n) => n.id === id)?.id || '');
+        ui.open(
+          selected,
+          '',
+          ui.entries.find((n) => n.id === id)?.id || '',
+          id ? undefined : ui.toPoint({ x: e.clientX, y: e.clientY }),
+        );
       },
     });
   });
   function Node(props) {
-    const ui = R.useContext(Context),
-      original = h(Block, props);
-    if (!ui || !inlet(props)) return original;
-    const single = assignments(props).length === 1;
-    const attached = assignments(props).filter((id) => ui.pairs[id]);
-    if (!attached.length) return original;
+    const ui = R.useContext(Context);
+    if (props.data.blockType !== 'tcp_relay') return h(Block, props);
+    const { target_id: target, relay_id: id, backend: stored } = props.data.payload;
+    const o = ui?.data?.relay_options?.find((v) => v.target_id === target && v.id === id);
+    const backend = names[stored] ? stored : o?.backend || 'systemd';
+    const disconnected =
+      ui &&
+      (!ui.edges.some((e) => e.target === props.id) ||
+        !ui.edges.some(
+          (e) =>
+            e.source === props.id && ui.entries.some((n) => n.id === e.target && assignments(n).includes(target)),
+        ));
+    const title = disconnected
+      ? ui.t('Проверьте связи', 'Check links')
+      : ui?.data && !o
+        ? ui.t('Ретранслятор недоступен', 'Relay unavailable')
+        : o && stored !== o.backend
+          ? ui.t('Служба изменилась', 'Service changed')
+          : names[backend];
+    const handle = { width: 12, height: 12, background: 'var(--axo-accent)', border: '2px solid var(--axo-bg)' };
     return h(
       'div',
-      null,
-      attached.map((target) => {
-        const o = pairFor(ui.data, target),
-          backend = o?.backend || 'systemd';
-        const title = o ? names[backend] : ui.t('Ретранслятор недоступен', 'Relay unavailable');
-        const route = o ? o.name + ' → ' + o.bridge : ui.pairs[target].slice(0, 10);
-        return h(
-          'button',
-          {
-            key: target,
-            type: 'button',
-            'data-axo-relay': target,
-            className:
-              'nodrag nopan w-full flex items-center gap-2 px-3 py-2 border text-left ' +
-              (o ? theme[backend].border + ' ' + theme[backend].bg : 'border-[var(--axo-border)]'),
-            style: {
-              borderRadius: 'var(--axo-radius-md)',
-              height: single ? 54 : undefined,
-              marginBottom: single ? 0 : 6,
-            },
-            title: o ? o.listen_ip + ':' + o.port + ' → ' + o.server_name + ':443' : route,
-            onClick: (e) => {
-              stop(e);
-              ui.open(o?.backend || '', target);
-            },
-            onDoubleClick: stop,
-            onPointerDown: stop,
-            onKeyDown: stop,
+      {
+        className: 'relative border ' + theme[backend].border,
+        style: { borderRadius: 'var(--axo-radius-md)', width: 216, background: 'var(--axo-surface)' },
+        onClick: stop,
+        onDoubleClick: stop,
+      },
+      h(Handle, { type: 'target', position: Position.Left, style: handle }),
+      h(
+        'div',
+        { className: 'flex items-center gap-2 px-3 py-2 ' + theme[backend].bg, style: { borderRadius: 'inherit' } },
+        h(icons[backend], { className: 'w-4 h-4 ' + theme[backend].accent }),
+        h('strong', { className: 'text-[12px]' }, title),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          'data-axo-relay': target,
+          disabled: !ui,
+          className: 'nodrag nopan w-full text-left px-3 py-2 text-[12px] text-[var(--axo-accent)]',
+          onPointerDown: stop,
+          onKeyDown: stop,
+          onClick: (e) => {
+            stop(e);
+            ui?.open(o?.backend || backend, target);
           },
-          h(icons[backend], { className: 'w-4 h-4 ' + theme[backend].accent }),
-          h(
-            'span',
-            null,
-            h('strong', { className: 'block text-[12px]' }, title),
-            h('span', { className: 'block text-[11px] text-[var(--axo-text-muted)]' }, route),
-          ),
-        );
-      }),
-      single &&
-        h(
-          'div',
-          {
-            'aria-hidden': true,
-            style: { height: 18, display: 'flex', justifyContent: 'center', color: 'var(--axo-text-muted)' },
-          },
-          h(
-            'svg',
-            { width: 14, height: 18, viewBox: '0 0 14 18', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5 },
-            h('path', { d: 'M7 1v15m-4-4 4 4 4-4' }),
-          ),
-        ),
-      h('div', { className: 'relative' }, single ? h(Block, { ...props, relayInlet: true }) : original),
+        },
+        o ? o.name + ' → ' + o.bridge : (id || '—').slice(0, 12),
+      ),
+      h(Handle, { type: 'source', position: Position.Right, style: handle }),
     );
   }
 
@@ -306,7 +420,7 @@ function studio({ R, Button, Modal, Field, Select, useLocale, CanvasContext, Blo
     const previous = bridge && pairs[bridge];
     const old = previous && pairFor(data, bridge);
     const known = chosen || old || options[0];
-    const canSave = !!(chosen && chosen.id !== previous && !error && !data?.relay_options_unavailable);
+    const canSave = !!(chosen && (chosen.id !== previous || target) && !error && !data?.relay_options_unavailable);
     const disabled = loading || busy || dirty;
     const muted = 'text-[12px] text-[var(--axo-text-muted)]';
     const label = (o) => o.name + ' → ' + o.bridge;
@@ -499,13 +613,27 @@ function adapt(name, s, renamed) {
     replace(a.split('.')[1], b.split('.')[1]);
     s += '\nwindow.axottleRelayPalette=true;\n';
   } else {
+    replace('_0x134b5d=new Set([', "_0x134b5d=new Set(['tcp_relay',");
+    const link = 'function _0x1992fd(_0x5b1fc9,_0xa6599b){';
+    replace(
+      link,
+      link +
+        `if(_0x5b1fc9==='tcp_relay'||_0xa6599b==='tcp_relay')return !arguments[2]&&((_0x5b1fc9==='gateway_root'&&_0xa6599b==='tcp_relay')||(_0x5b1fc9==='tcp_relay'&&_0xa6599b==='entry_node'));`,
+    );
+    const caption = "(0x0,_0x123a68['jL'])(_0x49861f,_0x2a431e)[_0x327479(0xb48)]";
+    replace(caption, "_0x2a431e==='tcp_relay'?'TCP Relay':" + caption);
+    replace("'deletable':!_0x36af30", "'deletable':_0x2a431e!=='tcp_relay'&&!_0x36af30");
+    replace("let _0x2e8d00={'layout':{}", "let _0x2e8d00={'layout':{},...(_0x407212?{}:{relay_graph_version:1})");
     const start = 'function _0x574f92(_0x3a0a14){';
     replace(
       start,
       `
+      _0x1de26c.tcp_relay={..._0x1de26c.l4_relay,type:'tcp_relay',paletteDraggable:false};
       const relayStudio=(${studio.toString()})({
         R:_0x85e246, Button:_0x335881.$,Modal:_0x49a683.lG,Field:_0x4d62c6.zB,
         Select:_0x51d41c.l,useLocale:_0x5ac442.s,CanvasContext:_0x2c71ff,Block:_0x5ca8e9.block,
+        Handle:_0x42a3b0.h7, Position:_0x22f4aa.yX,
+        update:(nodes,edges,edit,point)=> (${editGraph.toString()})(nodes,edges,edit,_0x34e853,_0x7616ee,point),
         icons:{nginx:_0x40ceef.A,systemd:_0xe50f55.A},
         theme:{nginx:_0x1de26c.entry_node,systemd:_0x1de26c.transit_node}
       });
@@ -528,13 +656,15 @@ function adapt(name, s, renamed) {
       "_0x2c71ff['Provider'],{'value':_0x1e3a94",
       `relayStudio.Provider,{
       enabled:!_0x407212&&!_0x1dda2c, compact:_0x4c5ada, project:_0x7765c9,flow:_0x5d36f6,nodes:_0x5f139c,
-      dirty:_0xca6cb0,flush:()=>_0x535bd9(_0x30075b.current,_0x25f830.current),changed:_0x384e37,value:_0x1e3a94`,
-    );
-    // For a single destination, attach the native incoming handle at the
-    // middle of the upstream card (54/2 + 18) without replacing the edge.
-    replace(
-      "'style':_0x549806}),_0x404251",
-      "'style':_0x5756ac.relayInlet?{..._0x549806,top:-45}:_0x549806}),_0x404251",
+      dirty:_0xca6cb0,flush:()=>_0x535bd9(_0x30075b.current,_0x25f830.current),edges:_0x2ef8fb,
+      toPoint:p=>_0x5a88ae.current?.screenToFlowPosition(p),
+      commit:async({nodes,edges})=>{
+       if(_0xca6cb0.current||_0x5d822f)return false;
+       const generation=_0x34e52a.current;
+       if(!await _0x535bd9(nodes,edges)||generation!==_0x34e52a.current)return false;
+       _0xc09306();_0x30075b.current=nodes;_0x25f830.current=edges;
+       _0x2c055f(nodes);_0x17be5c(edges);return true;
+      },value:_0x1e3a94`,
     );
     replace("_0x4c2024[_0x587c(0x2d1)],{'ref':_0x3e1f52", "relayStudio.Surface,{'ref':_0x3e1f52");
     replace("'nodeTypes':_0x5ca8e9", "'nodeTypes':relayTypes");
@@ -562,4 +692,4 @@ function migrate(root, dest) {
   });
 }
 if (require.main === module) migrate(...process.argv.slice(2));
-module.exports = { migrate };
+module.exports = { migrate, editGraph };

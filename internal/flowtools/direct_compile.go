@@ -138,11 +138,13 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
  coalesce(p.summary_json#>'{bundle_snapshot,balancer_settings}','{}'::jsonb) = coalesce(b.balancer_settings_json,'{}'::jsonb)
  FROM connection_bundles b JOIN flow_compile_plans p ON p.bundle_id=b.id
  WHERE b.id=$1 AND b.project_id=$2 AND (coalesce(b.draft_version_id,'')='' OR p.version_id=b.draft_version_id)
+ AND NOT EXISTS (SELECT FROM flow_graphs g WHERE g.bundle_id=b.id AND g.version_id=b.draft_version_id AND g.updated_at>p.created_at)
  ORDER BY p.created_at DESC LIMIT 1`, flow, project).Scan(&raw, &matches)
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return nil, false
 	}
 	var cached struct {
+		Paths           flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 		Relays          map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
 		PoolVersions    map[string]string           `json:"pool_versions"`
 		SiteChecks      map[string]bool             `json:"site_checks"`
@@ -191,8 +193,8 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 			}
 		}
 		current, _, err := flowconfig.Load(ctx, db, flow)
-		latest, e := current.Relays.Resolve(ctx, db, project)
-		if e != nil || !maps.Equal(cached.Relays, latest) || err != nil || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
+		latest, e := cached.Paths.Resolve(ctx, db, project, current.Relays)
+		if e != nil || !cached.Paths.Consistent(current.Relays) || !maps.Equal(cached.Relays, latest) || err != nil || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
 			return nil, false
 		}
 	}
@@ -236,27 +238,8 @@ type dcBundle struct {
 	BalancerSettings map[string]any
 }
 
-type dcBlock struct {
-	ID        string         `json:"id"`
-	BundleID  string         `json:"bundle_id,omitempty"`
-	GraphID   string         `json:"graph_id,omitempty"`
-	Type      string         `json:"type"`
-	PositionX float64        `json:"position_x"`
-	PositionY float64        `json:"position_y"`
-	Status    string         `json:"status"`
-	Data      map[string]any `json:"data"`
-}
-
-type dcEdge struct {
-	ID            string         `json:"id"`
-	BundleID      string         `json:"bundle_id,omitempty"`
-	GraphID       string         `json:"graph_id,omitempty"`
-	SourceBlockID string         `json:"source_block_id"`
-	TargetBlockID string         `json:"target_block_id"`
-	EdgeType      string         `json:"edge_type"`
-	Priority      int            `json:"priority"`
-	Condition     map[string]any `json:"condition"`
-}
+type dcBlock = flowconfig.GraphBlock
+type dcEdge = flowconfig.GraphEdge
 
 type dcPool struct {
 	UpdatedAt time.Time
@@ -278,6 +261,7 @@ type dcPoolMember struct {
 
 type dcCompileInput struct {
 	Relays       map[string]tcprelay.Binding
+	RelayOptions []tcprelay.Binding
 	RelayError   error
 	Roles        map[string]string
 	Sites        map[string]bool
@@ -525,7 +509,7 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 	if err != nil {
 		return in, true, fmt.Errorf("read flow configurator: %w", err)
 	}
-	in.Relays, in.RelayError = in.Configurator.Relays.Resolve(ctx, db, project)
+
 	in.Bundle.BalancerSettings = map[string]any{}
 	if balRaw != "" && balRaw != "{}" {
 		_ = json.Unmarshal([]byte(balRaw), &in.Bundle.BalancerSettings)
@@ -594,6 +578,20 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 		edge.Condition = map[string]any{}
 		_ = json.Unmarshal([]byte(condRaw), &edge.Condition)
 		in.Edges = append(in.Edges, edge)
+	}
+
+	if err := bRows.Err(); err != nil {
+		return in, true, err
+	}
+	if err := eRows.Err(); err != nil {
+		return in, true, err
+	}
+	if flowconfig.HasRelay(in.Blocks) || in.Configurator.Relays != "" {
+		in.RelayOptions, in.RelayError = tcprelay.Available(ctx, db, project)
+		in.Blocks, in.Edges, err = flowconfig.ProjectRelays(flow, in.Blocks, in.Edges, in.Configurator.Relays, in.RelayOptions)
+		if err != nil {
+			return in, true, err
+		}
 	}
 
 	// Load referenced transit pools.
@@ -685,7 +683,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	var internetBlockID string
 	for _, b := range in.Blocks {
 		switch b.Type {
-		case "gateway_root", "entry_node", "transit_node", "internet", "warp":
+		case "gateway_root", "entry_node", "transit_node", "internet", "warp", flowconfig.RelayBlock:
 		default:
 			return nil, false, nil
 		}
@@ -697,7 +695,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			internetBlockID = b.ID
 		}
 	}
-	if len(entryBlocks) == 0 {
+	if len(entryBlocks) == 0 && !flowconfig.HasRelay(in.Blocks) {
 		return nil, false, nil
 	}
 	for _, pool := range in.Pools {
@@ -711,6 +709,19 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 
 	issues := make([]map[string]any, 0)
+	paths, badBlock, problem := flowconfig.RelayTopology(in.Blocks, in.Edges)
+	if len(paths) > 0 {
+		in.Relays, badBlock = paths.Match(in.RelayOptions)
+		if !paths.Consistent(in.Configurator.Relays) || in.RelayError != nil {
+			badBlock = paths[0].Block
+		}
+		if badBlock != "" {
+			problem = "Пара или служба TCP-ретранслятора изменилась либо недоступна. Проверьте блок и выберите действующую пару."
+		}
+	}
+	if problem != "" {
+		issues = append(issues, map[string]any{"code": "flow.relay_path", "severity": "error", "field": "relay_id", "block_id": badBlock, "message": problem})
+	}
 	usedRoles := map[string]string{}
 	checkRole := func(id, block string, entry bool) {
 		role := in.Roles[id]
@@ -822,12 +833,21 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		}
 	}
 
-	if in.RelayError != nil {
+	if in.RelayError != nil && !flowconfig.HasRelay(in.Blocks) {
 		issues = append(issues, protocolIssue(entryBlocks[0].ID, tcprelay.ErrBinding.Error()))
 	}
 	for id := range in.Relays {
 		if !entryNodeSet[id] {
-			issues = append(issues, protocolIssue(entryBlocks[0].ID, "Мост TCP-ретранслятора удалён из Flow. Проверьте конфигуратор."))
+			block := ""
+			if len(entryBlocks) > 0 {
+				block = entryBlocks[0].ID
+			}
+			for _, p := range paths {
+				if p.Target == id {
+					block = p.Block
+				}
+			}
+			issues = append(issues, protocolIssue(block, "Мост TCP-ретранслятора удалён из Flow. Проверьте схему."))
 		}
 	}
 	// Expand all transit_node blocks (pool-backed or direct) into entry outbounds,
@@ -1268,6 +1288,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"profiles":          profiles,
 		"client_template":   clientTemplate,
 	}
+	if len(paths) > 0 {
+		revData["tcp_relay_paths"] = paths
+	}
 	if len(in.Relays) > 0 {
 		revData["tcp_relay_endpoints"] = in.Relays
 	}
@@ -1295,6 +1318,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"pool_versions":    poolVersions,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"tcp_relay_endpoints":    in.Relays,
+		"tcp_relay_paths":        paths,
 		"revision":               revision,
 		"bundle_id":              in.Bundle.ID,
 		"version_id":             in.Bundle.DraftVersionID,

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/axottle/internal/tcprelay"
 )
 
 // TEST_ENGINE_DATABASE_URL supplies the Engine v2.0.5 schema. Copy only table
@@ -72,11 +73,12 @@ func fixtureRequest(method, path, body string) *http.Request {
 }
 
 func TestRestoreCompileAndApply(t *testing.T) {
-	db := engineFixture(t, "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans core_flow_apply_operations health_unit_status nodes node_ips agent_tasks node_config_contributions flow_generated_resources audit_log remnawave_connections system_settings")
+	db := engineFixture(t, "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans core_flow_apply_operations health_unit_status nodes node_ips agents agent_tasks node_config_contributions flow_generated_resources audit_log remnawave_connections system_settings")
 	fixtureSQL(t, db, `ALTER TABLE core_flow_apply_operations ADD COLUMN IF NOT EXISTS confirmed_profiles jsonb NOT NULL DEFAULT '{}'::jsonb`)
 	api := nativeengine.NewAPIPlane(db, nil)
 	service := LocalReality{Database: db}
 	var observedPort atomic.Int32
+	var expectRelay atomic.Bool
 	var hostPositionNow atomic.Int32
 	var mutations atomic.Int32
 	var manual atomic.Bool
@@ -147,6 +149,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			result = map[string]bool{"isUpdated": true}
 		case "POST /api/hosts", "PATCH /api/hosts":
 			var host struct {
+				Address, SNI   string
 				Port           int
 				Fingerprint    string
 				InternalSquads json.RawMessage
@@ -154,6 +157,9 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&host); err != nil {
 				t.Error(err)
+			}
+			if expectRelay.Load() && (host.Address != "1.1.1.1" || host.SNI != "entry.example" || host.Port != 8443) {
+				t.Errorf("wrong relay delivery %q %q %d", host.Address, host.SNI, host.Port)
 			}
 			if host.Fingerprint != "edge" {
 				t.Errorf("wrong published fingerprint %q", host.Fingerprint)
@@ -331,5 +337,67 @@ func TestRestoreCompileAndApply(t *testing.T) {
 		if err := db.QueryRow(`SELECT (v.graph_snapshot_json->'blocks'->0->'data'->'advanced'->>'port')::int FROM connection_bundle_versions v JOIN connection_bundles b ON b.active_version_id=v.id WHERE b.id='flow'`).Scan(&committed); err != nil || committed != tc.port {
 			t.Fatalf("committed port %d: %v", committed, err)
 		}
+	}
+	// The graph alone must drive the Remnawave host. Only the external TLS
+	// probe and the remote API are simulated. No separate settings write.
+	// Start from one consistent, active XHTTP listener on the target.
+	active := assigned.Load()
+	if active == nil || len(active.Inbounds) == 0 {
+		t.Fatal("no applied entry")
+	}
+	route := active.Inbounds[0]
+	inbound, _ := buildEntryInbound(route.Tag, map[string]any{"security": "reality", "transport": "xhttp", "advanced": map[string]any{"port": 443}, "reality": map[string]any{"dest": "entry.example:443", "serverNames": []any{"entry.example"}}}, nodeMeta{ID: "node", Name: "Entry", IP: "5.6.7.8", Domain: "entry.example"}, "edge")
+	ensureEntryInboundCredentials(inbound, nil)
+	saved = remnaConfigProfile{UUID: active.UUID, Name: active.Name, Inbounds: []remnaInboundRef{route}, Config: map[string]any{"inbounds": []any{inbound}}}
+	initial := saved
+	assigned.Store(&initial)
+	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, `
+ UPDATE nodes SET ip='5.6.7.8' WHERE id='node';
+ INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,node_type,runtime_mode,node_port) VALUES('relay','project','1.1.1.1','WL','','axottle_managed','active','conn','relay','systemd_relay',8443);
+ INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('a','node','h1','online',now()),('b','relay','h2','online',now());
+ INSERT INTO core_tcp_relays VALUES('relay','node','1.1.1.1',8443,'5.6.7.8','entry.example',256,'verified',now(),'nginx');
+ UPDATE node_config_contributions SET body_fragment_json='{"inbounds":[{"port":443,"protocol":"vless","streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverNames":["entry.example"]}}}]}' WHERE profile_role='entry' AND status='active' AND node_id='node'`)
+	const base = "connection-units/flow/"
+	w := httptest.NewRecorder()
+	if !api.Handle(w, fixtureRequest("GET", base+"graph", "")) || w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	save := fixtureRequest("PUT", base+"graph", `{"relay_graph_version":1,"blocks":[{"id":"gw","type":"gateway_root"},{"id":"r","type":"tcp_relay","data":{"backend":"nginx","relay_id":"relay","target_id":"node"}},{"id":"entry","type":"entry_node","data":{"assigned_node_ids":["node"],"transport":"xhttp","security":"reality","advanced":{"port":443},"reality":{"dest":"entry.example:443","serverNames":["entry.example"]}}},{"id":"out","type":"internet"}],"edges":[{"id":"one","source_block_id":"gw","target_block_id":"r"},{"id":"two","source_block_id":"r","target_block_id":"entry"},{"id":"edge","source_block_id":"entry","target_block_id":"out"}]}`)
+	save.Header.Set("X-Axottle-Graph-Stamp", w.Header().Get("X-Axottle-Graph-Stamp"))
+	w = httptest.NewRecorder()
+	if !api.Handle(w, save) || w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	var plan compiledPlanDoc
+	if !service.DirectCompile(w, fixtureRequest("GET", base+"compile-plan", ""), read) || w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Status != "compiled" || len(plan.RelayPaths) != 1 {
+		t.Fatal("relay plan", w.Code, w.Body)
+	}
+	body, _ := json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
+	apply := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		service.SharedTransitApply(w, fixtureRequest("POST", base+"apply", string(body)), read, http.NotFoundHandler())
+		return w
+	}
+	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='systemd'`)
+	prior := mutations.Load()
+	if stale := apply(); stale.Code != 409 || mutations.Load() != prior {
+		t.Fatal("changed service", stale.Code, stale.Body)
+	}
+	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='nginx'`)
+	expectRelay.Store(true)
+	service.probeRelay = func(_ context.Context, b tcprelay.Binding) error {
+		if b.ID != "relay" || b.Target != "node" || b.Backend != "nginx" {
+			return fmt.Errorf("unreviewed relay")
+		}
+		return nil
+	}
+	if res := apply(); res.Code != 200 || observedPort.Load() != 8443 {
+		t.Fatal("relay apply", res.Code, res.Body)
+	}
+	var delivered bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT FROM connection_bundles b JOIN connection_bundle_versions v ON b.active_version_id=v.id JOIN flow_generated_resources r ON r.version_id=v.id WHERE b.id='flow' AND r.metadata_json->>'tcp_relay_id'='relay' AND r.metadata_json->>'node_id'='node' AND v.graph_snapshot_json->'blocks' @> '[{"type":"tcp_relay"}]')`).Scan(&delivered); err != nil || !delivered {
+		t.Fatal("published path missing", err)
 	}
 }

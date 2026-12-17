@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/tcprelay"
 )
 
 func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
@@ -424,6 +425,10 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 	draftVer, _ := doc["draft_version_id"].(string)
 	ctx := r.Context()
 
+	if err := a.ensureConfiguratorTable(ctx); err != nil {
+		storageFailure(w)
+		return
+	}
 	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": "graph unavailable"})
@@ -449,7 +454,7 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		}
 	}
 
-	blocks := make([]map[string]any, 0)
+	blocks := make([]flowconfig.GraphBlock, 0)
 	bRows, err := tx.QueryContext(ctx, `
 		SELECT id, type, position_x, position_y, coalesce(status,'ok'), coalesce(data_json::text,'{}')
 		FROM flow_blocks WHERE graph_id = $1 ORDER BY id ASC`, graphID)
@@ -467,16 +472,7 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 			} else {
 				data := map[string]any{}
 				_ = json.Unmarshal([]byte(dataRaw), &data)
-				blocks = append(blocks, map[string]any{
-					"id":         bid,
-					"bundle_id":  flowID,
-					"graph_id":   graphID,
-					"type":       btype,
-					"position_x": px,
-					"position_y": py,
-					"status":     bst,
-					"data":       data,
-				})
+				blocks = append(blocks, flowconfig.GraphBlock{ID: bid, BundleID: flowID, GraphID: graphID, Type: btype, PositionX: px, PositionY: py, Status: bst, Data: data})
 			}
 		}
 		if err := bRows.Err(); err != nil {
@@ -486,7 +482,7 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		_ = bRows.Close()
 	}
 
-	edges := make([]map[string]any, 0)
+	edges := make([]flowconfig.GraphEdge, 0)
 	eRows, err := tx.QueryContext(ctx, `
 		SELECT id, source_block_id, target_block_id, coalesce(edge_type,'flow'),
 		       coalesce((condition_json->>'priority')::int, 100), coalesce(condition_json::text,'{}')
@@ -505,16 +501,7 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 			} else {
 				cond := map[string]any{}
 				_ = json.Unmarshal([]byte(condRaw), &cond)
-				edges = append(edges, map[string]any{
-					"id":              eid,
-					"bundle_id":       flowID,
-					"graph_id":        graphID,
-					"source_block_id": src,
-					"target_block_id": tgt,
-					"edge_type":       etype,
-					"priority":        prio,
-					"condition":       cond,
-				})
+				edges = append(edges, flowconfig.GraphEdge{ID: eid, BundleID: flowID, GraphID: graphID, SourceBlockID: src, TargetBlockID: tgt, EdgeType: etype, Priority: prio, Condition: cond})
 			}
 		}
 		if err := eRows.Err(); err != nil {
@@ -524,6 +511,23 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		_ = eRows.Close()
 	}
 
+	legacy, err := flowconfig.DraftLegacy(ctx, tx, flowID)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if legacy != "" {
+		opts, err := tcprelay.Available(ctx, tx, projID)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		blocks, edges, err = flowconfig.ProjectRelays(flowID, blocks, edges, legacy, opts)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+	}
 	layout := map[string]any{}
 	_ = json.Unmarshal([]byte(layoutRaw), &layout)
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -559,22 +563,10 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		return
 	}
 	var req struct {
-		Layout map[string]any `json:"layout"`
-		Blocks []struct {
-			ID        string         `json:"id"`
-			Type      string         `json:"type"`
-			PositionX float64        `json:"position_x"`
-			PositionY float64        `json:"position_y"`
-			Status    string         `json:"status"`
-			Data      map[string]any `json:"data"`
-		} `json:"blocks"`
-		Edges []struct {
-			ID            string         `json:"id"`
-			SourceBlockID string         `json:"source_block_id"`
-			TargetBlockID string         `json:"target_block_id"`
-			EdgeType      string         `json:"edge_type"`
-			Condition     map[string]any `json:"condition"`
-		} `json:"edges"`
+		Layout     map[string]any          `json:"layout"`
+		Blocks     []flowconfig.GraphBlock `json:"blocks"`
+		Edges      []flowconfig.GraphEdge  `json:"edges"`
+		RelayGraph int                     `json:"relay_graph_version,omitempty"`
 	}
 	if err := decodeJSONLimit(r, &req, 4<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid graph payload"})
@@ -582,6 +574,10 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 	}
 
 	ctx := r.Context()
+	if err := a.ensureConfiguratorTable(ctx); err != nil {
+		storageFailure(w)
+		return
+	}
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "database unavailable"})
@@ -611,6 +607,49 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		return
 	}
 
+	// An older canvas treats unknown nodes as gateways. Never let it erase
+	// an existing relay or silently turn a legacy binding into a direct route.
+	legacy, err := flowconfig.DraftLegacy(ctx, tx, flowID)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	var hadRelay bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM flow_blocks WHERE graph_id=$1 AND type='tcp_relay')`, graphID).Scan(&hadRelay); err != nil {
+		storageFailure(w)
+		return
+	}
+	if (hadRelay || legacy != "") && req.RelayGraph != 1 && !flowconfig.HasRelay(req.Blocks) {
+		writeJSON(w, 409, map[string]string{"error": "Обновите редактор перед удалением ретранслятора."})
+		return
+	}
+	if legacy != "" {
+		if _, err = tx.ExecContext(ctx, `UPDATE axottle_flow_configurator SET tcp_relays='',updated_at=now() WHERE bundle_id=$1`, flowID); err != nil {
+			storageFailure(w)
+			return
+		}
+	}
+	for i := range req.Blocks {
+		b := &req.Blocks[i]
+		b.BundleID, b.GraphID = "", ""
+		if b.Type == flowconfig.RelayBlock {
+			if strings.TrimSpace(b.ID) == "" {
+				writeJSON(w, 400, map[string]string{"error": "Не указан ID блока ретранслятора."})
+				return
+			}
+			// Never accept transport parameters, credentials or arbitrary node assignments.
+			for key, value := range b.Data {
+				_, isString := value.(string)
+				if !isString || (key != "relay_id" && key != "target_id" && key != "backend" && key != "name") {
+					writeJSON(w, 400, map[string]string{"error": "Недопустимый параметр ретранслятора."})
+					return
+				}
+			}
+		}
+	}
+	for i := range req.Edges {
+		req.Edges[i].GraphID, req.Edges[i].BundleID = "", ""
+	}
 	layoutBytes, _ := json.Marshal(req.Layout)
 	if len(layoutBytes) == 0 || string(layoutBytes) == "null" {
 		layoutBytes = []byte("{}")
@@ -687,7 +726,12 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		snapBytes, _ := json.Marshal(req)
 		_, _ = tx.ExecContext(ctx, `UPDATE connection_bundle_versions SET graph_snapshot_json = $2::jsonb WHERE id = $1`, draftVer, string(snapBytes))
 	}
-	_, _ = tx.ExecContext(ctx, `UPDATE connection_bundles SET status = CASE WHEN status = 'applied' THEN 'ready_to_apply' ELSE 'draft' END, updated_at = now() WHERE id = $1`, flowID)
+	if _, err = tx.ExecContext(ctx, `UPDATE connection_bundles SET
+ status = CASE WHEN status='applied' OR ($2 AND coalesce(active_version_id,'')<>'') THEN 'ready_to_apply' ELSE 'draft' END,
+ work_state=CASE WHEN $2 THEN 'dirty' ELSE work_state END, updated_at=now() WHERE id=$1`, flowID, hadRelay || legacy != "" || flowconfig.HasRelay(req.Blocks)); err != nil {
+		storageFailure(w)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to commit graph"})
 		return

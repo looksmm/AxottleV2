@@ -2,9 +2,12 @@ package flowtools
 
 import (
 	"encoding/json"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
+	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/nativeengine"
 	"github.com/looksmm/axottle/internal/tcprelay"
 )
 
@@ -37,5 +40,176 @@ func TestRelayDoesNotChangeBridgeProfile(t *testing.T) {
 	doc, _, _ = buildDirectCompilePlan(in)
 	if doc["status"] != "failed" {
 		t.Fatal("unsupported transport accepted")
+	}
+}
+
+func TestNativeRelayCompiler(t *testing.T) {
+	in := balancedPoolInput()
+	direct, _, _ := buildDirectCompilePlan(in)
+	const target = "node-ru5"
+	n := in.Nodes[target]
+	pair := tcprelay.Binding{ID: "relay", Target: target, Config: tcprelay.Config{Backend: "nginx", ListenIP: "1.1.1.1", Port: 8443, Limit: 256, TargetIP: n.IP, ServerName: n.Domain}}
+	in.RelayOptions = []tcprelay.Binding{pair}
+	in.Blocks = append(in.Blocks, dcBlock{ID: "relay-block", Type: "tcp_relay", Data: map[string]any{"relay_id": pair.ID, "target_id": target, "backend": "nginx"}})
+	in.Edges[0].TargetBlockID = "relay-block"
+	in.Edges = append(in.Edges, dcEdge{ID: "b", SourceBlockID: "relay-block", TargetBlockID: "entry-1"})
+	compile := func(v dcCompileInput, ok bool) map[string]any {
+		t.Helper()
+		doc, supported, err := buildDirectCompilePlan(v)
+		if err != nil || !supported || (doc["status"] == "compiled") != ok {
+			t.Fatalf("expected success %v, got %v %v", ok, err, doc["issues"])
+		}
+		if !ok {
+			for _, i := range doc["issues"].([]map[string]any) {
+				if i["code"] == "flow.relay_path" && i["block_id"] == "relay-block" {
+					return doc
+				}
+			}
+			t.Fatal("missing error on relay", doc["issues"])
+		}
+		return doc
+	}
+	good := compile(in, true)
+	if good["revision"] == direct["revision"] || !reflect.DeepEqual(direct["profiles"], good["profiles"]) {
+		t.Fatal("relay must change delivery without changing the Xray profile")
+	}
+	var plan compiledPlanDoc
+	raw, _ := json.Marshal(good)
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan.RelayPaths) != 1 || plan.RelayPaths[0].Entry != "entry-1" || plan.Relays[target] != pair {
+		t.Fatal("missing reviewed path", err)
+	}
+	for _, change := range []func(*dcCompileInput){
+		func(v *dcCompileInput) { v.Edges = v.Edges[1:] },
+		func(v *dcCompileInput) { v.Edges = v.Edges[:len(v.Edges)-1] },
+		func(v *dcCompileInput) { v.Edges[0].SourceBlockID = "pool-ai" },
+		func(v *dcCompileInput) {
+			v.Edges = append(v.Edges, dcEdge{SourceBlockID: "gw-1", TargetBlockID: "entry-1"})
+		},
+		func(v *dcCompileInput) { v.Edges[len(v.Edges)-1].TargetBlockID = "pool-ai" },
+		func(v *dcCompileInput) { v.Edges = append(v.Edges, v.Edges[len(v.Edges)-1]) },
+		func(v *dcCompileInput) { v.RelayOptions = nil },
+		func(v *dcCompileInput) { v.RelayOptions[0].Backend = "systemd" },
+		func(v *dcCompileInput) { v.RelayOptions[0].Target = "node-ne1" },
+		func(v *dcCompileInput) { v.Configurator.Relays = `{"node-ru5":"other"}` },
+		func(v *dcCompileInput) { v.Blocks = []dcBlock{v.Blocks[len(v.Blocks)-1]} },
+	} {
+		v := in
+		v.Edges = append([]dcEdge(nil), in.Edges...)
+		v.RelayOptions = []tcprelay.Binding{pair}
+		change(&v)
+		compile(v, false)
+	}
+	in.Blocks[len(in.Blocks)-1].Data["backend"] = "systemd"
+	in.RelayOptions[0].Backend = "systemd"
+	if doc := compile(in, true); doc["revision"] == good["revision"] {
+		t.Fatal("backend missing from revision")
+	}
+}
+
+func TestRelayGraphRoundTripPostgres(t *testing.T) {
+	db := engineFixture(t, "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans core_flow_apply_operations health_unit_status nodes node_ips agents agent_tasks node_config_contributions flow_generated_resources audit_log remnawave_connections system_settings")
+	ctx := t.Context()
+	api := nativeengine.NewAPIPlane(db, nil)
+	if err := flowconfig.Ensure(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, `
+ INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,remnawave_node_id) VALUES('bridge','project','5.6.7.8','RU','bridge.example.org','axottle_managed','active','c','remote'),('relay','project','1.1.1.1','WL','','axottle_managed','active','c',NULL);
+ UPDATE nodes SET node_type='relay',runtime_mode='systemd_relay',node_port=8443 WHERE id='relay';
+ INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('a','bridge','h1','online',now()),('b','relay','h2','online',now());
+ INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id,draft_version_id)VALUES('flow','project','flow','applied','applied','v','draft');
+ INSERT INTO connection_bundle_versions(id,bundle_id,version_number,version_type,graph_snapshot_json) VALUES('draft','flow',1,'draft','{}'),('v','flow',2,'applied','{}');
+ INSERT INTO flow_graphs(id,bundle_id,version_id) VALUES('g','flow','draft');
+ INSERT INTO flow_blocks(id,bundle_id,graph_id,type,data_json) VALUES('root','flow','g','gateway_root','{}'),('entry','flow','g','entry_node','{"transport":"xhttp","security":"reality","assigned_node_ids":["bridge"],"advanced":{"port":443},"reality":{"dest":"bridge.example.org:443","serverNames":["bridge.example.org"]}}'),('out','flow','g','internet','{}');
+ INSERT INTO flow_edges(id,bundle_id,graph_id,source_block_id,target_block_id,edge_type) VALUES('a','flow','g','root','entry','flow'),('b','flow','g','entry','out','flow');
+ INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,status,body_fragment_json) VALUES('contrib','bridge','flow','v','entry','active','{"inbounds":[{"port":443,"protocol":"vless","streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverNames":["bridge.example.org"]}}}]}');
+ INSERT INTO core_tcp_relays VALUES('relay','bridge','1.1.1.1',8443,'5.6.7.8','bridge.example.org',256,'verified',now(),'nginx');
+ INSERT INTO axottle_flow_configurator(bundle_id,mode,tcp_relays) VALUES('flow','server_balancer','{"bridge":"relay"}')`)
+	const url = "connection-units/flow/"
+	call := func(method, path, stamp string, body any, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(body)
+		req := fixtureRequest(method, url+path, string(raw))
+		req.Header.Set("X-Axottle-Graph-Stamp", stamp)
+		w := httptest.NewRecorder()
+		if !api.Handle(w, req) || w.Code != code {
+			t.Fatalf("%s %s got %d %s", method, path, w.Code, w.Body.String())
+		}
+		return w
+	}
+	const stamp = "X-Axottle-Graph-Stamp"
+	read := call("GET", "graph", "", nil, 200)
+	var graph struct {
+		Blocks  []dcBlock `json:"blocks"`
+		Edges   []dcEdge  `json:"edges"`
+		Version int       `json:"relay_graph_version"`
+	}
+	if err := json.Unmarshal(read.Body.Bytes(), &graph); err != nil || len(graph.Blocks) != 4 || len(graph.Edges) != 3 {
+		t.Fatal(err, read.Body)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM flow_blocks WHERE type='tcp_relay'").Scan(&count); err != nil || count != 0 {
+		t.Fatal("read mutated legacy draft", err)
+	}
+	projected, ok, err := loadDirectCompileInput(ctx, db, "project", "flow")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	converted, supported, err := buildDirectCompilePlan(projected)
+	if err != nil || !supported || converted["status"] != "compiled" || len(converted["tcp_relay_paths"].(flowconfig.RelayPaths)) != 1 {
+		t.Fatal("pre-upgrade route not compiled through graph", err, converted["issues"])
+	}
+	graph.Version = 1
+	saved := call("PUT", "graph", read.Header().Get(stamp), graph, 200)
+	call("PUT", "graph", read.Header().Get(stamp), graph, 409)
+	call("PUT", "configurator", "", map[string]any{"tcp_relays": map[string]string{}}, 409)
+	compile := func() map[string]any {
+		t.Helper()
+		in, ok, err := loadDirectCompileInput(ctx, db, "project", "flow")
+		if err != nil || !ok || in.Configurator.Relays != "" {
+			t.Fatal("failed to read native graph", err)
+		}
+		plan, ok, err := buildDirectCompilePlan(in)
+		if err != nil || !ok || plan["status"] != "compiled" {
+			t.Fatal(err, plan["issues"])
+		}
+		return plan
+	}
+	doc := compile()
+	paths := doc["tcp_relay_paths"].(flowconfig.RelayPaths)
+	if len(paths) != 1 || paths[0].Backend != "nginx" {
+		t.Fatal(paths)
+	}
+	raw, _ := json.Marshal(doc)
+	fixtureSQL(t, db, `INSERT INTO flow_compile_plans(id,bundle_id,version_id,summary_json)VALUES('pid','flow','draft',$1::jsonb)`, string(raw))
+	if _, ok := loadLatestCompilePlanJSON(ctx, db, "project", "flow"); !ok {
+		t.Fatal("valid native cache rejected")
+	}
+	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='systemd'`)
+	if _, ok := loadLatestCompilePlanJSON(ctx, db, "project", "flow"); ok {
+		t.Fatal("stale backend cache accepted")
+	}
+	if _, err := paths.Resolve(ctx, db, "project", ""); err == nil {
+		t.Fatal("apply accepted a different service")
+	}
+	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='nginx';
+ UPDATE connection_bundle_versions SET graph_snapshot_json=(SELECT graph_snapshot_json FROM connection_bundle_versions WHERE id='draft') WHERE id='v'`)
+	graph.Blocks = graph.Blocks[:3]
+	graph.Edges = graph.Edges[:2]
+	graph.Edges[0].TargetBlockID = "entry"
+	graph.Version = 0
+	call("PUT", "graph", saved.Header().Get(stamp), graph, 409)
+	graph.Version = 1
+	call("PUT", "graph", saved.Header().Get(stamp), graph, 200)
+	if _, ok := loadLatestCompilePlanJSON(ctx, db, "project", "flow"); ok {
+		t.Fatal("cached relay survived removal")
+	}
+	if len(compile()["tcp_relay_paths"].(flowconfig.RelayPaths)) != 0 {
+		t.Fatal("direct lost")
+	}
+	call("POST", "discard-draft", "", map[string]string{}, 200)
+	if !reflect.DeepEqual(compile()["tcp_relay_paths"], paths) {
+		t.Fatal("restored a different relay path")
 	}
 }
