@@ -4,7 +4,6 @@ import (
 	"bytes"
 	_ "embed"
 	"net/http"
-	"time"
 
 	"github.com/looksmm/axottle/internal/adminui"
 	"github.com/looksmm/axottle/internal/subpage/horizon"
@@ -16,9 +15,9 @@ var source []byte
 //go:embed legacy.js
 var adapter []byte
 
-var preview = horizon.Preview()
+var preview = adminui.Encode(horizon.Preview())
 var editor = adminui.Editor(source)
-var legacy = bytes.Join([][]byte{editor, adapter}, []byte("\n"))
+var legacy = adminui.Route(editor, adapter)
 
 const path = "/_next/static/chunks/app/new/subscription-page/"
 const oldChunk = path + "page-9fe0fe557a4dae3c.js"
@@ -29,27 +28,19 @@ func AdjustLegacy(raw []byte) []byte {
 	return bytes.ReplaceAll(raw, []byte(oldChunk[len("/_next/"):]), []byte(newChunk[len("/_next/"):]))
 }
 
+var serveEditor = adminui.Script(editor)
+var serveRoute = adminui.Script(legacy)
+
 func Asset(w http.ResponseWriter, r *http.Request) bool {
-	var data []byte
-	mime := "text/javascript; charset=utf-8"
 	switch r.URL.Path {
 	case "/axottle-assets/subscription-preview.txt":
-		data = preview
-		mime = "text/plain; charset=utf-8"
+		preview.Serve(w, r, "text/plain; charset=utf-8", "")
 	case "/axottle-assets/subscription-page.js":
-		data = editor
+		serveEditor(w, r)
 	case oldChunk, previousChunk, newChunk, path + "page-axottle-horizon.js":
-		data = legacy
+		serveRoute(w, r)
 	default:
 		return false
 	}
-	if r.Method != "GET" && r.Method != "HEAD" {
-		w.WriteHeader(405)
-		return true
-	}
-	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, "subscription-page.js", time.Time{}, bytes.NewReader(data))
 	return true
 }

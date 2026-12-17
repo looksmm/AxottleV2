@@ -95,7 +95,7 @@ async function pointEditor(box,flow){
   const base=()=>flow+'/'+encodeURIComponent(point);
   const say=(s,bad=false)=>{feedback.textContent=s;feedback.dataset.error=String(bad);};
   const guarded=fn=>async()=>{if(busy)return;try{await fn();}catch(e){if(live())say(e.message,true);}};
-  const okayToLeave=()=>!dirty||window.confirm('Сбросить несохранённые изменения Xray JSON?');
+  const okayToLeave=()=>!dirty||flowConfirm(document.activeElement,'Сбросить правки','Несохранённые изменения Xray JSON будут потеряны.','Сбросить');
   const current=n=>live()&&gen===n;
   const name=id=>(id&&id===ed?.owned)?'Свой шаблон':ed?.templates?.find(t=>t.uuid===id)?.name;
   function setDirty(){dirty=true;say('Есть несохранённые изменения.');}
@@ -128,7 +128,8 @@ async function pointEditor(box,flow){
     await choicesRequest;
   }
   async function save(intent){
-    parseRaw();const n=gen;
+    if(intent==='edit')parseRaw();
+    const n=gen;
     const body={mode:intent,revision:ed.revision,template:ed.source};if(intent==='edit')body.document=doc;
     busy=true;panel.inert=true;controls.inert=true;say('Сохраняем в Remnawave…');
     try{
@@ -141,14 +142,14 @@ async function pointEditor(box,flow){
     controls.replaceChildren();panel.replaceChildren();panel.hidden=!open;
     summary.textContent=(points.length===1?points[0].name+' · ':'')+(ed.actual?(name(ed.actual)||'Назначенный шаблон'):'По умолчанию')+(ed.pinned===ed.actual&&ed.pinned?' · закреплён':'');
     if(points.length>1){
-      const ps=xjSelect(controls,'Точка',points.map(p=>[p.id,p.name]));ps.value=point;ps.onchange=guarded(async()=>{if(!okayToLeave()){ps.value=point;return;}try{await load(ps.value);}catch(e){ps.value=point;throw e;}});
+      const ps=xjSelect(controls,'Точка',points.map(p=>[p.id,p.name]));ps.value=point;ps.onchange=guarded(async()=>{if(!await okayToLeave()||!live()){ps.value=point;return;}try{await load(ps.value);}catch(e){ps.value=point;throw e;}});
     }
     const toggle=xjButton(controls,open?'Свернуть':'Настроить',guarded(async()=>{if(!open&&!doc)await load(point,'',true);if(live()){open=!open;draw();}}));toggle.setAttribute('aria-expanded',String(open));
     if(!open)return;
     const chooser=element('div','','xj-row');
     const select=xjSelect(xjField(chooser,'Шаблон точки'),'Шаблон точки',ed.templates.map(t=>[t.uuid,name(t.uuid)]));select.value=ed.source;
-    select.onchange=guarded(async()=>{if(!okayToLeave()){select.value=ed.source;return;}try{await load(point,select.value);}catch(e){select.value=ed.source;throw e;}});
-    xjButton(chooser,'Обновить',guarded(async()=>{if(okayToLeave())await load(point);}));
+    select.onchange=guarded(async()=>{if(!await okayToLeave()||!live()){select.value=ed.source;return;}try{await load(point,select.value);}catch(e){select.value=ed.source;throw e;}});
+    xjButton(chooser,'Обновить',guarded(async()=>{if(await okayToLeave()&&live())await load(point);}));
     if(ed.pinned&&ed.pinned!==ed.actual&&ed.pinned!=='inherit')chooser.append(element('p','Закреплён шаблон '+(name(ed.pinned)||'удалён из Remnawave')+'.','xj-muted'));
     panel.append(chooser);
     const tabs=element('div','','xj-tabs');panel.append(tabs);
@@ -161,7 +162,7 @@ async function pointEditor(box,flow){
       input.oninput=()=>{raw=input.value;setDirty();refreshSave();};panel.append(input);
     }else if(mode==='rules'){drawRules();}else{drawPools();}
     const foot=element('div','','xj-foot'),note=element('span','','xj-muted');panel.append(foot);foot.append(note);
-    if(ed.pinned||ed.actual)xjButton(foot,'По умолчанию',guarded(async()=>{if(okayToLeave()&&window.confirm('Снять привязку у этой точки и включить шаблон подписки по умолчанию?'))await save('release');}));
+    if(ed.pinned||ed.actual)xjButton(foot,'По умолчанию',guarded(async()=>{if(await flowConfirm(document.activeElement,'Вернуть шаблон по умолчанию','Точка унаследует шаблон подписки.'+(dirty?' Несохранённые изменения будут потеряны.':''),'Снять привязку')&&live())await save('release');}));
     const commit=xjButton(foot,'',guarded(()=>save(dirty?'edit':'bind')),'primary');
     function refreshSave(){commit.textContent=dirty?'Сохранить для точки':'Привязать шаблон';commit.disabled=!dirty && ed.pinned===ed.source && ed.actual===ed.source;
       note.textContent=dirty?'Изменения сохранятся в копии для этой точки.':'Шаблон применяется при обновлении подписки.';}

@@ -352,5 +352,5 @@ function scheduleDiagnostics(){
   if(p!=='/new/selfsteal'&&!/^\/new\/nodes\/[\w-]+\/?$/.test(p)&&!flowPath.test(p))return;
   if(!diagFrame)diagFrame=requestAnimationFrame(()=>{diagFrame=0;diagnosticControls();});
 }
-new MutationObserver(scheduleDiagnostics).observe(document.body,{childList:true,subtree:true});
+if (typeof observer === 'undefined') new MutationObserver(scheduleDiagnostics).observe(document.body,{childList:true,subtree:true});
 diagnosticControls();

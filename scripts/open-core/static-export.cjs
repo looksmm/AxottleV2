@@ -8,7 +8,11 @@ const digest = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
 // Shared by the UI migrations. Each migration verifies its own inputs and
 // passes only syntax changes for that version of the external UI.
-function prepareExport(root, dest, { required, removed, inputs, transform, forbidden }) {
+function prepareExport(
+  root,
+  dest,
+  { required, removed, inputs, transform, forbidden, clientModule = false },
+) {
   const excluded = (p) => removed.some((root) => p === root || p.startsWith(root + '/'));
   root = fs.realpathSync(root);
   dest = path.resolve(dest);
@@ -38,6 +42,8 @@ function prepareExport(root, dest, { required, removed, inputs, transform, forbi
   for (const p of files.filter((p) => p.endsWith('.html') && !excluded(p))) {
     let html = fs.readFileSync(path.join(root, p), 'utf8');
     for (const [a, b] of rename) html = html.replaceAll(a, b);
+    if (clientModule && !html.includes('name="axottle-client"'))
+      html = html.replace('</head>', '<meta name="axottle-client" content="module"></head>');
     for (const name of removed) assert(!html.includes('/' + name), 'shared dependency: ' + name);
     edited.set(p, [p, html]);
     pages++;

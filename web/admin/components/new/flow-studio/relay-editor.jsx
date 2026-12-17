@@ -14,7 +14,7 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
     const key = JSON.stringify([project, flow]);
     const request = React.useRef(null);
     const refresh = React.useCallback(async () => {
-      if (!flow || pool || readOnly) return;
+      if (!project || !flow || pool || readOnly) return;
       request.current?.abort();
       const ctrl = new AbortController();
       request.current = ctrl;
@@ -136,193 +136,6 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
     );
   }
 
-  // The page belongs to a verified listener shared by every Flow.
-  // Never send its settings through the graph save or copy/paste path.
-  function RelayPage({ relay }) {
-    const { project, t } = React.useContext(Context);
-    const [status, setStatus] = React.useState(null);
-    const [domain, setDomain] = React.useState('');
-    const [template, setTemplate] = React.useState('inkdown');
-    const [unknown, setUnknown] = React.useState('reject');
-    const [busy, setBusy] = React.useState(false);
-    const [error, setError] = React.useState('');
-    async function request(action, payload = {}, signal) {
-      const r = await fetch('/api/v1/nodes/install/relay-' + action, {
-        method: 'POST',
-        signal,
-        cache: 'no-store',
-        headers: {
-          'X-Axottle-Project': project,
-          'Content-Type': 'application/json',
-          'X-Axottle-Action': 'flow-tools',
-        },
-        body: JSON.stringify({ node_id: relay.id, ...payload }),
-      });
-      const d = await r.json().catch(() => ({}));
-      if (!r.ok) throw Error(d.error || 'HTTP ' + r.status);
-      return d;
-    }
-    async function load(signal) {
-      const d = await request('status', {}, signal);
-      if (signal?.aborted) return;
-      if (d.target_id !== relay.target_id || d.port !== relay.port || d.backend !== 'nginx')
-        throw Error(t('Обновите список серверов.', 'Refresh the server list.'));
-      setStatus(d);
-      setDomain(d.site?.domain || d.domains?.[0] || '');
-      setTemplate(d.site?.template || 'inkdown');
-      setUnknown(d.site?.unknown || 'reject');
-    }
-    React.useEffect(() => {
-      const ctrl = new AbortController();
-      load(ctrl.signal).catch((e) => {
-        if (!ctrl.signal.aborted) setError(e.message);
-      });
-      return () => ctrl.abort();
-    }, [project, relay.id, relay.target_id]);
-    async function submit(enable) {
-      const prompt = enable
-        ? t(
-            'Опубликовать страницу на всех Flow этой ноды? Потребуются TCP/80, локальный 8443 и автоматический сертификат Let’s Encrypt.',
-            'Publish on the shared node? Requires TCP/80, local 8443 and a Let’s Encrypt certificate.',
-          )
-        : t(
-            'Отключить сайт? Все TCP-соединения на 443 снова будут передаваться мосту.',
-            'Disable the page? All TCP connections on 443 will go to the bridge.',
-          );
-      if (busy || !window.confirm(prompt)) return;
-      setBusy(true);
-      setError('');
-      try {
-        await request('site', {
-          page: {
-            enabled: enable,
-            expected_updated_at: status.updated_at,
-            site: enable ? { domain, template, unknown } : null,
-          },
-        });
-        await load();
-      } catch (e) {
-        setError(e.message);
-        try {
-          await load();
-        } catch {}
-      } finally {
-        setBusy(false);
-      }
-    }
-    if (!status)
-      return (
-        <p className="text-[12px] text-[var(--axo-text-muted)]">
-          {error || t('Проверяем локальную страницу…', 'Checking local page…')}
-        </p>
-      );
-    if (!status.can_site && !status.site) return null;
-    const templates = [
-      ['inkdown', 'Inkdown'],
-      ['textbench', 'TextBench'],
-      ['jsonsmith', 'JSONSmith'],
-      ['huelab', 'HueLab'],
-    ];
-    const choose = (label, items, value, set) => (
-      <Field label={label}>
-        <Select
-          ariaLabel={label}
-          options={items.map(([value, label]) => ({ value, label }))}
-          value={value}
-          onChange={set}
-          disabled={busy}
-        />
-      </Field>
-    );
-    return (
-      <details className="space-y-3">
-        <summary className="cursor-pointer text-sm font-medium">
-          {t('Локальная страница', 'Local website')} · {status.site?.domain || t('Выключена', 'Off')}
-        </summary>
-        <p className="text-[12px] text-[var(--axo-text-muted)]">
-          {relay.name} ·{' '}
-          {t(
-            'Изменения действуют сразу для всех Flow на этой ноде. Сертификат выпускается и продлевается автоматически.',
-            'Changes apply immediately to all Flows using this node. Certificate issuance and renewal are automatic.',
-          )}
-        </p>
-        {status.site && (
-          <p className="text-sm">
-            {status.site.template} ·{' '}
-            {status.site_healthy === false
-              ? t('Ошибка сайта', 'Site failed')
-              : status.site_healthy === true
-                ? t('HTTP и HTTPS работают', 'HTTP and HTTPS verified')
-                : t('Ожидаем Watch', 'Waiting for Watch')}
-          </p>
-        )}
-        {status.site_pending ? (
-          <p role="alert">
-            {t(
-              'Операция не подтверждена. В сервисах ноды нажмите «Проверить и восстановить».',
-              'Operation pending. Use Verify and repair in node services.',
-            )}
-          </p>
-        ) : (
-          status.can_site && (
-            <>
-              {status.domains?.length ? (
-                <>
-                  {choose(
-                    t('Домен сайта', 'Site domain'),
-                    status.domains.map((d) => [d, d]),
-                    domain,
-                    setDomain,
-                  )}
-                  {choose(t('Шаблон SelfSteal', 'SelfSteal template'), templates, template, setTemplate)}
-                  {choose(
-                    t('Неизвестный SNI', 'Unknown SNI'),
-                    [
-                      ['reject', t('Отклонять', 'Reject')],
-                      ['local', t('Показать локальную страницу', 'Show local website')],
-                    ],
-                    unknown,
-                    setUnknown,
-                  )}
-                  {unknown === 'local' && (
-                    <p className="text-sm">
-                      {t(
-                        'При несовпадении имени браузер предупредит о сертификате.',
-                        'Browsers warn on certificate name mismatches.',
-                      )}
-                    </p>
-                  )}
-                </>
-              ) : (
-                <p>{t('Привяжите домен в карточке ноды.', 'Assign a domain to this node.')}</p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={busy || !status.domains?.includes(domain)}
-                  onClick={() => submit(true)}
-                >
-                  {busy
-                    ? t('Проверяем…', 'Checking…')
-                    : status.site
-                      ? t('Обновить страницу', 'Update site')
-                      : t('Включить страницу', 'Enable site')}
-                </Button>
-                {status.site && (
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => submit(false)}>
-                    {t('Отключить страницу', 'Disable site')}
-                  </Button>
-                )}
-              </div>
-            </>
-          )
-        )}
-        {error && <p role="alert">{error}</p>}
-      </details>
-    );
-  }
-
   function Editor({ node, onSave, onCancel }) {
     const ui = React.useContext(Context);
     const { t, options, canEdit, loading, error, refresh } = ui;
@@ -333,9 +146,7 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
     );
     const [selected, setSelected] = React.useState(saved.relay_id || '');
     const [target, setTarget] = React.useState(saved.target_id || '');
-    React.useEffect(() => {
-      void refresh();
-    }, [refresh]);
+
     const choices = options.filter((o) => service && o.backend === service.backend);
     const match = choices.find((o) => o.id === selected && o.target_id === target);
     const warning = wiring(ui, node.id, match?.target_id);
@@ -353,7 +164,7 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
       <Modal
         open
         size="lg"
-        title={(service?.label || 'TCP Relay') + t(' на холсте', ' on the canvas')}
+        title={service?.label || 'TCP Relay'}
         onClose={onCancel}
         description={t(
           'Выберите проверенный порт ретранслятора. Связи на схеме задаются вручную.',
@@ -381,6 +192,7 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
           </Field>
           <Field label={caption} required>
             <Select
+              disabled={loading || !canEdit || error}
               ariaLabel={caption}
               value={match?.id || ''}
               options={choices.map((o) => ({
@@ -412,16 +224,21 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
             </p>
           ) : null}
           {match && (
-            <p>
-              {match.name} → {match.bridge}
-              <br />
-              {t('Адрес в подписке', 'Subscription address')} {match.client_address || match.listen_ip}:{match.port}
-              <br />
-              REALITY SNI {match.server_name}
-            </p>
-          )}
-          {match?.backend === 'nginx' && match.port === 443 && canEdit && (
-            <RelayPage key={ui.project + ':' + match.id} relay={match} />
+            <dl className="rounded-[var(--axo-radius-xl)] bg-[var(--axo-surface-2)] p-4 space-y-3 text-sm">
+              {[
+                [
+                  t('Адрес в подписке', 'Subscription address'),
+                  (match.client_address || match.listen_ip) + ':' + match.port,
+                ],
+                [t('Мост', 'Bridge'), match.bridge],
+                ['REALITY SNI', match.server_name],
+              ].map(([label, value]) => (
+                <div key={label} className="flex flex-wrap gap-2 justify-between">
+                  <dt className="text-[var(--axo-text-muted)]">{label}</dt>
+                  <dd className="font-medium break-all">{value}</dd>
+                </div>
+              ))}
+            </dl>
           )}
           {warning && <p className="text-[12px] text-[var(--axo-text-muted)]">{warning}</p>}
           <div className="flex items-center gap-2">
@@ -434,7 +251,7 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
               rel="noopener noreferrer"
               href={'/new/nodes' + (match ? '/' + encodeURIComponent(match.id) + '?tab=services' : '')}
             >
-              {t('Настройки ноды', 'Node settings')} ↗
+              {match ? t('Сервисы ноды', 'Node services') : t('Все ноды', 'All nodes')} ↗
             </a>
           </div>
         </div>

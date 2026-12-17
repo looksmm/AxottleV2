@@ -57,8 +57,11 @@ function adapt(name, s, renamed) {
     if (b <= a) throw Error('Unexpected Flow editor layout');
     s = s.slice(0, a) + value + s.slice(b);
   };
+  if (name === 'services')
+    return require('./node-services.cjs').bind(require('./panel.cjs').componentSource(name, s));
+  if (name !== 'canvas' && name !== 'runtime') return require('./panel.cjs').transform(name, s);
   if (name === 'runtime') {
-    const [a, b] = renamed.entries().next().value;
+    const [a, b] = [...renamed].find(([file]) => file.startsWith('8944.'));
     replace(a.split('.')[1], b.split('.')[1]);
     if (!s.includes('window.axottleRelayPalette=true;')) s += '\nwindow.axottleRelayPalette=true;\n';
   } else {
@@ -164,6 +167,7 @@ function adapt(name, s, renamed) {
   return s;
 }
 function migrate(root, dest) {
+  const withDomain = fs.existsSync(path.join(root, '_next/static/chunks/8944.2c1e6018f8f28151.js'));
   const withSite = fs.existsSync(path.join(root, '_next/static/chunks/8944.c506fbb02272094e.js'));
   const nativeInspector = fs.existsSync(path.join(root, '_next/static/chunks/8944.894fc6c4e7235221.js'));
   const unified = fs.existsSync(path.join(root, '_next/static/chunks/8944.c69c09c24f2079d6.js'));
@@ -171,59 +175,80 @@ function migrate(root, dest) {
   prepareExport(root, dest, {
     required: 'new/connection-units/_.html',
     removed: [],
-    inputs: withSite ? {
-      canvas: [
-        '_next/static/chunks/8944.c506fbb02272094e.js',
-        'c506fbb02272094eeb0b03d624b32421fc86bfe145f34986208bf74d11e51f03',
-      ],
-      runtime: [
-        '_next/static/chunks/webpack-8273c45fa1699720.js',
-        '8273c45fa16997203dc931e1a15e2f5f0196d533251f830f517e83de94fd056f',
-      ],
-    } : nativeInspector
+    inputs: withDomain
       ? {
+          ...require('./panel.cjs').panelInputs(),
           canvas: [
-            '_next/static/chunks/8944.894fc6c4e7235221.js',
-            '894fc6c4e72352219b1e3d2809fe19c90cdff7dda0fa63008b9bb2c3fd472c89',
+            '_next/static/chunks/8944.2c1e6018f8f28151.js',
+            '2c1e6018f8f28151bf90826f99cf870cbd950722436cb9adbad297a9f5011719',
+          ],
+          services: [
+            '_next/static/chunks/app/new/nodes/%5Bid%5D/page-e3077e1a9c790525.js',
+            'e3077e1a9c79052526d8eb6f2ae353d15034e8d32aa262d848fcd2942710cf94',
           ],
           runtime: [
-            '_next/static/chunks/webpack-5acbe86a1729114d.js',
-            '5acbe86a1729114d603017430e6583a28999b0aff5de7257bdc2ba1befbf68e0',
+            '_next/static/chunks/webpack-b9fa35368d06b0c7.js',
+            'b9fa35368d06b0c7ddbca14d4ae94008e6c8b96884cc4cee2833ffeca4217849',
           ],
         }
-      : unified
+      : withSite
         ? {
             canvas: [
-              '_next/static/chunks/8944.c69c09c24f2079d6.js',
-              'c69c09c24f2079d62c87205530383ce778d14c6e5e0fc775f9c2f988c03be876',
+              '_next/static/chunks/8944.c506fbb02272094e.js',
+              'c506fbb02272094eeb0b03d624b32421fc86bfe145f34986208bf74d11e51f03',
             ],
             runtime: [
-              '_next/static/chunks/webpack-1be4f2f873b54a4e.js',
-              '1be4f2f873b54a4eab93e38b6fb46e5060fe928b8406b174f3597cac0a906afa',
+              '_next/static/chunks/webpack-8273c45fa1699720.js',
+              '8273c45fa16997203dc931e1a15e2f5f0196d533251f830f517e83de94fd056f',
             ],
           }
-        : hasRelay
+        : nativeInspector
           ? {
               canvas: [
-                '_next/static/chunks/8944.5e0934e2e769e0c6.js',
-                '5e0934e2e769e0c68cfcc75d3a019ee4fc5d204210ea6319b85aa470f2417db5',
+                '_next/static/chunks/8944.894fc6c4e7235221.js',
+                '894fc6c4e72352219b1e3d2809fe19c90cdff7dda0fa63008b9bb2c3fd472c89',
               ],
               runtime: [
-                '_next/static/chunks/webpack-629e08ba7241e8e5.js',
-                '629e08ba7241e8e5341ab590ddc423a4d012b54407bdc6371b46fb1fe9981066',
+                '_next/static/chunks/webpack-5acbe86a1729114d.js',
+                '5acbe86a1729114d603017430e6583a28999b0aff5de7257bdc2ba1befbf68e0',
               ],
             }
-          : {
-              canvas: [
-                '_next/static/chunks/8944.0b3546ae896706da.js',
-                '0b3546ae896706da43fdbbbe356786eb9114c79b05d2db5106e0b339ad304d63',
-              ],
-              runtime: [
-                '_next/static/chunks/webpack-7595a305afed2c65.js',
-                '7595a305afed2c657b182184f4310a48d81537f657d6bafb296fdc3895ced3b6',
-              ],
-            },
+          : unified
+            ? {
+                canvas: [
+                  '_next/static/chunks/8944.c69c09c24f2079d6.js',
+                  'c69c09c24f2079d62c87205530383ce778d14c6e5e0fc775f9c2f988c03be876',
+                ],
+                runtime: [
+                  '_next/static/chunks/webpack-1be4f2f873b54a4e.js',
+                  '1be4f2f873b54a4eab93e38b6fb46e5060fe928b8406b174f3597cac0a906afa',
+                ],
+              }
+            : hasRelay
+              ? {
+                  canvas: [
+                    '_next/static/chunks/8944.5e0934e2e769e0c6.js',
+                    '5e0934e2e769e0c68cfcc75d3a019ee4fc5d204210ea6319b85aa470f2417db5',
+                  ],
+                  runtime: [
+                    '_next/static/chunks/webpack-629e08ba7241e8e5.js',
+                    '629e08ba7241e8e5341ab590ddc423a4d012b54407bdc6371b46fb1fe9981066',
+                  ],
+                }
+              : {
+                  canvas: [
+                    '_next/static/chunks/8944.0b3546ae896706da.js',
+                    '0b3546ae896706da43fdbbbe356786eb9114c79b05d2db5106e0b339ad304d63',
+                  ],
+                  runtime: [
+                    '_next/static/chunks/webpack-7595a305afed2c65.js',
+                    '7595a305afed2c657b182184f4310a48d81537f657d6bafb296fdc3895ced3b6',
+                  ],
+                },
     transform: adapt,
+    // A capability marker in the export tells Core the application owns
+    // the client. It does not depend on a filename or display language.
+    clientModule: withDomain,
 
     forbidden:
       /0b3546ae896706da|7595a305afed2c65|5e0934e2e769e0c6|629e08ba7241e8e5|1be4f2f873b54a4e|c69c09c24f2079d6|894fc6c4e7235221|5acbe86a1729114d|relayStudio\.palette/,

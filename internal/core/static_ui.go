@@ -236,25 +236,16 @@ func (h *staticUIHandler) serveHTML(w http.ResponseWriter, r *http.Request, full
 	if strings.HasSuffix(full, "/new/statuspage.html") {
 		raw = statuspage.AdjustLegacy(raw)
 	}
-	// Inject our fork's operations.css and flow-tools.js cleanly before </head> (or </body>).
-	versionQuery := ""
-	if flowtools.Build != "" {
-		versionQuery = "?v=" + flowtools.Build
-	}
-	marker := []byte(`<link rel="stylesheet" href="/axottle-assets/operations.css` + versionQuery + `"><script type="module" src="/axottle-assets/flow-tools.js` + versionQuery + `"></script>`)
-	if !bytes.Contains(raw, []byte("/axottle-assets/flow-tools.js")) {
-		if idx := bytes.Index(raw, []byte("</head>")); idx >= 0 {
+	if marker := flowtools.PageAssets(raw); len(marker) > 0 {
+		idx := bytes.Index(raw, []byte("</head>"))
+		if idx < 0 {
+			idx = bytes.Index(raw, []byte("</body>"))
+		}
+		if idx >= 0 {
 			out := make([]byte, 0, len(raw)+len(marker))
 			out = append(out, raw[:idx]...)
 			out = append(out, marker...)
-			out = append(out, raw[idx:]...)
-			raw = out
-		} else if idx := bytes.Index(raw, []byte("</body>")); idx >= 0 {
-			out := make([]byte, 0, len(raw)+len(marker))
-			out = append(out, raw[:idx]...)
-			out = append(out, marker...)
-			out = append(out, raw[idx:]...)
-			raw = out
+			raw = append(out, raw[idx:]...)
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

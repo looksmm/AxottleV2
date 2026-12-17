@@ -18,10 +18,9 @@
     connectedCallback() {
       this.classList.add('axo-panel-editor');
       this.sync();
-      this.timer = setInterval(() => this.sync(), 400);
     }
     disconnectedCallback() {
-      clearInterval(this.timer);
+      this.project = null;
       this.abort?.abort();
     }
     sync() {
@@ -123,20 +122,17 @@
           return;
         }
         if (
-          !confirm(
-            'Обновить все подходящие подписки Remnawave? Новые правила получат приоритет для выбранных приложений. Файлы с адресами Direct будут доступны по ссылке.',
-          )
+          !(await this.confirmAction('Обновить все подходящие подписки Remnawave? Новые правила получат приоритет для выбранных приложений. Файлы с адресами Direct будут доступны по ссылке.', 'Обновить подписки'))
         )
           return;
       }
       if (
         this.data.version &&
         this.data.policy.tag !== 'inline' &&
-        !confirm(
-          'Перевести подписки на встроенные правила? Проверьте списки Direct, Proxy и Block. Условия из геобаз перестанут действовать.',
-        )
+        !(await this.confirmAction('Перевести подписки на встроенные правила? Проверьте списки Direct, Proxy и Block. Условия из геобаз перестанут действовать.', 'Перевести подписки'))
       )
         return;
+      if(signal.aborted || this.busy || workspace()!==this.project)return;
       this.busy = true;
       const form = this.q('#direct-settings');
 

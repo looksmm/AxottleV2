@@ -9,7 +9,7 @@ const map = (v, f) => (v || []).map(f).join('');
 const fmt = (n) => new Intl.NumberFormat('ru-RU').format(n);
 const date = (d) => new Date(d).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
 const btn = (label, a, style = 'outline', size = 'sm', disabled = false) =>
-  `<button type="button" data-do="${a}" data-variant="${style}" data-size="${size}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
+  `<button type="button" data-do="${a}" ${a==='load'?'data-icon="refresh"':a==='create'?'data-icon="plus"':''} data-variant="${style}" data-size="${size}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
 const heading = (t, d = '') => `<div><h2>${esc(t)}</h2>${d ? `<small>${esc(d)}</small>` : ''}</div>`;
 const card = (...args) => `<section class="stack">${args.join('')}</section>`;
 const row = (...args) => `<div class="row">${args.join('')}</div>`;
@@ -118,10 +118,10 @@ function plan() {
 }
 const tabs = ['Обзор', 'Бот', 'Подписки', 'Тарифы', 'Финансы', 'Аудитория', 'Управление'];
 const css = `
-axottle-franchises{scroll-margin-top:94px;--line:var(--axo-border);--mut:var(--axo-text-muted);--tone:var(--axo-accent);overflow-wrap:anywhere;padding:22px}
+axottle-franchises{scroll-margin-top:94px;--line:var(--axo-border);--mut:var(--axo-text-muted);--tone:var(--axo-accent);overflow-wrap:anywhere}
 axottle-franchises .fr-cols,axottle-franchises .fr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:15px}
 axottle-franchises .fr-grid{grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))}
-axottle-franchises .fr-grid section{overflow:hidden}
+axottle-franchises section:has(> .fr-art){overflow:clip}
 axottle-franchises .fr-check{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px}
 axottle-franchises .fr-art{background:linear-gradient(#8ac9fc,#ffefd8 62%,#8bbadc);height:138px;overflow:hidden;border-radius:22px 22px 0 0;margin:-20px -20px 0}
 axottle-franchises .fr-logo{width:53px;height:53px;border-radius:16px;box-shadow:0 0 0 4px var(--axo-surface);background:var(--axo-surface-3);color:var(--tone);font-weight:600;display:grid;place-items:center;font-size:24px;overflow:hidden;margin-top:-44px;position:relative}
@@ -155,13 +155,12 @@ axottle-franchises [role=status]{color:var(--axo-status-ok)}
 axottle-franchises [role=status].bad{color:var(--axo-status-warn)}
 axottle-franchises input,axottle-franchises select,axottle-franchises textarea{width:100%}
 axottle-franchises .fr-check input{width:20px}
-@media(max-width:850px){axottle-franchises{padding:5px;scroll-margin-top:132px}axottle-franchises .fr-nums{grid-template-columns:1fr 1fr}axottle-franchises .fr-nums>div:nth-child(3){border:0;padding:0}}
+@media(max-width:850px){axottle-franchises{scroll-margin-top:132px}axottle-franchises .fr-nums{grid-template-columns:1fr 1fr}axottle-franchises .fr-nums>div:nth-child(3){border:0;padding:0}}
 `;
 class Franchises extends HTMLElement {
   connectedCallback() {
     this.classList.add('axo-panel-editor');
     this.sync();
-    this.timer = setInterval(() => this.sync(), 400);
     this.onclick = (e) => {
       const el = e.target.closest('button[data-do]');
       if (el && !this.busy) this.run(el.dataset.do);
@@ -169,7 +168,7 @@ class Franchises extends HTMLElement {
     this.oninput = (e) => this.input(e.target);
   }
   disconnectedCallback() {
-    clearInterval(this.timer);
+
     this.cancel?.abort();
     this.pid = null;
   }
@@ -268,13 +267,13 @@ class Franchises extends HTMLElement {
         await this.open({ ID: '', Revision: 0, Draft: draft });
         scroll = true;
       } else if (action === 'back') {
-        if (this.dirty && !confirm('Закрыть без сохранения изменений?')) return;
+        if (this.dirty && !(await this.confirmAction('Несохранённые изменения будут потеряны.', 'Закрыть без сохранения', '', true))) return;
         this.token = '';
         await this.refresh();
         this.item = null;
         scroll = true;
       } else if (action === 'reload') {
-        if (this.dirty && !confirm('Заменить изменения сохранённой версией?')) return;
+        if (this.dirty && !(await this.confirmAction('Текущие правки будут заменены сохранённой версией.', 'Загрузить сохранённую версию', '', true))) return;
         await this.refresh();
         if (this.item) await this.open(this.item);
       } else if (action === 'purge-preview') {
@@ -467,7 +466,7 @@ class Franchises extends HTMLElement {
   home() {
     const list = this.list.items,
       nodes = this.list.nodes;
-    const info = `<header><div><h1>Франшизы</h1><p>Боты, подписки и продажи сервисов проекта</p></div><div>${btn('Обновить', 'load', 'outline', 'md')}${btn('+ Добавить бота', 'create', 'primary', 'md')}</div></header>`;
+    const info = `<header><div><h1>Франшизы</h1><p>Боты, подписки и продажи сервисов проекта</p></div><div>${btn('Обновить', 'load', 'outline', 'md')}${btn('Добавить бота', 'create', 'primary', 'md')}</div></header>`;
     const nums = this.stats([
       ['Сервисы', list.length],
       ['Включено', list.filter((x) => x.Running).length],
@@ -498,7 +497,7 @@ class Franchises extends HTMLElement {
           );
     });
     const empty = card(
-      `<div class="fr-art" style="border-radius:24px 24px 0 0">${art()}</div>`,
+      `<div class="fr-art">${art()}</div>`,
       heading(
         'Подключите первого бота',
         'Начните с нового бота или сохраните настройки без токена. Запуск выполняется отдельно.',

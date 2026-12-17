@@ -6,9 +6,7 @@
     94172(module, exports, require) {
       require.r(exports);
       require.d(exports, { default: () => Page });
-      function Page() {
-        return require(0x173b3).jsx('axottle-statuspage', {});
-      }
+      const Page = exportedPage('axottle-statuspage', require);
     },
     94925(module, exports, require) {
       Promise.resolve().then(require.bind(require, 94172));

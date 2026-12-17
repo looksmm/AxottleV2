@@ -3,10 +3,7 @@ package flowtools
 import (
 	"bytes"
 	"compress/gzip"
-	"crypto/sha256"
 	_ "embed"
-	"fmt"
-	"github.com/looksmm/axottle/internal/httpencoding"
 	"io"
 	"mime"
 	"net/http"
@@ -14,10 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/looksmm/axottle/internal/adminui"
+	"github.com/looksmm/axottle/internal/httpencoding"
 	buttontheme "github.com/looksmm/axottle/web/admin/components/new/button-theme"
+	"github.com/looksmm/axottle/web/admin/components/new/operations"
 )
 
 //go:embed canvas.js
@@ -47,9 +45,6 @@ var warpScript []byte
 //go:embed pointjson.js
 var pointJSONScript []byte
 
-//go:embed relay.js
-var relayScript []byte
-
 //go:embed configurator.js
 var configuratorScript []byte
 
@@ -68,40 +63,21 @@ var stylesheet []byte
 var Build = "dev"
 var ChannelOnly string
 
-type encodedAsset struct {
-	raw      []byte
-	etag     string
-	gzipped  []byte
-	gzipETag string
-}
-
-func buildAsset(raw []byte) encodedAsset {
-	tag := assetETag(raw)
-	var gz bytes.Buffer
-	w, err := gzip.NewWriterLevel(&gz, gzip.BestCompression)
-	if err == nil {
-		if _, werr := w.Write(raw); werr == nil && w.Close() == nil && gz.Len() < len(raw) {
-			return encodedAsset{
-				raw:      raw,
-				etag:     tag,
-				gzipped:  gz.Bytes(),
-				gzipETag: `"` + strings.Trim(tag, `"`) + `-gzip"`,
-			}
-		}
-	}
-	return encodedAsset{raw: raw, etag: tag}
-}
-
-var scriptAsset = sync.OnceValue(func() encodedAsset {
+func buildClient(footer string) adminui.Asset {
 	body := bytes.Join([][]byte{
 		[]byte("const flowLinksEnabled = " + strconv.FormatBool(ChannelOnly != "true") + ";\n"),
-		[]byte("const nativeButtonTheme = "), buttontheme.JSON, []byte(";\n"), script, diagnosticsScript, ipv6Script, warpScript, regionScript, poolGeoScript, poolRolloutScript, directoryScript, pollingScript, realityDefaultsScript, relayScript, configuratorScript, pointJSONScript, operationsScript,
+		[]byte("const nativeButtonTheme = "), buttontheme.JSON, []byte(";\n"), script, diagnosticsScript, ipv6Script, warpScript, regionScript, poolGeoScript, poolRolloutScript, directoryScript, pollingScript, realityDefaultsScript, configuratorScript, pointJSONScript, operationsScript, []byte(footer),
 	}, nil)
-	return buildAsset(body)
-})
+	return adminui.Encode(body)
+}
 
-var styleAsset = sync.OnceValue(func() encodedAsset {
-	return buildAsset(bytes.Join([][]byte{adminui.Fields, stylesheet}, nil))
+var moduleAsset = sync.OnceValue(func() adminui.Asset { return buildClient("\nexport { panelFetch };\n") })
+
+// Pre-192 static exports have no adapter in the panel API module.
+var scriptAsset = sync.OnceValue(func() adminui.Asset { return buildClient("\nwindow.fetch=panelFetch;\n") })
+
+var styleAsset = sync.OnceValue(func() adminui.Asset {
+	return adminui.Encode(bytes.Join([][]byte{adminui.Fields, stylesheet, operations.Forms}, nil))
 })
 
 var injectGzipPool = sync.Pool{
@@ -111,39 +87,42 @@ var injectGzipPool = sync.Pool{
 	},
 }
 
-func assetETag(data []byte) string { return fmt.Sprintf(`"%x"`, sha256.Sum256(data)) }
-
 // AcceptsGzip reports whether the client accepts gzip encoding and has not requested a byte range.
 func AcceptsGzip(r *http.Request) bool {
 	return httpencoding.AcceptsGzip(r)
 }
 
-func serveAsset(w http.ResponseWriter, r *http.Request, kind string, asset encodedAsset) {
-	if r.Method != "GET" && r.Method != "HEAD" {
-		w.WriteHeader(405)
-		return
-	}
-	w.Header().Set("Content-Type", kind)
-	w.Header().Add("Vary", "Accept-Encoding")
-	w.Header().Set("Cache-Control", "no-cache")
-	if Build != "dev" && r.URL.Query().Get("v") == Build {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	}
-	if len(asset.gzipped) > 0 && AcceptsGzip(r) {
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("ETag", asset.gzipETag)
-		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(asset.gzipped))
-		return
-	}
-	w.Header().Set("ETag", asset.etag)
-	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(asset.raw))
-}
 func Styles(w http.ResponseWriter, r *http.Request) {
-	serveAsset(w, r, "text/css; charset=utf-8", styleAsset())
+	styleAsset().Serve(w, r, "text/css; charset=utf-8", Build)
 }
 func Script(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Axottle-Flow-Build", Build)
-	serveAsset(w, r, "text/javascript; charset=utf-8", scriptAsset())
+	if !r.URL.Query().Has("v") && !r.URL.Query().Has("legacy") {
+		moduleAsset().Serve(w, r, "text/javascript; charset=utf-8", "")
+		return
+	}
+	scriptAsset().Serve(w, r, "text/javascript; charset=utf-8", Build)
+}
+
+// PageAssets is shared by the standalone UI and the paired Engine proxy.
+// A module-aware UI imports its own API adapter. Loading it twice would
+// duplicate observers and override the application's session handler.
+func PageAssets(page []byte) []byte {
+	version := ""
+	if Build != "" {
+		version = "?v=" + url.QueryEscape(Build)
+	}
+	css, js := "", ""
+	if !bytes.Contains(page, []byte("/axottle-assets/operations.css")) {
+		css = `<link rel="stylesheet" href="/axottle-assets/operations.css` + version + `">`
+	}
+	if !bytes.Contains(page, []byte(`<meta name="axottle-client" content="module">`)) && !bytes.Contains(page, []byte("/axottle-assets/flow-tools.js")) {
+		if version == "" {
+			version = "?legacy"
+		}
+		js = `<script type="module" src="/axottle-assets/flow-tools.js` + version + `"></script>`
+	}
+	return []byte(css + js)
 }
 func Document(r *http.Request) bool {
 	return r.Method == "GET" && strings.Contains(r.Header.Get("Accept"), "text/html") && r.Header.Get("RSC") == "" && r.Header.Get("Range") == "" && (r.URL.Path == "/" || r.URL.Path == "/login" || r.URL.Path == "/setup" || strings.HasPrefix(r.URL.Path, "/new/") || r.URL.Path == "/new")
@@ -187,9 +166,8 @@ func injectResponse(resp *http.Response, wantGzip bool) error {
 	var content io.Reader = bytes.NewReader(prefix)
 	length := len(prefix)
 	i := bytes.LastIndex(prefix, []byte("</body>"))
+	marker := PageAssets(prefix)
 	if i >= 0 {
-		versionQuery := "?v=" + url.QueryEscape(Build)
-		marker := []byte(`<link rel="stylesheet" href="/axottle-assets/operations.css` + versionQuery + `"><script type="module" src="/axottle-assets/flow-tools.js` + versionQuery + `"></script>`)
 		content = io.MultiReader(bytes.NewReader(prefix[:i]), bytes.NewReader(marker), bytes.NewReader(prefix[i:]))
 		length += len(marker)
 		for _, key := range []string{"ETag", "Last-Modified", "Content-MD5", "Accept-Ranges", "Digest"} {
@@ -215,8 +193,6 @@ func injectResponse(resp *http.Response, wantGzip bool) error {
 		}
 		// Fallback to uncompressed if compression did not shrink the body.
 		if i >= 0 {
-			versionQuery := "?v=" + url.QueryEscape(Build)
-			marker := []byte(`<link rel="stylesheet" href="/axottle-assets/operations.css` + versionQuery + `"><script type="module" src="/axottle-assets/flow-tools.js` + versionQuery + `"></script>`)
 			content = io.MultiReader(bytes.NewReader(prefix[:i]), bytes.NewReader(marker), bytes.NewReader(prefix[i:]))
 		} else {
 			content = bytes.NewReader(prefix)

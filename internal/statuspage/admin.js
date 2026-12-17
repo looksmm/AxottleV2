@@ -13,10 +13,9 @@
     connectedCallback() {
       this.classList.add('axo-panel-editor');
       this.sync();
-      this.timer = setInterval(() => this.sync(), 400);
     }
     disconnectedCallback() {
-      clearInterval(this.timer);
+      this.workspace = null;
       this.abort?.abort();
     }
     sync() {
@@ -76,11 +75,11 @@
         this.show('Сохраните изменения в открытой форме перед другой операцией.', true);
         return;
       }
-      if (action === 'unpublish' && !confirm('Закрыть публичную страницу? Черновик и история сохранятся.'))
+      if (action === 'unpublish' && !(await this.confirmAction('Публичная страница станет недоступна. Черновик и история сохранятся.', 'Закрыть страницу', '', true)))
         return;
       if (
         action === 'publish' &&
-        !confirm('Опубликовать сохранённый черновик вместе с сообщениями для посетителей?')
+        !(await this.confirmAction('Посетители увидят сохранённый черновик вместе с сообщениями.', 'Опубликовать страницу'))
       )
         return;
       this.busy = true;

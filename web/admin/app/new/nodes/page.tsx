@@ -1,6 +1,8 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/new/button";
+import { Dialog } from "@/components/new/dialog";
+import { pollVisible } from "@/components/new/operations/poll.cjs";
 import { Card } from "@/components/new/card";
 import { PageHeader } from "@/components/new/feedback";
 import { FormField, Input } from "@/components/new/input";
@@ -25,6 +27,7 @@ function ProjectNodes({ project }: { project: string }) {
   const [nodes, setNodes] = useState<Node[] | null>(null);
   const [name, setName] = useState("");
   const [invite, setInvite] = useState<Invitation | null>(null);
+  const [removing, setRemoving] = useState<Node | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -44,9 +47,8 @@ function ProjectNodes({ project }: { project: string }) {
   }, [path, project]);
   const checking = nodes?.some(n => (n.xray_check && n.xray_check.state !== "done") || ["queued","running"].includes(n.update?.state || "")) ?? false;
   useEffect(() => {
-    void refresh();
-    const id = setInterval(() => { if (!document.hidden && !pending.current) void refresh(); }, checking ? 3000 : 30000);
-    return () => { clearInterval(id); pending.current?.abort(); };
+    const stop = pollVisible(async () => { if (!pending.current) await refresh(); }, checking ? 3000 : 30000);
+    return () => { stop(); pending.current?.abort(); };
   }, [refresh, checking]);
   async function create(e: React.FormEvent) {
     e.preventDefault();
@@ -104,7 +106,8 @@ function ProjectNodes({ project }: { project: string }) {
     catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}
   }
   async function revoke(n: Node) {
-    if (busy || !window.confirm(t("Удалить ноду и отозвать доступ агента?", "Remove this node and revoke its agent credential?"))) return;
+    if (busy || !session.can("nodes.delete") || !nodes?.some(node => node.id === n.id && node.name === n.name)) return;
+    setRemoving(null);
     setBusy(true); setError("");
     try { await request(path + "/" + encodeURIComponent(n.id), { method: "DELETE", project }); setInvite(null); await refresh(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
@@ -156,16 +159,23 @@ function ProjectNodes({ project }: { project: string }) {
               {n.xray_check.finished_at && " · " + new Date(n.xray_check.finished_at).toLocaleString()}
             </div>}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
           {session.can("nodes.operate") && ["imported","expired","pending"].includes(n.status) && <Button disabled={busy} onClick={()=>void inviteNode(n)}>{t("Подключить агента","Enroll agent")}</Button>}
           {session.can("nodes.operate") && n.status === "online" && n.updater_ready && n.available_agent && n.available_agent !== n.agent_version &&
             <Button disabled={busy || ["running", "queued"].includes(n.update?.state || "")}
               onClick={() => void updateAgent(n)}>{t("Обновить Agent", "Update Agent")} · {n.available_agent}</Button>}
           {session.can("nodes.operate") && n.can_check_xray && <Button disabled={busy || (!!n.xray_check && n.xray_check.state !== "done")}
             onClick={() => void check(n)}>{t("Проверить Xray", "Check Xray")}</Button>}
-          {session.can("nodes.delete") && <Button disabled={busy} onClick={() => void revoke(n)}>{t("Удалить", "Remove")}</Button>}
+          {session.can("nodes.delete") && <Button variant="outline" disabled={busy} onClick={() => setRemoving(n)}>{t("Удалить", "Remove")}</Button>}
           </div>
         </div>)}
     </Card>
+    {removing && <Dialog open size="sm" title={t("Удалить ноду", "Remove node")} onClose={() => setRemoving(null)}
+      footer={<>
+        <Button variant="outline" onClick={() => setRemoving(null)}>{t("Отмена", "Cancel")}</Button>
+        <Button variant="danger" disabled={busy || !session.can("nodes.delete") || !nodes?.some(n => n.id === removing.id && n.name === removing.name)} onClick={() => void revoke(removing)}>{t("Удалить", "Remove")}</Button>
+      </>}>
+      <p className="break-words">{t("Удалить ноду «", "Remove “")}{removing.name}{t("» и отозвать доступ агента?", "” and revoke its agent credential?")}</p>
+    </Dialog>}
   </>;
 }

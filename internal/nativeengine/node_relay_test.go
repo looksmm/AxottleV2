@@ -215,6 +215,14 @@ func TestRelaySitePostgres(t *testing.T) {
 		}
 	}
 	read("")
+	old := q.Expected.Add(-1)
+	j.relayExpected = &old
+	for _, op := range []string{"relay-switch", "relay-remove", "relay-verify", "relay-site"} {
+		if err := j.changeRelay(ctx, op); err == nil || !strings.Contains(err.Error(), "Другой оператор") {
+			t.Fatalf("stale %s: %v", op, err)
+		}
+	}
+	j.relayExpected = nil
 	if e := j.changeRelay(ctx, "relay-site"); e == nil {
 		t.Fatal("missing permission")
 	}

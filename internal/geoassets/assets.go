@@ -4,7 +4,6 @@ import (
 	"bytes"
 	_ "embed"
 	"net/http"
-	"time"
 
 	"github.com/looksmm/axottle/internal/adminui"
 )
@@ -28,22 +27,18 @@ const newChunk = "/_next/static/chunks/app/new/geo-assets/page-axottle-direct.js
 func AdjustLegacy(raw []byte) []byte {
 	return bytes.ReplaceAll(raw, []byte(oldChunk[len("/_next/"):]), []byte(newChunk[len("/_next/"):]))
 }
+
+var serveEditor = adminui.Script(editor)
+var serveRoute = adminui.Script(adminui.Route(editor, adapter))
+
 func AdminAsset(w http.ResponseWriter, r *http.Request) bool {
-	var data []byte
 	switch r.URL.Path {
 	case "/axottle-assets/geo-assets.js":
-		data = editor
+		serveEditor(w, r)
 	case newChunk:
-		data = bytes.Join([][]byte{editor, adapter}, []byte("\n"))
+		serveRoute(w, r)
 	default:
 		return false
 	}
-	if r.Method != "GET" && r.Method != "HEAD" {
-		w.WriteHeader(405)
-		return true
-	}
-	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, "geo-assets.js", time.Time{}, bytes.NewReader(data))
 	return true
 }

@@ -97,7 +97,7 @@ test('one click applies a whole preset, saving and deleting do not publish or re
   }
   const ui=vm.createContext({
     project:()=>'project',opsScope:()=>()=>true,element,flowButton:text=>element('button',text),
-    window:{confirm:()=>true,location:{reload(){reloads++}}},
+    flowConfirm:async()=>true,window:{location:{reload(){reloads++}}},
     fetch:async(url,opt)=>{
       assert.equal(url,'/api/v1/connection-units/f/configurator');
       if(opt.method==='PUT'){

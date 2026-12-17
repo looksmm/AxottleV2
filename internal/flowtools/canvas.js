@@ -41,6 +41,26 @@ function flowDialog(title,trigger) {
   dialog.showModal();
   return {dialog,close};
 }
+// All destructive actions in the standalone Flow tools use the same dialog
+// as their parent screen. Close, Escape and stale project state all cancel.
+function flowConfirm(trigger,title,message,action,danger=true) {
+  const live=opsScope(trigger);
+  if(!live())return Promise.resolve(false);
+  const {dialog}=flowDialog(title,trigger);
+  dialog.classList.add('axo-confirm');
+  const text=element('p',message,'axo-transit-status');
+  const actions=element('div','','axo-confirm-actions');
+  const cancel=flowButton('Отмена','outline','md');
+  const accept=flowButton(action,danger?'danger':'primary','md');
+  actions.append(cancel,accept);
+  dialog.append(text,actions);
+  cancel.onclick=()=>dialog.close();
+  accept.onclick=()=>dialog.close('confirmed');
+  cancel.focus();
+  return new Promise(resolve=>dialog.addEventListener('close',()=>{
+    resolve(dialog.returnValue==='confirmed'&&live());
+  },{once:true}));
+}
 const errors = {
   source_not_enrolled: 'Для исходной ноды ещё не настроен замер.',
   source_unreachable: 'Не удалось связаться с исходной нодой.',
@@ -218,10 +238,18 @@ function flushCanvasObserver(){
   canvasFrame=0;
   for(const link of pendingLinks){if(link.isConnected)repositoryLink(link);}
   pendingLinks.clear();
-  for(const node of pendingNodes)visit(node);
+  // React may add a complete subtree and mutate it in the same commit.
+  // Visit the outermost connected roots only.
+  for(const node of pendingNodes){
+    let parent=node.parentElement;
+    while(parent&&!pendingNodes.has(parent))parent=parent.parentElement;
+    if(!parent)visit(node);
+  }
   pendingNodes.clear();
 }
 const observer=new MutationObserver(records=>{
+  if(typeof opsSchedule==='function')opsSchedule();
+  if(typeof scheduleDiagnostics==='function')scheduleDiagnostics();
   for(const record of records){
     if(record.type==='attributes'){
       if(record.target.tagName==='A'&&record.target.hasAttribute('href'))pendingLinks.add(record.target);
@@ -240,4 +268,4 @@ const observer=new MutationObserver(records=>{
 });
 
 
-observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['href']});visit(document.body);
+observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['href','aria-selected']});visit(document.body);

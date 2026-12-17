@@ -396,7 +396,10 @@ $('.domain').textContent = location.hostname;
 $('.bell').insertAdjacentHTML('afterbegin', ico('bell', 17));
 $('.hist-link').insertAdjacentHTML('afterbegin', ico('history', 17));
 refresh();
-setInterval(refresh, 30000);
+// Continue background checks only for visitors who requested alerts.
+setInterval(() => {
+  if (alerts || !document.hidden) refresh();
+}, 30000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) refresh();
 });

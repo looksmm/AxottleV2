@@ -2,7 +2,7 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Всё сложное — проще." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.50</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.51</strong></a></p>
 <p align="center"><strong>Всё сложное — проще.</strong></p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/source-runtime.md">Сборка из исходников</a></p>
 
@@ -12,7 +12,7 @@
 
 ---
 
-Axottle — панель управления инфраструктурой на базе Remnawave, которую вы размещаете на своём сервере. Подключайте серверы, стройте маршруты трафика, следите за состоянием сервисов и работайте с обращениями клиентов в одном месте.
+Axottle — панель управления инфраструктурой на базе Remnawave, которую вы размещаете на своём сервере. Подключайте серверы, стройте маршруты трафика, следите за состоянием сервисов и управляйте подписками в одном месте.
 
 Панель связывает эксплуатационные задачи в общую картину: какие ноды обслуживают маршрут, где возникает проблема с подключением, какой сценарий восстановления подходит и каких клиентов затронул сбой. От первого сервера до распределённой сети — настройка, ежедневная работа и разбор инцидентов остаются в одном интерфейсе.
 
@@ -56,7 +56,7 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 ### DNS и маршрутизация
 
-В разделе [Маршрутизация](docs/geo-assets.md) профиль Default задаёт Direct, Proxy, Block и DNS для управляемых клиентских JSON Xray. Сохранение обновляет шаблоны Remnawave без применения Flow. Для Happ и INCY доступны геобазы Runet Freedom, для Mihomo, Stash, Clash и sing-box — списки Direct.
+В разделе [Маршрутизация](docs/geo-assets.md) профиль Default задаёт Direct, Proxy, Block и DNS для управляемых клиентских JSON Xray. Сохранение обновляет шаблоны Remnawave без применения Flow. Профиль с режимом inline передаёт правила в JSON без файлов GeoIP и GeoSite.
 
 ### Подписки и Happ
 

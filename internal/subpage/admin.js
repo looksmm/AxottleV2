@@ -55,10 +55,9 @@ class Editor extends HTMLElement {
   connectedCallback() {
     this.classList.add('axo-panel-editor');
     this.sync();
-    this.timer = setInterval(() => this.sync(), 400);
   }
   disconnectedCallback() {
-    clearInterval(this.timer);
+
     this.cancel?.abort();
     this.project = null;
   }
@@ -125,16 +124,16 @@ class Editor extends HTMLElement {
     decoratePanel(this);
     const delivery = this.querySelector('[data-delivery]');
     if (delivery) this.serverStatus(delivery);
-    this.querySelector('[data-refresh]').onclick = () => {
-      if (this.leave()) this.load(this.cid, this.pid);
+    this.querySelector('[data-refresh]').onclick = async () => {
+      if (await this.leave()) this.load(this.cid, this.pid);
     };
     this.querySelector('[data-save]')?.addEventListener('click', () => this.save());
     this.querySelector('[data-preview]')?.addEventListener('click', () => this.preview());
     for (const key of ['connection', 'page']) {
       const pick = this.querySelector('[name="' + key + '"]');
       if (pick)
-        pick.onchange = () => {
-          if (!this.leave()) {
+        pick.onchange = async () => {
+          if (!(await this.leave())) {
             pick.value = key === 'connection' ? this.cid : this.pid;
             return;
           }
@@ -154,14 +153,11 @@ class Editor extends HTMLElement {
         move: 'Перенести выдачу на ' + previous.target + '? Это изменит DNS для всех ссылок домена.',
         rollback: 'Вернуть выдачу на ' + previous.origin + '? Это изменит DNS для всех ссылок домена.',
       };
-      if (['move', 'rollback'].includes(action)) {
-        const name = prompt(prompts[action] + '\nДля подтверждения введите ' + previous.domain);
-        if (name === null) return;
-        if (name.trim() !== previous.domain) {
-          this.show('Домен не совпадает. Запись DNS не изменена.', true);
-          return;
-        }
-      } else if (!confirm(prompts[action])) return;
+      const titles={install:'Запустить службу',update:'Обновить сервер',move:'Перенести выдачу',rollback:'Вернуть выдачу'};
+      const dns=['move','rollback'].includes(action);
+      if(!titles[action] || (dns && !previous.domain))return;
+      if(!(await this.confirmAction(prompts[action],titles[action],dns?previous.domain:'',dns)))return;
+      if(signal.aborted||workspace()!==project||connection!==this.cid||!this.contains(slot))return;
     }
     const display = (content) => {
       slot.innerHTML = content;
@@ -259,7 +255,7 @@ class Editor extends HTMLElement {
     }
   }
   leave() {
-    return !this.saving && (!this.dirty || confirm('Отменить несохранённые изменения?'));
+    return !this.saving && (!this.dirty || this.confirmAction('Несохранённые изменения страницы будут потеряны.', 'Продолжить без сохранения', '', true));
   }
   async load(cid, pid) {
     this.cancel?.abort();
@@ -314,7 +310,7 @@ class Editor extends HTMLElement {
   async save() {
     if (!this.data?.deploy || this.saving || !this.dirty || this.project !== workspace()) return;
     if (!this.querySelector('form').reportValidity()) return;
-    if (!confirm('Сохранить изменения страницы «' + this.data.name + '» в Remnawave?')) return;
+    if (!(await this.confirmAction('Страница «' + this.data.name + '» обновится в Remnawave.', 'Сохранить страницу'))) return;
     const { signal } = this.cancel;
     this.saving = true;
     this.querySelector('.stack').inert = true;

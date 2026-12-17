@@ -5,9 +5,7 @@
     83190(module, exports, require) {
       require.r(exports);
       require.d(exports, { default: () => Page });
-      function Page() {
-        return require(95155).jsx('axottle-subpage', {});
-      }
+      const Page = exportedPage('axottle-subpage', require);
     },
     8724(module, exports, require) {
       Promise.resolve().then(require.bind(require, 83190));

@@ -367,6 +367,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 }
 
 type setupJob struct {
+	relayExpected                        *time.Time
 	relayPage                            *relaySiteRequest
 	relay                                tcprelay.Config
 	ports                                []setupPort

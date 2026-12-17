@@ -1,7 +1,12 @@
 const regions = new Intl.DisplayNames('ru', { type: 'region' });
-const countryName = (code) => (code === 'US' ? 'США' : regions.of(code));
+function countryName(code) {
+  const key = String(code).toUpperCase();
+  if (!/^[A-Z]{2}$/.test(key)) return '—';
+  return key === 'US' ? 'США' : regions.of(key);
+}
 
 function countryFlag(code) {
+  code = String(code).toUpperCase();
   if (!/^[A-Z]{2}$/.test(code)) return '';
   const svg = flagCatalog[code.toLowerCase()];
   // For countries outside the bundled artwork use the native flag emoji.

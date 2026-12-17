@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement } from "react";
+import { PanelEditor } from "@/components/new/editor-host";
 import Script from "next/script";
 import { useSession, useText } from "@/lib/state";
 
@@ -12,7 +12,7 @@ export default function StatusPage() {
   return (
     <>
       <Script src="/axottle-assets/statuspage.js" />
-      {createElement("axottle-statuspage", { key: project.id })}
+      <PanelEditor tag="axottle-statuspage" project={project.id} key={project.id} />
     </>
   );
 }

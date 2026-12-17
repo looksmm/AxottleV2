@@ -4,7 +4,6 @@ import (
 	"bytes"
 	_ "embed"
 	"net/http"
-	"time"
 
 	"github.com/looksmm/axottle/internal/adminui"
 	"github.com/looksmm/axottle/internal/countryflags"
@@ -39,22 +38,18 @@ const newChunk = "/_next/static/chunks/app/new/statuspage/page-axottle-horizon.j
 func AdjustLegacy(raw []byte) []byte {
 	return bytes.ReplaceAll(raw, []byte(oldChunk[len("/_next/"):]), []byte(newChunk[len("/_next/"):]))
 }
+
+var serveEditor = adminui.Script(editor)
+var serveRoute = adminui.Script(adminui.Route(editor, adapter))
+
 func AdminAsset(w http.ResponseWriter, r *http.Request) bool {
-	var data []byte
 	switch r.URL.Path {
 	case "/axottle-assets/statuspage.js":
-		data = editor
+		serveEditor(w, r)
 	case oldChunk, newChunk:
-		data = bytes.Join([][]byte{editor, adapter}, []byte("\n"))
+		serveRoute(w, r)
 	default:
 		return false
 	}
-	if r.Method != "GET" && r.Method != "HEAD" {
-		w.WriteHeader(405)
-		return true
-	}
-	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, "statuspage.js", time.Time{}, bytes.NewReader(data))
 	return true
 }

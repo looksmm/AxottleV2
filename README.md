@@ -2,7 +2,7 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Making the complex simple." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.50</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.1.51</strong></a></p>
 <p align="center"><strong>Making the complex simple.</strong></p>
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/source-runtime.md">Build the independent runtime</a></p>
 
@@ -12,7 +12,7 @@ The `main` branch builds Core, Engine, Agent and Xray from source. For installat
 
 ---
 
-Axottle is a self-hosted control panel for running infrastructure built around Remnawave. Connect servers, design traffic routes, monitor services and manage customer support from one workspace.
+Axottle is a self-hosted control panel for running infrastructure built around Remnawave. Connect servers, design traffic routes, monitor services and publish subscriptions from one workspace.
 
 It brings the operational picture together: which nodes serve a route, where a connection fails, which recovery policy applies and which customers are affected. From the first server to a distributed fleet, the same panel handles configuration, day-to-day operations and incident response.
 
@@ -50,7 +50,7 @@ Inspect node metrics, service health, TLS and route checks, and external probes.
 
 ### DNS and routing
 
-Configure Direct, Proxy, Block and split DNS in [Routing](docs/geo-assets.md). Saving Default updates managed Xray JSON templates in Remnawave without applying Flows. The panel distributes Runet Freedom geofile links to Happ and INCY and Direct lists to Mihomo, Stash, Clash and sing-box.
+Configure Direct, Proxy, Block and split DNS in [Routing](docs/geo-assets.md). Saving Default updates managed Xray JSON templates in Remnawave without applying Flows. Default embeds rules in Xray JSON. The inline policy does not distribute GeoIP or GeoSite files.
 
 ### Subscriptions and Happ
 

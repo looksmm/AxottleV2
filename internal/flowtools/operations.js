@@ -507,9 +507,9 @@ function opsControls(){
   const url=location.pathname;
   mountNodeDirectory();
   if(!url.startsWith('/new'))return;
-  connectFleetUpdate();
-  mountRealityDefaults();
+  if(/^\/new\/nodes\/?$/.test(url))connectFleetUpdate();
   const flow=url.match(flowPath)?.[1];
+  if(flow)mountRealityDefaults();
   if(typeof mountPoolRollout==='function')mountPoolRollout(flow&&isTransitPoolView()?flow:'');
   if(flow){
     const main=document.querySelector('main');if(main&&!isTransitPoolView())void showPendingApply(flow,main);
@@ -560,7 +560,7 @@ function opsControls(){
   const tab=document.querySelector('main [role=tab][aria-selected=true]');
   const container=tab?.closest('[role=tablist]')?.parentElement?.nextElementSibling;
   const tabName=tab?.textContent.trim();
-  if(node&&container&&['Сервисы','Services'].includes(tabName)){mountTCPRelay(container,node);mountWarpHistory(container,node);mountRegionCheck(container,node);}
+  if(node&&container&&['Сервисы','Services'].includes(tabName)){if(!container.querySelector('[data-relay-services]')){mountWarpHistory(container,node);mountRegionCheck(container,node);}}
   if(node&&container&&['Агент','Agent'].includes(tabName)){
     const native=[...container.querySelectorAll('div[class*="rounded-"]')].find(card=>
       card.firstElementChild?.textContent.trim().startsWith('Обновление агента')&&
@@ -573,28 +573,63 @@ function opsControls(){
 // Keep fetch interception strictly to read-deduplication, WARP async status
 // polling, and SelfSteal site publication notification. Flow compile/apply
 // runs natively in the Go engine with zero client-side interception.
-function graphVersions(send){
-  const versions=new Map();
-  return async function(input,init={}){
-    const url=new URL(typeof input==='string'||input instanceof URL?input:input.url,location.href);
-    const method=(init.method||input.method||'GET').toUpperCase();
-    if(url.origin!==location.origin||!/^\/api\/v1\/connection-units\/[\w-]+\/graph$/.test(url.pathname)||!['GET','PUT'].includes(method))return send(input,init);
-    const headers=new Headers(init.headers||input.headers);
-    const key=(headers.get('X-Axottle-Project')||url.searchParams.get('project_id')||'')+url.pathname;
-    const field='X-Axottle-Graph-Stamp';
-    const base=versions.get(key);
-    if(method==='PUT'&&base&&!headers.has(field))headers.set(field,base);
-    const result=await send(input,method==='PUT'?{...init,headers}:init);
-    const stamp=result.headers.get(field);
-    if(result.ok&&stamp&&(method==='GET'||versions.get(key)===base))versions.set(key,stamp);
-    return result;
+// Keep the read stamp scoped to one project and one graph. Layout and block
+// edits can request saves in the same tick. Only a successful write by this
+// editor can advance the stamp of a queued save. Never retry a 409.
+function graphVersions(send) {
+  const graphs = new Map();
+  const field = 'X-Axottle-Graph-Stamp';
+  return async function(input, init = {}) {
+    const url = new URL(typeof input === 'string'||input instanceof URL ? input : input.url, location.href);
+    const method = (init.method || input.method || 'GET').toUpperCase();
+    if (url.origin !== location.origin || !/^\/api\/v1\/connection-units\/[\w-]+\/graph$/.test(url.pathname) ||
+        !['GET', 'PUT'].includes(method)) return send(input,init);
+    const headers = new Headers(init.headers || input.headers);
+    const key = (headers.get('X-Axottle-Project') || url.searchParams.get('project_id') || '') + url.pathname;
+    if (!graphs.has(key)) graphs.set(key, {read:0, accepted:0, write:0});
+    const state = graphs.get(key);
+    if (method === 'GET') {
+      const id = ++state.read;
+      if (state.pending) await state.pending.catch(()=>{});
+      const write = state.write;
+      const result = await send(input,init);
+      const stamp = result.headers.get(field);
+      if (result.ok && stamp) {
+        if (write !== state.write || id < state.accepted) {
+          if (state.stamp !== stamp) throw new DOMException('Graph read superseded','AbortError');
+        } else {
+          state.accepted=id;
+          state.stamp=stamp;
+        }
+      }
+      return result;
+    }
+    const prior = state.pending;
+    const read = state.read;
+    const save = async () => {
+      if (prior) {
+        const previous = await prior;
+        if (!previous.ok || !previous.headers.get(field) || state.read !== read)
+          return new Response(JSON.stringify({error:'Загрузите текущую версию Flow перед сохранением.'}),
+            {status:409,headers:{'Content-Type':'application/json'}});
+      }
+      if (state.stamp && !headers.has(field)) headers.set(field,state.stamp);
+      const result = await send(input,{...init,headers});
+      const stamp = result.headers.get(field);
+      if (result.ok && stamp) {
+        state.write++;
+        state.stamp = stamp;
+      }
+      return result;
+    };
+    const job = state.pending = save();
+    try {return await job;}
+    finally {if(state.pending===job)state.pending=null;}
   };
 }
-function watchNativeRequests(){
-  if(typeof window==='undefined'||typeof window.fetch!=='function')return;
-  const rawFetch=window.fetch.bind(window);
+function createPanelClient(rawFetch){
   const send=graphVersions(typeof panelReads==='function'?panelReads(rawFetch):rawFetch);
-  window.fetch=function(input,init={}){
+  return function(input,init={}){
     try{
       const saved=typeof poolSaveNotification==='function'?poolSaveNotification(input,init):null;
       if(saved)return send(input,init).then(result=>{saved(result);return result;});
@@ -606,12 +641,13 @@ function watchNativeRequests(){
     return send(input,init);
   };
 }
-watchNativeRequests();
+const panelFetch=typeof window.fetch==='function'?createPanelClient(window.fetch.bind(window)):null;
 let opsFrame=0;
 function opsSchedule(){
   if(!opsFrame)opsFrame=requestAnimationFrame(()=>{opsFrame=0;opsControls();});
 }
-new MutationObserver(opsSchedule).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-selected']});
+// Standalone tests and legacy scripts can load the controls without a canvas.
+if (typeof observer === 'undefined') new MutationObserver(opsSchedule).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-selected']});
 window.addEventListener('hashchange',opsSchedule);
 document.addEventListener?.('visibilitychange',opsSchedule);
 opsControls();

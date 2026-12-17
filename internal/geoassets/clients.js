@@ -92,7 +92,7 @@ function mountClients(editor, data, escape) {
       legacy: 'Убрать отдельную привязку Happ и восстановить исходное правило Remnawave?',
       sync: 'Отправить сохранённые правила во все подходящие подписки?',
     };
-    if (!confirm(prompts[action])) return;
+    if (!prompts[action] || !(await editor.confirmAction(prompts[action],button.textContent.trim(),'',action==='rollback'))) return;
     const signal = editor.abort.signal;
     const fields = editor.q('#direct-settings');
     editor.busy = fields.disabled = true;

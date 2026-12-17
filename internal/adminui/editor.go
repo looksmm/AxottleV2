@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 
 	buttontheme "github.com/looksmm/axottle/web/admin/components/new/button-theme"
+	editorhost "github.com/looksmm/axottle/web/admin/components/new/editor-host"
 )
 
 // Fields styles the native selects and checkboxes shared with Flow.
@@ -29,4 +30,10 @@ func Editor(source []byte) []byte {
 		[]byte("(() => {\n'use strict';\nconst theme = "), buttontheme.JSON,
 		[]byte(";\nconst panelStyle = "), css, []byte(";\n"), controls, source, []byte("\n})();"),
 	}, nil)
+}
+
+// Route loads the same source host for the standalone export. Keep the module
+// private so successive Next navigations cannot collide or share state.
+func Route(editor, adapter []byte) []byte {
+	return bytes.Join([][]byte{editor, []byte("\n;((module)=>{"), editorhost.Source, []byte("\n"), adapter, []byte("\n})({exports:{}});")}, nil)
 }

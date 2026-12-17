@@ -79,6 +79,9 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 	if err = tx.QueryRowContext(ctx, "SELECT site,site_pending,updated_at FROM core_tcp_relays WHERE node_id=$1", j.node).Scan(&page, &pending, &updated); err != nil {
 		return err
 	}
+	if j.relayExpected != nil && !j.relayExpected.Equal(updated) {
+		return errors.New("Другой оператор изменил настройки ретранслятора. Обновите статус и проверьте параметры")
+	}
 	if action == "relay-site" || action == "relay-verify" && (len(page) > 0 || len(pending) > 0) {
 		if state != "verified" || c.Backend != tcprelay.Nginx || c.Port != 443 || ssh == 80 || ssh == 443 || j.q.IP != c.ListenIP {
 			return errors.New("Страница требует подтверждённый Nginx Stream на 443 и свободный порт 80")
@@ -218,13 +221,14 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 
 func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Operator, pid, action string) {
 	var q struct {
-		Page    *relaySiteRequest `json:"page"`
-		ID      string            `json:"node_id"`
-		Conn    string            `json:"connection_id"`
-		Target  string            `json:"target_id"`
-		Port    int               `json:"port"`
-		Limit   int               `json:"limit"`
-		Backend tcprelay.Backend  `json:"backend"`
+		Expected *time.Time        `json:"expected_updated_at"`
+		Page     *relaySiteRequest `json:"page"`
+		ID       string            `json:"node_id"`
+		Conn     string            `json:"connection_id"`
+		Target   string            `json:"target_id"`
+		Port     int               `json:"port"`
+		Limit    int               `json:"limit"`
+		Backend  tcprelay.Backend  `json:"backend"`
 	}
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
 	if decodeJSONLimit(r, &q, 2048) != nil || !q.Backend.Valid() {
@@ -270,11 +274,11 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
     AND (t.payload_json->'site') IS NOT DISTINCT FROM r.site AND coalesce(t.payload_json->>'backend','systemd')=r.backend AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
     ORDER BY t.created_at DESC LIMIT 1) w ON true
   WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&primary, &page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy)
-		if err != nil {
-			fail(404, "Relay не найден")
+		if errors.Is(err, sql.ErrNoRows) {
+			fail(404, "Ретранслятор не найден")
 			return
 		}
-		if len(page) > 0 && json.Unmarshal(page, &item.Site) != nil {
+		if err != nil || len(page) > 0 && json.Unmarshal(page, &item.Site) != nil {
 			storageFailure(w)
 			return
 		}
@@ -306,7 +310,7 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 		fail(400, "Неизвестная операция")
 		return
 	}
-	job := setupJob{api: a, project: pid, node: q.ID, op: op, q: setupRequest{RelayBackend: q.Backend, NodePort: q.Port, RelayLimit: q.Limit, RelayTarget: q.Target}}
+	job := setupJob{relayExpected: q.Expected, api: a, project: pid, node: q.ID, op: op, q: setupRequest{RelayBackend: q.Backend, NodePort: q.Port, RelayLimit: q.Limit, RelayTarget: q.Target}}
 	if action == "relay-site" {
 		job.relayPage = q.Page
 	}

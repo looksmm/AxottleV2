@@ -19,8 +19,15 @@ const scope = {
   readOnly: false,
   canSelectRelay: true,
 };
-const make = { id: () => 'new-id', edge: (source, target) => ({ id: source + '>' + target, source, target }) };
-const node = (id, blockType, payload = {}) => ({ id, position: { x: 0, y: 0 }, data: { blockType, payload } });
+const make = {
+  id: () => 'new-id',
+  edge: (source, target) => ({ id: source + '>' + target, source, target }),
+};
+const node = (id, blockType, payload = {}) => ({
+  id,
+  position: { x: 0, y: 0 },
+  data: { blockType, payload },
+});
 const sample = {
   nodes: [
     node('root', 'gateway_root'),
@@ -63,7 +70,15 @@ test('The catalog defines all Flow presets and creates fresh data and appropriat
 });
 
 test('Neither a click nor forged drag data can add protected blocks or bypass scope', () => {
-  for (const key of ['__proto__', 'internet', 'gateway', 'gateway_root', 'pool_output', 'route_rule', 'tcp_relay'])
+  for (const key of [
+    '__proto__',
+    'internet',
+    'gateway',
+    'gateway_root',
+    'pool_output',
+    'route_rule',
+    'tcp_relay',
+  ])
     assert.equal(insert(key), null);
   for (const item of blocks) assert.equal(insert(item.key, { readOnly: true }), null);
   assert.equal(insert('entry_node', { standalone: true }), null);
@@ -123,7 +138,8 @@ test('Manual relay connections have one gateway and one entry, in either edit or
   assert(!relayLinkAllowed(nodes, [], make.edge('new-id', 'z')));
   assert(!relayLinkAllowed(nodes, [], make.edge('e', 'new-id')));
 });
-const fixture = process.env.AXOTTLE_UI_185_FIXTURE;
+const fixture = process.env.AXOTTLE_UI_BASE || process.env.AXOTTLE_UI_185_FIXTURE;
+const adapter = process.env.AXOTTLE_CLIENT_MODULE;
 test(
   'Native Flow palette saves real nodes and edges, including roundtrip, conflict and removal',
   { skip: !fixture || !process.env.AXOTTLE_TEST_BROWSER },
@@ -226,7 +242,14 @@ test(
       errors = [],
       otherWrites = [];
     let conflict = false;
-    const site = {target_id:'ru',port:443,backend:'nginx',domains:['relay.example.org'],updated_at:'2026-01-01T00:00:00Z',can_site:true};
+    const site = {
+      target_id: 'ru',
+      port: 443,
+      backend: 'nginx',
+      domains: ['relay.example.org'],
+      updated_at: '2026-01-01T00:00:00Z',
+      can_site: true,
+    };
     const siteChanges = [];
     const browser = await chromium.launch();
     try {
@@ -241,11 +264,18 @@ test(
         const u = new URL(r.request().url()),
           k = u.pathname;
         if (u.host !== 'test.invalid') return r.abort();
+        if (k === '/axottle-assets/flow-tools.js')
+          return r.fulfill({
+            contentType: 'text/javascript',
+            body: adapter ? fs.readFileSync(adapter) : 'export const panelFetch = window.fetch.bind(window);',
+          });
         if (k.startsWith('/api/')) {
           if (r.request().method() !== 'GET' && k.startsWith('/api/v1/connection-units/')) {
             if (!k.endsWith('/graph')) otherWrites.push(k);
             else {
               assert.equal(r.request().method(), 'PUT');
+              if (adapter)
+                assert.equal(r.request().headers()['x-axottle-graph-stamp'], 'revision-' + writes.length);
               const doc = r.request().postDataJSON();
               if (conflict) return r.fulfill({ status: 409, json: { error: 'Вход изменился' } });
               assert.equal(doc.relay_graph_version, 1);
@@ -254,12 +284,12 @@ test(
             }
           }
           if (k.endsWith('/configurator')) assert.equal(u.searchParams.get('relay_scope'), 'project');
-          if(k.endsWith('/install/relay-status')) return r.fulfill({json:site});
-          if(k.endsWith('/install/relay-site')){
-            const body=r.request().postDataJSON();
+          if (k.endsWith('/install/relay-status')) return r.fulfill({ json: site });
+          if (k.endsWith('/install/relay-site')) {
+            const body = r.request().postDataJSON();
             siteChanges.push(body);
-            site.site=body.page.site;
-            return r.fulfill({json:{ok:true}});
+            site.site = body.page.site;
+            return r.fulfill({ json: { ok: true } });
           }
           const fixtures = {
             '/api/v1/node-groups/p1': {
@@ -294,7 +324,10 @@ test(
             },
             '/api/v1/core/status': { status: 'ok', native_engine: true },
           };
-          return r.fulfill({ json: fixtures[k] || {} });
+          return r.fulfill({
+            headers: k.endsWith('/graph') ? { 'X-Axottle-Graph-Stamp': 'revision-' + writes.length } : {},
+            json: fixtures[k] || {},
+          });
         }
         const f = path.join(ui, k.startsWith('/new/connection-units/') ? '/new/connection-units/_.html' : k);
         if (fs.existsSync(f) && fs.statSync(f).isFile()) return r.fulfill({ path: f });
@@ -307,9 +340,12 @@ test(
       const palette = page.locator('[data-flow-palette="axottle"]');
       const modal = page.locator('[role="dialog"],dialog').first();
       const saved = async (action) => {
-        const response = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/graph'), {
-          timeout: 6500,
-        });
+        const response = page.waitForResponse(
+          (r) => r.request().method() === 'PUT' && r.url().endsWith('/graph'),
+          {
+            timeout: 6500,
+          },
+        );
         await Promise.all([response, action()]);
       };
       const node = (id) => page.locator('.react-flow__node[data-id="' + id + '"]');
@@ -331,29 +367,24 @@ test(
       assert.equal(await palette.locator('[data-onboarding="canvas.palette.entry_node"]').isDisabled(), true);
       assert.equal(await node('r').locator('.react-flow__handle').count(), 2);
       await card.dblclick();
-      await modal.getByText('Nginx Stream на холсте').waitFor();
-      await modal.getByText(/Адрес в подписке relay\.example\.org:443/).waitFor();
-      await modal.getByText(/REALITY SNI test\.example/).waitFor();
-      await modal.locator('summary').click();
-      await modal.getByText('Inkdown',{exact:true}).first().waitFor();
-      page.once('dialog',d=>d.dismiss());
-      await button('Включить страницу',modal).click();
-      assert.equal(siteChanges.length,0);
-      page.once('dialog',d=>d.accept());
-      await button('Включить страницу',modal).click();
-      await modal.locator('summary').filter({hasText:'relay.example.org'}).waitFor();
-      assert.deepEqual(siteChanges,[{node_id:'wl',page:{enabled:true,expected_updated_at:site.updated_at,site:{domain:'relay.example.org',template:'inkdown',unknown:'reject'}}}]);
-      page.once('dialog',d=>d.accept());
-      await button('Отключить страницу',modal).click();
-      await button('Включить страницу',modal).waitFor();
-      assert.equal(siteChanges[1].page.site,null);
+      await modal.getByText('Nginx Stream', { exact: true }).first().waitFor();
+      await modal.getByText('relay.example.org:443', { exact: true }).waitFor();
+      await modal.getByText('test.example', { exact: true }).waitFor();
+      assert.equal(
+        await modal.getByRole('link', { name: /Сервисы ноды/ }).getAttribute('href'),
+        '/new/nodes/wl?tab=services',
+      );
+      assert.equal(await modal.locator('summary').count(), 0);
+      assert.deepEqual(siteChanges, []);
       await button('Отмена', modal).click();
       assert.deepEqual(writes, []);
       await card.click();
       await saved(() => button('Удалить блок').click());
       assert.deepEqual(links(), ['e>z']);
       assert(!graph.blocks.some((n) => n.type === 'tcp_relay'));
-      await saved(() => button('Nginx Stream', palette).dragTo(canvas, { targetPosition: { x: 220, y: 108 } }));
+      await saved(() =>
+        button('Nginx Stream', palette).dragTo(canvas, { targetPosition: { x: 220, y: 108 } }),
+      );
       assert.equal(await modal.count(), 0);
       assert.deepEqual(links(), ['e>z']);
       const draft = graph.blocks.find((n) => n.type === 'tcp_relay');
@@ -395,7 +426,7 @@ test(
       assert.equal(sys.status, 'incomplete');
       assert.equal(graph.edges.length, 3);
       await node(sys.id).dblclick();
-      await modal.getByText('systemd на холсте').waitFor();
+      await modal.getByText('systemd', { exact: true }).first().waitFor();
       await modal.locator('[aria-label="Сервер и порт"]').first().click();
       await page.getByText('WL-3 · TCP/443', { exact: true }).last().click();
       await saved(() => button('Сохранить', modal).click());

@@ -16,6 +16,16 @@ dialog.axo-transit {
   font-family: var(--axo-font-sans);
   overflow: auto;
 }
+dialog.axo-transit.axo-confirm {
+  width: min(440px, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+}
+.axo-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
 dialog.axo-transit::backdrop {
   background: rgba(10, 10, 14, 0.56);
   backdrop-filter: blur(4px);

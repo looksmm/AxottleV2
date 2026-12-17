@@ -6,9 +6,7 @@
     80349(module, exports, require) {
       require.r(exports);
       require.d(exports, { default: () => Page });
-      function Page() {
-        return require(0x173b3).jsx('axottle-geo-assets', {});
-      }
+      const Page = exportedPage('axottle-geo-assets', require);
     },
     35533(module, exports, require) {
       Promise.resolve().then(require.bind(require, 80349));

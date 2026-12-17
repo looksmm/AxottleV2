@@ -108,11 +108,12 @@ function cfgPresetEditor(root,save) {
     const button=flowButton(title,action==='delete'?'danger':'outline','md');
     button.dataset.preset=action;
     actions.push(button);
-    button.addEventListener('click',()=>{
-      if(!select.value || busy)return;
-      if(action==='delete' && !window.confirm('Удалить шаблон «'+select.value+'» из проекта? Настройки Flow сохранятся.'))return;
-      if(action==='update' && !window.confirm('Заменить шаблон «'+select.value+'» сохранёнными настройками этого Flow?'))return;
-      save({preset:{action,name:select.value}});
+    button.addEventListener('click',async()=>{
+      const name=select.value;
+      if(!name || busy)return;
+      if(action==='delete' && !await flowConfirm(button,'Удалить шаблон','Шаблон «'+name+'» исчезнет из проекта. Настройки Flow сохранятся.','Удалить'))return;
+      if(action==='update' && !await flowConfirm(button,'Обновить шаблон','Заменить шаблон «'+name+'» сохранёнными настройками этого Flow?','Обновить',false))return;
+      if(!busy && select.value===name)save({preset:{action,name}});
     });
     row.append(button);
   }
