@@ -21,7 +21,7 @@ type Site struct {
 }
 
 func (s Site) Valid() bool {
-	return len(s.Domain) <= 253 && domain.MatchString(s.Domain) && !strings.HasSuffix(s.Domain, ".local") && !strings.HasSuffix(s.Domain, ".internal") &&
+	return validName(s.Domain) &&
 		(s.Unknown == "reject" || s.Unknown == "local") && selfsteal.Files(s.Template) != nil
 }
 func (c Config) SiteAllowed() bool {

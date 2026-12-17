@@ -185,6 +185,8 @@ func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg str
 	field := "assigned_node_ids"
 	if code == "flow.entry_port_conflict" {
 		field = "transport"
+	} else if code == "flow.relay_path" {
+		field = "relay_id"
 	}
 	issues, _ := doc["issues"].([]map[string]any)
 	doc["issues"] = append(issues, map[string]any{"code": code, "field": field, "severity": severity, "message": msg, "block_id": parent, "params": map[string]any{"block_ids": []string{block}, "node_id": n.ID, "node_name": n.Name}})
@@ -208,6 +210,13 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 		}
 	}
 	if r.Method == http.MethodPost {
+		for _, path := range p.RelayPaths {
+			if b, ok := p.Relays[path.Target]; ok {
+				if err := b.CheckAddress(ctx, s.lookupRelay); err != nil {
+					bindingIssue(doc, nodeMeta{ID: b.ID, Name: b.Name}, path.Block, "flow.relay_path", "error", err.Error())
+				}
+			}
+		}
 		conn, url, token, e := s.loadRemnawaveConnection(ctx, s.Database, project)
 		if e != nil {
 			bindingIssue(doc, nodeMeta{}, "", "flow.profile_conflict", "error", "Не удалось загрузить подключение Remnawave. Проверьте настройки проекта.")

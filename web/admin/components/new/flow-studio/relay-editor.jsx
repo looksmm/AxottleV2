@@ -386,7 +386,7 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
               options={choices.map((o) => ({
                 value: o.id,
                 label: o.name + ' · TCP/' + o.port,
-                hint: o.listen_ip + ' → ' + o.bridge,
+                hint: (o.client_address || o.listen_ip) + ' → ' + o.bridge,
               }))}
               onChange={(id) => {
                 setSelected(id);
@@ -414,6 +414,10 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
           {match && (
             <p>
               {match.name} → {match.bridge}
+              <br />
+              {t('Адрес в подписке', 'Subscription address')} {match.client_address || match.listen_ip}:{match.port}
+              <br />
+              REALITY SNI {match.server_name}
             </p>
           )}
           {match?.backend === 'nginx' && match.port === 443 && canEdit && (

@@ -381,13 +381,14 @@ type localJob struct {
 	expires                                             time.Time
 }
 type LocalReality struct {
-	probeRelay func(context.Context, tcprelay.Binding) error
-	Secrets    *secretstore.Service
-	Database   *sql.DB
-	PostTask   func(*http.Request, string, any, any) int
-	mu         sync.Mutex
-	jobs       map[string]*localJob
-	previews   map[planKey]*preflightRun
+	lookupRelay func(context.Context, string) ([]string, error)
+	probeRelay  func(context.Context, tcprelay.Binding) error
+	Secrets     *secretstore.Service
+	Database    *sql.DB
+	PostTask    func(*http.Request, string, any, any) int
+	mu          sync.Mutex
+	jobs        map[string]*localJob
+	previews    map[planKey]*preflightRun
 }
 
 func (s *LocalReality) localPlan(r *http.Request, read Reader, flow string, diagnostic bool) (realityPlan, []localSelection, int) {

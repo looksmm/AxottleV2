@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -60,7 +59,7 @@ func Public(ip string) bool {
 func (c Config) Valid() bool {
 	return c.SiteAllowed() && c.Backend.Valid() && Public(c.ListenIP) && Public(c.TargetIP) && c.TargetIP != c.ListenIP &&
 		(c.Port == 443 || c.Port >= 1024 && c.Port <= 65535) && c.Limit >= 16 && c.Limit <= 4096 &&
-		len(c.ServerName) <= 253 && domain.MatchString(c.ServerName) && !strings.HasSuffix(c.ServerName, ".local") && !strings.HasSuffix(c.ServerName, ".internal")
+		validName(c.ServerName)
 }
 
 // Probe the certificate through a specific listener, without DNS substitution,

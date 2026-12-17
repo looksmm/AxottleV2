@@ -545,6 +545,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if !slices.Contains(entryProfile.NodeIDs, id) {
 			return true, tcprelay.ErrBinding
 		}
+		if err := b.CheckAddress(ctx, s.lookupRelay); err != nil {
+			return true, err
+		}
 		if err := probe(ctx, b); err != nil {
 			return true, fmt.Errorf("Relay %s: %w", b.Name, err)
 		}
@@ -2426,7 +2429,7 @@ func validRelayEntry(in map[string]any, b tcprelay.Binding, n nodeMeta) bool {
 }
 func (p *pushedEntry) setRelay(b tcprelay.Binding) {
 	p.RelayID = b.ID
-	p.HostAddress = b.ListenIP
+	p.HostAddress = b.Address()
 	p.HostPort = b.Port
 	p.SNI = b.ServerName
 }

@@ -84,8 +84,8 @@ function mountTCPRelay(container,node) {
         },'primary');
         return;
       }
-      body.append(element('strong',d.listen_ip+':'+d.port+' → '+d.server_name+':443'),
-        element('p','Мост '+d.target_ip+' · до '+d.limit+' соединений · TCP NoDelay','xj-muted'),
+      body.append(element('strong',(d.client_address||d.listen_ip)+':'+d.port+' → '+d.server_name+':443'),
+        element('p','Слушает '+d.listen_ip+' · мост '+d.target_ip+' · до '+d.limit+' соединений · TCP NoDelay','xj-muted'),
         element('p','Для изменения моста или порта сначала отключите службу. Действующие привязки Flow защищены.','xj-muted'));
       if(d.state!=='removing'){
         const hint=element('p','','xj-muted');

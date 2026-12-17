@@ -164,13 +164,23 @@ function adapt(name, s, renamed) {
   return s;
 }
 function migrate(root, dest) {
+  const withSite = fs.existsSync(path.join(root, '_next/static/chunks/8944.c506fbb02272094e.js'));
   const nativeInspector = fs.existsSync(path.join(root, '_next/static/chunks/8944.894fc6c4e7235221.js'));
   const unified = fs.existsSync(path.join(root, '_next/static/chunks/8944.c69c09c24f2079d6.js'));
   const hasRelay = fs.existsSync(path.join(root, '_next/static/chunks/8944.5e0934e2e769e0c6.js'));
   prepareExport(root, dest, {
     required: 'new/connection-units/_.html',
     removed: [],
-    inputs: nativeInspector
+    inputs: withSite ? {
+      canvas: [
+        '_next/static/chunks/8944.c506fbb02272094e.js',
+        'c506fbb02272094eeb0b03d624b32421fc86bfe145f34986208bf74d11e51f03',
+      ],
+      runtime: [
+        '_next/static/chunks/webpack-8273c45fa1699720.js',
+        '8273c45fa16997203dc931e1a15e2f5f0196d533251f830f517e83de94fd056f',
+      ],
+    } : nativeInspector
       ? {
           canvas: [
             '_next/static/chunks/8944.894fc6c4e7235221.js',

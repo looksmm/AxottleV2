@@ -247,27 +247,29 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 	}
 	if action == "relay-status" {
 		var item struct {
-			Domains     []string `json:"domains"`
-			CanSite     bool     `json:"can_site"`
-			Pending     bool     `json:"site_pending"`
-			SiteHealthy *bool    `json:"site_healthy,omitempty"`
-			Target      string   `json:"target_id"`
-			Conn        string   `json:"connection_id"`
-			State       string   `json:"state"`
+			ClientAddress string   `json:"client_address,omitempty"`
+			Domains       []string `json:"domains"`
+			CanSite       bool     `json:"can_site"`
+			Pending       bool     `json:"site_pending"`
+			SiteHealthy   *bool    `json:"site_healthy,omitempty"`
+			Target        string   `json:"target_id"`
+			Conn          string   `json:"connection_id"`
+			State         string   `json:"state"`
 			tcprelay.Config
 			Updated time.Time  `json:"updated_at"`
 			Checked *time.Time `json:"checked_at,omitempty"`
 			Healthy *bool      `json:"healthy,omitempty"`
 		}
+		var primary string
 		var page []byte
-		err := a.db.QueryRowContext(ctx, `SELECT r.site,r.site_pending IS NOT NULL,(w.result_json->>'site_ok')::boolean,r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
+		err := a.db.QueryRowContext(ctx, `SELECT coalesce(n.domain,''),r.site,r.site_pending IS NOT NULL,(w.result_json->>'site_ok')::boolean,r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
   w.finished_at, w.status='succeeded' AND coalesce(w.result_json->>'verified','false')='true'
   FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
   LEFT JOIN LATERAL (SELECT t.finished_at,t.status,t.result_json FROM agent_tasks t
     WHERE t.node_id=n.id AND t.kind='relay.inspect' AND t.created_by='axottle-watch'
     AND (t.payload_json->'site') IS NOT DISTINCT FROM r.site AND coalesce(t.payload_json->>'backend','systemd')=r.backend AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
     ORDER BY t.created_at DESC LIMIT 1) w ON true
-  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy)
+  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&primary, &page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy)
 		if err != nil {
 			fail(404, "Relay не найден")
 			return
@@ -276,6 +278,11 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 			storageFailure(w)
 			return
 		}
+		var site string
+		if item.Site != nil {
+			site = item.Site.Domain
+		}
+		item.ClientAddress = tcprelay.ClientDomain(primary, site)
 		item.CanSite = op.Can("selfsteal.manage") && item.Backend == tcprelay.Nginx && item.Port == 443 && item.State == "verified"
 		if item.CanSite {
 			item.Domains, err = relayDomains(ctx, a.db, q.ID, item.ServerName)

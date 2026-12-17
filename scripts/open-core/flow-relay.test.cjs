@@ -206,6 +206,7 @@ test(
           bridge: 'RU-5',
           backend: 'nginx',
           listen_ip: '192.0.2.4',
+          client_address: 'relay.example.org',
           port: 443,
           server_name: 'test.example',
         },
@@ -331,6 +332,8 @@ test(
       assert.equal(await node('r').locator('.react-flow__handle').count(), 2);
       await card.dblclick();
       await modal.getByText('Nginx Stream на холсте').waitFor();
+      await modal.getByText(/Адрес в подписке relay\.example\.org:443/).waitFor();
+      await modal.getByText(/REALITY SNI test\.example/).waitFor();
       await modal.locator('summary').click();
       await modal.getByText('Inkdown',{exact:true}).first().waitFor();
       page.once('dialog',d=>d.dismiss());

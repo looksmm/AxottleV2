@@ -158,7 +158,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&host); err != nil {
 				t.Error(err)
 			}
-			if expectRelay.Load() && (host.Address != "1.1.1.1" || host.SNI != "entry.example" || host.Port != 8443) {
+			if expectRelay.Load() && (host.Address != "relay.example" || host.SNI != "entry.example" || host.Port != 8443) {
 				t.Errorf("wrong relay delivery %q %q %d", host.Address, host.SNI, host.Port)
 			}
 			if host.Fingerprint != "edge" {
@@ -354,7 +354,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	fixtureSQL(t, db, tcprelay.Schema)
 	fixtureSQL(t, db, `
  UPDATE nodes SET ip='5.6.7.8' WHERE id='node';
- INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,node_type,runtime_mode,node_port) VALUES('relay','project','1.1.1.1','WL','','axottle_managed','active','conn','relay','systemd_relay',8443);
+ INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,node_type,runtime_mode,node_port) VALUES('relay','project','1.1.1.1','WL','Relay.Example.','axottle_managed','active','conn','relay','systemd_relay',8443);
  INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('a','node','h1','online',now()),('b','relay','h2','online',now());
  INSERT INTO core_tcp_relays VALUES('relay','node','1.1.1.1',8443,'5.6.7.8','entry.example',256,'verified',now(),'nginx');
  UPDATE node_config_contributions SET body_fragment_json='{"inbounds":[{"port":443,"protocol":"vless","streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverNames":["entry.example"]}}}]}' WHERE profile_role='entry' AND status='active' AND node_id='node'`)
@@ -386,6 +386,21 @@ func TestRestoreCompileAndApply(t *testing.T) {
 		t.Fatal("changed service", stale.Code, stale.Body)
 	}
 	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='nginx'`)
+	fixtureSQL(t, db, `UPDATE nodes SET domain='other.example' WHERE id='relay'`)
+	if stale := apply(); stale.Code != 409 || mutations.Load() != prior {
+		t.Fatal("changed relay address", stale.Code, stale.Body)
+	}
+	fixtureSQL(t, db, `UPDATE nodes SET domain='relay.example' WHERE id='relay'`)
+	service.lookupRelay = func(_ context.Context, host string) ([]string, error) {
+		if host != "relay.example." {
+			t.Fatal(host)
+		}
+		return []string{"1.1.1.2"}, nil
+	}
+	if stale := apply(); stale.Code < 400 || mutations.Load() != prior || !strings.Contains(stale.Body.String(), "relay.example") {
+		t.Fatal("wrong DNS", stale.Code, stale.Body)
+	}
+	service.lookupRelay = func(_ context.Context, host string) ([]string, error) { return []string{"1.1.1.1"}, nil }
 	expectRelay.Store(true)
 	service.probeRelay = func(_ context.Context, b tcprelay.Binding) error {
 		if b.ID != "relay" || b.Target != "node" || b.Backend != "nginx" {
@@ -397,7 +412,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 		t.Fatal("relay apply", res.Code, res.Body)
 	}
 	var delivered bool
-	if err := db.QueryRow(`SELECT EXISTS(SELECT FROM connection_bundles b JOIN connection_bundle_versions v ON b.active_version_id=v.id JOIN flow_generated_resources r ON r.version_id=v.id WHERE b.id='flow' AND r.metadata_json->>'tcp_relay_id'='relay' AND r.metadata_json->>'node_id'='node' AND v.graph_snapshot_json->'blocks' @> '[{"type":"tcp_relay"}]')`).Scan(&delivered); err != nil || !delivered {
+	if err := db.QueryRow(`SELECT EXISTS(SELECT FROM connection_bundles b JOIN connection_bundle_versions v ON b.active_version_id=v.id JOIN flow_generated_resources r ON r.version_id=v.id WHERE b.id='flow' AND r.metadata_json->>'tcp_relay_id'='relay' AND r.metadata_json->>'client_address'='relay.example' AND r.metadata_json->>'client_sni'='entry.example' AND r.metadata_json->>'node_id'='node' AND v.graph_snapshot_json->'blocks' @> '[{"type":"tcp_relay"}]')`).Scan(&delivered); err != nil || !delivered {
 		t.Fatal("published path missing", err)
 	}
 }
