@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/looksmm/axottle/internal/tcprelay"
 	"io"
 	"net"
 	"net/http"
@@ -20,13 +21,14 @@ import (
 )
 
 type nodeInstaller struct {
-	ctx    context.Context
-	origin string
-	bundle func(context.Context, string) (io.Reader, error)
-	dial   func(context.Context, string, string) (net.Conn, error)
-	lookup func(context.Context, string) ([]string, error)
-	slots  chan struct{}
-	rw     *http.Client
+	verifyRelay func(context.Context, tcprelay.Config) error
+	ctx         context.Context
+	origin      string
+	bundle      func(context.Context, string) (io.Reader, error)
+	dial        func(context.Context, string, string) (net.Conn, error)
+	lookup      func(context.Context, string) ([]string, error)
+	slots       chan struct{}
+	rw          *http.Client
 }
 
 func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revision string) {
@@ -34,7 +36,8 @@ func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revisio
 		return
 	}
 	a.install = &nodeInstaller{ctx: ctx, origin: strings.TrimSuffix(origin, "/"), bundle: nativeagent.SSHBundle(build, revision),
-		dial: (&net.Dialer{}).DialContext, lookup: net.DefaultResolver.LookupHost, slots: make(chan struct{}, 4),
+		verifyRelay: func(ctx context.Context, c tcprelay.Config) error { return c.Probe(ctx, true) },
+		dial:        (&net.Dialer{}).DialContext, lookup: net.DefaultResolver.LookupHost, slots: make(chan struct{}, 4),
 		rw: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	// A live SSH session cannot survive a Core restart. Close interrupted runs,
 	// never replay a credential or automatically issue another invitation.
@@ -76,12 +79,14 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
-	Primary bool         `json:"use_primary"`
-	Standby bool         `json:"standby"`
-	SSHFrom []netip.Addr `json:"ssh_sources"`
-	APIFrom []netip.Addr `json:"api_sources"`
-	UFW     bool         `json:"setup_ufw"`
-	Inkdown bool         `json:"publish_inkdown"`
+	RelayTarget string       `json:"relay_target_id"`
+	RelayLimit  int          `json:"relay_limit"`
+	Primary     bool         `json:"use_primary"`
+	Standby     bool         `json:"standby"`
+	SSHFrom     []netip.Addr `json:"ssh_sources"`
+	APIFrom     []netip.Addr `json:"api_sources"`
+	UFW         bool         `json:"setup_ufw"`
+	Inkdown     bool         `json:"publish_inkdown"`
 	setupSSH
 	Notes    string            `json:"notes"`
 	Name     string            `json:"name"`
@@ -143,7 +148,12 @@ func (q setupRequest) valid() bool {
 	if q.Standby && !q.Primary || q.Primary && (q.Mode != "create_new" || q.Profile != "" || len(q.Inbounds) > 0 || q.NodePort == 1234 || q.Port == 1234) {
 		return false
 	}
+	if q.Mode != "relay" && (q.RelayTarget != "" || q.RelayLimit != 0) {
+		return false
+	}
 	switch q.Mode {
+	case "relay":
+		return agentIDPattern.MatchString(q.RelayTarget) && q.Node == "" && q.Profile == "" && len(q.Inbounds) == 0 && q.Cert == "none" && q.DNS == "manual" && !q.Primary && !q.Standby && q.NodePort != q.Port && tcprelay.Public(q.IP) && (q.NodePort == 443 || q.NodePort >= 1024 && q.NodePort <= 65535) && q.RelayLimit >= 16 && q.RelayLimit <= 4096
 	case "create_new":
 		return q.Node == "" && (q.Primary || agentIDPattern.MatchString(q.Profile)) && q.NodePort > 0 && q.NodePort <= 65535 && q.NodePort != q.Port && len(q.Inbounds) <= 256
 	case "attach_existing":
@@ -169,6 +179,10 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	pid, allowed := a.requestProjectID(r.Context(), op, r)
 	if !allowed || pid == "" || !canSetup(op) {
 		fail(403, "Нужны права на создание, просмотр и управление нодами и управление Remnawave в выбранном проекте.")
+		return
+	}
+	if strings.HasPrefix(action, "relay-") {
+		a.handleRelay(w, r, op, pid, action)
 		return
 	}
 	if action == "sources" {
@@ -267,6 +281,10 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	dns := s.dns(ctx, q)
+	if q.Mode == "relay" && q.Domain != "" && (!dns.Ready || len(dns.Addresses) != 1 || dns.Addresses[0] != q.IP) {
+		fail(422, "Укажите одну A-запись на адрес Relay или оставьте домен пустым.")
+		return
+	}
 	if !dns.Ready && (q.Cert == "auto_issue" || q.DNS == "cloudflare_auto") {
 		fail(422, "Повторите проверку DNS. "+dns.Message)
 		return
@@ -341,6 +359,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 }
 
 type setupJob struct {
+	relay                                tcprelay.Config
 	ports                                []setupPort
 	siteRequest                          *http.Request
 	registration                         bool
@@ -383,6 +402,9 @@ func (j *setupJob) steps() []setupStep {
 		{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
 		{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat},
 	}
+	if j.q.Mode == "relay" {
+		return append(steps, setupStep{"relay.apply", "Установка TCP-ретранслятора и проверка TLS через мост", j.installRelay})
+	}
 	if j.q.UFW {
 		steps = append(steps, setupStep{"ufw.bootstrap", "Настройка UFW и проверка доступа SSH", j.setupUFW})
 	}
@@ -419,10 +441,10 @@ func (j *setupJob) reserve(ctx context.Context) error {
 		return e
 	}
 	rows, e := tx.QueryContext(ctx, `SELECT id,coalesce(management_mode,''),status,coalesce(remnawave_node_id,''),coalesce(connection_id,''),coalesce(project_id,''),
- (ip=$1 AND domain=$2 AND name=$5 AND EXISTS(SELECT 1 FROM node_install_recipes r WHERE r.node_id=n.id AND mode='native_ssh' AND status='failed')),
+ (ip=$1 AND domain=$2 AND name=$5 AND (node_type='relay')=$6 AND EXISTS(SELECT 1 FROM node_install_recipes r WHERE r.node_id=n.id AND mode='native_ssh' AND status='failed')),
  EXISTS(SELECT 1 FROM agents WHERE node_id=n.id), EXISTS(SELECT 1 FROM node_install_recipes WHERE node_id=n.id AND status='running')
  FROM nodes n WHERE status<>'removed' AND
- (ip=$1 OR ($2<>'' AND lower(domain)=$2) OR ($3<>'' AND remnawave_node_id=$3) OR (project_id=$4 AND lower(name)=lower($5))) FOR UPDATE`, q.IP, q.Domain, q.Node, j.project, q.Name)
+ (ip=$1 OR ($2<>'' AND lower(domain)=$2) OR ($3<>'' AND remnawave_node_id=$3) OR (project_id=$4 AND lower(name)=lower($5))) FOR UPDATE`, q.IP, q.Domain, q.Node, j.project, q.Name, q.Mode == "relay")
 	if e != nil {
 		return e
 	}
@@ -435,7 +457,7 @@ func (j *setupJob) reserve(ctx context.Context) error {
 			return e
 		}
 		attach := q.Mode == "attach_existing" && status == "imported" && mgmt == "unmanaged"
-		retry = retry && q.Mode == "create_new" && mgmt == "managed" && status == "active"
+		retry = retry && (q.Mode == "create_new" || q.Mode == "relay") && mgmt == "managed" && status == "active"
 		if reuse || agent || running || !(attach || retry) || conn != q.Conn || remote != q.Node || p != j.project || !j.op.Can("nodes.edit") {
 			return errSetupConflict
 		}
@@ -446,13 +468,22 @@ func (j *setupJob) reserve(ctx context.Context) error {
 		return e
 	}
 	if !reuse {
+		nodeType, runtimeMode := "worker", "remnanode_docker"
+		if q.Mode == "relay" {
+			nodeType, runtimeMode = "relay", "systemd_relay"
+		}
 		loc, _ := json.Marshal(q.Location)
 		_, e = tx.ExecContext(ctx, `INSERT INTO nodes(id,project_id,name,display_name,ip,domain,dns_mode,cert_mode,ssh_user,ssh_port,ssh_auth_mode,
     node_port,connection_id,remnawave_node_id,config_profile_uuid,status,management_mode,traffic_status,agent_status,health_status,
     country_code,country_name,city,location_json,node_type,runtime_mode,source,notes,created_at,updated_at)
-    VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,nullif($13,''),$14,'active','managed','standby','not_installed','unknown',$15,$16,$17,$18::jsonb,'worker','remnanode_docker','manual',$19,now(),now())`,
-			j.node, j.project, q.Name, q.IP, q.Domain, q.DNS, q.Cert, q.User, q.Port, q.Auth, q.NodePort, q.Conn, q.Node, q.Profile, q.Location["country_code"], q.Location["country_name"], q.Location["city"], string(loc), q.Notes)
+    VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,nullif($13,''),$14,'active','managed','standby','not_installed','unknown',$15,$16,$17,$18::jsonb,$20,$21,'manual',$19,now(),now())`,
+			j.node, j.project, q.Name, q.IP, q.Domain, q.DNS, q.Cert, q.User, q.Port, q.Auth, q.NodePort, q.Conn, q.Node, q.Profile, q.Location["country_code"], q.Location["country_name"], q.Location["city"], string(loc), q.Notes, nodeType, runtimeMode)
 		if e != nil {
+			return e
+		}
+	}
+	if q.Mode == "relay" {
+		if e = saveRelay(ctx, tx, j.node, q.RelayTarget, j.relay); e != nil {
 			return e
 		}
 	}
@@ -610,6 +641,9 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 		return nil, errors.New("Не удалось поставить задачу агенту.")
 	}
 	timeout := 10 * time.Minute
+	if strings.HasPrefix(kind, "relay.") {
+		timeout = 55 * time.Second
+	}
 	if kind == "remnanode.install" {
 		timeout = 46 * time.Minute
 	}
@@ -636,6 +670,9 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 		clean, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
 		canceled, cancelErr := j.api.db.ExecContext(clean, `UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now() WHERE id=$1 AND status IN ('pending','leased')`, id)
+		if strings.HasPrefix(kind, "relay.") && detail != "" && len(detail) <= 512 {
+			return nil, errors.New("Relay · " + detail)
+		}
 		if kind == "remnanode.install" && cancelErr == nil && oneSetupRow(canceled) {
 			return nil, errors.New("Нет подтверждения задачи " + id + ". Откройте «Добавить ноду → Незавершённые установки». Перед повтором агент проверит наличие Remnanode.")
 		}

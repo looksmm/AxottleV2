@@ -191,7 +191,10 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	command := sshReadiness
-	if q.Mode == "create_new" {
+	if q.Mode == "relay" {
+		command += "test -x /usr/lib/systemd/systemd-socket-proxyd || exit 46\n"
+	}
+	if q.Mode == "create_new" || q.Mode == "relay" {
 		command += "test ! -e /opt/remnanode/.env && test ! -e /opt/remnanode/docker-compose.yml || exit 45\n"
 	}
 	arch := make(setupTail, 6)
@@ -210,6 +213,8 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 			return "", errors.New("Нужен Linux с systemd на amd64 или arm64.")
 		case 44:
 			return "", errors.New("Сервер уже зарегистрирован. Проверьте существующую ноду.")
+		case 46:
+			return "", errors.New("Требуется Linux с systemd-socket-proxyd.")
 		case 45:
 			return "", errors.New("На сервере есть Remnanode. Выберите привязку существующей ноды.")
 		}

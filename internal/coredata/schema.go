@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/looksmm/axottle/internal/db"
+	"github.com/looksmm/axottle/internal/tcprelay"
 )
 
 //go:embed schema.sql
@@ -73,6 +74,9 @@ func Migrate(ctx context.Context, database *sql.DB) error {
 		PRIMARY KEY(project_id,flow_id,plan_id)
 	); ALTER TABLE core_flow_apply_operations ADD COLUMN IF NOT EXISTS confirmed_profiles jsonb NOT NULL DEFAULT '{}'::jsonb;
 	CREATE UNIQUE INDEX IF NOT EXISTS core_flow_apply_pending ON core_flow_apply_operations(project_id,flow_id) WHERE status='reconciliation_required'`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, tcprelay.Schema); err != nil {
 		return err
 	}
 	return tx.Commit()

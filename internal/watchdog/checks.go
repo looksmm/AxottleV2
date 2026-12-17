@@ -4,6 +4,7 @@ package watchdog
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/looksmm/axottle/internal/tcprelay"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -24,7 +25,10 @@ type service struct {
 	State string
 	At    time.Time
 }
-type inbound struct{ Port, Listen, Network string }
+type inbound struct {
+	Port, Listen, Network string
+	Relay                 *tcprelay.Config
+}
 type installation struct {
 	Backend, Interface, Port, Psiphon string
 	PsiphonPort                       string `json:"psiphon_port"`
@@ -86,7 +90,7 @@ func (n node) plan(now time.Time) ([]check, []probe) {
 	for _, name := range n.Required {
 		required[name] = true
 	}
-	if len(n.Inbounds) > 0 && !required["docker:remnanode"] {
+	if slices.ContainsFunc(n.Inbounds, func(i inbound) bool { return i.Network != "tcp_relay" }) && !required["docker:remnanode"] {
 		if s := n.Services["remnanode.service"]; s.State != "" && s.State != "absent" && n.Services["docker:remnanode"].State != "active" {
 			required["remnanode.service"] = true
 		} else {
@@ -137,7 +141,17 @@ func (n node) plan(now time.Time) ([]check, []probe) {
 		}
 	}
 	var probes []probe
-	if len(n.Inbounds) > 0 {
+	if len(n.Inbounds) == 1 && n.Inbounds[0].Network == "tcp_relay" {
+		cfg := n.Inbounds[0].Relay
+		valid := cfg != nil && cfg.Valid() && cfg.ListenIP == n.Inbounds[0].Listen && strconv.Itoa(cfg.Port) == n.Inbounds[0].Port
+		checks = append(checks, check{"inventory", "Проверьте назначение TCP-ретранслятора", now.String(), !valid})
+		if valid {
+			probes = append(probes, probe{Kind: "relay.inspect", Payload: struct {
+				tcprelay.Config
+				Agent string `json:"axottle_expected_agent_id"`
+			}{*cfg, n.AgentID}})
+		}
+	} else if len(n.Inbounds) > 0 {
 		p := probe{Kind: "listener.inspect", Binds: map[target][]string{}}
 		var targets []target
 		invalid := false
@@ -237,6 +251,14 @@ func (p probe) evaluateWithin(now time.Time, last, finished job, ttl time.Durati
 		return []check{{key, "Нет свежего результата " + p.Kind, now.String(), true}}
 	}
 	c := check{key, "Ошибка диагностики " + p.Kind, finished.ID, true}
+	if p.Kind == "relay.inspect" {
+		var res struct {
+			Verified bool `json:"verified"`
+		}
+		c.Title = "TCP-ретранслятор · сокет или TLS до моста не подтверждён"
+		c.Failed = finished.Status != "succeeded" || json.Unmarshal(finished.Result, &res) != nil || !res.Verified
+		return []check{c}
+	}
 	if finished.Status != "succeeded" {
 		return []check{c}
 	}

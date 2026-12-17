@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/looksmm/axottle/internal/tcprelay"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -149,11 +150,13 @@ func TestInstallSSHKeyMismatch(t *testing.T) {
 }
 
 func TestNodeInstallPostgres(t *testing.T) {
-	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, false, false) })
-	t.Run("standby", func(t *testing.T) { checkNodeInstall(t, true, false) })
-	t.Run("attach", func(t *testing.T) { checkNodeInstall(t, false, true) })
+	t.Run("relay", func(t *testing.T) { checkNodeInstall(t, "relay") })
+	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, "immediate") })
+	t.Run("standby", func(t *testing.T) { checkNodeInstall(t, "standby") })
+	t.Run("attach", func(t *testing.T) { checkNodeInstall(t, "attach") })
 }
-func checkNodeInstall(t *testing.T, standby, attach bool) {
+func checkNodeInstall(t *testing.T, mode string) {
+	standby, attach, relay := mode == "standby", mode == "attach", mode == "relay"
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("node_install_recipes node_install_steps node_domains node_current_status remnawave_connections agent_enrollment_tokens admins admin_projects admin_totp sessions") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
@@ -170,6 +173,11 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
  CREATE TRIGGER primary_setup_domain AFTER INSERT ON nodes FOR EACH ROW EXECUTE FUNCTION init_install_domain();`)
 	var created atomic.Int32
 	rw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if relay {
+			t.Error("relay installation contacted Remnawave")
+			w.WriteHeader(403)
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer remna-test" {
 			t.Error("wrong api credential")
 			w.WriteHeader(401)
@@ -287,7 +295,27 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		q.Cert = "existing"
 	}
 	base := "/api/v1/nodes/install/"
-	if !attach && !standby {
+	if relay {
+		exec(tcprelay.Schema)
+		exec(`CREATE TABLE node_config_contributions (LIKE public.node_config_contributions INCLUDING ALL);
+   CREATE TABLE connection_bundles (LIKE public.connection_bundles INCLUDING ALL);
+   INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,remnawave_node_id) VALUES('bridge','p','5.6.7.8','RU-test','bridge.example.org','axottle_managed','active','c','remote');
+   INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('bridge-agent','bridge','bridge-hash','online',now());
+   INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id)VALUES('flow','p','flow','applied','applied','v');
+   INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,status,body_fragment_json) VALUES('contrib','bridge','flow','v','entry','active','{"inbounds":[{"port":443,"protocol":"vless","streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverNames":["bridge.example.org"]}}}]}');`)
+		q.Mode, q.Cert, q.Profile, q.Inbounds = "relay", "none", "", nil
+		q.RelayTarget, q.RelayLimit, q.NodePort = "bridge", 256, 8443
+		s.verifyRelay = func(ctx context.Context, c tcprelay.Config) error {
+			if c.ListenIP != "1.2.3.4" || c.Port != 8443 || c.TargetIP != "5.6.7.8" || c.ServerName != "bridge.example.org" {
+				return errors.New("wrong relay probe")
+			}
+			return nil
+		}
+		if len(call("POST", base+"relay-targets", map[string]string{"connection_id": "c"}, 200)["targets"].([]any)) != 1 {
+			t.Fatal("missing relay target")
+		}
+	}
+	if !attach && !standby && !relay {
 		q.UFW = true
 		call("POST", base+"start", q, 403)
 		exec(`UPDATE admins SET permissions='["nodes.create","nodes.operate","nodes.edit","nodes.view","remnawave.manage","security.manage"]' WHERE id='admin'`)
@@ -377,6 +405,9 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 	}
 	call("POST", "/agent/v1/heartbeat", map[string]string{"version": "test"}, 200)
 	tasks := []string{"cert.issue", "remnanode.install"}
+	if relay {
+		tasks = []string{"relay.apply"}
+	}
 	if q.UFW {
 		tasks = append([]string{"ufw.bootstrap"}, tasks...)
 	}
@@ -391,7 +422,12 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		}
 		payload := task["payload"].(map[string]any)
 		res := map[string]any{"container_up": true}
-		if kind == "ufw.bootstrap" {
+		if kind == "relay.apply" {
+			if len(payload) != 6 || payload["axottle_expected_agent_id"] != registeredID || payload["target_ip"] != "5.6.7.8" || payload["port"] != float64(8443) {
+				t.Fatal("unexpected relay payload")
+			}
+			res = map[string]any{"verified": true}
+		} else if kind == "ufw.bootstrap" {
 			if payload["ssh_port"] != float64(22) || payload["node_port"] != float64(3000) || payload["http"] != true || len(payload["inbounds"].([]any)) != 2 {
 				t.Fatal("wrong firewall payload")
 			}
@@ -491,6 +527,16 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		}
 	}
 	waitRecipe(start["recipe_id"])
+	if relay {
+		if item := call("POST", base+"relay-status", map[string]string{"node_id": node}, 200); item["state"] != "verified" || item["target_id"] != "bridge" {
+			t.Fatal(item)
+		}
+		var ok bool
+		if e := db.QueryRow(`SELECT n.node_type='relay' AND n.runtime_mode='systemd_relay' AND n.remnawave_node_id IS NULL AND n.config_profile_uuid='' AND NOT EXISTS(SELECT FROM agent_tasks WHERE node_id=n.id AND kind<>'relay.apply') FROM nodes n WHERE n.id=$1`, node).Scan(&ok); e != nil || !ok {
+			t.Fatal("unexpected node roles", e)
+		}
+		return
+	}
 	if attach {
 		var ok bool
 		err := db.QueryRow(`select config_profile_uuid='manualprofile' and remnawave_node_id='registered' and status='active' and management_mode='axottle_managed' and not exists(select 1 from agent_tasks where node_id='manual') from nodes where id='manual'`).Scan(&ok)

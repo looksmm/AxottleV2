@@ -5,6 +5,7 @@ const { prepareExport } = require('./static-export.cjs');
 
 function installation(form, domain, fingerprint, active) {
   const attach = form.remnawave_attach_mode === 'attach_existing';
+  const relay = form.remnawave_attach_mode === 'relay';
   const location = {};
   for (const k of [
     'country',
@@ -30,7 +31,9 @@ function installation(form, domain, fingerprint, active) {
     location,
     connection_id: form.connection_id,
     remnawave_attach_mode: form.remnawave_attach_mode,
-    ...(attach
+    ...(relay
+      ? { relay_target_id: form.relay_target_id, relay_limit: Number(form.relay_limit), node_port: Number(form.relay_port) }
+      : attach
       ? { remnawave_node_id: form.remnawave_node_id }
       : {
           ...(form.config_profile_uuid === '@primary'
@@ -42,8 +45,8 @@ function installation(form, domain, fingerprint, active) {
           publish_inkdown: Boolean(domain && form.cert_mode === 'auto_issue' && form.publish_inkdown),
         }),
     domain,
-    dns_mode: domain ? form.dns_mode : 'manual',
-    cert_mode: domain ? form.cert_mode : 'none',
+    dns_mode: !relay && domain ? form.dns_mode : 'manual',
+    cert_mode: !relay && domain ? form.cert_mode : 'none',
   };
 }
 
@@ -92,6 +95,7 @@ function Wizard({ onClose, onCreated, ui }) {
   const sending = useRef(false);
   const conn = form.connection_id,
     attach = form.remnawave_attach_mode === 'attach_existing';
+  const relay = !resume && form.remnawave_attach_mode === 'relay';
   const domain = form.use_domain ? domainTools.NV(form.domain) : '',
     ip = form.ip.trim(),
     port = Number(form.ssh_port),
@@ -103,7 +107,11 @@ function Wizard({ onClose, onCreated, ui }) {
   const profile = profiles.find((p) => p.uuid === form.config_profile_uuid),
     existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
-  const create = !resume && !attach;
+  const create = !resume && !attach && !relay;
+  const target = rows?.targets?.find(n => n.id === form.relay_target_id);
+  const relayReady = target && ip !== target.ip && Number(form.relay_port) !== port &&
+    ui.portOK(String(form.relay_port)) && (Number(form.relay_port) === 443 || Number(form.relay_port) >= 1024) &&
+    Number.isInteger(Number(form.relay_limit)) && Number(form.relay_limit) >= 16 && Number(form.relay_limit) <= 4096;
   const automatic = !attach && profile?.uuid === '@primary';
   const active = automatic ? (resume || !form.standby ? ['@local'] : []) : manual;
   const starter = (automatic && active.length > 0) || create && profile?.name === 'Primary config' && profile.inbounds?.length === 1 &&
@@ -156,6 +164,12 @@ function Wizard({ onClose, onCreated, ui }) {
     if (!conn) return;
     let live = true;
     save(null);
+    if (relay) {
+      api.post(base+'relay-targets',{connection_id:conn}).then(data=>{
+        if(live)save({id:conn,targets:data.targets||[]});
+      }).catch(e=>{if(live){save({id:conn,targets:[]});fail(message(e));}});
+      return ()=>{live=false;};
+    }
     if (!attach) api.post(base+'sources',{connection_id:conn}).then(data=>{
       if(live&&data?.api_sources?.length)set(f=>f.connection_id!==conn||f.api_sources!==undefined?f:{...f,api_sources:data.api_sources.join(', ')});
     }).catch(()=>{});
@@ -188,7 +202,7 @@ function Wizard({ onClose, onCreated, ui }) {
     return () => {
       live = false;
     };
-  }, [conn, attach, again]);
+  }, [conn, attach, relay, again]);
   useEffect(() => {
     if (step !== 'dns' || !domain || !ip) return;
     let live = true;
@@ -299,9 +313,9 @@ function Wizard({ onClose, onCreated, ui }) {
     ],
     [
       'panel',
-      t('К какой панели привяжем ноду?', 'Select a panel'),
-      t('Выберите профиль или существующую ноду Remnawave.', 'Select a profile or existing Remnawave node.'),
-      conn && (attach ? existing : profile && ui.portOK(form.node_port) && Number(form.node_port) !== port),
+      relay ? t('Куда направлять TCP?', 'TCP destination') : t('К какой панели привяжем ноду?', 'Select a panel'),
+      relay ? t('Один порт ведёт к одному действующему мосту проекта.', 'One port connects to a single active bridge.') : t('Выберите профиль или существующую ноду Remnawave.', 'Select a profile or existing Remnawave node.'),
+      conn && (relay ? relayReady : attach ? existing : profile && ui.portOK(form.node_port) && Number(form.node_port) !== port),
     ],
     [
       'domain',
@@ -354,7 +368,7 @@ function Wizard({ onClose, onCreated, ui }) {
       t('Этапы установки появятся в журнале ноды.', 'Follow progress in the node log.'),
       true,
     ],
-  ].filter(([id]) => !resume || id === 'profile' || id === 'review');
+  ].filter(([id]) => relay ? !['domain','dns','profile'].includes(id) : !resume || id === 'profile' || id === 'review');
   const index = steps.findIndex((s) => s[0] === step);
   const valid = steps.every((s) => s[3]);
   function move(i) {
@@ -476,12 +490,33 @@ function Wizard({ onClose, onCreated, ui }) {
             retry,
           ),
         h(Name, input),
+        h(Choice,{title:t('Обычная нода','Standard node'), selected:!relay,
+          hint:t('Remnanode и профили Remnawave','Remnanode and Remnawave profiles'),
+          onSelect:()=>{if(relay)setForm({...form,remnawave_attach_mode:'create_new',use_domain:ui.defaults.use_domain});}}),
+        h(Choice,{title:t('TCP-ретранслятор','TCP relay'),selected:relay,
+          hint:t('Агент и systemd. Без Docker, Remnanode и ключей REALITY.','Agent and systemd only. No Docker, Remnanode or REALITY keys.'),
+          onSelect:()=>setForm({...form,remnawave_attach_mode:'relay',use_domain:false,relay_port:form.relay_port||443,relay_limit:form.relay_limit||256})}),
       );
       break;
     case 'access':
       body = h(Access, input);
       break;
     case 'panel':
+      if (relay) {
+        body=stack(
+          connections?.length>1 && h(Select,{ariaLabel:'Remnawave',value:conn,
+            options:connections.map(c=>({value:c.id,label:c.name})),
+            onChange:id=>setForm({...form,connection_id:id,relay_target_id:''})}),
+          !rows && note(t('Ищем действующие входы…','Loading active entries…')),
+          rows && !rows.targets?.length && stack(note(t('Нет действующих мостов VLESS XHTTP + REALITY на 443.','No active VLESS XHTTP + REALITY bridges on 443.'),'alert'),retry),
+          ...(rows?.targets||[]).map(n=>h(Choice,{key:n.id,title:n.name,selected:target?.id===n.id,
+            hint:n.domain+' · '+n.ip+':443',onSelect:()=>setForm({...form,relay_target_id:n.id})})),
+          ...[['relay_port',t('Входной порт TCP','Listening TCP port')],['relay_limit',t('Лимит соединений · 16–4096','Connection limit · 16–4096')]].map(([k,label])=>
+            h('label',{key:k,className:'flex flex-col gap-2'},label,h('input',{type:'number',className:'axo-input',value:form[k],onChange:e=>setForm({...form,[k]:e.target.value})}))),
+          note(t('Порт 443 или 1024–65535. Адрес клиента — IPv4 этой ноды. Нужен доступ извне, правила фаервола сохранятся.','Use 443 or 1024–65535. Clients use the node IPv4 address. The port must be reachable. Firewall rules stay unchanged.')),
+          target && !relayReady && note(t('Проверьте порт, лимит и адрес моста. Порт SSH занимать нельзя.','Check port, connection limit and bridge IP. Do not select SSH port.'),'alert'));
+        break;
+      }
       body = stack(
         connections?.length > 1 &&
           h(Select, {
@@ -623,6 +658,17 @@ function Wizard({ onClose, onCreated, ui }) {
       );
       break;
     case 'review': {
+      if (relay) {
+        body=stack(
+          h(Summary,{rows:[
+            [t('Имя','Name'),form.name],['SSH',user+'@'+ip+' · '+port],[t('Ключ SSH','Host key'),pin?.fingerprint],
+            ['TCP',ip+':'+form.relay_port],[t('Мост','Bridge'),target?.name+' · '+target?.ip+':443'],
+            ['SNI',target?.domain],[t('Лимит соединений','Connection limit'),String(form.relay_limit)]
+          ].map(([label,value],i)=>({label,value,id:String(i)}))}),
+          note(t('Установим подписанный агент и TCP-ретранслятор systemd. Проверим TLS до моста и через ретранслятор.','Install the signed agent and systemd relay. Verify TLS directly and through the relay.')),
+          note(t('Фаервол и подписки останутся без изменений. Выберите ретранслятор в настройках Flow после проверки.','Firewall and subscriptions stay unchanged. Select the relay in Flow settings after verification.')));
+        break;
+      }
       const values = [
         [t('Имя', 'Name'), form.name],
         ...(resume
@@ -780,14 +826,16 @@ function migrate(root, dest) {
   const flow173 = require('node:fs').existsSync(require('node:path').join(root, page173));
   const page174 = '_next/static/chunks/app/new/nodes/page-45819e0858c1c5b1.js';
   const flow174 = require('node:fs').existsSync(require('node:path').join(root, page174));
-  const current = flow174 ? page174 : flow173 ? page173 : flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
+  const page178 = '_next/static/chunks/app/new/nodes/page-73c11c428a9a7274.js';
+  const flow178 = require('node:fs').existsSync(require('node:path').join(root, page178));
+  const current = flow178 ? page178 : flow174 ? page174 : flow173 ? page173 : flow169 ? current169 : previous ? recent : upgrade ? latest : '_next/static/chunks/app/new/nodes/page-ac3c8fcd8cad07ea.js';
   const installed = require('node:fs').existsSync(require('node:path').join(root, current));
   prepareExport(root, dest, {
     required: 'new/nodes.html',
     removed: [],
     inputs: {
       nodes: installed
-        ? [current, flow174 ? '45819e0858c1c5b1daca70a92d608ffc6571cc0f077b335a8b271d8162a62f5c' : flow173 ? '080478801365cfc7d3015613d5a34072d82fe59c4ffdd7ef1678dab446fa4bd9' : flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
+        ? [current, flow178 ? '73c11c428a9a72740b10f79a16ac9634ee746d2df20084bea337f283f6a3894f' : flow174 ? '45819e0858c1c5b1daca70a92d608ffc6571cc0f077b335a8b271d8162a62f5c' : flow173 ? '080478801365cfc7d3015613d5a34072d82fe59c4ffdd7ef1678dab446fa4bd9' : flow169 ? '5841a3e9550555b7c32dd3861aee272acbd3a4c2184458d08c47d3a2921453e2' : previous ? '3700c1db0743bbd63821ee1a419220cd67bf758d42902fa9ae00545caf0c440e' : upgrade ? 'afbf1c8747d7518ab6dbdc64b037fa8e48c2dd859dbba501e85a31e5b3539734' : 'ac3c8fcd8cad07eac26f35aa9761c415bc2e80146b6e5ac530a32f5716254a87']
         : [
             '_next/static/chunks/app/new/nodes/page-ea336be39e8fb8c4.js',
             'ea336be39e8fb8c4c9d4d06f691e6e9a2435cdb25c79d2d38f615c4f49919f5a',

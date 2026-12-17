@@ -48,7 +48,7 @@ func TestAssignedOnly(t *testing.T) {
 func TestPortBindingOwnerAndFreshness(t *testing.T) {
 	now := time.Now()
 	n := online(now)
-	n.Inbounds = []inbound{{"443", "0.0.0.0", "xhttp"}, {"443", "0.0.0.0", "xhttp"}}
+	n.Inbounds = []inbound{{"443", "0.0.0.0", "xhttp", nil}, {"443", "0.0.0.0", "xhttp", nil}}
 	_, probes := n.plan(now)
 	p := probes[0]
 	b, _ := json.Marshal(p.Payload)

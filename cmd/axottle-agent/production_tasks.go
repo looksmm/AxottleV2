@@ -109,6 +109,12 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 	case "remnanode.update":
 		result.Result, err = updateRemnaNode(ctx, policy, t)
 		releaseDetail = result.Result
+	case "relay.apply", "relay.remove", "relay.inspect":
+		if header.Expected == nil {
+			err = errors.New("required relay registration missing")
+		} else {
+			result.Result, err = manageTCPRelay(ctx, policy, t)
+		}
 	case "remnanode.install":
 		result.Result, err = installRemnaNode(ctx, policy, t)
 	case "performance.check":

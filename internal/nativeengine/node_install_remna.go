@@ -71,6 +71,11 @@ func setupPanelURL(base, listener string) bool {
 
 func (j *setupJob) preparePanel(ctx context.Context) error {
 	q := &j.q
+	if q.Mode == "relay" {
+		var err error
+		j.relay, err = resolveRelay(ctx, j.api.db, j.project, q.Conn, q.IP, q.NodePort, q.RelayLimit, q.RelayTarget)
+		return err
+	}
 	_, base, token, err := j.api.resolveRemnawaveConn(ctx, j.project, q.Conn)
 	if err != nil || token == "" || !setupPanelURL(base, strings.TrimSpace(os.Getenv("AXOTTLE_REMNAWAVE_CACHE_LISTEN"))) {
 		return errors.New("Проверьте подключение Remnawave по HTTPS в выбранном проекте.")

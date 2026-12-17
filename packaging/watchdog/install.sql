@@ -54,10 +54,14 @@ SELECT n.*,
     UNION SELECT 'docker:remnanode' FROM public.agent_tasks t
     WHERE t.node_id=n.id AND t.status='succeeded' AND t.kind='remnanode.install'
       AND coalesce(t.payload_json->>'check_only','false')='false') AS required,
+  coalesce((SELECT jsonb_build_array(jsonb_build_object('port',r.port::text,'listen',r.listen_ip,'network','tcp_relay',
+      'relay',jsonb_build_object('listen_ip',r.listen_ip,'port',r.port,'target_ip',r.target_ip,'server_name',r.server_name,'limit',r.max_connections)))
+    FROM public.core_tcp_relays r JOIN public.nodes m ON m.id=r.node_id
+    WHERE r.node_id=n.id AND m.node_type='relay' AND r.state='verified'),
   (SELECT jsonb_agg(DISTINCT jsonb_build_object('port',i->>'port','listen',i->>'listen','network',i->'streamSettings'->>'network'))
    FROM public.node_config_contributions c CROSS JOIN LATERAL jsonb_array_elements(
      CASE WHEN jsonb_typeof(c.body_fragment_json->'inbounds')='array' THEN c.body_fragment_json->'inbounds' END) i
-   WHERE c.node_id=n.id AND c.status='active') AS inbounds,
+   WHERE c.node_id=n.id AND c.status='active')) AS inbounds,
   (SELECT jsonb_build_object('backend',coalesce(t.result_json->>'backend',t.payload_json->>'backend'),
        'interface',t.payload_json->>'interface','port',t.payload_json->>'port',
        'psiphon',t.payload_json->>'with_psiphon','psiphon_port',t.payload_json->>'psiphon_port')
@@ -81,7 +85,7 @@ FROM axottle_watch.managed n;
 CREATE OR REPLACE VIEW axottle_watch.jobs AS
 SELECT id,node_id,kind,payload_json,status,created_by,created_at,finished_at,result_json,agent_id
 FROM public.agent_tasks
-WHERE created_by='axottle-watch' AND kind IN ('listener.inspect','warp.status')
+WHERE created_by='axottle-watch' AND kind IN ('listener.inspect','warp.status','relay.inspect')
   AND node_id IN (SELECT id FROM axottle_watch.managed WHERE NOT paused)
   AND remnawave_connection_id IS NULL
 WITH LOCAL CHECK OPTION;

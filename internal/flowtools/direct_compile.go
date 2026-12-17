@@ -12,7 +12,9 @@ import (
 	"github.com/looksmm/axottle/internal/auth"
 	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/geoassets"
+	"github.com/looksmm/axottle/internal/tcprelay"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -141,13 +143,14 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		return nil, false
 	}
 	var cached struct {
-		PoolVersions    map[string]string   `json:"pool_versions"`
-		SiteChecks      map[string]bool     `json:"site_checks"`
-		GeoDirect       *geoassets.Policy   `json:"geo_direct"`
-		DeliveryVersion int                 `json:"delivery_version"`
-		Compiler        string              `json:"compiler"`
-		Roles           map[string]string   `json:"node_roles"`
-		Configurator    flowconfig.Settings `json:"configurator"`
+		Relays          map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
+		PoolVersions    map[string]string           `json:"pool_versions"`
+		SiteChecks      map[string]bool             `json:"site_checks"`
+		GeoDirect       *geoassets.Policy           `json:"geo_direct"`
+		DeliveryVersion int                         `json:"delivery_version"`
+		Compiler        string                      `json:"compiler"`
+		Roles           map[string]string           `json:"node_roles"`
+		Configurator    flowconfig.Settings         `json:"configurator"`
 	}
 	if json.Unmarshal([]byte(raw), &cached) != nil {
 		return nil, false
@@ -188,7 +191,8 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 			}
 		}
 		current, _, err := flowconfig.Load(ctx, db, flow)
-		if err != nil || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
+		latest, e := current.Relays.Resolve(ctx, db, project)
+		if e != nil || !maps.Equal(cached.Relays, latest) || err != nil || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
 			return nil, false
 		}
 	}
@@ -273,6 +277,8 @@ type dcPoolMember struct {
 }
 
 type dcCompileInput struct {
+	Relays       map[string]tcprelay.Binding
+	RelayError   error
 	Roles        map[string]string
 	Sites        map[string]bool
 	GeoDirect    *geoassets.Policy
@@ -519,6 +525,7 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 	if err != nil {
 		return in, true, fmt.Errorf("read flow configurator: %w", err)
 	}
+	in.Relays, in.RelayError = in.Configurator.Relays.Resolve(ctx, db, project)
 	in.Bundle.BalancerSettings = map[string]any{}
 	if balRaw != "" && balRaw != "{}" {
 		_ = json.Unmarshal([]byte(balRaw), &in.Bundle.BalancerSettings)
@@ -792,6 +799,11 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			}
 			inb, fp = buildEntryInbound(tag, eb.Data, in.Nodes[activeNids[0]], in.Configurator.Fingerprint)
 		}
+		for _, id := range activeNids {
+			if b, ok := in.Relays[id]; ok && !validRelayEntry(inb, b, in.Nodes[id]) {
+				issues = append(issues, protocolIssue(eb.ID, "Для TCP-ретранслятора нужен действующий вход моста VLESS XHTTP + REALITY на 443."))
+			}
+		}
 		entryBlockTag[eb.ID] = tag
 		entryInboundNodeIDs[tag] = activeNids
 		entryInboundBlockIDs[tag] = eb.ID
@@ -810,6 +822,14 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		}
 	}
 
+	if in.RelayError != nil {
+		issues = append(issues, protocolIssue(entryBlocks[0].ID, tcprelay.ErrBinding.Error()))
+	}
+	for id := range in.Relays {
+		if !entryNodeSet[id] {
+			issues = append(issues, protocolIssue(entryBlocks[0].ID, "Мост TCP-ретранслятора удалён из Flow. Проверьте конфигуратор."))
+		}
+	}
 	// Expand all transit_node blocks (pool-backed or direct) into entry outbounds,
 	// entry balancers, and transit profile inbounds/outbounds/rules.
 	entryOutbounds := []map[string]any{
@@ -1236,7 +1256,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	// Include delivery in the revision even for relay-only and single-entry plans.
 
 	poolVersions := poolDigests(in.Pools)
-	revBytes, _ := json.Marshal(map[string]any{
+	revData := map[string]any{
 		"delivery_version": directDeliveryVersion,
 		"pool_versions":    poolVersions,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
@@ -1247,7 +1267,11 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"balancer_settings": in.Bundle.BalancerSettings,
 		"profiles":          profiles,
 		"client_template":   clientTemplate,
-	})
+	}
+	if len(in.Relays) > 0 {
+		revData["tcp_relay_endpoints"] = in.Relays
+	}
+	revBytes, _ := json.Marshal(revData)
 	revSum := sha256.Sum256(revBytes)
 	revision := hex.EncodeToString(revSum[:])
 
@@ -1270,6 +1294,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"delivery_version": directDeliveryVersion,
 		"pool_versions":    poolVersions,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
+		"tcp_relay_endpoints":    in.Relays,
 		"revision":               revision,
 		"bundle_id":              in.Bundle.ID,
 		"version_id":             in.Bundle.DraftVersionID,

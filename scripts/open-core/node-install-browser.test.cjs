@@ -79,6 +79,7 @@ test(
             dns_addresses: [ready ? '192.0.2.1' : '1.1.1.1'],
             message: ready ? '' : 'DNS mismatch',
           },
+          '/api/v1/nodes/install/relay-targets':{targets:[{id:'bridge',ip:'192.0.2.3',name:'RU-bridge',domain:'bridge.example.org'}]},
           '/api/v1/nodes/install/sources':{api_sources:['192.0.2.9']},
           '/api/v1/nodes/install/host-key': { fingerprint: 'SHA256:' + 'x'.repeat(43) },
           '/api/v1/nodes/install/start': { id: 'checked', recipe_id: 'ok' },
@@ -188,6 +189,32 @@ test(
       ]);
       assert.deepEqual(resumed, {recipe_id:'nr_failed',failed_task_id:'tk_failed'});
       assert.equal(seen.filter((x) => x.endsWith('/host-key')).length, 1);
+      await page.goto('https://test.invalid/new/nodes');
+      await click('Добавить ноду');
+      await page.fill('#node-name','Relay-1');
+      await click('TCP-ретранслятор');
+      await next();
+      await page.fill('#node-ip','192.0.2.2');
+      await click('Пароль');
+      await page.fill('#node-ssh-password','dummy');
+      await next();
+      await click('RU-bridge');
+      await page.getByLabel('Входной порт TCP').fill('22');
+      assert(await page.getByText('Продолжить',{exact:true}).last().isDisabled());
+      await page.getByLabel('Входной порт TCP').fill('8443');
+      await next();
+      await click('Проверить ключ SSH');
+      await click('Отпечаток совпадает');
+      await next();
+      await page.getByText('192.0.2.2:8443',{exact:true}).waitFor();
+      const [req]=await Promise.all([page.waitForRequest(r=>r.url().endsWith('/install/start')),click('Запустить установку')]);
+      const body=req.postDataJSON();
+      assert.equal(body.remnawave_attach_mode,'relay');
+      assert.equal(body.relay_target_id,'bridge');
+      assert.equal(body.node_port,8443);
+      assert.equal(body.relay_limit,256);
+      assert.equal(body.cert_mode,'none');
+      assert(!('use_primary' in body || 'config_profile_uuid' in body || 'setup_ufw' in body || 'active_inbounds' in body));
       assert.equal(err.length, 0);
     } finally {
       await b.close();

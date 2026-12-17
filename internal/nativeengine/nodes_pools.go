@@ -612,7 +612,7 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 	weight, hasWeight := intVal("weight")
 	priority, hasPriority := intVal("priority")
 
-	_, err := a.db.ExecContext(r.Context(), `
+	changed, err := a.db.ExecContext(r.Context(), `
 		UPDATE nodes
 		SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
 		    display_name = CASE WHEN $3 THEN $4 ELSE display_name END,
@@ -635,7 +635,8 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		    location_json = CASE WHEN $31 <> '' THEN $31::jsonb ELSE location_json END,
 		    traffic_status = CASE WHEN $32 THEN $33 ELSE traffic_status END,
 		    updated_at = now()
-		WHERE id = $1`,
+		WHERE id = $1 AND (node_type<>'relay' OR
+   ((NOT $19 OR $20=node_port) AND (NOT $15 OR $16<>node_port) AND ($27='' OR $27=management_mode)))`,
 		nodeID,
 		strField(body, "name"),
 		hasKey(body, "display_name"), strField(body, "display_name"),
@@ -661,6 +662,10 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "update failed"})
 		return
 	}
+	if !oneSetupRow(changed) {
+		writeJSON(w, 409, map[string]string{"error": "Настройте порт TCP-ретранслятора в разделе «Сервисы». Порт SSH должен отличаться."})
+		return
+	}
 	a.handleGetNode(w, r, nodeID)
 }
 
@@ -677,7 +682,14 @@ func (a *APIPlane) handleDeleteNode(w http.ResponseWriter, r *http.Request, node
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
 	}
-	_, err := a.db.ExecContext(r.Context(), `UPDATE nodes SET status = 'removed', updated_at = now() WHERE id = $1`, nodeID)
+	deleted, err := a.db.ExecContext(r.Context(), `UPDATE nodes SET status = 'removed', updated_at = now() WHERE id = $1 AND NOT EXISTS (SELECT FROM core_tcp_relays WHERE (node_id=$1 OR target_id=$1) AND state<>'disabled' AND NOT
+  (node_id=$1 AND state='pending' AND NOT EXISTS(SELECT FROM agents WHERE node_id=$1)
+    AND NOT EXISTS(SELECT FROM node_install_recipes WHERE node_id=$1 AND status='running')
+    AND NOT EXISTS(SELECT FROM agent_tasks WHERE node_id=$1 AND kind='relay.apply')))`, nodeID)
+	if err == nil && !oneSetupRow(deleted) {
+		writeJSON(w, 409, map[string]string{"error": "Сначала отключите связанные TCP-ретрансляторы."})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "delete failed"})
 		return

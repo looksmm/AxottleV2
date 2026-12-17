@@ -15,8 +15,10 @@ import (
 	"github.com/looksmm/axottle/internal/auth"
 	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/geoassets"
+	"github.com/looksmm/axottle/internal/tcprelay"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -115,12 +117,13 @@ func flowAccess(r *http.Request, read Reader, flow, project string) int {
 }
 
 type compiledPlanDoc struct {
-	FirstEntries map[string]firstEntry `json:"first_entries"`
-	GeoDirect    *geoassets.Policy     `json:"geo_direct"`
-	Configurator flowconfig.Settings   `json:"configurator"`
-	Compiler     string                `json:"compiler"`
-	Status       string                `json:"status"`
-	CheckedLocal time.Time             `json:"local_reality_checked_at"`
+	Relays       map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
+	FirstEntries map[string]firstEntry       `json:"first_entries"`
+	GeoDirect    *geoassets.Policy           `json:"geo_direct"`
+	Configurator flowconfig.Settings         `json:"configurator"`
+	Compiler     string                      `json:"compiler"`
+	Status       string                      `json:"status"`
+	CheckedLocal time.Time                   `json:"local_reality_checked_at"`
 	localPlan    *realityPlan
 	ID           string            `json:"id"`
 	Revision     string            `json:"revision"`
@@ -523,6 +526,18 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, nil
 		}
 	}
+	approved, err := cfg.Relays.Resolve(ctx, lock, project)
+	if err != nil || !maps.Equal(plan.Relays, approved) || len(approved) > 0 && plan.Compiler != "direct-go" {
+		return true, tcprelay.ErrBinding
+	}
+	for id, b := range approved {
+		if !slices.Contains(entryProfile.NodeIDs, id) {
+			return true, tcprelay.ErrBinding
+		}
+		if err := b.Probe(ctx, true); err != nil {
+			return true, fmt.Errorf("Relay %s: %w", b.Name, err)
+		}
+	}
 	// A bulk action must never publish edits made since the pool list
 	// was opened. Check again under the same project lock as ordinary Apply.
 	if update != nil {
@@ -673,6 +688,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, err
 		}
 		port := intendedEntryPort(inbound, draftPorts[block])
+		if b, ok := approved[node]; ok && (port != 443 || !validRelayEntry(inbound, b, nodesByID[node]) || rw.bindings[node].starter != nil) {
+			return true, tcprelay.ErrBinding
+		}
 		candidates := append([]int{port}, alternateEntryPorts[:]...)
 		if isHysteria(inbound) {
 			if len(entryProfile.NodeIDs) != 1 || transitProfile != nil || plan.Compiler != "direct-go" {
@@ -703,6 +721,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		guard := rw.bindings[node]
 		chosen, _ := resolveSafeEntryPort(port, guard.live.Config, nodesByID[node], inspected)
+		if _, ok := approved[node]; ok && chosen != 443 {
+			return true, tcprelay.ErrBinding
+		}
 		if chosen == 0 {
 			response(w, http.StatusConflict, map[string]any{"code": "no_available_entry_port", "node_id": node, "ports": candidates, "message": "Входные порты заняты или недоступны"})
 			return true, nil
@@ -955,12 +976,16 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			InboundTag:   activeTag,
 			HostRemark:   remark,
 			HostAddress:  hostAddr,
+			SNI:          hostAddr,
 			HostPort:     entryPort,
 			XHTTPPath:    xhttpPath,
 			FragmentJSON: fragBytes,
 			InboundTags:  []string{activeTag},
 			OutboundTags: outTags,
 		})
+		if b, ok := approved[entryNodeID]; ok {
+			pushed[len(pushed)-1].setRelay(b)
+		}
 	}
 	_ = entryObsSelectors
 
@@ -977,7 +1002,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			NodeName:     pe.NodeName,
 			Address:      pe.HostAddress,
 			Port:         pe.HostPort,
-			SNI:          pe.HostAddress,
+			SNI:          pe.SNI,
 			Path:         pe.XHTTPPath,
 			ProfileUUID:  pe.ProfileUUID,
 			InboundUUID:  pe.InboundUUID,
@@ -1004,7 +1029,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			Remark:               pe.HostRemark,
 			Address:              pe.HostAddress,
 			Port:                 pe.HostPort,
-			SNI:                  pe.HostAddress,
+			SNI:                  pe.SNI,
 			Path:                 pe.XHTTPPath,
 			Fingerprint:          pubFP,
 			ServerDescription:    bundle.ServerDescription,
@@ -2387,7 +2412,20 @@ func loadPreviousFlowHosts(ctx context.Context, db *sql.DB, flow, connection str
 	return out, rows.Err()
 }
 
+func validRelayEntry(in map[string]any, b tcprelay.Binding, n nodeMeta) bool {
+	stream, _ := in["streamSettings"].(map[string]any)
+	return b.Valid() && b.TargetIP == n.IP && strings.EqualFold(b.ServerName, n.Domain) &&
+		in["protocol"] == "vless" && intVal(in["port"]) == 443 && stream["network"] == "xhttp" && stream["security"] == "reality"
+}
+func (p *pushedEntry) setRelay(b tcprelay.Binding) {
+	p.RelayID = b.ID
+	p.HostAddress = b.ListenIP
+	p.HostPort = b.Port
+	p.SNI = b.ServerName
+}
+
 type pushedEntry struct {
+	SNI, RelayID string
 	NodeID       string
 	NodeName     string
 	RemnaNodeID  string
@@ -2513,7 +2551,7 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 			id   string
 			meta map[string]any
 		}{
-			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID}},
+			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID, "tcp_relay_id": r.RelayID, "client_address": r.HostAddress, "client_port": r.HostPort, "client_sni": r.SNI}},
 			{"remnawave_host", r.HostUUID, map[string]any{"name": r.HostRemark, "address": r.HostAddress, "port": r.HostPort, "role": "standard", "node_id": r.NodeID, "local_ref": r.NodeID, "inbound_tag": r.InboundTag, "inbound_uuid": r.InboundUUID, "profile_uuid": r.ProfileUUID, "connection_id": p.ConnectionID}},
 			{"remnawave_node", r.RemnaNodeID, map[string]any{"node_id": r.NodeID, "role": "entry", "configured": true, "connection_id": p.ConnectionID}},
 		} {

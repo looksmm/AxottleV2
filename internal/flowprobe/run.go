@@ -60,7 +60,8 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 	// Only the first relay has a public host in injectHosts mode. Additional
 	// entries must belong to this same applied revision and connection.
 	entries, err := db.QueryContext(ctx, `SELECT b.id,b.active_version_id,n.connection_id,n.id,r.resource_id,
- coalesce(nullif(n.domain,''),n.ip::text,''),c.inbound_tags_json->>0,c.body_fragment_json#>>'{inbounds,0,port}',false
+ CASE WHEN coalesce(r.metadata_json->>'tcp_relay_id','')<>'' THEN r.metadata_json->>'client_address' ELSE coalesce(nullif(n.domain,''),n.ip::text,'') END,
+ c.inbound_tags_json->>0,CASE WHEN coalesce(r.metadata_json->>'tcp_relay_id','')<>'' THEN r.metadata_json->>'client_port' ELSE c.body_fragment_json#>>'{inbounds,0,port}' END,false
  FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.version_id=b.active_version_id
  JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id
  JOIN flow_generated_resources r ON r.bundle_id=b.id AND r.version_id=b.active_version_id

@@ -560,7 +560,7 @@ function opsControls(){
   const tab=document.querySelector('main [role=tab][aria-selected=true]');
   const container=tab?.closest('[role=tablist]')?.parentElement?.nextElementSibling;
   const tabName=tab?.textContent.trim();
-  if(node&&container&&['Сервисы','Services'].includes(tabName)){mountWarpHistory(container,node);mountRegionCheck(container,node);}
+  if(node&&container&&['Сервисы','Services'].includes(tabName)){mountTCPRelay(container,node);mountWarpHistory(container,node);mountRegionCheck(container,node);}
   if(node&&container&&['Агент','Agent'].includes(tabName)){
     const native=[...container.querySelectorAll('div[class*="rounded-"]')].find(card=>
       card.firstElementChild?.textContent.trim().startsWith('Обновление агента')&&

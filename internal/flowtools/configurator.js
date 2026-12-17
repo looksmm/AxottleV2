@@ -223,6 +223,7 @@ async function configuratorEditor(box, flow) {
   advanced.hidden=true;
   let transportUI;
   function readPing(data) {
+    relayData=data;
     if(data.xhttp&&data.recommended){
       transportUI??=transportEditor(advanced,save,say);
       transportUI.fill(data.xhttp);
@@ -242,7 +243,41 @@ async function configuratorEditor(box, flow) {
   let presetUI;
   const service = element('section', '', 'axo-cfg-presets');
   service.hidden = true;
-  box.append(top, grid, field, hint, pingField, pingHint, advanced, service, presets, feedback);
+  const relayBox=element('section','','axo-cfg-presets');
+  let relayData={};
+  function renderRelays(data) {
+    relayData=data;
+    relayBox.replaceChildren();
+    const pairs=data.tcp_relays||{};
+    const options=data.relay_options||[];
+    const targets=new Set([...Object.keys(pairs),...options.map(b=>b.target_id)]);
+    relayBox.hidden=!targets.size&&!data.relay_options_unavailable;
+    if(relayBox.hidden)return;
+    relayBox.append(element('strong','TCP-ретрансляторы'),
+      element('p','Меняется адрес подключения клиента. Ключи и SNI остаются на выбранном мосту. Сначала сохраните входы в редакторе.','xj-muted'));
+    if(data.relay_options_unavailable)relayBox.append(element('p','Не удалось получить список мостов. Обновите страницу.','xj-muted'));
+    for(const id of targets) {
+      const choices=options.filter(b=>b.target_id===id);
+      const label=element('label','','xj-field');
+      const select=element('select','','xj-select');
+      const add=(value,text)=>{const opt=element('option',text);opt.value=value;select.append(opt);};
+      add('','Напрямую к мосту');
+      for(const b of choices)add(b.id,b.name+' · '+b.listen_ip+':'+b.port+' → '+b.server_name+':443');
+      if(pairs[id]&&!choices.some(b=>b.id===pairs[id]))add(pairs[id],'Недоступен · '+pairs[id]);
+      select.value=pairs[id]||'';
+      select.disabled=busy;
+      select.addEventListener('change',()=>{
+        if(busy)return;
+        const next={...pairs};
+        if(select.value)next[id]=select.value;else delete next[id];
+        void save({tcp_relays:next});
+      });
+      label.append(element('span',choices[0]?.bridge||'Вход '+id),select);
+      relayBox.append(label);
+    }
+  }
+  relayBox.hidden=true;
+  box.append(top, grid, field, hint, pingField, pingHint, relayBox, advanced, service, presets, feedback);
 
   let currentMode = 'inject_hosts', fingerprint = '', modes = cfgDefaults, busy = false;
   const labels = {chrome: 'Chrome', firefox: 'Firefox', safari: 'Safari', ios: 'iOS', edge: 'Edge', android: 'Android'};
@@ -257,6 +292,7 @@ async function configuratorEditor(box, flow) {
   function draw() {
     fp.value = fingerprint;
     fp.disabled = busy;
+    renderRelays(relayData);
     ping.value = pingDisabled ? 'off' : 'on';
     ping.disabled = busy;
     transportUI?.lock(busy);
@@ -295,6 +331,8 @@ async function configuratorEditor(box, flow) {
           ('mode' in change && d.mode !== change.mode)) {
         throw Error('Панель не подтвердила изменение. Обновите страницу.');
       }
+      if (change.tcp_relays && (!d.tcp_relays || Object.keys(change.tcp_relays).length!==Object.keys(d.tcp_relays).length ||
+          Object.entries(change.tcp_relays).some(([k,v])=>d.tcp_relays[k]!==v)))throw Error('Панель не подтвердила выбор ретранслятора.');
       readPing(d);
       currentMode = d.mode;
       fingerprint = d.fingerprint || '';
