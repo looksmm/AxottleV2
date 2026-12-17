@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -119,30 +120,69 @@ func (q Request) Execute(ctx context.Context) (Result, error) {
 
 type inspect func(Observation) <-chan string
 
-func Check(ctx context.Context, t Target, inspect inspect) (r Sample) {
-	if !t.Valid() {
+// This metadata exists only in Core. Agent requests still require a matching
+// public A/AAAA record and have no input fields for a port or alternative SNI.
+type RelayCheck struct {
+	Port       int    `json:"port,omitempty"`
+	SNI        string `json:"sni,omitempty"`
+	Generation int64  `json:"generation,omitempty"`
+}
+
+func (r *RelayCheck) equal(other *RelayCheck) bool {
+	return r == other || (r != nil && other != nil && *r == *other)
+}
+
+func (n Node) peerEligible() bool { return !n.Paused && n.Relay == nil }
+
+func (n Node) Valid() bool {
+	r := n.Relay
+	if r == nil {
+		return n.Target.Valid()
+	}
+	ip, e := netip.ParseAddr(n.IP)
+	return e == nil && ip.Is4() && r.Generation > 0 && (r.Port == 443 || r.Port >= 1024 && r.Port <= 65535) &&
+		(n.Host == "" || n.Target.Valid()) && (Target{IP: n.IP, Host: r.SNI}).Valid()
+}
+
+func Check(ctx context.Context, t Target, inspect inspect) Sample {
+	return (Node{Target: t}).CheckFront(ctx, inspect)
+}
+
+func (n Node) frontEndpoint() (string, Target) {
+	t, port := n.Target, 443
+	if n.Relay != nil {
+		t.Host, port = n.Relay.SNI, n.Relay.Port
+	}
+	return net.JoinHostPort(n.IP, strconv.Itoa(port)), t
+}
+
+func (n Node) CheckFront(ctx context.Context, inspect inspect) (r Sample) {
+	if !n.Valid() {
 		return Sample{Code: "unsupported"}
 	}
 	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
 	start := time.Now()
 	defer func() { r.Elapsed = ms(start) }()
-	dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	addresses, err := net.DefaultResolver.LookupNetIP(dctx, "ip", t.Host+".")
-	cancel()
-	if err != nil {
-		return Sample{Code: "dns"}
+	if n.Host != "" {
+		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		addresses, err := net.DefaultResolver.LookupNetIP(dctx, "ip", n.Host+".")
+		cancel()
+		if err != nil {
+			return Sample{Code: "dns"}
+		}
+		matched := false
+		for _, a := range addresses {
+			matched = matched || a.Unmap() == netip.MustParseAddr(n.IP)
+		}
+		if !matched {
+			return Sample{Code: "dns_mismatch"}
+		}
+		r.DNS = ms(start)
 	}
-	matched := false
-	for _, a := range addresses {
-		matched = matched || a.Unmap() == netip.MustParseAddr(t.IP)
-	}
-	if !matched {
-		return Sample{Code: "dns_mismatch"}
-	}
-	r.DNS = ms(start)
+	addr, t := n.frontEndpoint()
 	before := time.Now()
-	c, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(t.IP, "443"))
+	c, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		r.Code = "tcp"
 		return

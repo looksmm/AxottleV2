@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/netip"
 	"slices"
@@ -197,7 +198,7 @@ func (w Worker) round(ctx context.Context, pid string, p healthpolicy.Policy, re
 	peers := map[string]string{}
 	changes := make([][]Event, len(list))
 	for i, n := range list {
-		if !n.Paused {
+		if !n.Paused && n.Relay == nil {
 			peers[n.ID] = n.Name
 		}
 		if r, ok := paths[n.ID]; ok && !n.Paused && n.State.add("xray", r, p) {
@@ -209,6 +210,9 @@ func (w Worker) round(ctx context.Context, pid string, p healthpolicy.Policy, re
 		mu.Lock()
 		defer mu.Unlock()
 		r := Reading{Sample: s, At: now, Total: 1}
+		if relay := list[i].Relay; relay != nil {
+			r.Revision = fmt.Sprintf("relay:%d", relay.Generation)
+		}
 		if s.Code == "ok" {
 			r.OK = 1
 		}
@@ -233,10 +237,10 @@ func (w Worker) round(ctx context.Context, pid string, p healthpolicy.Policy, re
 		wg.Go(func() {
 			defer func() { <-sem }()
 			var receiver inspect
-			if p.Pair && n.Capable && n.Live && (prev.Code == "tls_timeout" || prev.Code == "tls") && prev.Failed >= p.Failures-1 {
+			if n.Relay == nil && p.Pair && n.Capable && n.Live && (prev.Code == "tls_timeout" || prev.Code == "tls") && prev.Failed >= p.Failures-1 {
 				receiver = w.receiver(ctx, n)
 			}
-			record(i, "core", Check(ctx, n.Target, receiver))
+			record(i, "core", n.CheckFront(ctx, receiver))
 		})
 	}
 	wg.Wait()
@@ -249,7 +253,7 @@ func (w Worker) round(ctx context.Context, pid string, p healthpolicy.Policy, re
 	}
 	var jobs []job
 	for _, n := range list {
-		if !p.Peers || n.Paused || !n.Capable || !n.Live {
+		if !p.Peers || !n.peerEligible() || !n.Capable || !n.Live {
 			continue
 		}
 		j := job{source: n}
@@ -257,7 +261,7 @@ func (w Worker) round(ctx context.Context, pid string, p healthpolicy.Policy, re
 		for offset := range list {
 			i := (offset + n.State.Next) % len(list)
 			other := list[i]
-			if other.Paused || other.ID == n.ID || other.IP == n.IP || !other.Valid() || seen[other.IP] || now-other.State.Sources[n.ID].At < int64(p.PeerEvery) {
+			if !other.peerEligible() || other.ID == n.ID || other.IP == n.IP || !other.Valid() || seen[other.IP] || now-other.State.Sources[n.ID].At < int64(p.PeerEvery) {
 				continue
 			}
 			j.ids = append(j.ids, i)

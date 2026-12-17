@@ -17,6 +17,17 @@ const schema = `CREATE TABLE IF NOT EXISTS axottle_path_history(
 CREATE INDEX IF NOT EXISTS axottle_path_age ON axottle_path_history(ts)`
 
 const managed = ` n.status='active' AND n.management_mode='axottle_managed' `
+
+// null denotes a regular website. An unverified or detached relay gets an
+// empty object so it cannot silently fall back to probing a website on 443.
+const relayCheck = `CASE WHEN n.node_type='relay' THEN COALESCE((
+ SELECT jsonb_build_object('port',r.port,'sni',r.server_name,'generation',(extract(epoch FROM r.updated_at)*1000000)::bigint)
+ FROM core_tcp_relays r JOIN nodes b ON b.id=r.target_id AND b.project_id=n.project_id
+ AND b.connection_id=n.connection_id AND b.status='active' AND b.node_type<>'relay'
+ AND b.ip=r.target_ip AND lower(b.domain)=r.server_name
+ WHERE r.node_id=n.id AND r.state='verified' AND r.listen_ip=n.ip AND r.port=n.node_port
+ AND n.runtime_mode='systemd_relay' AND n.ssh_port<>r.port AND r.target_ip<>r.listen_ip
+ ),'{}'::jsonb) ELSE 'null'::jsonb END`
 const suspended = `EXISTS(SELECT FROM node_suppressions su WHERE su.node_id=n.id AND su.state='active' AND su.revoked_at IS NULL
  AND (su.expires_at IS NULL OR su.expires_at>now()) AND su.suppress_health)`
 
@@ -24,7 +35,7 @@ func Inventory(ctx context.Context, db *sql.DB, pid string) ([]Node, error) {
 	rows, err := db.QueryContext(ctx, `SELECT n.id,n.name,coalesce(n.ip::text,''),lower(trim(trailing '.' from coalesce(n.domain,''))),
  coalesce(a.id,''),coalesce(a.capabilities_json->>'can_check_availability'='true',false),
  coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes',false),`+suspended+`,
- coalesce(s.value_json,'{}'),coalesce(s.updated_at,'epoch')
+ coalesce(s.value_json,'{}'),coalesce(s.updated_at,'epoch'),`+relayCheck+`
  FROM nodes n LEFT JOIN LATERAL (SELECT id,status,last_heartbeat_at,capabilities_json FROM agents WHERE node_id=n.id
  ORDER BY last_heartbeat_at DESC NULLS LAST LIMIT 1) a ON true
  LEFT JOIN system_settings s ON s.key='availability.v1.'||n.id
@@ -36,12 +47,15 @@ func Inventory(ctx context.Context, db *sql.DB, pid string) ([]Node, error) {
 	list := []Node{}
 	for rows.Next() {
 		var n Node
-		var raw []byte
-		if err = rows.Scan(&n.ID, &n.Name, &n.IP, &n.Host, &n.Agent, &n.Capable, &n.Live, &n.Paused, &raw, &n.Updated); err != nil {
+		var raw, binding []byte
+		if err = rows.Scan(&n.ID, &n.Name, &n.IP, &n.Host, &n.Agent, &n.Capable, &n.Live, &n.Paused, &raw, &n.Updated, &binding); err != nil {
 			return nil, err
 		}
-		if json.Unmarshal(raw, &n.State) != nil || n.State.Project != pid || n.State.Target != n.Target || n.State.Agent != n.Agent || n.State.Sources == nil {
-			n.State = State{Target: n.Target, Project: pid, Agent: n.Agent, Sources: map[string]Reading{}, Signal: Signal{Status: "unknown"}}
+		if err = json.Unmarshal(binding, &n.Relay); err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(raw, &n.State) != nil || n.State.Project != pid || n.State.Target != n.Target || n.State.Agent != n.Agent || n.State.Sources == nil || !n.Relay.equal(n.State.Relay) {
+			n.State = State{Target: n.Target, Relay: n.Relay, Project: pid, Agent: n.Agent, Sources: map[string]Reading{}, Signal: Signal{Status: "unknown"}}
 			n.Updated = time.Time{}
 		}
 		list = append(list, n)
@@ -54,8 +68,14 @@ type Event struct {
 	Reading
 }
 
+// Older Core builds tested a relay as an ordinary website, using the
+// listener's domain as SNI. Preserve the raw history but don't mix those
+// samples with measurements of the actual bridge.
+const validHistory = ` AND (source='xray' OR reading->>'revision' LIKE 'relay:%' OR
+ NOT EXISTS (SELECT FROM nodes n WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay')) `
+
 func History(ctx context.Context, db *sql.DB, pid, id string) ([]Event, error) {
-	rows, e := db.QueryContext(ctx, `SELECT source,reading FROM axottle_path_history WHERE project_id=$1 AND node_id=$2 ORDER BY ts DESC,source LIMIT 400`, pid, id)
+	rows, e := db.QueryContext(ctx, `SELECT source,reading FROM axottle_path_history WHERE project_id=$1 AND node_id=$2`+validHistory+`ORDER BY ts DESC,source LIMIT 400`, pid, id)
 	if e != nil {
 		return nil, e
 	}
@@ -134,6 +154,7 @@ func save(ctx context.Context, db *sql.DB, n Node, changes []Event, revision str
  SELECT 'availability.v1.'||n.id,$1,clock_timestamp() FROM nodes n
  WHERE n.id=$2 AND n.project_id=$3 AND coalesce(n.ip::text,'')=$4 AND lower(trim(trailing '.' from coalesce(n.domain,'')))=$5 AND `+managed+` AND NOT `+suspended+`
  AND coalesce((SELECT id FROM agents WHERE node_id=n.id ORDER BY last_heartbeat_at DESC NULLS LAST LIMIT 1),'')=$6
+ AND (`+relayCheck+`)=coalesce($1::jsonb->'relay','null'::jsonb)
  ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at`,
 		data, n.ID, n.State.Project, n.IP, n.Host, n.Agent)
 	if e != nil {
@@ -163,7 +184,7 @@ func Daily(ctx context.Context, db *sql.DB, pid, id string, days int) ([]Bucket,
 	rows, err := db.QueryContext(ctx, `SELECT ts/86400, CASE WHEN source IN ('core','xray') THEN source ELSE 'peers' END,
  sum((reading->>'ok')::int),sum((reading->>'total')::int)
  FROM axottle_path_history WHERE project_id=$1 AND node_id=$2 AND ts>=(extract(epoch from now())::bigint/86400-$3::bigint+1)*86400
- GROUP BY 1,2 ORDER BY 1,2`, pid, id, days)
+ `+validHistory+`GROUP BY 1,2 ORDER BY 1,2`, pid, id, days)
 	if err != nil {
 		return nil, err
 	}

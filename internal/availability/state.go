@@ -32,6 +32,7 @@ type Signal struct {
 
 type State struct {
 	Target
+	Relay   *RelayCheck        `json:"relay,omitempty"`
 	Project string             `json:"project"`
 	Agent   string             `json:"agent"`
 	Sources map[string]Reading `json:"sources"`
@@ -142,6 +143,9 @@ func (s *State) summarize(now int64, p healthpolicy.Policy, peers map[string]str
 		switch key {
 		case "core":
 			text := "HTTPS 443 с панели — " + Stage(r.Code)
+			if s.Relay != nil {
+				text = fmt.Sprintf("Relay на TCP/%d через %s — %s", s.Relay.Port, s.Relay.SNI, Stage(r.Code))
+			}
 			if r.TCP > 0 && r.TLS == 0 {
 				text += " · TCP установлен"
 			}
@@ -192,10 +196,11 @@ type Node struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	Target
-	Agent   string    `json:"-"`
-	Capable bool      `json:"capable"`
-	Live    bool      `json:"live"`
-	Paused  bool      `json:"paused"`
-	State   State     `json:"state"`
-	Updated time.Time `json:"updated"`
+	Relay   *RelayCheck `json:"relay,omitempty"`
+	Agent   string      `json:"-"`
+	Capable bool        `json:"capable"`
+	Live    bool        `json:"live"`
+	Paused  bool        `json:"paused"`
+	State   State       `json:"state"`
+	Updated time.Time   `json:"updated"`
 }

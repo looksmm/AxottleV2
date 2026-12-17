@@ -166,16 +166,20 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, regionSummary(job, d.Country))
 	case "front", "ipv6":
 		if q.Action == "ipv6" {
+			if n.Relay != nil {
+				fail(409, "TCP-ретранслятор принимает соединения только по IPv4")
+				return
+			}
 			n.Target.IP = d.IPv6
 		}
-		if n.Paused || !n.Target.Valid() {
+		if n.Paused || !n.Valid() {
 			fail(409, "Проверка приостановлена или не задан публичный адрес")
 			return
 		}
 		if q.Action == "ipv6" {
 			writeJSON(w, 200, availability.CheckAssigned(ctx, n.Target))
 		} else {
-			writeJSON(w, 200, availability.Check(ctx, n.Target, nil))
+			writeJSON(w, 200, n.CheckFront(ctx, nil))
 		}
 	case "inspect", "api", "ssh", "cleanup":
 		if !n.Live || n.Agent == "" || d.API <= 0 || d.SSH <= 0 {
