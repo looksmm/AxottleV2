@@ -22,6 +22,7 @@ import (
 
 type nodeInstaller struct {
 	verifyRelay func(context.Context, tcprelay.Config) error
+	verifySite  func(context.Context, tcprelay.Config) error
 	ctx         context.Context
 	origin      string
 	bundle      func(context.Context, string) (io.Reader, error)
@@ -37,7 +38,13 @@ func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revisio
 	}
 	a.install = &nodeInstaller{ctx: ctx, origin: strings.TrimSuffix(origin, "/"), bundle: nativeagent.SSHBundle(build, revision),
 		verifyRelay: func(ctx context.Context, c tcprelay.Config) error { return c.Probe(ctx, true) },
-		dial:        (&net.Dialer{}).DialContext, lookup: net.DefaultResolver.LookupHost, slots: make(chan struct{}, 4),
+		verifySite: func(ctx context.Context, c tcprelay.Config) error {
+			if e := c.ProbeSite(ctx, false); e != nil {
+				return e
+			}
+			return c.ProbeSite(ctx, true)
+		},
+		dial: (&net.Dialer{}).DialContext, lookup: net.DefaultResolver.LookupHost, slots: make(chan struct{}, 4),
 		rw: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	// A live SSH session cannot survive a Core restart. Close interrupted runs,
 	// never replay a credential or automatically issue another invitation.
@@ -360,6 +367,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 }
 
 type setupJob struct {
+	relayPage                            *relaySiteRequest
 	relay                                tcprelay.Config
 	ports                                []setupPort
 	siteRequest                          *http.Request
@@ -644,7 +652,7 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 	timeout := 10 * time.Minute
 	if strings.HasPrefix(kind, "relay.") {
 		timeout = 90 * time.Second
-		if kind == "relay.apply" && payload["backend"] == string(tcprelay.Nginx) {
+		if kind == "relay.site" || kind == "relay.apply" && payload["backend"] == string(tcprelay.Nginx) {
 			timeout = 4 * time.Minute
 		}
 	}

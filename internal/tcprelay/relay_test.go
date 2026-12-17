@@ -29,3 +29,26 @@ func TestEndpointValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRelaySiteValidation(t *testing.T) {
+	s := Site{Domain: "site.example.org", Template: "inkdown", Unknown: "reject"}
+	c := Config{Backend: Nginx, ListenIP: "1.2.3.4", TargetIP: "5.6.7.8", Port: 443, Limit: 256, ServerName: "bridge.example.org", Site: &s}
+	if !c.Valid() {
+		t.Fatal("valid page rejected")
+	}
+	for _, edit := range []func(*Config){
+		func(q *Config) { q.Backend = Systemd },
+		func(q *Config) { q.Port = 8443 },
+		func(q *Config) { q.Site.Domain = q.ServerName },
+		func(q *Config) { q.Site.Domain = "bad.example.org\n[Service]" },
+		func(q *Config) { q.Site.Template = "../private" },
+		func(q *Config) { q.Site.Unknown = "bridge" },
+	} {
+		other, v := c, s
+		other.Site = &v
+		edit(&other)
+		if other.Valid() {
+			t.Fatal(other)
+		}
+	}
+}

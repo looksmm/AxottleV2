@@ -54,6 +54,7 @@ type target struct {
 }
 type probe struct {
 	RelayBackend  tcprelay.Backend
+	RelaySite     bool
 	Kind          string
 	Payload       any
 	Binds         map[target][]string
@@ -147,7 +148,7 @@ func (n node) plan(now time.Time) ([]check, []probe) {
 		valid := cfg != nil && cfg.Valid() && cfg.ListenIP == n.Inbounds[0].Listen && strconv.Itoa(cfg.Port) == n.Inbounds[0].Port
 		checks = append(checks, check{"inventory", "Проверьте назначение TCP-ретранслятора", now.String(), !valid})
 		if valid {
-			probes = append(probes, probe{Kind: "relay.inspect", RelayBackend: cfg.Backend, Payload: struct {
+			probes = append(probes, probe{Kind: "relay.inspect", RelayBackend: cfg.Backend, RelaySite: cfg.Site != nil, Payload: struct {
 				tcprelay.Config
 				Agent string `json:"axottle_expected_agent_id"`
 			}{*cfg, n.AgentID}})
@@ -255,10 +256,14 @@ func (p probe) evaluateWithin(now time.Time, last, finished job, ttl time.Durati
 	if p.Kind == "relay.inspect" {
 		var res struct {
 			Verified bool             `json:"verified"`
+			Site     bool             `json:"site_ok"`
 			Backend  tcprelay.Backend `json:"backend"`
 		}
 		c.Title = "TCP-ретранслятор · служба или TLS до моста не подтверждены"
 		c.Failed = finished.Status != "succeeded" || json.Unmarshal(finished.Result, &res) != nil || !res.Verified || res.Backend.Effective() != p.RelayBackend.Effective()
+		if p.RelaySite {
+			return []check{c, {"probe.relay.site", "Локальная страница Relay · HTTP или HTTPS недоступны", finished.ID, finished.Status != "succeeded" || !res.Site}}
+		}
 		return []check{c}
 	}
 	if finished.Status != "succeeded" {

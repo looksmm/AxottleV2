@@ -31,6 +31,7 @@ func (b Backend) Effective() Backend {
 func (b Backend) Valid() bool { return b.Effective() == Systemd || b == Nginx }
 
 type Config struct {
+	Site       *Site   `json:"site,omitempty"`
 	Backend    Backend `json:"backend,omitempty"`
 	ListenIP   string  `json:"listen_ip"`
 	Port       int     `json:"port"`
@@ -57,7 +58,7 @@ func Public(ip string) bool {
 }
 
 func (c Config) Valid() bool {
-	return c.Backend.Valid() && Public(c.ListenIP) && Public(c.TargetIP) && c.TargetIP != c.ListenIP &&
+	return c.SiteAllowed() && c.Backend.Valid() && Public(c.ListenIP) && Public(c.TargetIP) && c.TargetIP != c.ListenIP &&
 		(c.Port == 443 || c.Port >= 1024 && c.Port <= 65535) && c.Limit >= 16 && c.Limit <= 4096 &&
 		len(c.ServerName) <= 253 && domain.MatchString(c.ServerName) && !strings.HasSuffix(c.ServerName, ".local") && !strings.HasSuffix(c.ServerName, ".internal")
 }

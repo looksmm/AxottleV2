@@ -225,6 +225,8 @@ test(
       errors = [],
       otherWrites = [];
     let conflict = false;
+    const site = {target_id:'ru',port:443,backend:'nginx',domains:['relay.example.org'],updated_at:'2026-01-01T00:00:00Z',can_site:true};
+    const siteChanges = [];
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 1440, height: 960 } });
@@ -251,6 +253,13 @@ test(
             }
           }
           if (k.endsWith('/configurator')) assert.equal(u.searchParams.get('relay_scope'), 'project');
+          if(k.endsWith('/install/relay-status')) return r.fulfill({json:site});
+          if(k.endsWith('/install/relay-site')){
+            const body=r.request().postDataJSON();
+            siteChanges.push(body);
+            site.site=body.page.site;
+            return r.fulfill({json:{ok:true}});
+          }
           const fixtures = {
             '/api/v1/node-groups/p1': {
               id: 'p1',
@@ -322,6 +331,19 @@ test(
       assert.equal(await node('r').locator('.react-flow__handle').count(), 2);
       await card.dblclick();
       await modal.getByText('Nginx Stream на холсте').waitFor();
+      await modal.locator('summary').click();
+      await modal.getByText('Inkdown',{exact:true}).first().waitFor();
+      page.once('dialog',d=>d.dismiss());
+      await button('Включить страницу',modal).click();
+      assert.equal(siteChanges.length,0);
+      page.once('dialog',d=>d.accept());
+      await button('Включить страницу',modal).click();
+      await modal.locator('summary').filter({hasText:'relay.example.org'}).waitFor();
+      assert.deepEqual(siteChanges,[{node_id:'wl',page:{enabled:true,expected_updated_at:site.updated_at,site:{domain:'relay.example.org',template:'inkdown',unknown:'reject'}}}]);
+      page.once('dialog',d=>d.accept());
+      await button('Отключить страницу',modal).click();
+      await button('Включить страницу',modal).waitFor();
+      assert.equal(siteChanges[1].page.site,null);
       await button('Отмена', modal).click();
       assert.deepEqual(writes, []);
       await card.click();

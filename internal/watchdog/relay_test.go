@@ -44,3 +44,23 @@ func TestWatchRelayWithoutRemnanode(t *testing.T) {
 	}
 	t.Fatal("missing Remnanode hidden for a non-relay")
 }
+
+func TestRelaySiteAlertsIndependent(t *testing.T) {
+	now := time.Now()
+	p := probe{Kind: "relay.inspect", RelayBackend: tcprelay.Nginx, RelaySite: true}
+	done := job{ID: "first", Status: "succeeded", Created: now, Finished: now}
+	for _, tc := range []struct {
+		result                   string
+		bridgeFailed, siteFailed bool
+	}{
+		{`{"backend":"nginx","verified":true,"site_ok":false}`, false, true},
+		{`{"backend":"nginx","verified":false,"site_ok":true}`, true, false},
+		{`{"backend":"nginx","verified":true,"site_ok":true}`, false, false},
+	} {
+		done.Result = []byte(tc.result)
+		checks := p.evaluate(now, job{}, done)
+		if len(checks) != 2 || checks[0].Failed != tc.bridgeFailed || checks[1].Failed != tc.siteFailed {
+			t.Fatal(checks)
+		}
+	}
+}

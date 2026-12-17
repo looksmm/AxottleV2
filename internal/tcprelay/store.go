@@ -11,7 +11,8 @@ const Schema = `CREATE TABLE IF NOT EXISTS core_tcp_relays(
  target_ip text NOT NULL, server_name text NOT NULL, max_connections integer NOT NULL,
  state text NOT NULL CHECK(state IN ('pending','verified','disabled','removing')),
  updated_at timestamptz NOT NULL DEFAULT now());
-ALTER TABLE core_tcp_relays ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'systemd' CHECK (backend IN ('systemd','nginx'))`
+ALTER TABLE core_tcp_relays ADD COLUMN IF NOT EXISTS backend text NOT NULL DEFAULT 'systemd' CHECK (backend IN ('systemd','nginx'));
+ALTER TABLE core_tcp_relays ADD COLUMN IF NOT EXISTS site jsonb, ADD COLUMN IF NOT EXISTS site_pending jsonb`
 
 type Target struct {
 	ID     string `json:"id"`

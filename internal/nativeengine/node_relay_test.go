@@ -177,3 +177,87 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	}
 	update(`{"tcp_relays":{}}`, true, 200)
 }
+
+func TestRelaySitePostgres(t *testing.T) {
+	db, exec := abuseTestDB(t)
+	for _, table := range strings.Fields("node_domains node_config_contributions connection_bundles") {
+		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
+	}
+	exec(tcprelay.Schema)
+	exec(`UPDATE nodes SET node_type='relay',runtime_mode='systemd_relay',ip='1.2.3.4',domain='site.example.org',connection_id='c',node_port=443 WHERE id='n';
+ INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,remnawave_node_id) VALUES('bridge','p','5.6.7.8','RU-test','bridge.example.org','axottle_managed','active','c','remote');
+ INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('bridge-a','bridge','auth-bridge','online',now());
+ INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id,draft_version_id)VALUES('flow','p','flow','applied','applied','v','draft');
+ INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,status,body_fragment_json) VALUES('contrib','bridge','flow','v','entry','active','{"inbounds":[{"port":443,"protocol":"vless","streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverNames":["bridge.example.org"]}}}]}');
+ INSERT INTO core_tcp_relays VALUES('n','bridge','1.2.3.4',443,'5.6.7.8','bridge.example.org',256,'verified',now(),'nginx');
+ CREATE FUNCTION page_proof() RETURNS trigger LANGUAGE plpgsql AS $$
+ BEGIN
+  NEW.status:='succeeded';
+  NEW.result_json:=jsonb_build_object('verified',true,'backend','nginx','site_enabled',NEW.payload_json ? 'site','site_ok',true);
+  NEW.finished_at:=now();
+  RETURN NEW;
+ END; $$;
+ CREATE TRIGGER proof BEFORE INSERT ON agent_tasks FOR EACH ROW EXECUTE FUNCTION page_proof();`)
+	ctx := t.Context()
+	api := &APIPlane{db: db, install: &nodeInstaller{
+		verifyRelay: func(context.Context, tcprelay.Config) error { return nil },
+		verifySite:  func(context.Context, tcprelay.Config) error { return nil },
+		lookup:      func(context.Context, string) ([]string, error) { return []string{"1.2.3.4"}, nil },
+	}}
+	s := tcprelay.Site{Domain: "site.example.org", Template: "inkdown", Unknown: "reject"}
+	q := &relaySiteRequest{Enabled: true, Site: &s}
+	j := setupJob{api: api, project: "p", node: "n", op: &Operator{}, relayPage: q}
+	read := func(want string) {
+		var template string
+		var pending bool
+		if e := db.QueryRow("SELECT updated_at,coalesce(site->>'template',''),site_pending IS NOT NULL FROM core_tcp_relays WHERE node_id='n'").Scan(&q.Expected, &template, &pending); e != nil || template != want || pending {
+			t.Fatal(e, template, pending)
+		}
+	}
+	read("")
+	if e := j.changeRelay(ctx, "relay-site"); e == nil {
+		t.Fatal("missing permission")
+	}
+	j.op.Permissions = []string{"selfsteal.manage"}
+	s.Domain = "other.example.org"
+	if e := j.changeRelay(ctx, "relay-site"); e == nil {
+		t.Fatal("unbound domain accepted")
+	}
+	s.Domain = "site.example.org"
+	if e := j.changeRelay(ctx, "relay-site"); e != nil {
+		t.Fatal(e)
+	}
+	if e := j.changeRelay(ctx, "relay-site"); e == nil {
+		t.Fatal("stale revision accepted")
+	}
+	read("inkdown")
+	j.op.Permissions = append(j.op.Permissions, "nodes.edit")
+	req := httptest.NewRequest("POST", "/api/v1/nodes/install/relay-status", strings.NewReader(`{"node_id":"n"}`))
+	rec := httptest.NewRecorder()
+	api.handleRelay(rec, req, j.op, "p", "relay-status")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"can_site":true`) || !strings.Contains(rec.Body.String(), `"domains":["site.example.org"]`) {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if e := j.changeRelay(ctx, "relay-switch"); e == nil {
+		t.Fatal("backend changed underneath page")
+	}
+	previous := api.install.verifySite
+	api.install.verifySite = func(_ context.Context, c tcprelay.Config) error {
+		if c.Site.Template == "textbench" {
+			return errors.New("injected certificate failure")
+		}
+		return nil
+	}
+	s.Template = "textbench"
+	if e := j.changeRelay(ctx, "relay-site"); e == nil || !strings.Contains(e.Error(), "Прежняя конфигурация") {
+		t.Fatal(e)
+	}
+	read("inkdown")
+	api.install.verifySite = previous
+	q.Enabled = false
+	q.Site = nil
+	if e := j.changeRelay(ctx, "relay-site"); e != nil {
+		t.Fatal(e)
+	}
+	read("")
+}

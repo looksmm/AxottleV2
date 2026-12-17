@@ -62,6 +62,11 @@ function mountTCPRelay(container,node) {
         const label=d.healthy?'TLS через мост подтверждён':'Проверка службы или TLS не пройдена';
         body.append(element('p','Watch · '+label+' · '+opsDate(d.checked_at),'xj-muted'));
       }
+      if(d.site){
+        body.append(element('strong','Локальная страница · '+d.site.domain),
+          element('p',d.site.template+' · '+(d.site.unknown==='reject'?'Неизвестный SNI отклоняется':'Прочие запросы остаются на ноде')+' · '+(d.site_healthy==null?'Ожидаем Watch':d.site_healthy?'HTTP и HTTPS работают':'Ошибка страницы'),'xj-muted'));
+      }
+      if(d.site_pending)body.append(element('p','Настройка страницы не подтверждена. Нажмите «Проверить и восстановить».','xj-muted'));
       const current=d.backend||'systemd';
       const service=input('Служба TCP',current,backends);
       if(d.state==='disabled'){
@@ -96,12 +101,18 @@ function mountTCPRelay(container,node) {
           hint.textContent=switcher.hidden?'':(service.value==='nginx'?'Если нужно, агент установит nginx и libnginx-mod-stream через APT. ':'')+'Соединения прервутся на время переключения. Адрес клиента, мост и настройки Flow сохранятся.';
         };
         service.onchange();
+        if(d.site||d.site_pending)service.disabled=true;
+        if(d.can_site&&!d.site_pending&&d.site)action('Отключить страницу',async()=>{
+          if(!window.confirm('Отключить страницу для всех Flow? Все TCP-соединения снова пойдут на мост.'))return;
+          await request('site',{page:{enabled:false,expected_updated_at:d.updated_at,site:null}});await load();
+        });
+        if(d.can_site)body.append(element('p','Домен и шаблон можно выбрать в свойствах блока Nginx Stream на холсте Flow.','xj-muted'));
       }else service.disabled=true;
       if(d.state!=='removing')action('Проверить и восстановить',async()=>{
         status.textContent='Агент проверяет службу и подключение к мосту…';
         await request('verify');await load();
       });
-      action('Отключить',async()=>{
+      if(!d.site&&!d.site_pending)action('Отключить',async()=>{
         if(!window.confirm('Остановить TCP-ретранслятор и удалить его файлы службы? Агент останется на ноде.'))return;
         status.textContent='Проверяем привязки и отключаем службу…';
         await request('remove');await load();

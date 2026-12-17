@@ -3,6 +3,7 @@ package nativeengine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -69,9 +70,31 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 		return errors.New("Для управления Relay нужен зарегистрированный агент в сети")
 	}
 	var busy bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM agent_tasks WHERE node_id=$1 AND kind IN ('relay.apply','relay.remove') AND status IN ('pending','leased','running'))`, j.node).Scan(&busy)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM agent_tasks WHERE node_id=$1 AND kind IN ('relay.apply','relay.remove','relay.site') AND status IN ('pending','leased','running'))`, j.node).Scan(&busy)
 	if err != nil || busy {
 		return errors.New("Дождитесь подтверждения предыдущей операции агента")
+	}
+	var page, pending []byte
+	var updated time.Time
+	if err = tx.QueryRowContext(ctx, "SELECT site,site_pending,updated_at FROM core_tcp_relays WHERE node_id=$1", j.node).Scan(&page, &pending, &updated); err != nil {
+		return err
+	}
+	if action == "relay-site" || action == "relay-verify" && (len(page) > 0 || len(pending) > 0) {
+		if state != "verified" || c.Backend != tcprelay.Nginx || c.Port != 443 || ssh == 80 || ssh == 443 || j.q.IP != c.ListenIP {
+			return errors.New("Страница требует подтверждённый Nginx Stream на 443 и свободный порт 80")
+		}
+		expected, e := resolveRelay(ctx, tx, j.project, j.q.Conn, j.q.IP, c.Port, c.Limit, target)
+		if e != nil {
+			return e
+		}
+		expected.Backend = c.Backend
+		if c != expected {
+			return tcprelay.ErrBinding
+		}
+		return j.changeRelaySite(ctx, tx, lock, c, page, pending, updated)
+	}
+	if len(page) > 0 || len(pending) > 0 {
+		return errors.New("Сначала отключите локальную страницу и дождитесь подтверждения")
 	}
 	previous := c.Backend
 	switching := action == "relay-switch"
@@ -195,12 +218,13 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 
 func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Operator, pid, action string) {
 	var q struct {
-		ID      string           `json:"node_id"`
-		Conn    string           `json:"connection_id"`
-		Target  string           `json:"target_id"`
-		Port    int              `json:"port"`
-		Limit   int              `json:"limit"`
-		Backend tcprelay.Backend `json:"backend"`
+		Page    *relaySiteRequest `json:"page"`
+		ID      string            `json:"node_id"`
+		Conn    string            `json:"connection_id"`
+		Target  string            `json:"target_id"`
+		Port    int               `json:"port"`
+		Limit   int               `json:"limit"`
+		Backend tcprelay.Backend  `json:"backend"`
 	}
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
 	if decodeJSONLimit(r, &q, 2048) != nil || !q.Backend.Valid() {
@@ -223,25 +247,42 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 	}
 	if action == "relay-status" {
 		var item struct {
-			Target string `json:"target_id"`
-			Conn   string `json:"connection_id"`
-			State  string `json:"state"`
+			Domains     []string `json:"domains"`
+			CanSite     bool     `json:"can_site"`
+			Pending     bool     `json:"site_pending"`
+			SiteHealthy *bool    `json:"site_healthy,omitempty"`
+			Target      string   `json:"target_id"`
+			Conn        string   `json:"connection_id"`
+			State       string   `json:"state"`
 			tcprelay.Config
 			Updated time.Time  `json:"updated_at"`
 			Checked *time.Time `json:"checked_at,omitempty"`
 			Healthy *bool      `json:"healthy,omitempty"`
 		}
-		err := a.db.QueryRowContext(ctx, `SELECT r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
+		var page []byte
+		err := a.db.QueryRowContext(ctx, `SELECT r.site,r.site_pending IS NOT NULL,(w.result_json->>'site_ok')::boolean,r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
   w.finished_at, w.status='succeeded' AND coalesce(w.result_json->>'verified','false')='true'
   FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
   LEFT JOIN LATERAL (SELECT t.finished_at,t.status,t.result_json FROM agent_tasks t
     WHERE t.node_id=n.id AND t.kind='relay.inspect' AND t.created_by='axottle-watch'
-    AND coalesce(t.payload_json->>'backend','systemd')=r.backend AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
+    AND (t.payload_json->'site') IS NOT DISTINCT FROM r.site AND coalesce(t.payload_json->>'backend','systemd')=r.backend AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
     ORDER BY t.created_at DESC LIMIT 1) w ON true
-  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy)
+  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy)
 		if err != nil {
 			fail(404, "Relay не найден")
 			return
+		}
+		if len(page) > 0 && json.Unmarshal(page, &item.Site) != nil {
+			storageFailure(w)
+			return
+		}
+		item.CanSite = op.Can("selfsteal.manage") && item.Backend == tcprelay.Nginx && item.Port == 443 && item.State == "verified"
+		if item.CanSite {
+			item.Domains, err = relayDomains(ctx, a.db, q.ID, item.ServerName)
+			if err != nil {
+				storageFailure(w)
+				return
+			}
 		}
 		writeJSON(w, 200, item)
 		return
@@ -250,11 +291,18 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 		fail(503, "Служба установки недоступна")
 		return
 	}
-	if action != "relay-verify" && action != "relay-remove" && action != "relay-switch" {
+	if action == "relay-site" && (!op.Can("selfsteal.manage") || q.Page == nil) {
+		fail(403, "Нужны настройки страницы и права управления SelfSteal")
+		return
+	}
+	if action != "relay-site" && action != "relay-verify" && action != "relay-remove" && action != "relay-switch" {
 		fail(400, "Неизвестная операция")
 		return
 	}
 	job := setupJob{api: a, project: pid, node: q.ID, op: op, q: setupRequest{RelayBackend: q.Backend, NodePort: q.Port, RelayLimit: q.Limit, RelayTarget: q.Target}}
+	if action == "relay-site" {
+		job.relayPage = q.Page
+	}
 	e := job.changeRelay(ctx, action)
 	a.recordAudit(ctx, op, action, "node", q.ID, "", "Управление TCP-ретранслятором", e == nil)
 	if e != nil {

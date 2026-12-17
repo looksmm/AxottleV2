@@ -24,10 +24,17 @@ type relayManager struct {
 }
 
 func manageTCPRelay(ctx context.Context, p nativePolicy, t productionTask) (any, error) {
-	var q tcprelay.Config
+	var request struct {
+		tcprelay.Config
+		Previous *tcprelay.Site `json:"previous_site,omitempty"`
+	}
 	if !p.nodeServices || !nativeTaskID.MatchString(p.agentID) || !nativeTaskID.MatchString(p.ManagedEgressNode) || p.validateRestarts() != nil || p.ReceiptDir == "" ||
-		strictTask(t.Payload, &q) != nil || !q.Valid() {
+		strictTask(t.Payload, &request) != nil || !request.Valid() {
 		return nil, errors.New("Недопустимая конфигурация Relay или нет прав на управление службой")
+	}
+	q := request.Config
+	if t.Kind != "relay.site" && (request.Previous != nil || q.Site != nil && t.Kind != "relay.inspect") {
+		return nil, errors.New("Для страницы нужна отдельная операция")
 	}
 	lock, err := lockServiceChanges(p.ReceiptDir)
 	if err != nil {
@@ -35,12 +42,35 @@ func manageTCPRelay(ctx context.Context, p nativePolicy, t productionTask) (any,
 	}
 	defer lock.Close()
 	timeout := 60 * time.Second
-	if q.Backend == tcprelay.Nginx && t.Kind == "relay.apply" {
+	if q.Backend == tcprelay.Nginx && (t.Kind == "relay.apply" || t.Kind == "relay.site") {
 		timeout = 210 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	manager := relayManager{"/etc/systemd/system", relayUnit, p.ManagedEgressNode, runSystemctl, q.Probe}
+	if t.Kind == "relay.site" {
+		old := q
+		old.Site = request.Previous
+		if q.Backend != tcprelay.Nginx || q.Port != 443 || !old.Valid() {
+			return nil, errors.New("Нужен проверенный Nginx Stream на TCP/443")
+		}
+		if q.Site != nil {
+			ips, e := net.DefaultResolver.LookupHost(ctx, q.Site.Domain+".")
+			if e != nil || len(ips) != 1 || ips[0] != q.ListenIP {
+				return nil, errors.New("Домен должен указывать только на адрес ретранслятора")
+			}
+		}
+		if err = manager.changeSite(ctx, old, q); err != nil {
+			return nil, err
+		}
+		return map[string]any{"backend": "nginx", "verified": true, "site_enabled": q.Site != nil}, nil
+	}
+	if t.Kind == "relay.inspect" && q.Site != nil {
+		// A bad certificate on the public page must not become a bridge outage.
+		bridge := manager.run(ctx, q, t.Kind) == nil
+		page := manager.siteStatus(ctx, q) == nil
+		return map[string]any{"backend": "nginx", "verified": bridge, "site_ok": page}, nil
+	}
 	if err = manager.run(ctx, q, t.Kind); err != nil {
 		return nil, err
 	}
@@ -169,6 +199,18 @@ stream {
     }
 }
 `, 2*q.Limit+128, q.ListenIP, q.Port, q.Limit, q.TargetIP)
+		if q.Site != nil {
+			// Only the configured bridge name leaves the machine. All other
+			// inputs go to the local TLS handler, including missing SNI.
+			f.contents[1] = strings.Replace(f.contents[1], "stream {", fmt.Sprintf(`stream {
+    map $ssl_preread_server_name $destination {
+        default 127.0.0.1:8443;
+        "%s" %s:443;
+    }`, q.ServerName, q.TargetIP), 1)
+			f.contents[1] = strings.Replace(f.contents[1], "proxy_pass "+q.TargetIP+":443;", `ssl_preread on;
+        preread_timeout 5s;
+        proxy_pass $destination;`, 1)
+		}
 	}
 	for i, name := range f.names {
 		if name != "" {

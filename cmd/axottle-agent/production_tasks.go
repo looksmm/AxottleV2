@@ -109,7 +109,7 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 	case "remnanode.update":
 		result.Result, err = updateRemnaNode(ctx, policy, t)
 		releaseDetail = result.Result
-	case "relay.apply", "relay.remove", "relay.inspect":
+	case "relay.apply", "relay.remove", "relay.inspect", "relay.site":
 		if header.Expected == nil {
 			err = errors.New("required relay registration missing")
 		} else {
