@@ -20,13 +20,6 @@ export type Edge = {
   data?: Record<string, unknown>;
 };
 export type Graph = { nodes: Block[]; edges: Edge[] };
-export type PairEdit = {
-  target_id: string;
-  expected_id: string;
-  relay_id?: string;
-  backend?: Backend;
-  remove?: boolean;
-};
 export type Factory = { id: () => string; edge: (source: string, target: string) => Edge };
 export type PaletteScope = {
   pool: boolean;
@@ -130,6 +123,7 @@ export const blocks: readonly Definition[] = [
     color: 'green',
     type: 'tcp_relay',
     backend: 'nginx',
+    incomplete: true,
   },
   {
     key: 'tcp_relay_systemd',
@@ -138,6 +132,7 @@ export const blocks: readonly Definition[] = [
     color: 'sky',
     type: 'tcp_relay',
     backend: 'systemd',
+    incomplete: true,
   },
   {
     key: 'external_transit_node',
@@ -234,74 +229,27 @@ export function freePosition(nodes: Block[], point: Point) {
   return pos;
 }
 
-function pairState(graph: Graph, edit: PairEdit) {
-  const target = edit.target_id;
-  const entries = graph.nodes.filter(
-    (n) => n.data.blockType === 'entry_node' && n.data.payload?.assigned_node_ids?.includes(target),
-  );
-  const old = graph.nodes.filter((n) => n.data.blockType === 'tcp_relay' && n.data.payload.target_id === target);
-  const current = old[0];
-  if (old.length > 1 || (current?.data.payload.relay_id || '') !== edit.expected_id || entries.length > 1) return;
-  const root = graph.nodes.find((n) => n.data.blockType === 'gateway_root');
-  const entry = entries[0];
-  const before = current && graph.edges.find((e) => e.source === root?.id && e.target === current.id);
-  const after = current && graph.edges.find((e) => e.source === current.id && e.target === entry?.id);
-  const direct = graph.edges.find((e) => e.source === root?.id && e.target === entry?.id);
-  const rest = graph.edges.filter((e) => e.source !== current?.id && e.target !== current?.id);
-  return { root, entry, current, before, after, direct, rest };
-}
-
 function systemLink(edge: Edge): Edge {
   return { ...edge, deletable: false, data: { locked: true, system: true } };
 }
-export function removePair(graph: Graph, edit: PairEdit, make: Factory): Graph | null {
-  const state = pairState(graph, edit);
-  if (!state?.current || !edit.remove) return null;
-  const { root, entry, current, before, rest } = state;
-  if (root && entry && !rest.some((e) => e.target === entry.id))
-    rest.push(systemLink({ ...(before || make.edge(root.id, entry.id)), target: entry.id }));
-  return { nodes: graph.nodes.filter((n) => n !== current), edges: rest };
-}
-
-// All palette placements, including a confirmed relay selection, go through
-// one factory and produce one undoable change. No network calls here.
 export function addBlock(
   graph: Graph,
   scope: PaletteScope,
   key: string,
-  point: Point | undefined,
+  point: Point,
   make: Factory,
   label: (type: string) => string,
-  edit?: PairEdit,
 ) {
   const item = visibleBlocks(scope).find((b) => b.key === key);
-  if (!item || disabled(item, scope, graph) || !!edit !== !!item.backend) return null;
-  let nodes = graph.nodes.map((n) => ({ ...n, selected: false }));
-  let edges: Edge[] = graph.edges.map((e) => ({ ...e, selected: false }));
-  let payload = item.initial?.() ?? {};
-  let position = point;
-  let current: Block | undefined;
-  const pair = edit ? pairState(graph, edit) : undefined;
-  if (edit) {
-    if (!pair?.root || !pair.entry || edit.remove || !edit.relay_id || edit.backend !== item.backend) return null;
-    const { root, entry } = pair;
-    current = pair.current;
-    payload = { target_id: edit.target_id, relay_id: edit.relay_id, backend: item.backend };
-    position = current?.position || point;
-    if (!position) {
-      const x = Math.min(root.position.x, entry.position.x - 530);
-      nodes = nodes.map((n) => (n.id === root.id ? { ...n, position: { ...root.position, x } } : n));
-      position = { x: x + 245, y: entry.position.y };
-    }
-    if (!current) position = freePosition(nodes, position);
-  }
-  if (!position) return null;
+  if (!item || disabled(item, scope, graph)) return null;
+  const nodes = graph.nodes.map((n) => ({ ...n, selected: false }));
+  const edges: Edge[] = graph.edges.map((e) => ({ ...e, selected: false }));
+  const payload = item.backend ? { backend: item.backend } : (item.initial?.() ?? {});
   const node: Block = {
-    id: current?.id || make.id(),
+    id: make.id(),
     type: 'block',
-    position,
+    position: point,
     selected: false,
-    ...(item.backend ? { deletable: false } : {}),
     data: {
       blockType: item.type || item.key,
       label: item.label || label(item.key),
@@ -309,14 +257,7 @@ export function addBlock(
       status: item.incomplete ? 'incomplete' : 'ok',
     },
   };
-  if (pair?.root && pair.entry) {
-    const { root, entry, direct, before, after, rest } = pair;
-    edges = [
-      ...rest.filter((e) => e !== direct),
-      { ...(before || direct || make.edge(root.id, node.id)), target: node.id, deletable: true, data: {} },
-      { ...(after || make.edge(node.id, entry.id)), deletable: true, data: {} },
-    ];
-  } else if (scope.pool && item.key === 'transit_node') {
+  if (scope.pool && item.key === 'transit_node') {
     const root = nodes.find((n) => n.data.blockType === 'gateway_root');
     const end = nodes.find((n) => n.data.blockType === 'pool_output');
     if (root && end) edges.push(make.edge(root.id, node.id), make.edge(node.id, end.id));
@@ -331,6 +272,48 @@ export function addBlock(
   return {
     node,
     openEditor: !!item.openEditor,
-    graph: { nodes: current ? nodes.map((n) => (n.id === node.id ? node : n)) : [...nodes, node], edges },
+    graph: { nodes: [...nodes, node], edges },
   };
+}
+
+export function relayPreset(backend: unknown) {
+  return blocks.find((b) => b.backend && b.backend === backend);
+}
+
+export function copyRelay(graph: Graph, scope: PaletteScope, source: Block, make: Factory) {
+  const { blockType, payload } = source.data;
+  const item =
+    blockType === 'tcp_relay'
+      ? relayPreset(payload.backend)
+      : blockType === 'l4_relay'
+        ? blocks.find((b) => b.key === 'l4_relay')
+        : undefined;
+  if (!item) return null;
+  const position = freePosition(graph.nodes, { x: source.position.x, y: source.position.y + 140 });
+  const next = addBlock(graph, scope, item.key, position, make, () => source.data.label);
+  if (!next) return null;
+  // Only copy persisted settings, never transient health or graph connections.
+  next.node.data = {
+    blockType,
+    label: source.data.label,
+    payload: structuredClone(payload),
+    status: source.data.status,
+  };
+  next.node.selected = true;
+  return next.graph;
+}
+
+// Use the same restriction on drag preview and on commit. Only the server
+// may resolve a registered listener. Either end can be connected first.
+export function relayLinkAllowed(
+  nodes: Block[],
+  edges: Edge[],
+  { source, target }: Pick<Edge, 'source' | 'target'>,
+) {
+  const type = (id: string) => nodes.find((n) => n.id === id)?.data.blockType;
+  const from = type(source),
+    to = type(target);
+  if (to === 'tcp_relay') return from === 'gateway_root' && !edges.some((e) => e.target === target);
+  if (from === 'tcp_relay') return to === 'entry_node' && !edges.some((e) => e.source === source);
+  return true;
 }

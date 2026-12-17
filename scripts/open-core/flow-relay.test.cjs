@@ -9,7 +9,8 @@ const {
   blocks,
   visibleBlocks,
   addBlock,
-  removePair,
+  copyRelay,
+  relayLinkAllowed,
 } = require('../../web/admin/components/new/flow-studio/blocks.ts');
 const scope = {
   pool: false,
@@ -28,9 +29,8 @@ const sample = {
   ],
   edges: [make.edge('root', 'e'), make.edge('e', 'z')],
 };
-const insert = (key, edit, options = {}, graph = sample) =>
-  addBlock(graph, { ...scope, ...options }, key, { x: 300, y: 0 }, make, (k) => k, edit);
-const pair = { target_id: 'ru', relay_id: 'wl', expected_id: '', backend: 'nginx' };
+const insert = (key, options = {}, graph = sample) =>
+  addBlock(graph, { ...scope, ...options }, key, { x: 300, y: 0 }, make, (k) => k);
 
 test('The catalog defines all Flow presets and creates fresh data and appropriate links', () => {
   const keys = visibleBlocks(scope).map((b) => b.key);
@@ -49,9 +49,8 @@ test('The catalog defines all Flow presets and creates fresh data and appropriat
   ]);
   const before = structuredClone(sample);
   for (const item of blocks.filter((b) => !b.poolOnly)) {
-    const edit = item.backend ? { ...pair, backend: item.backend } : undefined;
-    const a = insert(item.key, edit),
-      b = insert(item.key, edit);
+    const a = insert(item.key),
+      b = insert(item.key);
     assert.equal(a.node.data.blockType, item.type || item.key);
     assert.equal(a.graph.nodes.length, 4);
     assert.notEqual(a.node.data.payload, b.node.data.payload);
@@ -64,51 +63,65 @@ test('The catalog defines all Flow presets and creates fresh data and appropriat
 });
 
 test('Neither a click nor forged drag data can add protected blocks or bypass scope', () => {
-  for (const key of [
-    '__proto__',
-    'internet',
-    'gateway',
-    'gateway_root',
-    'pool_output',
-    'route_rule',
-    'tcp_relay',
-    'tcp_relay_nginx',
-  ])
+  for (const key of ['__proto__', 'internet', 'gateway', 'gateway_root', 'pool_output', 'route_rule', 'tcp_relay'])
     assert.equal(insert(key), null);
-  for (const item of blocks) assert.equal(insert(item.key, undefined, { readOnly: true }), null);
-  assert.equal(insert('entry_node', undefined, { standalone: true }), null);
-  assert.equal(insert('tcp_relay_nginx', pair, { canSelectRelay: false }), null);
-  assert.equal(insert('tcp_relay_nginx', pair, { readOnly: true }), null);
-  assert.equal(insert('tcp_relay_nginx', pair, { pool: true, poolTypes: new Set(['tcp_relay_nginx']) }), null);
+  for (const item of blocks) assert.equal(insert(item.key, { readOnly: true }), null);
+  assert.equal(insert('entry_node', { standalone: true }), null);
+  assert.equal(insert('tcp_relay_nginx', { canSelectRelay: false }), null);
+  assert.equal(insert('tcp_relay_nginx', { readOnly: true }), null);
+  assert.equal(insert('tcp_relay_nginx', { pool: true, poolTypes: new Set(['tcp_relay_nginx']) }), null);
   const pool = { pool: true };
   assert.deepEqual(
     visibleBlocks({ ...scope, ...pool }).map((b) => b.key),
     ['transit_node', 'route_rule'],
   );
   const g = { nodes: [node('root', 'gateway_root'), node('out', 'pool_output')], edges: [] };
-  const transit = insert('transit_node', undefined, pool, g);
+  const transit = insert('transit_node', pool, g);
   assert.deepEqual(
     transit.graph.edges.map((e) => e.id),
     ['root>new-id', 'new-id>out'],
   );
-  assert.equal(insert('route_rule', undefined, pool, g).node.data.payload.priority, 100);
+  assert.equal(insert('route_rule', pool, g).node.data.payload.priority, 100);
 });
 
-test('Replacing or removing a pair preserves unrelated links and checks the expected binding', () => {
-  const first = insert('tcp_relay_nginx', pair);
-  assert.equal(insert('tcp_relay_systemd', pair), null);
-  assert.equal(insert('tcp_relay_nginx', pair, {}, first.graph), null);
-  const edit = { ...pair, relay_id: 'second', expected_id: 'wl', backend: 'systemd' };
-  const second = insert('tcp_relay_systemd', edit, {}, first.graph);
-  assert.equal(second.node.id, first.node.id);
-  assert.deepEqual(second.node.position, first.node.position);
-  assert.equal(removePair(second.graph, { ...edit, remove: true }, make), null);
-  const restored = removePair(second.graph, { ...edit, remove: true, expected_id: 'second' }, make);
-  assert.deepEqual(restored.edges.map((e) => [e.source, e.target]).sort(), [
-    ['e', 'z'],
-    ['root', 'e'],
-  ]);
-  assert.equal(restored.edges.find((e) => e.source === 'root').data.locked, true);
+test('The three relay presets are disconnected, movable and duplicable without duplicating edges', () => {
+  for (const key of ['l4_relay', 'tcp_relay_nginx', 'tcp_relay_systemd']) {
+    const { node, graph, openEditor } = insert(key);
+    assert.equal(openEditor, false);
+    assert.equal(node.data.status, 'incomplete');
+    assert.equal(node.deletable ?? true, true);
+    assert.deepEqual(node.position, { x: 300, y: 0 });
+    assert.deepEqual(graph.nodes[0].position, sample.nodes[0].position);
+    assert.deepEqual(
+      graph.edges.map((e) => e.id),
+      ['root>e', 'e>z'],
+    );
+    if (key !== 'l4_relay') assert.deepEqual(node.data.payload, { backend: key.slice(10) });
+    node.data.healthSeverity = 'error';
+    graph.edges.push(make.edge('root', node.id));
+    const copy = copyRelay(graph, scope, node, { ...make, id: () => 'copy' });
+    assert.equal(copy.nodes.at(-1).id, 'copy');
+    assert.equal(copy.nodes.at(-1).data.healthSeverity, undefined);
+    assert.deepEqual(copy.nodes.at(-1).data.payload, node.data.payload);
+    assert.notEqual(copy.nodes.at(-1).data.payload, node.data.payload);
+    assert.equal(copy.edges.length, 3);
+    assert.equal(copyRelay(graph, { ...scope, readOnly: true }, node, make), null);
+  }
+});
+test('Manual relay connections have one gateway and one entry, in either edit order', () => {
+  const { nodes } = insert('tcp_relay_systemd').graph;
+  const first = make.edge('root', 'new-id'),
+    last = make.edge('new-id', 'e');
+  for (const [a, b] of [
+    [first, last],
+    [last, first],
+  ]) {
+    assert(relayLinkAllowed(nodes, [], a));
+    assert(relayLinkAllowed(nodes, [a], b));
+    assert(!relayLinkAllowed(nodes, [a, b], a));
+  }
+  assert(!relayLinkAllowed(nodes, [], make.edge('new-id', 'z')));
+  assert(!relayLinkAllowed(nodes, [], make.edge('e', 'new-id')));
 });
 const fixture = process.env.AXOTTLE_UI_185_FIXTURE;
 test(
@@ -237,6 +250,7 @@ test(
               Object.assign(graph, doc);
             }
           }
+          if (k.endsWith('/configurator')) assert.equal(u.searchParams.get('relay_scope'), 'project');
           const fixtures = {
             '/api/v1/node-groups/p1': {
               id: 'p1',
@@ -280,106 +294,113 @@ test(
       const button = (name, root = page) => root.getByRole('button', { name, exact: true });
       const card = page.locator('[data-axo-relay=ru]');
       const canvas = page.locator('.react-flow__pane').first();
-      const check = async (text) => {
-        await card.filter({ hasText: text }).waitFor();
+      const palette = page.locator('[data-flow-palette="axottle"]');
+      const modal = page.locator('[role="dialog"],dialog').first();
+      const saved = async (action) => {
+        const response = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/graph'), {
+          timeout: 6500,
+        });
+        await Promise.all([response, action()]);
       };
-      const drag = async (name) => {
-        await button(name).dragTo(canvas, { targetPosition: { x: 50, y: 50 } });
-        await button('Отмена').waitFor();
-      };
-      const cancel = async () => {
-        await button('Отмена').click();
-        await button('Отмена').waitFor({ state: 'hidden' });
+      const node = (id) => page.locator('.react-flow__node[data-id="' + id + '"]');
+      const links = () => graph.edges.map((e) => e.source_block_id + '>' + e.target_block_id).sort();
+      const connect = async (a, b) => {
+        const start = await node(a).locator('.react-flow__handle.source').first().boundingBox();
+        const end = await node(b).locator('.react-flow__handle.target').first().boundingBox();
+        assert(start && end);
+        await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 22 });
+        await page.mouse.up();
       };
       await page.goto(url);
-      await check('WL-2 → RU-5');
+      await card.filter({ hasText: 'WL-2 → RU-5' }).waitFor();
       assert.equal(await page.evaluate(() => window.axottleRelayPalette), true);
-      assert.equal(
-        await page.locator('[data-onboarding="canvas.palette.l4_relay"]+button').innerText(),
-        'Nginx Stream',
-      );
-      assert.equal(await button('systemd').getAttribute('draggable'), 'true');
-      const palette = page.locator('[data-flow-palette="axottle"]');
       assert.equal(await palette.count(), 1);
       assert.equal(await palette.locator('button[data-onboarding]').count(), 11);
       assert.equal(await palette.locator('[data-onboarding="canvas.palette.entry_node"]').isDisabled(), true);
-      const verify = (backend, id) => {
-        const relay = graph.blocks.find((b) => b.type === 'tcp_relay');
-        assert.equal(graph.blocks.length, id ? 4 : 3);
-        assert.equal(graph.edges.length, id ? 3 : 2);
-        const links = graph.edges.map((e) => e.source_block_id + '>' + e.target_block_id).sort();
-        if (id) {
-          assert.equal(relay.data.backend, backend);
-          assert.equal(relay.data.relay_id, id);
-          assert.equal(relay.data.target_id, 'ru');
-          assert.deepEqual(links, ['g>' + relay.id, relay.id + '>e', 'e>z'].sort());
-        } else assert.deepEqual(links, ['e>z', 'g>e']);
-      };
-      assert.equal(await page.locator('.react-flow__node').count(), 4);
-      assert.equal(await page.locator('.react-flow__edge').count(), 3);
-      assert.equal(await page.locator('.react-flow__node[data-id="r"] .react-flow__handle').count(), 2);
-      await drag('systemd');
-      await cancel();
+      assert.equal(await node('r').locator('.react-flow__handle').count(), 2);
+      await card.dblclick();
+      await modal.getByText('Nginx Stream на холсте').waitFor();
+      await button('Отмена', modal).click();
       assert.deepEqual(writes, []);
       await card.click();
-      await button('Убрать из Flow').click();
-      await button('Убрать').click();
-      await card.waitFor({ state: 'detached' });
-      verify(null, null);
-      await drag('Nginx Stream');
-      await button('Добавить').click();
-      await check('WL-2 → RU-5');
+      await saved(() => button('Удалить блок').click());
+      assert.deepEqual(links(), ['e>z']);
+      assert(!graph.blocks.some((n) => n.type === 'tcp_relay'));
+      await saved(() => button('Nginx Stream', palette).dragTo(canvas, { targetPosition: { x: 220, y: 108 } }));
+      assert.equal(await modal.count(), 0);
+      assert.deepEqual(links(), ['e>z']);
+      const draft = graph.blocks.find((n) => n.type === 'tcp_relay');
+      assert.equal(draft.status, 'incomplete');
+      assert.equal(draft.data.backend, 'nginx');
+      assert.equal(draft.data.relay_id, undefined);
+      const id = draft.id;
       await page.reload();
-      await check('WL-2 → RU-5');
-      await button('systemd').click();
-      await button('Заменить').click();
-      await check('WL-3 → RU-5');
-      assert.equal(writes.length, 3);
-      verify('systemd', 'wl3');
-      const saved = writes[1].blocks.find((b) => b.type === 'tcp_relay');
-      assert.equal(graph.blocks.find((b) => b.type === 'tcp_relay').id, saved.id);
-      assert.equal(saved.data.backend, 'nginx');
-      assert.equal(await page.locator('.react-flow__edge').count(), 3);
+      await node(id).getByText('Сервер не выбран').waitFor();
+      await node(id).dblclick();
+      await modal.locator('[aria-label="Сервер и порт"]').first().click();
+      await page.getByText('WL-2 · TCP/443', { exact: true }).last().click();
+      await modal.locator('input[aria-label="Название"]').fill('Мой ретранслятор');
+      await saved(() => button('Сохранить', modal).click());
+      const configured = graph.blocks.find((n) => n.id === id);
+      assert.deepEqual(configured.data, {
+        name: 'Мой ретранслятор',
+        backend: 'nginx',
+        relay_id: 'wl',
+        target_id: 'ru',
+      });
+      assert.deepEqual(links(), ['e>z']);
+      await saved(() => connect('g', id));
+      await saved(() => connect(id, 'e'));
+      assert.deepEqual(links(), ['e>z', 'g>' + id, id + '>e'].sort());
+      await page.reload();
+      await card.filter({ hasText: 'WL-2 → RU-5' }).waitFor();
+      await node(id).getByText('Мой ретранслятор').click();
+      await page.keyboard.press('Control+c');
+      await saved(() => page.keyboard.press('Control+v'));
+      const clone = graph.blocks.find((n) => n.type === 'tcp_relay' && n.id !== id);
+      assert.deepEqual(clone.data, configured.data);
+      assert.equal(graph.edges.length, 3);
+      await saved(() => page.keyboard.press('Backspace'));
+      assert(!graph.blocks.some((n) => n.id === clone.id));
+      assert.deepEqual(links(), ['e>z', 'g>' + id, id + '>e'].sort());
+      await saved(() => button('systemd', palette).click());
+      const sys = graph.blocks.find((n) => n.data.backend === 'systemd');
+      assert.equal(sys.status, 'incomplete');
+      assert.equal(graph.edges.length, 3);
+      await node(sys.id).dblclick();
+      await modal.getByText('systemd на холсте').waitFor();
+      await modal.locator('[aria-label="Сервер и порт"]').first().click();
+      await page.getByText('WL-3 · TCP/443', { exact: true }).last().click();
+      await saved(() => button('Сохранить', modal).click());
+      assert.equal(graph.blocks.find((n) => n.id === sys.id).data.relay_id, 'wl3');
+      await node(sys.id).click();
+      await saved(() => page.keyboard.press('Delete'));
+      assert(!graph.blocks.some((n) => n.id === sys.id));
       conflict = true;
-      await button('Nginx Stream').click();
-      await button('Заменить').click();
-      await page.getByText(/Схема не сохранена/).waitFor();
-      await cancel();
-      await check('WL-3 → RU-5');
+      const beforeConflict = JSON.stringify(graph);
+      await saved(() => button('systemd', palette).click());
+      assert.equal(JSON.stringify(graph), beforeConflict);
       conflict = false;
       cfg.relay_options = [];
       await page.reload();
-      await page.getByText('Ретранслятор недоступен').waitFor();
-      await card.click();
-      await page.getByText(/Нет проверенных пар/).waitFor();
-      await cancel();
-      graph.blocks[1].data.assigned_node_ids = ['other'];
-      await page.reload();
-      await button('Без входа · wl3').click();
-      await button('Убрать из Flow').click();
-      await button('Убрать').click();
-      await button('Без входа · wl3').waitFor({ state: 'detached' });
-      assert.deepEqual(cfg.tcp_relays, {});
-      assert.ok(!graph.blocks.some((n) => n.type === 'tcp_relay'));
+      await node(id).getByText('Ретранслятор недоступен').waitFor();
+      await node(id).dblclick();
+      await modal.getByText(/Нет проверенных серверов/).waitFor();
+      await button('Отмена', modal).click();
+      await saved(() => button('HAProxy', palette).dragTo(canvas, { targetPosition: { x: 225, y: 230 } }));
+      const ha = graph.blocks.find((n) => n.type === 'l4_relay');
+      assert.equal(ha.data.haproxy_resource_id, '');
+      await node(ha.id).dblclick();
+      await modal.getByText('HAProxy на холсте').waitFor();
+      await button('Отмена', modal).click();
+      await saved(() => palette.locator('[data-onboarding="canvas.palette.blackhole"]').click());
+      assert.equal(graph.blocks.find((b) => b.type === 'blackhole').data.response_type, 'none');
       await page.setViewportSize({ width: 390, height: 844 });
       await page.reload();
-      await button('Nginx Stream').first().click();
-      await page.getByText(/Нет проверенных пар/).waitFor();
-      await cancel();
+      await button('systemd', palette).waitFor();
       await page.setViewportSize({ width: 1440, height: 960 });
-      await page.reload();
-      await button('systemd').waitFor();
-      const savedGraph = () =>
-        page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith('/graph'));
-      await Promise.all([
-        savedGraph(),
-        button('HAProxy', palette).dragTo(canvas, { targetPosition: { x: 115, y: 145 } }),
-      ]);
-      assert.equal(graph.blocks.filter((b) => b.type === 'l4_relay').length, 1);
-      assert.equal(graph.blocks.find((b) => b.type === 'l4_relay').data.haproxy_resource_id, '');
-      await Promise.all([savedGraph(), palette.locator('[data-onboarding="canvas.palette.blackhole"]').click()]);
-      assert.equal(graph.blocks.find((b) => b.type === 'blackhole').data.response_type, 'none');
-      assert.equal(graph.blocks.filter((b) => b.type === 'l4_relay').length, 1);
       delete cfg.tcp_relays;
       await page.reload();
       await button('HAProxy').waitFor();

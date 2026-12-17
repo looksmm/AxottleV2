@@ -60,7 +60,8 @@ function adapt(name, s, renamed) {
     replace(a.split('.')[1], b.split('.')[1]);
     if (!s.includes('window.axottleRelayPalette=true;')) s += '\nwindow.axottleRelayPalette=true;\n';
   } else {
-    const hasRelay = s.includes('relayStudio.Provider,{');
+    const unified = s.includes('const studioSource=');
+    const hasRelay = unified || s.includes('relayStudio.Provider,{');
     if (!hasRelay) {
       replace('_0x134b5d=new Set([', "_0x134b5d=new Set(['tcp_relay',");
       const link = 'function _0x1992fd(_0x5b1fc9,_0xa6599b){';
@@ -71,11 +72,33 @@ function adapt(name, s, renamed) {
       );
       const caption = "(0x0,_0x123a68['jL'])(_0x49861f,_0x2a431e)[_0x327479(0xb48)]";
       replace(caption, "_0x2a431e==='tcp_relay'?'TCP Relay':" + caption);
-      replace("'deletable':!_0x36af30", "'deletable':_0x2a431e!=='tcp_relay'&&!_0x36af30");
+
       replace("let _0x2e8d00={'layout':{}", "let _0x2e8d00={'layout':{},...(_0x407212?{}:{relay_graph_version:1})");
     }
+    if (hasRelay) replace("'deletable':_0x2a431e!=='tcp_relay'&&!_0x36af30", "'deletable':!_0x36af30");
+    const inspector = "if(_0x4c2024['UjvyP'](_0x4c2024[_0x5a2112(0x346)],_0x22c33e)){let _0x414327=";
+    replace(
+      inspector,
+      `if(_0x22c33e==='tcp_relay')return _0x85e246.createElement(flowStudio.Editor,{
+      key:_0x43d00a.node.id,node:_0x43d00a.node,onSave:_0x5e7f38,onCancel:()=>_0x3ba86d(_0x43d00a)
+    });` + inspector,
+    );
+    replace('_0x322ae5=_0x1de26c[', '_0x322ae5=_0x80478e.studioAppearance||_0x1de26c[');
+    replace("_0x42f6bc=''", "_0x42f6bc=_0x80478e.studioSubtitle||''");
+    replace(
+      "'data-onboarding':_0x24a566",
+      "'data-axo-relay':_0x80478e.blockType==='tcp_relay'?(_0x80478e.payload.target_id||'draft'):undefined,'data-onboarding':_0x24a566",
+    );
+    replace(
+      'let _0x15d167=',
+      'if(!flowStudio.relayLinkAllowed(_0x30075b.current,_0x25f830.current,_0x1e680d))return false;let _0x15d167=',
+    );
+    replace(
+      'let _0x3089b1=',
+      'if(!flowStudio.relayLinkAllowed(_0x30075b.current,_0x25f830.current,_0x35dfe6))return;let _0x3089b1=',
+    );
     range(
-      'let _0x23f35f=',
+      unified ? '\n     const studioSource=' : 'let _0x23f35f=',
       '_0x116587=',
       `
      const studioSource=${bundle()}(_0x85e246);
@@ -85,7 +108,7 @@ function adapt(name, s, renamed) {
      let _0x1de26c=studioSource.canvasTypes(flowIcons),`,
     );
     range(
-      'function _0x488f66(',
+      unified ? '\n      const flowStudio=' : 'function _0x488f66(',
       'function _0x202d49(',
       `
       const flowStudio=studioSource.createStudio({
@@ -93,25 +116,27 @@ function adapt(name, s, renamed) {
         label:(t,type)=>_0x123a68.jL(t,type).label,
         Button:_0x335881.$,Modal:_0x49a683.lG,Field:_0x4d62c6.zB,
         Select:_0x51d41c.l,useLocale:_0x5ac442.s,CanvasContext:_0x2c71ff,Block:_0x5ca8e9.block,
-        Handle:_0x42a3b0.h7, Position:_0x22f4aa.yX
+        Input:_0x4d62c6.pd
       });
       const editorTypes={..._0x5ca8e9,block:flowStudio.Node};`,
     );
-    replace('_0x574f92,{', 'flowStudio.Sidebar,{');
-    replace(hasRelay ? "'nodeTypes':relayTypes" : "'nodeTypes':_0x5ca8e9", "'nodeTypes':editorTypes");
-    range('let _0x850d6c=', '_0x4f1d90=', 'let ');
-    replace("'onDrop':_0x5d822f?void 0x0:_0x850d6c,", '');
-    replace(
-      hasRelay ? "relayStudio.Surface,{'ref':_0x3e1f52" : "_0x4c2024[_0x587c(0x2d1)],{'ref':_0x3e1f52",
-      "flowStudio.Surface,{'ref':_0x3e1f52",
-    );
+    if (!unified) {
+      replace('_0x574f92,{', 'flowStudio.Sidebar,{');
+      replace(hasRelay ? "'nodeTypes':relayTypes" : "'nodeTypes':_0x5ca8e9", "'nodeTypes':editorTypes");
+      range('let _0x850d6c=', '_0x4f1d90=', 'let ');
+      replace("'onDrop':_0x5d822f?void 0x0:_0x850d6c,", '');
+      replace(
+        hasRelay ? "relayStudio.Surface,{'ref':_0x3e1f52" : "_0x4c2024[_0x587c(0x2d1)],{'ref':_0x3e1f52",
+        "flowStudio.Surface,{'ref':_0x3e1f52",
+      );
+    }
     range(
-      hasRelay ? 'relayStudio.Provider,{' : "_0x2c71ff['Provider'],{'value':",
+      unified ? 'flowStudio.Provider,{' : hasRelay ? 'relayStudio.Provider,{' : "_0x2c71ff['Provider'],{'value':",
       '_0x1e3a94,',
       `flowStudio.Provider,{
       readOnly:_0x1dda2c,compact:_0x4c5ada,pool:_0x407212,mode:_0x4b6cb1,t:_0x1d6127,
       project:_0x7765c9,flow:_0x5d36f6,nodes:_0x5f139c,edges:_0x2ef8fb,
-      history:_0xc09306,dirty:_0xca6cb0,generation:_0x34e52a,save:_0x535bd9,queue:_0x31cba1,
+      onNodesChange:_0x32e499,queue:_0x31cba1,
       nodesRef:_0x30075b,edgesRef:_0x25f830,setNodes:_0x2c055f,setEdges:_0x17be5c,
       walkthrough:_0x4b79e1,initialEditor:_0x5e5385,panelRef:_0x3e1f52,screenToFlow:_0x9338e9,
       report:_0x213ada,value:`,
@@ -121,34 +146,47 @@ function adapt(name, s, renamed) {
   return s;
 }
 function migrate(root, dest) {
+  const unified = fs.existsSync(path.join(root, '_next/static/chunks/8944.c69c09c24f2079d6.js'));
   const hasRelay = fs.existsSync(path.join(root, '_next/static/chunks/8944.5e0934e2e769e0c6.js'));
   prepareExport(root, dest, {
     required: 'new/connection-units/_.html',
     removed: [],
-    inputs: hasRelay
+    inputs: unified
       ? {
           canvas: [
-            '_next/static/chunks/8944.5e0934e2e769e0c6.js',
-            '5e0934e2e769e0c68cfcc75d3a019ee4fc5d204210ea6319b85aa470f2417db5',
+            '_next/static/chunks/8944.c69c09c24f2079d6.js',
+            'c69c09c24f2079d62c87205530383ce778d14c6e5e0fc775f9c2f988c03be876',
           ],
           runtime: [
-            '_next/static/chunks/webpack-629e08ba7241e8e5.js',
-            '629e08ba7241e8e5341ab590ddc423a4d012b54407bdc6371b46fb1fe9981066',
+            '_next/static/chunks/webpack-1be4f2f873b54a4e.js',
+            '1be4f2f873b54a4eab93e38b6fb46e5060fe928b8406b174f3597cac0a906afa',
           ],
         }
-      : {
-          canvas: [
-            '_next/static/chunks/8944.0b3546ae896706da.js',
-            '0b3546ae896706da43fdbbbe356786eb9114c79b05d2db5106e0b339ad304d63',
-          ],
-          runtime: [
-            '_next/static/chunks/webpack-7595a305afed2c65.js',
-            '7595a305afed2c657b182184f4310a48d81537f657d6bafb296fdc3895ced3b6',
-          ],
-        },
+      : hasRelay
+        ? {
+            canvas: [
+              '_next/static/chunks/8944.5e0934e2e769e0c6.js',
+              '5e0934e2e769e0c68cfcc75d3a019ee4fc5d204210ea6319b85aa470f2417db5',
+            ],
+            runtime: [
+              '_next/static/chunks/webpack-629e08ba7241e8e5.js',
+              '629e08ba7241e8e5341ab590ddc423a4d012b54407bdc6371b46fb1fe9981066',
+            ],
+          }
+        : {
+            canvas: [
+              '_next/static/chunks/8944.0b3546ae896706da.js',
+              '0b3546ae896706da43fdbbbe356786eb9114c79b05d2db5106e0b339ad304d63',
+            ],
+            runtime: [
+              '_next/static/chunks/webpack-7595a305afed2c65.js',
+              '7595a305afed2c657b182184f4310a48d81537f657d6bafb296fdc3895ced3b6',
+            ],
+          },
     transform: adapt,
 
-    forbidden: /0b3546ae896706da|7595a305afed2c65|5e0934e2e769e0c6|629e08ba7241e8e5|relayStudio\.palette/,
+    forbidden:
+      /0b3546ae896706da|7595a305afed2c65|5e0934e2e769e0c6|629e08ba7241e8e5|1be4f2f873b54a4e|c69c09c24f2079d6|relayStudio\.palette/,
   });
 }
 if (require.main === module) migrate(...process.argv.slice(2));

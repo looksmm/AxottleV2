@@ -195,6 +195,64 @@ func TestRelayGraphRoundTripPostgres(t *testing.T) {
 	}
 	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='nginx';
  UPDATE connection_bundle_versions SET graph_snapshot_json=(SELECT graph_snapshot_json FROM connection_bundle_versions WHERE id='draft') WHERE id='v'`)
+	// A newly dropped listener is a legal draft before either wire or
+	// the entry even exists. On reload its preset must still be editable.
+	free := graph
+	free.Blocks = []dcBlock{{ID: "root", Type: "gateway_root", Data: map[string]any{}}, {ID: "fresh", Type: "tcp_relay", Status: "incomplete", Data: map[string]any{"backend": "nginx"}}}
+	free.Edges = nil
+	saved = call("PUT", "graph", saved.Header().Get(stamp), free, 200)
+	var draft struct {
+		Blocks []dcBlock `json:"blocks"`
+		Edges  []dcEdge  `json:"edges"`
+	}
+	rawDraft := call("GET", "graph", "", nil, 200)
+	if err := json.Unmarshal(rawDraft.Body.Bytes(), &draft); err != nil || len(draft.Blocks) != 2 || len(draft.Edges) != 0 {
+		t.Fatal("free block did not round trip", err)
+	}
+	for _, b := range draft.Blocks {
+		if b.ID == "fresh" && (b.Status != "incomplete" || b.Data["backend"] != "nginx") {
+			t.Fatal(b)
+		}
+	}
+	choices := func(q string) int {
+		var v struct {
+			Options []tcprelay.Binding `json:"relay_options"`
+		}
+		reply := call("GET", "configurator"+q, "", nil, 200)
+		if err := json.Unmarshal(reply.Body.Bytes(), &v); err != nil {
+			t.Fatal(err)
+		}
+		return len(v.Options)
+	}
+	if a, b := choices(""), choices("?relay_scope=project"); a != 0 || b != 1 {
+		t.Fatal("inspector should offer project listeners before an entry is assigned")
+	}
+	fail := func(id string) {
+		t.Helper()
+		in, ok, err := loadDirectCompileInput(ctx, db, "project", "flow")
+		if err != nil || !ok {
+			t.Fatal(err)
+		}
+		plan, ok, err := buildDirectCompilePlan(in)
+		if !ok || err != nil || plan["status"] != "failed" {
+			t.Fatal("unexpected success", err, plan["status"])
+		}
+		for _, issue := range plan["issues"].([]map[string]any) {
+			if issue["code"] == "flow.relay_path" && issue["block_id"] == id {
+				return
+			}
+		}
+		t.Fatal(plan["issues"])
+	}
+	fail("fresh")
+	fixtureSQL(t, db, `INSERT INTO flow_generated_resources(id,bundle_id,version_id,resource_type,resource_id,metadata_json) VALUES('relayed','flow','v','remnawave_config_profile','prof','{"node_id":"bridge","tcp_relay_id":"relay"}')`)
+	detached := graph
+	detached.Blocks = graph.Blocks[:3]
+	detached.Edges = graph.Edges[1:2]
+	saved = call("PUT", "graph", saved.Header().Get(stamp), detached, 200)
+	fail("entry")
+	saved = call("PUT", "graph", saved.Header().Get(stamp), graph, 200)
+	compile()
 	graph.Blocks = graph.Blocks[:3]
 	graph.Edges = graph.Edges[:2]
 	graph.Edges[0].TargetBlockID = "entry"

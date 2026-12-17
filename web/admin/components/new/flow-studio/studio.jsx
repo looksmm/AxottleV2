@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { addBlock, blocks, blockMime, disabled, freePosition, removePair, visibleBlocks } from './blocks';
+import { addBlock, blockMime, copyRelay, freePosition, relayLinkAllowed } from './blocks';
 import { Palette } from './palette';
 import { createRelayEditor } from './relay-editor';
 
@@ -7,21 +7,13 @@ function snapshot(canvas) {
   return { nodes: canvas.nodesRef.current, edges: canvas.edgesRef.current };
 }
 
-// Use the editor's undo stack and serializer for every insertion. Confirmed
-// changes must survive a version check before the dialog reports success.
-async function commit(canvas, { nodes, edges }, confirmed) {
-  if (canvas.readOnly) return false;
-  if (confirmed) {
-    if (canvas.dirty.current) return false;
-    const gen = canvas.generation.current;
-    if (!(await canvas.save(nodes, edges)) || gen !== canvas.generation.current) return false;
-    canvas.history();
-  } else canvas.queue({ nodes, edges });
+function commit(canvas, { nodes, edges }) {
+  if (canvas.readOnly) return;
+  canvas.queue({ nodes, edges });
   canvas.nodesRef.current = nodes;
   canvas.edgesRef.current = edges;
   canvas.setNodes(nodes);
   canvas.setEdges(edges);
-  return true;
 }
 
 function afterAdd(canvas, node, open) {
@@ -31,120 +23,160 @@ function afterAdd(canvas, node, open) {
   if (open) setTimeout(() => canvas.initialEditor({ node: { ...node }, isInitial: true }), 0);
 }
 
-// The host supplies React Flow primitives, translations and controls.
-// Block selection, placement and graph changes are owned by this module.
 export function createStudio(host) {
-  const relay = createRelayEditor(host);
+  const { Provider: Inventory, Editor, Node, Context } = createRelayEditor(host);
   const StudioContext = React.createContext(null);
   const make = { id: host.newId, edge: host.newEdge };
   const poolTypes = new Set(host.poolChoices.map(([type]) => type));
-  const scopeFor = (canvas, ui) => ({
-    readOnly: canvas.readOnly,
-    pool: canvas.pool,
-    poolTypes,
-    standalone: canvas.mode === 'standalone',
-    canSelectRelay: !!ui,
-  });
-
-  async function place(canvas, scope, item, point, edit) {
-    const graph = snapshot(canvas);
-    if (!point && !edit) {
-      const r = canvas.panelRef.current.getBoundingClientRect();
-      point = freePosition(
-        graph.nodes,
-        canvas.screenToFlow({ x: r.left + r.width / 2 - 78, y: r.top + r.height / 2 - 22 }),
-      );
-    }
-    const next = addBlock(graph, scope, item.key, point, make, (type) => host.label(canvas.t, type), edit);
-    if (!next) {
-      if (item.connect === 'gateway')
-        canvas.report(
-          canvas.t('connectionUnits.ingressGatewayMissing', 'Не найдена точка выдачи для входного блока.'),
-        );
-      return false;
-    }
-    if (!(await commit(canvas, next.graph, !!edit))) return false;
-    afterAdd(canvas, next.node, next.openEditor);
-    return true;
-  }
 
   function Controller({ canvas, children }) {
-    const { t, readOnly, compact, screenToFlow } = canvas;
-    const ui = React.useContext(relay.Context);
-    const scope = scopeFor(canvas, ui);
-    function select(key, point, over) {
-      const item = visibleBlocks(scope).find((b) => b.key === key);
-      if (!item || disabled(item, scope, snapshot(canvas))) return;
-      if (item.backend) {
-        const target = ui.entries.find((n) => n.id === over);
-        ui.open(item.backend, '', target?.id || '', target ? undefined : point);
-      } else void place(canvas, scope, item, point);
+    const { t, readOnly, pool, mode, compact } = canvas;
+    const inventory = React.useContext(Context);
+    const scope = {
+      readOnly,
+      pool,
+      poolTypes,
+      standalone: mode === 'standalone',
+      canSelectRelay: !!inventory?.canEdit,
+    };
+    function select(key, point) {
+      const graph = snapshot(canvas);
+      if (!point) {
+        const r = canvas.panelRef.current.getBoundingClientRect();
+        point = freePosition(
+          graph.nodes,
+          canvas.screenToFlow({ x: r.left + r.width / 2 - 78, y: r.top + r.height / 2 - 22 }),
+        );
+      }
+      const next = addBlock(graph, scope, key, point, make, (type) => host.label(t, type));
+      if (!next) {
+        if (key === 'external_ingress')
+          canvas.report(t('connectionUnits.ingressGatewayMissing', 'Не найдена точка выдачи для входного блока.'));
+        return;
+      }
+      commit(canvas, next.graph);
+      afterAdd(canvas, next.node, next.openEditor);
     }
     function drop(event) {
       event.preventDefault();
       const key = event.dataTransfer.getData(blockMime);
       if (!key || readOnly || compact) return;
       event.stopPropagation();
-      const point = screenToFlow({ x: event.clientX, y: event.clientY });
-      select(key, point, event.target.closest?.('.react-flow__node')?.dataset.id);
+      select(key, canvas.screenToFlow({ x: event.clientX, y: event.clientY }));
     }
     return (
-      <StudioContext.Provider
-        value={{
-          scope,
-          graph: canvas,
-          icons: host.icons,
-          t,
-          label: (type) => host.label(t, type),
-          select,
-          drop,
-          ui,
-          compact,
-        }}
-      >
-        {children}
-      </StudioContext.Provider>
+      <StudioContext.Provider value={{ canvas, scope, inventory, select, drop }}>{children}</StudioContext.Provider>
     );
   }
-
   function Provider({ value, children, ...canvas }) {
-    function applySelection(edit, point, ui) {
-      const scope = scopeFor(canvas, ui);
-      if (!scope.canSelectRelay || scope.readOnly || scope.pool) return false;
-      if (edit.remove) {
-        const next = removePair(snapshot(canvas), edit, make);
-        return !!next && commit(canvas, next, true);
-      }
-      const item = blocks.find((b) => b.backend && b.backend === edit.backend);
-      return !!item && place(canvas, scope, item, point, edit);
-    }
     return (
       <host.CanvasContext.Provider value={value}>
-        <relay.Provider
-          {...canvas}
-          enabled={!canvas.pool && !canvas.readOnly}
-          applySelection={applySelection}
-          flush={() => canvas.save(canvas.nodesRef.current, canvas.edgesRef.current)}
-        >
+        <Inventory {...canvas}>
           <Controller canvas={canvas}>{children}</Controller>
-        </relay.Provider>
+        </Inventory>
       </host.CanvasContext.Provider>
     );
   }
   function Sidebar() {
-    const state = React.useContext(StudioContext);
+    const { canvas, scope, inventory, select } = React.useContext(StudioContext);
     return (
-      <Palette {...state}>
-        <relay.Extras ui={state.ui} />
+      <Palette
+        scope={scope}
+        graph={canvas}
+        icons={host.icons}
+        t={canvas.t}
+        label={(type) => host.label(canvas.t, type)}
+        select={select}
+        compact={canvas.compact}
+      >
+        {inventory?.error && (
+          <host.Button variant="outline" size="sm" onClick={inventory.refresh}>
+            {inventory.t('Обновить ретрансляторы', 'Refresh relays')}
+          </host.Button>
+        )}
       </Palette>
     );
   }
+
+  // This clipboard is local to the current Flow. Never put inventory or
+  // credentials on the OS clipboard or intercept text edits and dialogs.
+  function Actions() {
+    const { canvas, scope, inventory } = React.useContext(StudioContext);
+    const clipboard = React.useRef(null);
+    const selected = canvas.nodes.filter((n) => n.selected);
+    const node = selected.length === 1 ? selected[0] : null;
+    const canEdit = !scope.pool && !scope.readOnly;
+    const editable =
+      canEdit &&
+      node &&
+      (node.data.blockType === 'l4_relay' || (node.data.blockType === 'tcp_relay' && scope.canSelectRelay));
+    const { t } = inventory;
+    function duplicate(source) {
+      const graph = copyRelay(snapshot(canvas), scope, source, make);
+      if (graph) commit(canvas, graph);
+    }
+    function remove() {
+      canvas.onNodesChange([{ id: node.id, type: 'remove' }]);
+    }
+    React.useEffect(() => {
+      if (!canEdit) return;
+      function keydown(event) {
+        if (
+          event.defaultPrevented ||
+          event.repeat ||
+          event.isComposing ||
+          event.altKey ||
+          event.shiftKey ||
+          event.target.closest?.('input,textarea,select,[contenteditable=true],[role=textbox]') ||
+          document.querySelector('[role=dialog],dialog[open]') ||
+          window.getSelection()?.toString()
+        )
+          return;
+        if (!canvas.panelRef.current?.getClientRects().length) return;
+        if (!(event.metaKey || event.ctrlKey)) {
+          if (editable && event.key === 'Delete') {
+            event.preventDefault();
+            remove();
+          }
+          return;
+        }
+        const key = event.key.toLowerCase();
+        if (key === 'v' && clipboard.current) {
+          event.preventDefault();
+          duplicate(clipboard.current);
+        } else if (editable && key === 'c') {
+          event.preventDefault();
+          clipboard.current = node;
+        } else if (editable && key === 'd') {
+          event.preventDefault();
+          duplicate(node);
+        }
+      }
+      window.addEventListener('keydown', keydown);
+      return () => window.removeEventListener('keydown', keydown);
+    });
+    if (!editable) return null;
+    return (
+      <div
+        className="absolute flex gap-2"
+        style={{ bottom: 12, left: '50%', transform: 'translateX(-50%)', zIndex: 5 }}
+      >
+        <host.Button variant="outline" size="sm" onClick={() => duplicate(node)}>
+          {t('Дублировать', 'Duplicate')}
+        </host.Button>
+        <host.Button variant="outline" size="sm" onClick={remove}>
+          {t('Удалить блок', 'Delete block')}
+        </host.Button>
+      </div>
+    );
+  }
   const Surface = React.forwardRef(function Surface({ children, ...props }, ref) {
-    const { compact, ui, drop } = React.useContext(StudioContext);
+    const { canvas, drop, scope } = React.useContext(StudioContext);
     return (
       <div {...props} ref={ref} onDrop={drop}>
         {children}
-        {compact && ui && (
+        <Actions key={JSON.stringify([canvas.project, canvas.flow])} />
+        {canvas.compact && scope.canSelectRelay && (
           <div className="absolute" style={{ top: 8, left: 8, zIndex: 5 }}>
             <Sidebar />
           </div>
@@ -152,5 +184,5 @@ export function createStudio(host) {
       </div>
     );
   });
-  return { Provider, Sidebar, Surface, Node: relay.Node };
+  return { Provider, Sidebar, Surface, Node, Editor, relayLinkAllowed };
 }

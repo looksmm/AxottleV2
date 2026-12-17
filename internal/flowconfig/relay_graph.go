@@ -100,6 +100,9 @@ func RelayTopology(blocks []GraphBlock, edges []GraphEdge) (RelayPaths, string, 
 		if b.Type != RelayBlock {
 			continue
 		}
+		if b.Data["relay_id"] == nil || b.Data["relay_id"] == "" {
+			return nil, b.ID, "Откройте свойства ретранслятора и выберите сервер и порт."
+		}
 		in, out := incoming[b.ID], outgoing[b.ID]
 		if len(in) != 1 || len(out) != 1 || byID[in[0].SourceBlockID].Type != "gateway_root" || byID[out[0].TargetBlockID].Type != "entry_node" {
 			return nil, b.ID, "Соедините шлюз с ретранслятором, а ретранслятор с одним входом."

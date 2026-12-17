@@ -314,7 +314,17 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 	result := map[string]any{"flow_id": flow, "mode": cfg.Mode, "fingerprint": cfg.Fingerprint, "disable_xhttp_ping": cfg.DisableXHTTPPing, "xhttp": cfg.XHTTP, "fingerprints": fingerprints, "modes": configuratorModeCatalog()}
 	if canEdit {
 		result["tcp_relays"] = cfg.Relays
-		if opts, e := relayOptions(r.Context(), db, project, flow); e == nil {
+		// The inspector may open before the bridge has been drawn. Only
+		// editors can list verified project listeners. Keep the existing
+		// per-entry filter for legacy clients and all settings mutations.
+		var opts []tcprelay.Binding
+		var e error
+		if r.Method == http.MethodGet && r.URL.Query().Get("relay_scope") == "project" {
+			opts, e = tcprelay.Available(r.Context(), db, project)
+		} else {
+			opts, e = relayOptions(r.Context(), db, project, flow)
+		}
+		if e == nil {
 			result["relay_options"] = opts
 		} else {
 			result["relay_options_unavailable"] = true

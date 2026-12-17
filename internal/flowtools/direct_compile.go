@@ -260,19 +260,20 @@ type dcPoolMember struct {
 }
 
 type dcCompileInput struct {
-	Relays       map[string]tcprelay.Binding
-	RelayOptions []tcprelay.Binding
-	RelayError   error
-	Roles        map[string]string
-	Sites        map[string]bool
-	GeoDirect    *geoassets.Policy
-	Configurator flowconfig.Settings
-	Bundle       dcBundle
-	GraphID      string
-	Blocks       []dcBlock
-	Edges        []dcEdge
-	Pools        map[string]dcPool
-	Nodes        map[string]nodeMeta
+	Relays           map[string]tcprelay.Binding
+	RelayOptions     []tcprelay.Binding
+	RelayError       error
+	PublishedBridges map[string]bool
+	Roles            map[string]string
+	Sites            map[string]bool
+	GeoDirect        *geoassets.Policy
+	Configurator     flowconfig.Settings
+	Bundle           dcBundle
+	GraphID          string
+	Blocks           []dcBlock
+	Edges            []dcEdge
+	Pools            map[string]dcPool
+	Nodes            map[string]nodeMeta
 }
 
 func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, flow string) ([]byte, bool, error) {
@@ -594,6 +595,24 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 		}
 	}
 
+	// The presence of an entry block alone used to imply direct delivery.
+	// Once a published entry uses a relay, require an explicit path if its
+	// relay is removed. Keep unrelated legacy graphs working.
+	var previous string
+	err = db.QueryRowContext(ctx, `
+        SELECT coalesce(jsonb_object_agg(r.metadata_json->>'node_id', true),'{}'::jsonb)::text
+        FROM flow_generated_resources r JOIN connection_bundles b
+          ON b.id=r.bundle_id AND b.active_version_id=r.version_id
+        WHERE b.project_id=$1 AND b.id=$2 AND r.resource_type='remnawave_config_profile'
+          AND coalesce(r.metadata_json->>'tcp_relay_id','')<>''
+          AND coalesce(r.metadata_json->>'node_id','')<>''`, project, flow).Scan(&previous)
+	if err != nil {
+		return in, true, fmt.Errorf("read published relay entries: %w", err)
+	}
+	if err = json.Unmarshal([]byte(previous), &in.PublishedBridges); err != nil {
+		return in, true, err
+	}
+
 	// Load referenced transit pools.
 	in.Pools = map[string]dcPool{}
 	for gid := range poolIDs {
@@ -721,6 +740,25 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	if problem != "" {
 		issues = append(issues, map[string]any{"code": "flow.relay_path", "severity": "error", "field": "relay_id", "block_id": badBlock, "message": problem})
+	}
+	if problem == "" && len(in.PublishedBridges) > 0 {
+		direct := map[string]bool{}
+		for _, edge := range in.Edges {
+			if blocksByID[edge.SourceBlockID].Type == "gateway_root" {
+				direct[edge.TargetBlockID] = true
+			}
+		}
+		for _, entry := range entryBlocks {
+			if direct[entry.ID] {
+				continue
+			}
+			for _, id := range sliceStrings(entry.Data["assigned_node_ids"]) {
+				if _, viaRelay := in.Relays[id]; in.PublishedBridges[id] && !viaRelay {
+					issues = append(issues, map[string]any{"code": "flow.relay_path", "field": "assigned_node_ids", "block_id": entry.ID, "severity": "error", "message": "Раньше этот вход работал через ретранслятор. Восстановите цепочку или явно соедините точку выдачи со входом для прямого подключения."})
+					break
+				}
+			}
+		}
 	}
 	usedRoles := map[string]string{}
 	checkRole := func(id, block string, entry bool) {
