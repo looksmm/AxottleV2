@@ -134,7 +134,7 @@ func nodeComposeBody(q installRemnaRequest) (string, error) {
 	return b.String(), nil
 }
 func installRemnaNode(ctx context.Context, p nativePolicy, t productionTask) (remnaNodeResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, 13*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
 	defer cancel()
 	r := remnaNodeResult{Directory: nodeProject}
 	var q installRemnaRequest
@@ -162,14 +162,9 @@ func installRemnaNode(ctx context.Context, p nativePolicy, t productionTask) (re
 	path := filepath.Join(nodeProject, remnaComposeName)
 	env := filepath.Join(nodeProject, ".env")
 	wantedEnv := "NODE_PORT=" + strconv.Itoa(int(q.Port)) + "\nSECRET_KEY=" + q.Secret + "\n"
-	for file, want := range map[string]string{path: compose, env: wantedEnv} {
-		b, readErr := readBoundedRegularFile(file, 256<<10)
-		if readErr == nil && string(b) != want {
-			return r, errors.New("каталог содержит другую конфигурацию: используйте привязку существующей ноды")
-		}
-		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-			return r, readErr
-		}
+	existing, e := existingRemnaFiles(nodeProject, q, compose, t.ResumeInstall)
+	if e != nil {
+		return r, e
 	}
 	for _, f := range q.Geo {
 		if p.Geo == nil || p.Geo.dir() != defaultGeoDir || f.URL == "" || p.Geo.Sources[f.Name] != f.URL {
@@ -192,7 +187,9 @@ func installRemnaNode(ctx context.Context, p nativePolicy, t productionTask) (re
 			}
 		}
 	}
-	r.DockerInstalled, e = ensureNodeCompose(ctx)
+	packageCtx, stopPackages := context.WithTimeout(ctx, 13*time.Minute)
+	r.DockerInstalled, e = ensureNodeCompose(packageCtx)
+	stopPackages()
 	if e != nil {
 		return r, e
 	}
@@ -200,23 +197,56 @@ func installRemnaNode(ctx context.Context, p nativePolicy, t productionTask) (re
 	if e != nil {
 		return r, e
 	}
+	if names != "" && t.ResumeInstall {
+		return r, errors.New("remnanode container already exists")
+	}
 	if names != "" {
 		owner, e := nodeDocker(ctx, "inspect", "--format", `{{index .Config.Labels "com.docker.compose.project.working_dir"}}`, "remnanode")
 		if e != nil || owner != nodeProject {
 			return r, errors.New("имя remnanode принадлежит другому контейнеру")
 		}
 	}
-	if e = replaceNodeFile(env, []byte(wantedEnv), 0600); e != nil {
-		return r, e
+	// Keep package downloads and image transfer on separate deadlines. Pull
+	// before creating any files, so an interrupted download leaves no new secret.
+	const image = "remnawave/node:latest"
+	if _, err := nodeDocker(ctx, "image", "inspect", "--format", "{{.Id}}", image); err != nil {
+		pull, stop := context.WithTimeout(ctx, 30*time.Minute)
+		_, err = nodeDocker(pull, "pull", image)
+		expired := pull.Err() != nil
+		stop()
+		if err != nil {
+			if expired {
+				return r, errors.New("remnanode image timeout")
+			}
+			return r, errors.New("remnanode image unavailable")
+		}
 	}
-	if e = replaceNodeFile(path, []byte(compose), 0640); e != nil {
-		return r, e
+	// Recheck local state after the potentially long pull.
+	if current, err := existingRemnaFiles(nodeProject, q, compose, t.ResumeInstall); err != nil || current != existing {
+		return r, errNodeFiles
+	}
+	if t.ResumeInstall {
+		current, err := nodeDocker(ctx, "ps", "-a", "--filter", "name=^/remnanode$", "--format", "{{.Names}}")
+		if err != nil {
+			return r, err
+		}
+		if current != "" {
+			return r, errors.New("remnanode container already exists")
+		}
+	}
+	if !existing {
+		if e = replaceNodeFile(env, []byte(wantedEnv), 0600); e != nil {
+			return r, e
+		}
+		if e = replaceNodeFile(path, []byte(compose), 0640); e != nil {
+			return r, e
+		}
 	}
 	prefix := []string{"compose", "--project-directory", nodeProject, "-f", path}
 	if _, e = nodeDocker(ctx, append(prefix, "config", "--quiet")...); e != nil {
 		return r, e
 	}
-	if _, e = nodeDocker(ctx, append(prefix, "up", "-d", "--no-deps", "remnanode")...); e != nil {
+	if _, e = nodeDocker(ctx, append(prefix, "up", "-d", "--no-deps", "--pull", "never", "remnanode")...); e != nil {
 		return r, e
 	}
 	status, e := nodeDocker(ctx, "inspect", "--format", "{{.Id}} {{.State.Running}}", "remnanode")

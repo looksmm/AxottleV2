@@ -16,10 +16,19 @@ func TestInstallLeaseExpiry(t *testing.T) {
  case when id='current' then now() else now()-interval '2 hours' end,
  case when id='progress' then now() else now()-interval '1 hour' end
  FROM unnest(array['old','current','progress','oldlease','check'])id`)
+	exec(`INSERT INTO node_install_recipes(id,node_id,mode,status,updated_at)
+ VALUES('pull','n','native_ssh','running',now()-interval '25 minutes'),
+       ('expired','n','native_ssh','running',now()-interval '49 minutes'),
+       ('other','n','native_ssh','running',now()-interval '25 minutes');
+ INSERT INTO node_install_steps(id,recipe_id,step_order,type,title,status)
+ SELECT id,id,5,case when id='other' then 'remnawave.create_node' else 'remnanode.install' end,'test','running' FROM node_install_recipes`)
 	a := NewAPIPlane(db, nil)
 	a.expireInstalls(t.Context())
 	a.expireInstalls(t.Context())
 	var got string
+	if err := db.QueryRow(`SELECT string_agg(r.id,',' ORDER BY r.id) FROM node_install_recipes r JOIN node_install_steps s ON r.id=s.recipe_id WHERE r.status='running' AND s.status='running'`).Scan(&got); err != nil || got != "pull" {
+		t.Fatal("wrong surviving setup", got, err)
+	}
 	if err := db.QueryRow(`select string_agg(id,',' order by id) from agent_tasks where finished_at is not null and status='failed' and error_message<>''`).Scan(&got); err != nil || got != "old,oldlease" {
 		t.Fatal("wrong expired tasks", got, err)
 	}

@@ -24,9 +24,10 @@ import (
 // A task read from a saved plan can be checked locally without leasing from
 // the production queue. Only the live node supplies the observed state.
 type productionTask struct {
-	ID      string          `json:"id"`
-	Kind    string          `json:"kind"`
-	Payload json.RawMessage `json:"payload"`
+	ResumeInstall bool            `json:"resume_install,omitempty"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Payload       json.RawMessage `json:"payload"`
 }
 
 type productionResult struct {

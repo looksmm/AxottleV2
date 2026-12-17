@@ -645,9 +645,10 @@ func (p *AgentPlane) handleTaskPoll(w http.ResponseWriter, r *http.Request) {
 }
 
 type leasedTaskEnvelope struct {
-	ID      string          `json:"id"`
-	Kind    string          `json:"kind"`
-	Payload json.RawMessage `json:"payload"`
+	ResumeInstall bool            `json:"resume_install,omitempty"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"`
+	Payload       json.RawMessage `json:"payload"`
 }
 
 var errTaskSize = errors.New("task exceeds agent envelope limit")
@@ -702,7 +703,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			WHERE node_id = $1
 			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install')
 			       OR (id=$2 AND kind='remnanode.install' AND created_by='axottle-install' AND agent_id=$3
-			           AND status='leased' AND lease_expires_at > now() + interval '13 minutes' AND created_at > now() - interval '1 minute'))
+			           AND status='leased' AND lease_expires_at > now() + interval '45 minutes' AND created_at > now() - interval '1 minute'))
 			ORDER BY (id=$2) DESC, created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED`
@@ -718,6 +719,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		return nil, err
 	}
 
+	var resume bool
 	if kind == "remnanode.install" {
 		if key, ok := p.installKeys.Load(id); ok {
 			k := key.(installKey)
@@ -731,9 +733,10 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 				return nil, err
 			}
 			payloadRaw = string(wire)
+			resume = k.resume
 			if id == replay {
 				// Don't extend the deadline or enqueue another operation.
-				return &leasedTaskEnvelope{ID: id, Kind: kind, Payload: wire}, nil
+				return &leasedTaskEnvelope{ID: id, Kind: kind, Payload: wire, ResumeInstall: resume}, nil
 			}
 			k.pollID = pollID
 			if !p.installKeys.CompareAndSwap(id, key, k) {
@@ -764,7 +767,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		    agent_id = $2,
 		    leased_at = now(),
 		    lease_expires_at = now() + CASE
-		        WHEN created_by='axottle-install' AND kind='remnanode.install' THEN interval '14 minutes'
+		        WHEN created_by='axottle-install' AND kind='remnanode.install' THEN interval '46 minutes'
 		        WHEN created_by='axottle-install' AND kind='ufw.bootstrap' THEN interval '10 minutes'
 		        WHEN created_by='axottle-availability' AND kind='availability.check' THEN interval '35 seconds'
                 WHEN created_by = 'axottle-abuse' AND kind = 'conntrack.snapshot' THEN interval '30 seconds'
@@ -784,9 +787,10 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		payloadRaw = "{}"
 	}
 	return &leasedTaskEnvelope{
-		ID:      id,
-		Kind:    kind,
-		Payload: json.RawMessage(payloadRaw),
+		ID:            id,
+		Kind:          kind,
+		Payload:       json.RawMessage(payloadRaw),
+		ResumeInstall: resume,
 	}, nil
 }
 

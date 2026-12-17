@@ -407,7 +407,7 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 		if kind == "remnanode.install" {
 			old := task["id"].(string)
 			replay := call("GET", poll, nil, 200)
-			if replay["id"] != old || replay["payload"].(map[string]any)["secret_key"] != payload["secret_key"] {
+			if replay["resume_install"] != nil || replay["id"] != old || replay["payload"].(map[string]any)["secret_key"] != payload["secret_key"] {
 				t.Fatal("lost poll was not replayed")
 			}
 			call("GET", "/agent/v1/tasks/poll?wait=0&poll_id=ANOTHER_AGENT_REQUEST_345", nil, 204)
@@ -468,7 +468,7 @@ func checkNodeInstall(t *testing.T, standby, attach bool) {
 			}
 			call("POST", base+"resume", body, 409)
 			task = call("GET", "/agent/v1/tasks/poll?wait=4", nil, 200)
-			if task["kind"] != kind || task["id"] == old || task["payload"].(map[string]any)["secret_key"] != "example-node-secret" {
+			if task["resume_install"] != true || task["kind"] != kind || task["id"] == old || task["payload"].(map[string]any)["secret_key"] != "example-node-secret" {
 				t.Fatal("retry must only enqueue a fresh Remnanode task")
 			}
 		}

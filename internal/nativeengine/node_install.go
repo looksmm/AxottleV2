@@ -67,6 +67,9 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
  WITH stale AS (
  UPDATE node_install_recipes SET status='failed',finished_at=now(),updated_at=now(),error='Установка прервана. Проверьте регистрацию агента перед повтором.'
  WHERE mode IN ('native_ssh','register_standby') AND status='running' AND updated_at < now()-interval '16 minutes'
+ AND (updated_at < now()-interval '48 minutes' OR NOT EXISTS (
+   SELECT 1 FROM node_install_steps s WHERE s.recipe_id=node_install_recipes.id
+    AND s.type='remnanode.install' AND s.status='running'))
  RETURNING id)
  UPDATE node_install_steps SET status=CASE WHEN status='pending' THEN 'skipped' ELSE 'failed' END,finished_at=now()
  WHERE recipe_id IN (SELECT id FROM stale) AND status IN ('pending','running')`)
@@ -353,6 +356,7 @@ type setupJob struct {
 
 type installKey struct {
 	agent, node, secret, pollID string
+	resume                      bool
 	port                        int
 }
 
@@ -496,7 +500,7 @@ func (j *setupJob) recordSetup(ctx context.Context, tx *sql.Tx, mode string) err
 }
 
 func (j *setupJob) run() {
-	ctx, cancel := context.WithTimeout(j.api.install.ctx, 32*time.Minute)
+	ctx, cancel := context.WithTimeout(j.api.install.ctx, 85*time.Minute)
 	defer cancel()
 	if j.client != nil {
 		defer j.client.Close()
@@ -595,7 +599,7 @@ func waitInstall(ctx context.Context, d time.Duration) bool {
 func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any, secret string) (map[string]any, error) {
 	id := "tk_" + randomHex(12)
 	if secret != "" {
-		j.api.agents.installKeys.Store(id, installKey{agent: j.agent, node: j.node, secret: secret, port: j.q.NodePort})
+		j.api.agents.installKeys.Store(id, installKey{agent: j.agent, node: j.node, secret: secret, port: j.q.NodePort, resume: j.resumeOrder > 0})
 		defer j.api.agents.installKeys.Delete(id)
 	}
 	payload["axottle_expected_agent_id"] = j.agent
@@ -607,13 +611,25 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 	}
 	timeout := 10 * time.Minute
 	if kind == "remnanode.install" {
-		timeout = 14 * time.Minute
+		timeout = 46 * time.Minute
 	}
 	_, res, detail, err := j.api.waitAgentTask(ctx, j.node, id, timeout)
 	if err != nil && kind == "ufw.bootstrap" && detail != "" && len(detail) <= 512 {
 		return nil, errors.New("UFW · " + detail)
 	}
 	if err != nil {
+		if kind == "remnanode.install" {
+			switch detail {
+			case "docker compose: signal: killed", "remnanode image timeout":
+				return nil, errors.New("Истекло время загрузки или запуска образа Remnanode. Проверьте доступ к Docker Hub и продолжите через «Добавить ноду → Незавершённые установки».")
+			case "remnanode image unavailable":
+				return nil, errors.New("Docker не смог загрузить образ Remnanode. Проверьте доступ к Docker Hub и журнал Docker на ноде.")
+			case "каталог содержит другую конфигурацию: используйте привязку существующей ноды":
+				return nil, errors.New("Установка остановлена. Файлы Remnanode отличаются от параметров мастера. Проверьте порт, сертификат и Compose в /opt/remnanode.")
+			case "remnanode container already exists":
+				return nil, errors.New("Контейнер Remnanode уже существует. Проверьте его состояние и привязку в Remnawave.")
+			}
+		}
 		if kind == "remnanode.install" && strings.Contains(detail, "docker.io") && strings.Contains(detail, "context deadline exceeded") {
 			return nil, errors.New("Истекло время установки Docker. Проверьте доступность репозиториев и продолжите установку через «Добавить ноду». Агент уже установлен.")
 		}
