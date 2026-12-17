@@ -248,6 +248,8 @@ async function configuratorEditor(box, flow) {
   function renderRelays(data) {
     relayData=data;
     relayBox.replaceChildren();
+    // Older static exports still need the settings fallback until their canvas is upgraded.
+    if(globalThis.axottleRelayPalette){relayBox.hidden=true;return;}
     const pairs=data.tcp_relays||{};
     const options=data.relay_options||[];
     const targets=new Set([...Object.keys(pairs),...options.map(b=>b.target_id)]);

@@ -31,7 +31,7 @@ test('configurator script exposes 3 modes and calls native configurator API on G
 
 test('fingerprint saves independently, restores on failure and can be reset',async()=>{
   const writes=[];
-  const data={mode:'inject_hosts',fingerprint:'chrome',fingerprints:['chrome','firefox','ios'],
+  const data={mode:'inject_hosts',tcp_relays:{bridge:'r'},fingerprint:'chrome',fingerprints:['chrome','firefox','ios'],
     transit_service:{squad:'System',username:'axottle-cu-11111111-transit',inbounds:2,checked_at:'2026-01-01T10:00:00Z'}};
   function element(tag,text='',classes=''){
     return {tag,textContent:text,classes,children:[],dataset:{},
@@ -56,6 +56,9 @@ test('fingerprint saves independently, restores on failure and can be reset',asy
   vm.runInContext(readFileSync(join(__dirname,'configurator.js'),'utf8'),ui);
   const box=element('section');
   await ui.configuratorEditor(box,'flow');
+  const shown=()=>box.children.some(e=>!e.hidden&&e.children.some(x=>x.textContent==='TCP-ретрансляторы'));
+  assert.ok(shown(),'old exports retain their settings until the palette is installed');
+  ui.axottleRelayPalette=true;
   const select=box.children.find(el=>el.tag==='label').children.find(el=>el.tag==='select');
   const feedback=box.children.at(-1);
   assert.ok(box.children.some(e=>!e.hidden&&e.children.some(x=>x.textContent===data.transit_service.username)));
@@ -67,6 +70,7 @@ test('fingerprint saves independently, restores on failure and can be reset',asy
     assert.equal(select.disabled,false);
   };
   await change('firefox');
+  assert.ok(!shown(),'never duplicate the palette in settings');
   assert.equal(select.value,'firefox');
   await change('ios');
   assert.equal(select.value,'firefox');

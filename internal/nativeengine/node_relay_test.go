@@ -94,6 +94,18 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	const valid = `{"tcp_relays":{"bridge":"n"}}`
 	update(valid, false, 403)
 	update(`{"tcp_relays":{"bridge":"missing"}}`, true, 409)
+	const add = `{"relay_edit":{"target_id":"bridge","expected_id":"","relay_id":"n","backend":"systemd"}}`
+	const remove = `{"relay_edit":{"target_id":"bridge","expected_id":"n","remove":true}}`
+	update(add, false, 403)
+	update(strings.Replace(add, "systemd", "nginx", 1), true, 409)
+	update(`{"relay_edit":{"target_id":"bridge","relay_id":"n"}}`, true, 400)
+	update(add, true, 200)
+	update(add, true, 409)
+	update(`{"relay_edit":{"target_id":"bridge","expected_id":"n"}}`, true, 400)
+	update(remove, false, 403)
+	update(strings.Replace(remove, `"remove":true`, `"remove":true,"relay_id":"n"`, 1), true, 400)
+	update(remove, true, 200)
+	update(remove, true, 409)
 	update(valid, true, 200)
 	d := update(`{"fingerprint":"firefox"}`, true, 200)
 	if d["tcp_relays"].(map[string]any)["bridge"] != "n" {
@@ -158,5 +170,10 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	check(tcprelay.Systemd)
 	exec("UPDATE nodes SET ip='5.6.7.9' WHERE id='bridge'")
 	update(valid, true, 409)
+	exec(`UPDATE axottle_flow_configurator SET tcp_relays='{"bridge":"n","other":"offline"}' WHERE bundle_id='flow'`)
+	d = update(remove, true, 200)
+	if pairs := d["tcp_relays"].(map[string]any); len(pairs) != 1 || pairs["other"] != "offline" || d["fingerprint"] != "firefox" {
+		t.Fatal("unrelated bindings or settings changed")
+	}
 	update(`{"tcp_relays":{}}`, true, 200)
 }
