@@ -32,6 +32,7 @@ type siteReadiness struct {
 	CanEnable      bool                `json:"can_enable"`
 	Reasons        []map[string]string `json:"reasons"`
 	LocalTLS       bool                `json:"local_tls"`
+	SiteFirewall   bool                `json:"site_https_ufw,omitempty"`
 	agent, project string
 }
 
@@ -168,6 +169,7 @@ func (a *APIPlane) handleGetNodeSelfsteal(w http.ResponseWriter, r *http.Request
 	var dep map[string]any
 	if len(list) > 0 && list[0]["enabled"] == true && strings.EqualFold(strField(list[0], "domain"), v.Domain) {
 		dep = list[0]
+		v.SiteFirewall = a.canPublishSiteHTTPS(r.Context(), op, v)
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, 200, map[string]any{"validation": v, "deployment": dep, "deployments": list, "items": list})
@@ -376,4 +378,31 @@ func (a *APIPlane) publishNativeSite(req *http.Request, node, task string, wait 
 		code, _ := a.TryPostJSON(r, path, body, out)
 		return code
 	}, wait)
+}
+
+// Only the wizard that initialized a fresh UFW may complete its public
+// HTTPS setup later. Never adopt a pre-existing firewall or infer ownership
+// from a checkbox. A missing receipt disables automation.
+func (a *APIPlane) canPublishSiteHTTPS(ctx context.Context, op *Operator, v siteReadiness) bool {
+	if !v.CanEnable || v.LocalTLS || !v.Online || v.agent == "" || !canCheckSecurity(op) || !op.Can("selfsteal.manage") {
+		return false
+	}
+	var owned bool
+	err := a.db.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM nodes n JOIN agents a ON a.node_id=n.id
+ JOIN node_install_recipes r ON r.node_id=n.id AND r.mode='native_ssh' AND r.status='success'
+ JOIN agent_enrollment_tokens e ON e.id=r.id AND e.node_id=n.id AND e.project_id=n.project_id AND e.used_by_agent=a.id
+ JOIN node_install_steps s ON s.recipe_id=r.id AND s.type='ufw.bootstrap' AND s.status='success'
+ JOIN agent_tasks t ON t.node_id=n.id AND t.agent_id=a.id AND t.kind='ufw.bootstrap'
+ WHERE n.id=$1 AND n.project_id=$2 AND a.id=$3 AND n.ip=$4 AND lower(n.domain)=$5
+ AND n.status='active' AND n.management_mode='axottle_managed' AND n.node_port<>443
+ AND r.params->>'setup_ufw'='true' AND r.params->>'ip'=n.ip AND r.params->>'node_port'=n.node_port::text
+ AND t.created_by='axottle-install' AND t.status='succeeded' AND t.created_at BETWEEN s.started_at AND s.finished_at
+ AND t.payload_json->>'axottle_expected_agent_id'=a.id AND t.payload_json->>'https'='false'
+ AND t.payload_json->>'ssh_port'<>'443' AND t.result_json @> '{"active":true,"changed":true}'::jsonb
+ AND NOT (t.result_json ? 'existing')
+ AND NOT EXISTS(SELECT 1 FROM agent_tasks m WHERE m.node_id=n.id AND m.created_at>t.created_at
+ AND m.kind IN ('ufw.delete_rule','ufw.set_policy','ufw.service_action','ufw.bootstrap') AND m.status NOT IN ('failed','canceled'))
+ )`, v.Node, v.project, v.agent, v.IP, v.Domain).Scan(&owned)
+	return err == nil && owned
 }

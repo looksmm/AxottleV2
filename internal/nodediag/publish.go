@@ -213,6 +213,7 @@ type publicationTask struct {
 	ID, Kind, Status string
 	Node             string `json:"node_id"`
 	Result           struct {
+		siteUFW
 		Targets                 []target
 		Content, Revision, Path string
 		Applied, Valid          bool
@@ -345,15 +346,23 @@ func (p publisher) ensureHTTPS(r *http.Request, node string, s siteDeployment, h
 			return checks
 		}
 	}
-	t, ok := p.agent(r, node, "listener.inspect", map[string]any{"targets": []map[string]any{{"port": 443, "protocol": "tcp"}}})
-	if !ok || len(t.Result.Targets) != 1 {
-		return fail("listener_unknown")
-	}
-	target := t.Result.Targets[0]
-	if target.Protocol != "tcp" || target.Port != 443 || !target.Supported || target.Free == nil {
+	target, ok := p.siteListener(r, node)
+	if !ok {
 		return fail("listener_unknown")
 	}
 	if !*target.Free {
+		// If TCP already worked, changing UFW cannot fix a TLS or HTTP failure.
+		for _, c := range checks.Checks {
+			if c.State != "connection_error" {
+				return checks
+			}
+		}
+		if s.managedSiteFirewall() && target.nginxOn(addresses) {
+			if reason := p.openSiteHTTPS(r, node, s, addresses); reason != "" {
+				return fail(reason)
+			}
+			return checkPublication(r.Context(), name, hash, addresses, probe)
+		}
 		checks.State = "port_in_use"
 		checks.Owners = target.Owners
 		return checks
@@ -366,9 +375,9 @@ func (p publisher) ensureHTTPS(r *http.Request, node string, s siteDeployment, h
 	if len(flows.Occupancies[node]) != 0 {
 		return fail("flow_owns_node")
 	}
-	path := "/etc/nginx/conf.d/axottle-decoy-domain-" + strings.ReplaceAll(name, ".", "-") + ".conf"
+	path := siteConfigPath(name)
 	config := map[string]any{"service": "nginx.service", "path": path, "action": "read"}
-	t, ok = p.agent(r, node, "webserver.config", config)
+	t, ok := p.agent(r, node, "webserver.config", config)
 	if !ok || t.Result.Path != path || fmt.Sprintf("%x", sha256.Sum256([]byte(t.Result.Content))) != t.Result.Revision {
 		return fail("config_unrecognized")
 	}
@@ -392,6 +401,11 @@ func (p publisher) ensureHTTPS(r *http.Request, node string, s siteDeployment, h
 	t, ok = p.agent(r, node, "webserver.config", config)
 	if !ok || !t.Result.Valid || !t.Result.Applied {
 		return fail("apply_unconfirmed")
+	}
+	if s.managedSiteFirewall() {
+		if reason := p.openSiteHTTPS(r, node, s, addresses); reason != "" {
+			return fail(reason)
+		}
 	}
 	return confirmPublishedSite(r.Context(), func() publication { return checkPublication(r.Context(), name, hash, addresses, probe) }, 4*time.Second, 8)
 }

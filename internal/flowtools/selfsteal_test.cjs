@@ -83,3 +83,29 @@ test('locally verified HTTPS is a publication result, not a failed probe',()=>{
   assert.match(text,/проверил сертификат.*HTTPS.*8443/);
   assert.doesNotMatch(text,/не подтвердила/);
 });
+
+test('site checks distinguish panel TLS timeouts and fresh independent HTTPS results',async()=>{
+  const requests=[];
+  const now=Math.floor(Date.now()/1000);
+  const c=load(async(path,options)=>{
+    requests.push([path,options.method]);
+    if(path.endsWith('/site-check'))return Response.json({state:'tls_timeout',domain:'site.example',address:'1.2.3.4'});
+    return Response.json({project:'project',now:new Date(now*1000),scheduler:true,peers:true,names:{a:'First',b:'Second',c:'Stale'},
+      nodes:[{id:'n',host:'site.example',ip:'1.2.3.4',sources:{
+        a:{code:'ok',at:now,ok:1,total:1},b:{code:'tls_timeout',at:now-5,ok:0,total:1},
+        c:{code:'ok',at:now-800,ok:1,total:1},core:{code:'tls_timeout',at:now,total:1},xray:{code:'ok',at:now,ok:1,total:1},
+      }}]});
+  });
+  const result=await c.siteReadOnly({node:'n',workspace:'project'},'/n');
+  const message=c.siteMessage(result);
+  assert.match(message,/TCP\/443 доступен.*TLS.*1 из 2.*Second/);
+  assert.doesNotMatch(message,/UFW|Stale|HTTPS работает/);
+  assert.deepEqual(requests,[['/n/site-check','POST'],['/api/v1/health/availability?node_id=n','GET']]);
+});
+test('HTTPS diagnostics remain available without permission for Health',async()=>{
+  const c=load(async path=>path.endsWith('/site-check')?
+    Response.json({state:'connection_error',domain:'site.example',address:'1.2.3.4'}):new Response(null,{status:403}));
+  const result=await c.siteReadOnly({node:'n',workspace:'project'},'/n');
+  assert.match(c.siteMessage(result),/нет соединения.*UFW/);
+  assert.match(c.siteMessage({state:'firewall_review'}),/ручной проверки/);
+});

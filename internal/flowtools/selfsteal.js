@@ -33,7 +33,8 @@ const siteLabels={
   unavailable_target:'проверьте привязку домена и IP ноды',
   http_error:'сайт вернул ошибку или перенаправление',tls_error:'проверка TLS не пройдена',
   panel_no_route:'на сервере панели нет маршрута к этому адресу',
-  connection_error:'не удалось подключиться',read_error:'соединение прервалось при чтении',
+  connection_error:'нет соединения с TCP/443',read_error:'TLS установлен, ошибка чтения HTTP',
+  tls_timeout:'TCP/443 доступен, истекло время ожидания ответа TLS',
   page_too_large:'страница превышает лимит проверки'
 };
 const publicationLabels = {
@@ -65,7 +66,9 @@ const publicationLabels = {
   config_invalid:'Nginx отклонил конфигурацию. Откройте задачу проверки в журнале агента.',
   deployment_changed:'Пока шла проверка, установка изменилась. Проверьте текущий шаблон.',
   apply_unconfirmed:'Агент не подтвердил применение. Проверьте журнал задачи и доступность HTTPS.',
-  external_check_failed:'Проверка HTTPS с панели не прошла. Сверьте DNS, сетевой экран и сертификат.'
+  firewall_review:'Правила UFW требуют ручной проверки. Проверьте ограничения входящего TCP/443 в карточке ноды.',
+  firewall_unconfirmed:'Не удалось подтвердить правило TCP/443 в UFW. Проверьте права на управление безопасностью и журнал агента.',
+  external_check_failed:'С панели не удалось подтвердить HTTPS.'
 };
 function siteDNSDetails(check){
   if(!check?.dns?.length)return '';
@@ -149,6 +152,32 @@ function handleSiteInstall(action,input,init,send){
   return siteCommands.get(key).then(r=>r.clone());
 }
 
+function sitePeers(report,node,check){
+  const entry=report.nodes?.find(n=>n.id===node);
+  if(!report.scheduler||!report.peers||!entry||entry.paused||entry.stale||!check.domain||
+    entry.host!==check.domain||entry.ip!==check.address)return '';
+  const now=Date.parse(report.now)/1000;
+  if(!Number.isFinite(now))return '';
+  const rows=Object.entries(entry.sources||{}).filter(([id,s])=>id!=='core'&&id!=='xray'&&
+    report.names?.[id]&&s&&!s.stale&&s.total===1&&s.at<=now+60&&now-s.at<=600);
+  if(!rows.length)return '';
+  const ok=rows.filter(([,s])=>s.code==='ok'&&s.ok===1).length;
+  const failed=rows.filter(([,s])=>s.code==='tls_timeout').map(([id])=>report.names[id]);
+  return 'Последние проверки HTTPS с нод прошли на '+ok+' из '+rows.length+'.'+
+    (failed.length?' Тайм-аут TLS с '+failed.slice(0,5).join(', ')+(failed.length>5?'…':'')+'.':'');
+}
+async function siteReadOnly(view,path){
+  const check=await query(path+'/site-check','POST',{'X-Axottle-Check':'site'});
+  if(check.state==='verified')return {state:'verified_origin',checks:[check]};
+  const result={state:'external_check_failed',checks:[check]};
+  if(check.domain&&view.workspace===project()){
+    try{
+      const data=await query('/api/v1/health/availability?node_id='+encodeURIComponent(view.node),'GET');
+      if(data.project===view.workspace)result.peers=sitePeers(data,view.node,check);
+    }catch{ /* The Health permission is independent of SelfSteal. */ }
+  }
+  return result;
+}
 function siteMessage(result){
   if(result.state==='idle')return '';
   if(result.state==='verification_limited'){
@@ -164,7 +193,9 @@ function siteMessage(result){
   const owners=(result.owners||[]).map(o=>[o.process||'процесс',o.pid?'(PID '+o.pid+')':''].filter(Boolean).join(' ')).join(', ');
   const failed=(result.checks||[]).filter(c=>c.state!=='verified' && result.state!=='verification_limited')
     .map(c=>[c.address,c.http_status?'HTTP '+c.http_status:'',siteLabels[c.state]||c.state].filter(Boolean).join(' · '));
-  return [label,owners,dns,...failed].filter(Boolean).join(' ');
+  const tip=result.state==='external_check_failed'&&result.checks?.some(c=>c.state==='connection_error')
+    ?'Проверьте, кто слушает порт и разрешён ли входящий TCP/443 в UFW.':'';
+  return [label,owners,dns,...failed,tip,result.peers].filter(Boolean).join(' ');
 }
 const visibleSites=new IntersectionObserver(entries=>{
   for(const entry of entries){
@@ -179,12 +210,13 @@ function showSite(view,result){
   const text=siteMessage(result);
   view.line.hidden=!text;
   if(view.line.textContent!==text)view.line.textContent=text;
+  if(view.retry)view.retry.hidden=pending||!['external_check_failed','verified_origin','firewall_review','firewall_unconfirmed','port_in_use','status_unavailable','verified','verification_limited'].includes(result.state);
   if(view.install)view.install.inert=pending;
   // The upstream library describes the local stage even after HTTPS is verified.
   if(view.install){
     view.box.toggleAttribute('data-axo-site-published',['verified','verified_origin','verification_limited','local_https_verified'].includes(result.state));
     for(const element of view.box.children){
-      if(element===view.line)continue;
+      if(element===view.line||element===view.retry)continue;
       if(text&&!element.hidden){element.hidden=true;element.dataset.axoLocalStage='';}
       if(!text&&element.hasAttribute('data-axo-local-stage')){element.hidden=false;delete element.dataset.axoLocalStage;}
     }
@@ -208,9 +240,8 @@ async function refreshSite(view,accepted=false){
         // Legacy installations and Core restarts may have no cached receipt.
         if(accepted)result={state:'install_unconfirmed'};
         else{
-          const check=await query(path+'/site-check','POST',{'X-Axottle-Check':'site'});
+          result=await siteReadOnly(view,path);
           if(!live())return;
-          if(check.state==='verified')result={state:'verified_origin',checks:[check]};
         }
       }
       showSite(view,result);failures=0;
@@ -227,11 +258,26 @@ function siteStatus(box,node,install){
   const workspace=project();
   let view=siteViews.get(box);
   if(view?.node===node&&view.workspace===workspace&&view.install===install&&view.line.parentElement===box)return;
-  if(view){view.seq++;view.line.remove();if(view.install)view.install.inert=false;}
+  if(view){view.seq++;view.retry?.remove();view.line.remove();if(view.install)view.install.inert=false;}
   box.removeAttribute('data-axo-site-published');
   const line=element('p','',diagText);line.hidden=true;line.dataset.axoSiteStatus='';
   line.setAttribute('role','status');box.append(line);
-  view={box,node,workspace,install,line,seq:0};siteViews.set(box,view);
+  const retry=flowButton('Проверить HTTPS','outline','sm');
+  retry.hidden=true;
+  retry.onclick=async event=>{
+    event.stopPropagation();
+    if(view.workspace!==project()||retry.disabled)return;
+    const seq=++view.seq;
+    const live=()=>box.isConnected&&siteViews.get(box)===view&&view.seq===seq&&view.workspace===project();
+    flowBusy(retry,true);
+    try{
+      const result=await siteReadOnly(view,'/api/v1/node-diagnostics/nodes/'+encodeURIComponent(node));
+      if(live())showSite(view,result);
+    }catch{if(live())showSite(view,{state:'status_unavailable'});}
+    finally{flowBusy(retry,false);}
+  };
+  box.append(retry);
+  view={box,node,workspace,install,line,retry,seq:0};siteViews.set(box,view);
   visibleSites.observe(box);
 }
 const unresolvedRows=new WeakMap();
@@ -262,7 +308,7 @@ function siteRows(){
       const previous=siteViews.get(cell);
       if(previous){
         previous.seq++;showSite(previous,{state:'idle'});
-        visibleSites.unobserve(cell);previous.line.remove();siteViews.delete(cell);
+        visibleSites.unobserve(cell);previous.retry?.remove();previous.line.remove();siteViews.delete(cell);
       }
       continue;
     }

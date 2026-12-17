@@ -12,9 +12,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -40,10 +42,11 @@ type siteDeployment struct {
 		} `json:"metadata"`
 	} `json:"deployment"`
 	Validation struct {
-		Domain   string `json:"domain"`
-		SSLValid bool   `json:"ssl_valid"`
-		Bound    bool   `json:"domain_bound"`
-		IP       string `json:"node_ip"`
+		Domain       string `json:"domain"`
+		SSLValid     bool   `json:"ssl_valid"`
+		SiteFirewall bool   `json:"site_https_ufw"`
+		Bound        bool   `json:"domain_bound"`
+		IP           string `json:"node_ip"`
 	} `json:"validation"`
 }
 
@@ -229,7 +232,16 @@ func probeHTTPS(ctx context.Context, domain string, ip netip.Addr, expected stri
 		return siteResult{State: "unavailable_target"}
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := client.Do(req)
+	var phase atomic.Int32
+	trace := &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { phase.Store(1) },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			if err == nil {
+				phase.Store(2)
+			}
+		},
+	}
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
 	if err != nil {
 		if errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL) {
 			return siteResult{State: "panel_no_route"}
@@ -240,7 +252,7 @@ func probeHTTPS(ctx context.Context, domain string, ip netip.Addr, expected stri
 		if errors.As(err, &cert) || errors.As(err, &record) || errors.As(err, &unknown) {
 			return siteResult{State: "tls_error"}
 		}
-		return siteResult{State: "connection_error"}
+		return siteResult{State: siteTransportFailure(phase.Load(), err)}
 	}
 	defer resp.Body.Close()
 	result := classifyPage(resp, expected)
@@ -274,4 +286,18 @@ func classifyPage(resp *http.Response, expected string) siteResult {
 		result.State = "different_content"
 	}
 	return result
+}
+
+func siteTransportFailure(phase int32, err error) string {
+	switch phase {
+	case 1:
+		var timeout net.Error
+		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+			return "tls_timeout"
+		}
+		return "tls_error"
+	case 2:
+		return "read_error"
+	}
+	return "connection_error"
 }

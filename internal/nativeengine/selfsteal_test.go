@@ -215,3 +215,44 @@ func TestSiteRemovalPostgres(t *testing.T) {
 		ack(410)
 	}
 }
+
+func TestSiteHTTPSWizardOwnership(t *testing.T) {
+	db, exec := abuseTestDB(t)
+	for _, table := range strings.Fields("node_install_recipes node_install_steps agent_enrollment_tokens") {
+		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
+	}
+	exec(`UPDATE nodes SET ip='1.2.3.4',domain='site.example',node_port=3000;
+ INSERT INTO agent_enrollment_tokens(id,node_id,project_id,token_hash,token_prefix,used_by_agent,expires_at) VALUES('install','n','p','hash','token','a',now());
+ INSERT INTO node_install_recipes(id,node_id,mode,status,params) VALUES('install','n','native_ssh','success','{"setup_ufw":true,"ip":"1.2.3.4","node_port":3000}');
+ INSERT INTO node_install_steps(id,recipe_id,step_order,type,title,status,started_at,finished_at) VALUES('step','install',1,'ufw.bootstrap','setup','success',now()-interval '2 minutes',now());
+ INSERT INTO agent_tasks(id,node_id,agent_id,kind,status,created_by,created_at,payload_json,result_json) VALUES('setup','n','a','ufw.bootstrap','succeeded','axottle-install',now()-interval '1 minute','{"axottle_expected_agent_id":"a","https":false,"ssh_port":22}','{"active":true,"changed":true}')`)
+	a := NewAPIPlane(db, NewAgentPlane(db, nil))
+	op := &Operator{Permissions: []string{"nodes.view", "nodes.operate", "selfsteal.manage", "security.manage"}}
+	v := siteReadiness{Node: "n", Domain: "site.example", IP: "1.2.3.4", CanEnable: true, Online: true, agent: "a", project: "p"}
+	allowed := func(who *Operator, site siteReadiness) bool { return a.canPublishSiteHTTPS(t.Context(), who, site) }
+	if !allowed(op, v) {
+		t.Fatal("missing verified wizard registration")
+	}
+	if allowed(&Operator{Permissions: op.Permissions[:3]}, v) {
+		t.Fatal("missing security privileges")
+	}
+	for _, edit := range []func(*siteReadiness){
+		func(x *siteReadiness) { x.agent = "other" }, func(x *siteReadiness) { x.project = "foreign" },
+		func(x *siteReadiness) { x.IP = "1.2.3.5" }, func(x *siteReadiness) { x.LocalTLS = true },
+	} {
+		x := v
+		edit(&x)
+		if allowed(op, x) {
+			t.Fatal("accepted changed ownership")
+		}
+	}
+	exec(`UPDATE agent_tasks SET result_json='{"active":true,"existing":true}' WHERE id='setup'`)
+	if allowed(op, v) {
+		t.Fatal("adopted existing firewall")
+	}
+	exec(`UPDATE agent_tasks SET result_json='{"active":true,"changed":true}' WHERE id='setup';
+ INSERT INTO agent_tasks(id,node_id,agent_id,kind,status,created_by,payload_json) VALUES('manual','n','a','ufw.delete_rule','succeeded','operator','{}')`)
+	if allowed(op, v) {
+		t.Fatal("reopening a port after a rule deletion")
+	}
+}
