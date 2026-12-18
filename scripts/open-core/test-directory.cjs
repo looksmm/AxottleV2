@@ -20,7 +20,9 @@ const { randomUUID } = require('node:crypto');
     });
     assert.equal(login.status(), 200);
     const pid = (await (await c.request.get('/api/v1/projects')).json()).projects[0].id;
-    await c.addInitScript((id) => sessionStorage.setItem('axo.workspace', id), pid);
+    await c.addInitScript((id) => {
+      if (!sessionStorage.getItem('axo.workspace')) sessionStorage.setItem('axo.workspace', id);
+    }, pid);
     const a = await c.newPage(),
       errors = [];
     a.setDefaultTimeout(7500);
@@ -51,17 +53,40 @@ const { randomUUID } = require('node:crypto');
         await a.getByText(name, { exact: true }).waitFor();
         assert(await a.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
         if (path === 'nodes') {
+          const item = a.getByRole('list', { name: 'Список нод' }).getByRole('button').filter({ hasText: name });
+          await item.click();
+          await a.getByRole('link', { name: 'Карточка ноды' }).waitFor();
+          await item.locator('img').evaluate((img) => img.decode());
+          if (width === 390) await btn('Установка и обновления').click();
           await btn('Массовая установка').click();
           await a.getByText(/Укажите публичный HTTPS/).waitFor();
           continue;
         }
+        const tabs = a.getByRole('navigation', { name: 'Конфиги' });
+        assert.equal(await tabs.getByRole('link').count(), 4);
         if (path === 'node-groups') {
+          await a.getByText(name, { exact: true }).click();
           await btn('Переименовать ' + name).click();
           name += ' edit';
           await field('Название').fill(name);
           await btn('Сохранить').click();
         } else {
+          await tabs.getByRole('link', { name: 'Обзор' }).click();
+          await tabs.locator('a[aria-current=page]').filter({ hasText: 'Обзор' }).waitFor();
+          // The second pass restores the search for the Flow deleted in the first.
+          if (width === 390) await btn('Сбросить фильтры').click();
+          await a.locator('[data-tab=overview]').waitFor();
           await field('Поиск').fill(name);
+          await a.getByText(name, { exact: true }).click();
+          await a.getByRole('link', { name: 'Открыть схему' }).click();
+          await btn('К списку').click();
+          await a.locator('[data-tab=overview] [aria-expanded=true]').waitFor();
+          assert.equal(await field('Поиск').inputValue(), name);
+          assert.equal((await a.locator('aside a[aria-current=page]').textContent()).trim(), 'Конфиги');
+          await tabs.getByRole('link', { name: /^Flow/ }).click();
+          await a.locator('[data-tab=flows]').waitFor();
+          await field('Поиск').fill(name);
+          await a.getByText(name, { exact: true }).click();
           await btn('Проверить план').click();
           await a.getByText(/В черновике пока нет маршрута/).waitFor();
         }
@@ -69,14 +94,78 @@ const { randomUUID } = require('node:crypto');
         await del.click();
         await btn('Удалить').click();
         await del.waitFor({ state: 'detached' });
+        await a.getByText(name, { exact: true }).waitFor({ state: 'detached' });
       }
       assert.deepEqual(errors, []);
       console.log('directory', width, 'create, rename, plan, delete, agent picker passed');
     }
+    // Keep the tab (including its storage) alive across project and account switches.
+    const tag = randomUUID().slice(-9);
+    const post = async (path, data, status = 200) => {
+      const res = await c.request.post('/api/v1/' + path, { headers, data });
+      assert.equal(res.status(), status, path);
+      return res.json();
+    };
+    const project = await post('projects', { name: 'Empty ' + tag });
+    const flow = await c.request.post('/api/v1/connection-units', {
+      headers: { ...headers, 'X-Axottle-Project': pid },
+      data: { name: 'Discard test ' + tag },
+    });
+    assert.equal(flow.status(), 201);
+    await a.setViewportSize({ width: 1440, height: 900 });
+    const editor = '/new/connection-units/' + (await flow.json()).id;
+    await a.goto(editor);
+    await a.locator('[data-onboarding="canvas.palette.tcp_relay_nginx"]').click();
+    const dirty = a.getByText('Есть изменения', { exact: true });
+    await dirty.waitFor();
+    const changeProject = async () => {
+      await btn('Текущий проект').click();
+      await a.getByRole('option', { name: project.name, exact: true }).click();
+    };
+    const stay = a.waitForEvent('dialog').then(async (dialog) => {
+      assert.equal(dialog.type(), 'beforeunload');
+      await dialog.dismiss();
+    });
+    await Promise.all([stay, changeProject()]);
+    assert.equal(new URL(a.url()).pathname, editor);
+    assert.equal(await a.evaluate(() => sessionStorage.getItem('axo.workspace')), pid);
+    assert(await dirty.isVisible());
+    a.once('dialog', (dialog) => dialog.accept());
+    await a.goto('/new/nodes');
+    await a.getByRole('list', { name: 'Список нод' }).getByRole('button').first().press('Enter');
+    await a.getByRole('link', { name: 'Карточка ноды' }).click();
+    await btn('О ноде').waitFor();
+    await changeProject();
+    await a.getByText('В этом проекте пока нет нод.').waitFor();
+    assert.match(new URL(a.url()).pathname, /^\/new\/nodes\/?$/);
+    assert.equal(new URL(a.url()).hash, '');
+    assert.equal(await a.evaluate(() => sessionStorage.getItem('axo.workspace')), project.id);
+    await a.goto('/new/connection-units');
+    await field('Поиск').fill(tag);
+    await a.reload();
+    await a.waitForFunction((q) => document.querySelector('[aria-label="Поиск"]')?.value === q, tag);
+    const user = {
+      username: 'viewer' + tag.replaceAll('-', ''),
+      password: fs.readFileSync(process.env.AXOTTLE_TEST_PASSWORD_FILE, 'utf8').trim(),
+    };
+    await post('auth/accounts', {
+      ...user,
+      display_name: 'Viewer',
+      permissions: ['connection_units.view'],
+      project_ids: [project.id],
+    }, 201);
+    await c.clearCookies();
+    await post('auth/login', user);
+    await a.reload();
+    await a.getByText('В этом проекте пока нет Flow.').waitFor();
+    assert.equal(await field('Поиск').inputValue(), '');
+    assert.equal(await btn('Создать Flow').count(), 0);
+    assert.deepEqual(errors, []);
+    console.log('directory project switch, empty state and isolated read-only search passed');
   } finally {
     await b.close();
   }
 })().catch((e) => {
-  console.error(e.message);
+  console.error(e.stack);
   process.exitCode = 1;
 });

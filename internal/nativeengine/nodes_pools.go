@@ -121,7 +121,7 @@ func (a *APIPlane) handleNodesAndPools(w http.ResponseWriter, r *http.Request) b
 	return false
 }
 
-const nodeSelectColumns = `
+const nodeColumns = `
 		SELECT n.id, n.name, coalesce(n.display_name,''), coalesce(n.ip,''), coalesce(n.domain,''),
 		       coalesce(n.remnawave_node_id,''), coalesce(n.connection_id,''), coalesce(n.status,'active'),
 		       coalesce(n.traffic_status,''), coalesce(n.source,'manual'), coalesce(n.management_mode,'managed'),
@@ -154,19 +154,16 @@ const nodeSelectColumns = `
 		       coalesce(NULLIF(rns.status,''), NULLIF(ncs.remnawave_status,'unknown'), '') AS rw_status,
 		       rns.updated_at AS rw_updated_at,
 		       coalesce(rns.raw_json::text, '{}') AS rw_raw_json,
-		       coalesce((
-		         SELECT json_agg(json_build_object('id', c.bundle_id, 'name', coalesce(cb.name, c.bundle_id), 'role', c.profile_role))
-		         FROM node_config_contributions c
-		         LEFT JOIN connection_bundles cb ON cb.id = c.bundle_id
-		         WHERE c.node_id = n.id AND c.status = 'active'
-		       )::text, '[]') AS active_flows_json,
+		       coalesce(links.flows::text,'[]') AS active_flows_json,
 		       (EXISTS(SELECT 1 FROM node_group_members m WHERE m.node_id = n.id AND m.drained)
 		        AND NOT EXISTS(SELECT 1 FROM node_group_members m WHERE m.node_id = n.id AND m.enabled AND NOT m.drained)) AS is_drained,
 		       EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND (ns.expires_at IS NULL OR ns.expires_at > now())) AS is_suppressed,
 		       coalesce(ncs.services_json::text, '{}') AS svcs_json,
 		       coalesce(ncs.cpu_percent, 0), coalesce(ncs.mem_percent, 0), coalesce(ncs.disk_percent, 0),
 		       coalesce(ncs.load_avg_1, 0), coalesce(ncs.uptime_seconds, 0),
-		       coalesce(a.last_heartbeat_at, ncs.last_heartbeat_at, n.last_seen_at)
+		       coalesce(a.last_heartbeat_at, ncs.last_heartbeat_at, n.last_seen_at), `
+
+const nodeFrom = `
 		FROM nodes n
 		LEFT JOIN agents a ON a.node_id = n.id
 		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
@@ -179,6 +176,16 @@ const nodeSelectColumns = `
 			          (SELECT 1 FROM remnawave_connections other WHERE other.project_id=n.project_id AND other.id<>c.id))))
 			ORDER BY updated_at DESC LIMIT 1
 		) rns ON true`
+
+// The standard endpoints keep their original response and avoid reading
+// the metrics history. The directory uses only published versions, including
+// relays whose contributions are recorded on the next hop.
+const nodeSelectColumns = nodeColumns + `NULL::jsonb` + nodeFrom + `
+ LEFT JOIN LATERAL (
+   SELECT json_agg(json_build_object('id', c.bundle_id, 'name', cb.name, 'role', c.profile_role)) AS flows
+   FROM node_config_contributions c JOIN connection_bundles cb ON cb.id=c.bundle_id AND cb.project_id=n.project_id
+   WHERE c.node_id=n.id AND c.status='active'
+ ) links ON true`
 
 func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	op, ok := a.requireOperator(w, r)
@@ -201,7 +208,11 @@ func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		a.syncRemnawaveNodesSnapshot(ctx, projectID, false)
 	}(pid)
 
-	rows, err := a.db.QueryContext(r.Context(), nodeSelectColumns+`
+	query := nodeSelectColumns
+	if r.URL.Query().Get("view") == "directory" {
+		query = nodeDirectoryQuery
+	}
+	rows, err := a.db.QueryContext(r.Context(), query+`
 		WHERE n.status <> 'removed' AND ($1 = '' OR n.project_id = $1)
 		ORDER BY
 			CASE
@@ -224,7 +235,7 @@ func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 			storageFailure(w)
 			return
 		} else {
-			redactSecurity(op, item)
+			redactNodeSummary(op, item)
 			list = append(list, item)
 		}
 	}
@@ -246,19 +257,42 @@ func (a *APIPlane) handleGetNode(w http.ResponseWriter, r *http.Request, nodeID 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
+	project, code := a.verifyNodeAccess(r.Context(), op, r, nodeID)
+	if code != http.StatusOK {
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
 	}
-	row := a.db.QueryRowContext(r.Context(), nodeSelectColumns+`
-		WHERE n.id = $1 AND n.status <> 'removed'`, nodeID)
+	directory := r.URL.Query().Get("view") == "directory"
+	query := nodeSelectColumns
+	if directory {
+		query = nodeDirectoryQuery
+	}
+	row := a.db.QueryRowContext(r.Context(), query+`
+		WHERE n.id = $1 AND n.status <> 'removed' AND coalesce(n.project_id,'')=$2`, nodeID, project)
 	item, err := a.scanNodeSummaryRow(row)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
 		return
 	}
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if directory && op.Can("connection_units.view") {
+		var memberships json.RawMessage
+		err = a.db.QueryRowContext(r.Context(), `
+		 SELECT coalesce(json_agg(json_build_object('id',g.id,'name',g.name,'enabled',m.enabled,'drained',m.drained)
+		   ORDER BY g.name,g.id),'[]'::json)
+		 FROM node_group_members m JOIN node_groups g ON g.id=m.group_id
+		 WHERE m.node_id=$1 AND g.project_id=$2`, nodeID, project).Scan(&memberships)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		item["memberships"] = memberships
+	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	redactSecurity(op, item)
+	redactNodeSummary(op, item)
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -281,6 +315,7 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 	var agStatus, agVer, osFamily, osDistro, osVersion, kernelVer, arch, capsRaw, healthSt, rwStatus, rwRawJSON, activeFlowsRaw, svcsRaw string
 	var isDrained, isSuppressed bool
 	var certNotAfter, certCheckedAt, rwUpdatedAt, lastHB sql.NullTime
+	var evidence []byte
 	var createdAt, updatedAt time.Time
 	var cpu, mem, disk, l1 float64
 	var up int64
@@ -298,7 +333,7 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		&projID, &createdAt, &updatedAt,
 		&agStatus, &agVer, &osFamily, &osDistro, &osVersion, &kernelVer, &arch, &capsRaw,
 		&healthSt, &rwStatus, &rwUpdatedAt, &rwRawJSON, &activeFlowsRaw, &isDrained, &isSuppressed, &svcsRaw,
-		&cpu, &mem, &disk, &l1, &up, &lastHB,
+		&cpu, &mem, &disk, &l1, &up, &lastHB, &evidence,
 	)
 	if err != nil {
 		return nil, err
@@ -515,6 +550,9 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		"uptime_seconds":                 up,
 		"created_at":                     createdAt,
 		"updated_at":                     updatedAt,
+	}
+	if len(evidence) > 0 {
+		item["directory"] = json.RawMessage(evidence)
 	}
 	if scoreObj != nil {
 		item["score"] = scoreObj
@@ -1234,23 +1272,28 @@ func (a *APIPlane) handleListDecoyTemplates(w http.ResponseWriter, r *http.Reque
 // Only current graphs reserve a point. Old versions may outlive it.
 // Include the applied snapshot even after removal from a draft.
 const poolReferences = `
- SELECT b.id AS bundle_id,btrim(f.data_json->>'node_group_id') AS gid
+ SELECT b.id AS bundle_id,btrim(f.data_json->>'node_group_id') AS gid,b.project_id,
+ CASE WHEN g.version_id=b.active_version_id THEN 'active' ELSE 'draft' END AS source,
+ coalesce(g.version_id,b.draft_version_id,'') AS version_id
  FROM flow_blocks f JOIN flow_graphs g ON g.id=f.graph_id
  JOIN connection_bundles b ON b.id=f.bundle_id
  WHERE f.data_json ? 'node_group_id' AND (g.version_id IS NULL OR g.version_id IN (b.active_version_id,b.draft_version_id))
  UNION ALL
- SELECT b.id,btrim(x#>>'{data,node_group_id}') FROM connection_bundles b
+ SELECT b.id,btrim(x#>>'{data,node_group_id}'),b.project_id,
+ CASE WHEN v.id=b.active_version_id THEN 'active' ELSE 'draft' END,v.id FROM connection_bundles b
  JOIN connection_bundle_versions v ON v.bundle_id=b.id AND v.id IN (b.active_version_id,b.draft_version_id)
  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.graph_snapshot_json->'blocks')='array'
  THEN v.graph_snapshot_json->'blocks' ELSE '[]'::jsonb END) x
  UNION ALL
- SELECT flow_id,btrim(x#>>'{data,node_group_id}') FROM core_flow_apply_operations o
+ SELECT flow_id,btrim(x#>>'{data,node_group_id}'),o.project_id,'pending','' FROM core_flow_apply_operations o
  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(o.source_graph->'blocks')='array'
  THEN o.source_graph->'blocks' ELSE '[]'::jsonb END) x WHERE o.status='reconciliation_required'`
 
-const poolSelect = `SELECT g.id,g.name,coalesce(g.description,''),coalesce(g.type,'logical'),coalesce(g.policy_json::text,'{}'),coalesce(g.graph_json::text,'{}'),coalesce(g.project_id,''),g.created_at,g.updated_at,
+const poolColumns = `SELECT g.id,g.name,coalesce(g.description,''),coalesce(g.type,'logical'),coalesce(g.policy_json::text,'{}'),coalesce(g.graph_json::text,'{}'),coalesce(g.project_id,''),g.created_at,g.updated_at,
  coalesce(m.items,'[]'::jsonb),coalesce(m.eligible,0),coalesce(m.healthy,0),coalesce(usage.count,0),
- (SELECT count(*) FROM flow_balancers b WHERE b.node_group_id=g.id)
+ (SELECT count(*) FROM flow_balancers b WHERE b.node_group_id=g.id)`
+
+const poolTables = `
  FROM node_groups g
  LEFT JOIN (
  SELECT m.group_id,jsonb_agg(jsonb_build_object('node_id',m.node_id,'enabled',m.enabled,'drained',m.drained,'priority',m.priority,'weight',m.weight,'node_name',coalesce(n.name,''),'ip',coalesce(n.ip,''),'domain',coalesce(n.domain,''),'agent_status',coalesce(a.status,'offline')) ORDER BY m.priority,n.name,m.node_id) AS items,
@@ -1262,17 +1305,39 @@ const poolSelect = `SELECT g.id,g.name,coalesce(g.description,''),coalesce(g.typ
      WHERE node_id=m.node_id AND role='node' ORDER BY last_heartbeat_at DESC NULLS LAST,created_at DESC,id LIMIT 1
  ) a ON true GROUP BY m.group_id
  ) m ON m.group_id=g.id
- LEFT JOIN (SELECT gid,count(DISTINCT bundle_id) AS count FROM (` + poolReferences + `) refs GROUP BY gid) usage ON usage.gid=g.id `
+`
+const poolSelect = poolColumns + poolTables + ` LEFT JOIN (SELECT gid,count(DISTINCT bundle_id) AS count FROM (` + poolReferences + `) refs GROUP BY gid) usage ON usage.gid=g.id `
+
+// Read both directions of the directory in bulk. An applied pool remains in
+// use even if the draft has already replaced it. Pending recovery operations
+// also prevent deletion but are not part of the published route.
+const poolDirectorySelect = poolColumns + `,coalesce(usage.links,'[]'::jsonb)` + poolTables + `
+ LEFT JOIN (
+ SELECT gid,count(DISTINCT bundle_id) AS count,
+ jsonb_agg(jsonb_build_object('flow_id',bundle_id,'source',source,'version_id',version_id)
+ ORDER BY bundle_id,source,version_id) AS links
+ FROM (SELECT DISTINCT gid,bundle_id,source,version_id FROM (` + poolReferences + `) refs
+ WHERE project_id=$1 AND gid<>'') scoped GROUP BY gid
+ ) usage ON usage.gid=g.id `
 
 func (a *APIPlane) loadNodeGroupDoc(ctx context.Context, gid string) (map[string]any, string, error) {
 	return scanPool(a.db.QueryRowContext(ctx, poolSelect+"WHERE g.id=$1", gid))
 }
 func scanPool(row taskScanner) (map[string]any, string, error) {
+	return scanPoolView(row, false)
+}
+
+func scanPoolView(row taskScanner, directory bool) (map[string]any, string, error) {
 	var gid, name, desc, typ, polRaw, graphRaw, projID string
 	var created, updated time.Time
 	var membersRaw []byte
 	var eligibleCount, healthyCount, usageCount, balancers int
-	err := row.Scan(&gid, &name, &desc, &typ, &polRaw, &graphRaw, &projID, &created, &updated, &membersRaw, &eligibleCount, &healthyCount, &usageCount, &balancers)
+	var links json.RawMessage
+	fields := []any{&gid, &name, &desc, &typ, &polRaw, &graphRaw, &projID, &created, &updated, &membersRaw, &eligibleCount, &healthyCount, &usageCount, &balancers}
+	if directory {
+		fields = append(fields, &links)
+	}
+	err := row.Scan(fields...)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1281,7 +1346,7 @@ func scanPool(row taskScanner) (map[string]any, string, error) {
 		return nil, "", err
 	}
 	graph := map[string]any{"blocks": []any{}, "edges": []any{}, "layout": map[string]any{}}
-	if graphRaw != "{}" {
+	if !directory && graphRaw != "{}" {
 		if err := json.Unmarshal([]byte(graphRaw), &graph); err != nil {
 			return nil, "", err
 		}
@@ -1293,14 +1358,13 @@ func scanPool(row taskScanner) (map[string]any, string, error) {
 	revSum := sha256.Sum256([]byte(gid + "|" + updated.UTC().Format(time.RFC3339Nano) + "|" + graphRaw + "|" + polRaw))
 	revision := hex.EncodeToString(revSum[:16])
 
-	return map[string]any{
+	doc := map[string]any{
 		"id":                      gid,
 		"name":                    name,
 		"description":             desc,
 		"type":                    typ,
 		"project_id":              projID,
 		"policy":                  policy,
-		"graph":                   graph,
 		"members":                 members,
 		"member_count":            len(members),
 		"eligible_count":          eligibleCount,
@@ -1312,7 +1376,18 @@ func scanPool(row taskScanner) (map[string]any, string, error) {
 		"revision":                revision,
 		"created_at":              created,
 		"updated_at":              updated,
-	}, projID, nil
+	}
+	if directory {
+		doc["flow_links"] = links
+		doc["policy"] = map[string]any{"strategy": policy["strategy"], "minimum_healthy": policy["minimum_healthy"]}
+		for _, member := range members {
+			delete(member, "ip")
+			delete(member, "domain")
+		}
+	} else {
+		doc["graph"] = graph
+	}
+	return doc, projID, nil
 }
 
 func (a *APIPlane) handleListNodeGroups(w http.ResponseWriter, r *http.Request) {
@@ -1325,7 +1400,12 @@ func (a *APIPlane) handleListNodeGroups(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), poolSelect+"WHERE g.project_id=$1 ORDER BY g.name,g.id", pid)
+	directory := r.URL.Query().Get("view") == "directory"
+	query := poolSelect
+	if directory {
+		query = poolDirectorySelect
+	}
+	rows, err := a.db.QueryContext(r.Context(), query+"WHERE g.project_id=$1 ORDER BY g.name,g.id", pid)
 	if err != nil {
 		storageFailure(w)
 		return
@@ -1333,7 +1413,7 @@ func (a *APIPlane) handleListNodeGroups(w http.ResponseWriter, r *http.Request) 
 	defer rows.Close()
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		doc, _, err := scanPool(rows)
+		doc, _, err := scanPoolView(rows, directory)
 		if err != nil {
 			storageFailure(w)
 			return
@@ -1345,6 +1425,10 @@ func (a *APIPlane) handleListNodeGroups(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	if directory {
+		writeJSON(w, 200, map[string]any{"items": list, "count": len(list)})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"groups": list, "node_groups": list, "items": list, "count": len(list)})
 }
 
@@ -1438,7 +1522,7 @@ func (a *APIPlane) handleCreateNodeGroup(w http.ResponseWriter, r *http.Request)
 		VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, now(), now())`,
 		gid, strings.TrimSpace(req.Name), req.Description, typ, string(polBytes), string(graphBytes), pid,
 	); err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "failed to create pool"})
+		poolWriteFailure(w, err)
 		return
 	}
 	if err := syncPoolMembersFromGraph(r.Context(), tx, gid, graph); err != nil {
@@ -1460,6 +1544,18 @@ func (a *APIPlane) handleCreateNodeGroup(w http.ResponseWriter, r *http.Request)
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusCreated, doc)
+}
+
+func poolWriteFailure(w http.ResponseWriter, err error) {
+	var pg interface{ SQLState() string }
+	if errors.As(err, &pg) && pg.SQLState() == "23505" {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"code":  "pool.name_taken",
+			"error": "В этом проекте уже есть пул с таким названием. Укажите другое название.",
+		})
+		return
+	}
+	storageFailure(w)
 }
 
 func validPoolName(name string) bool {
@@ -1562,7 +1658,7 @@ func (a *APIPlane) handleUpdateNodeGroup(w http.ResponseWriter, r *http.Request,
 		gid, strField(body, "name"), hasKey(body, "description"), strField(body, "description"), polRaw, graphRaw,
 	)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update pool"})
+		poolWriteFailure(w, err)
 		return
 	}
 	if graphMap != nil {

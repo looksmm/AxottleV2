@@ -1003,9 +1003,13 @@ func (a *APIPlane) handleGetNodeServices(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT name, state, coalesce(sub_state,''), coalesce(detail,''), ts
-		FROM node_services WHERE node_id = $1 ORDER BY name ASC`, nodeID)
+	query := `SELECT name, state, coalesce(sub_state,''), coalesce(detail,''), ts
+		FROM node_services s WHERE s.node_id=$1`
+	if r.URL.Query().Get("view") == "current" {
+		query += ` AND s.ts<=now()+interval '1 minute' AND EXISTS (
+		  SELECT 1 FROM agents a WHERE a.node_id=s.node_id AND a.id=s.agent_id AND s.ts>=a.enrolled_at)`
+	}
+	rows, err := a.db.QueryContext(r.Context(), query+" ORDER BY name", nodeID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "services unavailable"})
 		return
@@ -1048,6 +1052,10 @@ func (a *APIPlane) handleGetNodeMetrics(w http.ResponseWriter, r *http.Request, 
 	}
 	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
+		return
+	}
+	if r.URL.Query().Get("view") == "chart" {
+		a.nodeChart(w, r, nodeID)
 		return
 	}
 	limit := 120

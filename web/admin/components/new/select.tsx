@@ -30,6 +30,7 @@ export interface SelectProps {
   placeholder?: string;
   disabled?: boolean;
   className?: string;
+  minMenuWidth?: number;
   align?: "start" | "end";
   size?: "sm" | "md";
   invalid?: boolean;
@@ -55,6 +56,7 @@ export function Select({
   placeholder,
   disabled,
   className,
+  minMenuWidth = 0,
   align = "start",
   size = "md",
   invalid,
@@ -107,7 +109,7 @@ export function Select({
       const gap = 8;
       const preferredMaxHeight = 280;
       const minUsefulHeight = 160;
-      const width = Math.min(rect.width, viewportWidth - margin * 2);
+      const width = Math.min(Math.max(rect.width, minMenuWidth), viewportWidth - margin * 2);
       const rawLeft = align === "end" ? rect.right - width : rect.left;
       const left = Math.min(
         Math.max(margin, rawLeft),
@@ -143,7 +145,7 @@ export function Select({
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
-  }, [align, open]);
+  }, [align, open, minMenuWidth]);
 
   useEffect(() => {
     if (!menuReady || searchable) return;
@@ -321,7 +323,7 @@ export function Select({
                         <span className="mt-0.5 shrink-0">{opt.icon}</span>
                       )}
                       <span className="flex-1 min-w-0">
-                        <span className="block truncate font-medium">
+                        <span className="block whitespace-normal break-words font-medium">
                           {opt.label}
                         </span>
                         {opt.hint && (
@@ -374,7 +376,7 @@ export function Select({
           "cursor-pointer disabled:cursor-not-allowed",
           "bg-[var(--axo-surface)] border border-[var(--axo-border-strong)] hover:border-[var(--axo-text-faint)]",
           "transition-[border-color,box-shadow] duration-200 disabled:opacity-60",
-          "rounded-[14px]",
+          "rounded-[var(--axo-radius-sm)]",
           size === "md"
             ? "h-10 px-3.5 text-sm"
             : "h-10 sm:h-8 px-3 text-[13px]",

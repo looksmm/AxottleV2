@@ -120,7 +120,7 @@ function Availability({ React, api, Card, Title, Button, id }) {
           h(
             'a',
             {
-              href: '/new/nodes/' + encodeURIComponent(n.id) + '?tab=availability',
+              href: '/new/nodes/' + encodeURIComponent(n.id) + '?tab=monitoring',
               style: { color: 'var(--axo-accent)' },
             },
             n.name,

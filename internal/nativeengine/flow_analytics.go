@@ -226,7 +226,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 		if c := regionsByFlow[id]; c != nil {
 			regions = c
 		}
-		item := map[string]any{"flow_id": id, "flow_name": name, "connection_unit_id": id, "unit_id": id, "name": name,
+		item := map[string]any{"flow_id": id, "active_version_id": active, "flow_name": name, "connection_unit_id": id, "unit_id": id, "name": name,
 			"overall_status": overall, "status": state, "applied_nodes": applied, "routes_healthy": state == "ok",
 			"members": e.members, "capacity": capacity, "certificates": cert, "deployment": deploy, "config": config, "resilience": resilience,
 			"latency": delay, "pool_eligibility": pools, "regional_reachability": regions, "samples": []any{}}

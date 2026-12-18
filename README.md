@@ -2,13 +2,13 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Making the complex simple." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.3.1</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.4.0</strong></a></p>
 <p align="center"><strong>Making the complex simple.</strong></p>
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/source-runtime.md">Build the independent runtime</a></p>
 
 The official repository for this fork and its signed updates is [looksmm/axottle](https://github.com/looksmm/axottle).
 
-The signed 1.3.1 release uses the embedded Engine. See [the deployment and test guide](docs/embedded-1.3.ru.md) for clean PostgreSQL startup, UI compatibility and remaining limitations.
+The signed 1.4.0 release uses the embedded Engine. See [the deployment and test guide](docs/embedded-1.4.ru.md) for clean PostgreSQL startup, UI compatibility and remaining limitations.
 
 The `main` branch builds Core, Engine, Agent and Xray from source. For installation on a separate Linux host, supported features and migration status, see the [source runtime guide](docs/source-runtime.md). The feature catalogue below describes the existing production distribution.
 
@@ -114,7 +114,7 @@ go build -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/axottle/inter
 go test ./...
 ```
 
-See the [embedded panel guide](docs/embedded-1.3.ru.md) for startup, upgrades and rollback.
+See the [embedded panel guide](docs/embedded-1.4.ru.md) for startup, upgrades and rollback.
 
 The source in this repository is licensed under MIT; see [LICENSE](LICENSE). Separately supplied modules and third-party components retain their own terms.
 

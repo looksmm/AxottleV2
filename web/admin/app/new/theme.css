@@ -45,6 +45,14 @@
   --axo-space-10: 40px;
   --axo-space-12: 48px;
 
+  --axo-divider: color-mix(in srgb, var(--axo-border) 78%, transparent);
+  --axo-section-gap: var(--axo-space-5);
+  --axo-control: 40px;
+  --axo-row-header: 40px;
+  --axo-row: 68px;
+  --axo-meter-track: color-mix(in srgb, var(--axo-text) 13%, transparent);
+  --axo-meter-disk: color-mix(in srgb, var(--axo-text) 68%, transparent);
+
   /* Шрифты */
   --axo-font-sans: "Google Sans", "Inter", "Manrope", "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --axo-font-mono: "Google Sans Code", "JetBrains Mono", "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
@@ -207,7 +215,7 @@ html[data-axo-palette="mint"] [data-axo-new],
   --axo-text-faint: #63766D;
   --axo-text-inverse: #F4FAF7;
 
-  --axo-accent: #087B62;
+  --axo-accent: #066955;
   --axo-accent-hover: #06654F;
   --axo-accent-soft: #DCEFE7;
   --axo-accent-text: #FFFFFF;
@@ -217,11 +225,11 @@ html[data-axo-palette="mint"] [data-axo-new],
   --axo-blush-soft: #DEF1E8;
   --axo-blush-deep: #6FCBAE;
 
-  --axo-status-ok: #16A07A;
+  --axo-status-ok: #0B704B;
   --axo-status-ok-soft: #DCEFE7;
   --axo-status-warn: #855A07;
   --axo-status-warn-soft: #FAEDCD;
-  --axo-status-crit: #D14B4B;
+  --axo-status-crit: #B03C3C;
   --axo-status-crit-soft: #FBE1E1;
   --axo-status-crit-text: #FFFFFF;
   --axo-status-info: #2F7AB8;

@@ -196,3 +196,13 @@ func TestRetiredPageCannotBeServedFromEmbeddedExport(t *testing.T) {
 		}
 	}
 }
+func TestCountryFlagInEmbeddedUI(t *testing.T) {
+	panel := NewHandler(fakeFS())
+	for _, method := range []string{"GET", "HEAD"} {
+		w := httptest.NewRecorder()
+		panel.ServeHTTP(w, httptest.NewRequest(method, "/assets/flags/ee.svg", nil))
+		if w.Code != 200 || !strings.HasPrefix(w.Header().Get("Content-Type"), "image/svg+xml") || (method == "GET" && !strings.Contains(w.Body.String(), "<svg")) || (method == "HEAD" && w.Body.Len() != 0) {
+			t.Fatalf("%s flag: %d %q", method, w.Code, w.Body.String())
+		}
+	}
+}

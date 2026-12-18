@@ -159,6 +159,17 @@ function Workspace({ project, id, pool, can }) {
   }
   async function start() {
     const canEdit = can('connection_units.edit');
+    const signal = controller.current?.signal;
+    const missing = {};
+    async function catalog(key, route) {
+      try {
+        return await api(route);
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        missing[key] = true;
+        return {};
+      }
+    }
     const [unit, res, source, nodes, groups, ha, proxy] = await Promise.all([
       api(),
       !pool || canEdit
@@ -167,9 +178,10 @@ function Workspace({ project, id, pool, can }) {
       pool ? null : api('/' + path + '/graph'),
       can('nodes.view') ? api('/nodes') : {},
       pool ? {} : api('/node-groups'),
-      canEdit ? api('/connection-units/haproxy-park/resources') : {},
-      canEdit ? api('/connection-units/proxy-park/items') : {},
+      canEdit ? catalog('l4_relay', '/connection-units/haproxy-park/resources') : {},
+      canEdit ? catalog('external_proxy', '/connection-units/proxy-park/items') : {},
     ]);
+    if (signal?.aborted) return;
     if (
       unit.project_id !== project ||
       (res.project_id && res.project_id !== project) ||
@@ -183,6 +195,7 @@ function Workspace({ project, id, pool, can }) {
       res,
       original,
       inventory: {
+        missing,
         nodes: rows(nodes),
         pools: rows(groups),
         ha: ha.resources || [],
@@ -219,6 +232,7 @@ function Workspace({ project, id, pool, can }) {
     !!doc?.res.can_edit &&
     graph.nodes.some((n) => !supported.has(n.data.blockType) || !titles[n.data.blockType]);
   const locked = busy || !doc?.res.can_edit || unknown;
+  const unavailable = graph.nodes.some((n) => doc?.inventory.missing[n.data.blockType]);
   const scope = {
     readOnly: locked,
     standalone: unit?.mode === 'standalone',
@@ -341,7 +355,7 @@ function Workspace({ project, id, pool, can }) {
     show('План');
   }
   async function publish() {
-    if (!plan?.id || !plan.revision || dirty || unknown || plan.bundle_id !== id) return;
+    if (!plan?.id || !plan.revision || dirty || unknown || unavailable || plan.bundle_id !== id) return;
     const r = await api('/' + path + '/apply', {
       expected_compile_plan_id: plan.id,
       expected_compile_revision: plan.revision,
@@ -367,6 +381,17 @@ function Workspace({ project, id, pool, can }) {
   const inventory = doc.inventory;
   function detail(n) {
     const d = n.data.payload;
+    if (d.haproxy_resource_id) {
+      const ha = inventory.ha.find((x) => x.id === d.haproxy_resource_id);
+      if (!ha) return 'HAProxy · нет данных';
+      if (ha.kind === 'pool') return 'Пул HAProxy · ' + ha.name;
+      const port = ha.spec.instance?.listeners?.find((l) => l.id === d.haproxy_listener_id);
+      return ha.name + (port ? ' · TCP ' + (port.port || port.listen_port) : ' · проверьте порт');
+    }
+    if (d.proxy_park_item_id) {
+      const proxy = inventory.proxy.find((x) => x.id === d.proxy_park_item_id);
+      return proxy ? proxy.name + (proxy.enabled === false ? ' · отключён' : '') : 'Прокси · нет данных';
+    }
     if (d.node_group_id)
       return 'Пул · ' + (inventory.pools.find((x) => x.id === d.node_group_id)?.name || 'Недоступен');
     if (d.relay_id) {
@@ -398,7 +423,21 @@ function Workspace({ project, id, pool, can }) {
           size="icon"
           aria-label="К списку"
           variant="ghost"
-          onClick={() => location.assign('/new/' + (pool ? 'node-groups' : 'connection-units'))}
+          onClick={() => {
+            const params = new URLSearchParams(location.search);
+            if (params.get('from') === 'resources') {
+              location.assign('/new/haproxy?resource=' + encodeURIComponent(params.get('resource') || ''));
+              return;
+            }
+            const overview = params.get('from') === 'overview';
+            location.assign(
+              pool
+                ? '/new/node-groups'
+                : overview
+                  ? '/new/connection-units/verification'
+                  : '/new/connection-units',
+            );
+          }}
         >
           <ArrowLeft size={17} />
         </Button>
@@ -412,7 +451,7 @@ function Workspace({ project, id, pool, can }) {
           </Button>
         )}
         {!pool && can('connection_units.apply') && (
-          <Button disabled={busy || dirty || unknown} onClick={() => run(compile)}>
+          <Button disabled={busy || dirty || unknown || unavailable} onClick={() => run(compile)}>
             Проверить план
           </Button>
         )}
@@ -445,6 +484,15 @@ function Workspace({ project, id, pool, can }) {
       </div>
       {unknown && (
         <p role="alert">У схемы есть неизвестный блок. Сохранение отключено во избежание потери данных.</p>
+      )}
+      {Object.keys(inventory.missing).length > 0 && (
+        <p role="alert">
+          Не удалось загрузить{' '}
+          {Object.keys(inventory.missing)
+            .map((k) => (k === 'l4_relay' ? 'HAProxy' : 'внешние прокси'))
+            .join(', ')}
+          .{unavailable && ' Проверка и применение приостановлены. Привязки сохранены.'} Обновите схему.
+        </p>
       )}
       {warning}
       {note && <p role="status">{note}</p>}
@@ -572,7 +620,7 @@ function Workspace({ project, id, pool, can }) {
         <Properties
           item={item}
           pool={pool}
-          locked={locked}
+          locked={locked || !!inventory.missing[item.data?.blockType]}
           inventory={inventory}
           close={() => edit(null)}
           save={(n) => {
@@ -615,7 +663,7 @@ function Workspace({ project, id, pool, can }) {
                 </details>
                 {plan.status === 'compiled' && !plan.issues?.some((x) => x.severity === 'error') && (
                   <Button
-                    disabled={busy || !plan.revision || !plan.id}
+                    disabled={busy || unavailable || !plan.revision || !plan.id}
                     onClick={() => {
                       if (
                         confirm(

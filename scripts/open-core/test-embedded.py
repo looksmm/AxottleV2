@@ -74,6 +74,9 @@ def exercise(container, binary, previous=None, browser=False):
     project = api("projects", {"name": "Stage"})["id"]
     headers = {"X-Axottle-Project": project}
     flow = api("connection-units", {"name": "Test"}, headers, 201)["id"]
+    if previous:
+        # A pool created before the upgrade must keep its identity on rollback.
+        first_pool = api("node-groups", {"name": "Transit"}, headers, 201)["id"]
     if not previous:
         missing = api("connection-units/" + flow + "/compile", {}, headers, 422)
         assert missing["code"] == "flow.empty_graph"
@@ -153,6 +156,10 @@ def exercise(container, binary, previous=None, browser=False):
                 subprocess.run(['node',str(Path(__file__).with_name('test-'+name+'.cjs'))],check=True,
                     env={**os.environ,'AXOTTLE_TEST_REMNA_FIXTURE':fixture,'AXOTTLE_TEST_USER':login['username'],'AXOTTLE_TEST_PASSWORD_FILE':str(secret),'AXOTTLE_TEST_ORIGIN':origin})
     if previous:
+        second = {"X-Axottle-Project": api("projects", {"name": "Second"})["id"]}
+        second_pool = api("node-groups", {"name": "Transit"}, second, 201)["id"]
+        assert first_pool != second_pool
+        assert api("node-groups", {"name": "Transit"}, headers, 409)["code"] == "pool.name_taken"
         inside("sh","-ec",'kill -TERM "$(cat /tmp/axo.pid)"')
         wait(lambda: inside("sh","-c",'kill -0 "$(cat /tmp/axo.pid)" 2>/dev/null || echo stopped') == "stopped")
         subprocess.run(["docker","cp",str(previous),container+":/tmp/axottle-core"],check=True)
@@ -161,6 +168,9 @@ def exercise(container, binary, previous=None, browser=False):
         api("auth/login",login)
         if api(base+"graph",headers=headers)!=original:
             raise RuntimeError("rollback changed the stored draft")
+        for owner, expected in [(headers, first_pool), (second, second_pool)]:
+            pools = api("node-groups", headers=owner)["items"]
+            assert [pool["id"] for pool in pools if pool["name"] == "Transit"] == [expected]
         print('Upgrade and rollback passed',previous)
     print("Embedded Core passed setup, resource checks, project isolation and persisted draft after restart")
 

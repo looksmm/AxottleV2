@@ -1,0 +1,53 @@
+package nativeengine
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+// Enrolling a replacement updates the existing agent in place. Its id alone
+// cannot distinguish readings from the previous installation.
+const currentMetric = `m.agent_id=a.id AND m.ts>=a.enrolled_at
+ AND m.ts<=now()+interval '1 minute'
+ AND m.ts<=coalesce((m.extra_json->>'received_at')::timestamptz,a.last_metrics_at)+interval '1 minute'`
+const validCPU = `CASE WHEN m.cpu_percent BETWEEN 0 AND 100 AND m.extra_json->>'cpu_missing' IS DISTINCT FROM 'true'
+ THEN m.cpu_percent END`
+const validMemory = `CASE WHEN m.mem_total_bytes>0 AND m.mem_used_bytes BETWEEN 0 AND m.mem_total_bytes
+ AND m.extra_json->>'mem_missing' IS DISTINCT FROM 'true' THEN 100.0*m.mem_used_bytes/m.mem_total_bytes END`
+const validDisk = `CASE WHEN m.disk_total_bytes>0 AND m.disk_used_bytes BETWEEN 0 AND m.disk_total_bytes
+ AND m.extra_json->>'disk_missing' IS DISTINCT FROM 'true' THEN 100.0*m.disk_used_bytes/m.disk_total_bytes END`
+
+// Bound the response to one average per minute, without truncating the start
+// of the requested period at high sample rates. Missing minutes remain gaps.
+// The agent counts bytes per second. Convert to decimal Mbit/s only here.
+const chartSQL = `WITH samples AS (
+ SELECT date_trunc('minute',m.ts) AS at,
+ avg(` + validCPU + `) AS cpu,avg(` + validMemory + `) AS memory,avg(` + validDisk + `) AS disk,
+ avg(m.net_rx_bps) FILTER (WHERE m.net_rx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'rx_missing' IS DISTINCT FROM 'true')*8/1000000 AS rx,
+ avg(m.net_tx_bps) FILTER (WHERE m.net_tx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'tx_missing' IS DISTINCT FROM 'true')*8/1000000 AS tx
+ FROM node_metrics m JOIN agents a ON a.node_id=m.node_id
+ WHERE m.node_id=$1 AND m.ts BETWEEN now()-$2::int*interval '1 hour' AND now() AND ` + currentMetric + `
+ GROUP BY 1
+ )
+ SELECT json_build_object('as_of',now(),'hours',$2::int,
+ 'samples',coalesce(json_agg(samples ORDER BY at),'[]'::json)) FROM samples`
+
+// Called after the normal metrics handler checks project and nodes.view.
+func (a *APIPlane) nodeChart(w http.ResponseWriter, r *http.Request, nodeID string) {
+	hours := 1
+	switch r.URL.Query().Get("range") {
+	case "", "1h":
+	case "6h":
+		hours = 6
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected range=1h or 6h"})
+		return
+	}
+	var series json.RawMessage
+	if err := a.db.QueryRowContext(r.Context(), chartSQL, nodeID, hours).Scan(&series); err != nil {
+		storageFailure(w)
+		return
+	}
+	w.Header().Set("X-Axottle-Engine", "native-go")
+	writeJSON(w, http.StatusOK, series)
+}

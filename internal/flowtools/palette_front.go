@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -165,26 +164,9 @@ func (a *paletteCompiler) hop(b dcBlock, back []haBackend, nodes map[string]node
 			return nil, errors.New("Проверьте ноды HAProxy. Сервер не должен повторяться в цепочке.")
 		}
 		used[ins.Node] = true
-		var l flowconfig.HALink
-		for _, v := range ins.Listeners {
-			if v.ID == member.Listener && v.ID != "" {
-				l = v
-				break
-			}
-		}
-		if l.Port == 0 {
-			l.Port = l.ListenPort
-		}
-		l.Address = firstNonEmpty(l.Address, l.Advertise, ins.Address, nodes[ins.Node].IP)
-		l.Bind = firstNonEmpty(l.Bind, "0.0.0.0")
-		bind, e := netip.ParseAddr(l.Bind)
-		if e != nil || bind.Zone() != "" || !flowconfig.Endpoint(l.Address, l.Port) {
+		l, ok := sp.Listener(member.Listener, nodes[ins.Node].IP)
+		if !ok {
 			return nil, bad
-		}
-		if l.Source != "" {
-			if ip, e := netip.ParseAddr(l.Source); e != nil || ip.Zone() != "" {
-				return nil, bad
-			}
 		}
 		for _, prior := range a.plan.HA[ins.Node] {
 			if prior.Port == l.Port {

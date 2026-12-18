@@ -125,6 +125,21 @@ func migrate(ctx context.Context, database *sql.DB, native bool) error {
 				return err
 			}
 		}
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM core_schema_migrations WHERE version='005_project_pool_names')`).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			// Keep unassigned legacy pools unique too. The replacement and
+			// migration receipt commit together under the migration lock.
+			if _, err := tx.ExecContext(ctx, `
+				ALTER TABLE node_groups ADD CONSTRAINT node_groups_project_name_key UNIQUE (project_id, name);
+				CREATE UNIQUE INDEX node_groups_unassigned_name_key ON node_groups(name) WHERE project_id IS NULL;
+				ALTER TABLE node_groups DROP CONSTRAINT IF EXISTS node_groups_name_key;
+				INSERT INTO core_schema_migrations(version) VALUES('005_project_pool_names');
+			`); err != nil {
+				return fmt.Errorf("scope pool names to projects: %w", err)
+			}
+		}
 		if _, err := tx.ExecContext(ctx, inspectorSchema); err != nil {
 			return fmt.Errorf("install account schedule: %w", err)
 		}

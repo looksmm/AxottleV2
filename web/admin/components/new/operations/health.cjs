@@ -1,6 +1,18 @@
 'use strict';
 const { pollVisible } = require('./poll.cjs');
-function HealthForm({ initial, React, api, Card, Title, Button, Toggle, Interval }) {
+function HealthForm({
+  initial,
+  React,
+  api,
+  Card,
+  Title,
+  Button,
+  Toggle,
+  Interval,
+  StatusLabel,
+  canViewNodes,
+  renderActions = (content) => content,
+}) {
   const h = React.createElement;
   const ru = (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ru');
   const t = (r, e) => (ru ? r : e);
@@ -135,6 +147,8 @@ function HealthForm({ initial, React, api, Card, Title, Button, Toggle, Interval
     v < 60 ? v + t(' сек.', ' sec') : v === 3600 ? t('1 час', '1 hour') : v / 60 + t(' мин.', ' min');
   const row = (key, label, hint, options, fmt = duration) =>
     h(Interval, {
+      inline: true,
+      disabled: locked,
       label,
       hint,
       value: draft[key],
@@ -146,6 +160,7 @@ function HealthForm({ initial, React, api, Card, Title, Button, Toggle, Interval
       channels = draft.notification_channels,
       checked = main ? draft[key] : channels.includes(key);
     return h(Toggle, {
+      inline: true,
       label,
       hint,
       checked,
@@ -231,16 +246,7 @@ function HealthForm({ initial, React, api, Card, Title, Button, Toggle, Interval
     return h(
       'div',
       { className: 'hp-worker' },
-      h(
-        'div',
-        { className: 'hp-row' },
-        h('strong', null, title),
-        h(
-          'span',
-          { style: { color: tone === 'muted' ? 'var(--axo-text-muted)' : 'var(--axo-status-' + tone + ')' } },
-          label,
-        ),
-      ),
+      h('div', { className: 'hp-row' }, h('strong', null, title), h(StatusLabel, { tone }, label)),
       ...details.map((v) => note(v)),
     );
   }
@@ -269,158 +275,168 @@ function HealthForm({ initial, React, api, Card, Title, Button, Toggle, Interval
     {
       className: 'hp-form',
     },
-
-    card(
-      t('Мониторинг проекта', 'Project monitoring'),
-      t(
-        'Фактические результаты служб. Обновляются каждые 30 секунд.',
-        'Live worker reports. Updated every 30 seconds.',
-      ),
-      h(
-        'div',
-        { className: 'hp-workers' },
-        worker('watch', t('Ноды · Watch', 'Nodes · Watch')),
-        worker('tunnels', t('Туннели · Xray', 'Tunnels · Xray')),
-      ),
-      h(
-        'div',
-        { className: 'hp-row' },
-        note(
-          t(
-            'Расписание и каналы ниже общие для всей панели.',
-            'The schedule and channels below apply to the entire panel.',
-          ),
-        ),
-        h(
-          Button,
-          { size: 'sm', variant: 'outline', onClick: refresh },
-          t('Обновить статус', 'Refresh status'),
-        ),
-      ),
-    ),
-    h(
-      'fieldset',
-      { disabled: locked, inert: locked ? true : undefined },
-      card(
-        t('Расписание проверок', 'Check schedule'),
-        t(
-          'Пауза останавливает автоматические проверки Watch и Xray. Агенты продолжают присылать метрики.',
-          'Pausing stops scheduled Watch and Xray checks. Agents still send metrics.',
-        ),
-        toggle(
-          'scheduler_enabled',
-          t('Автоматические проверки', 'Scheduled checks'),
-          t(
-            'Уже начатые проверки завершатся. Ручная диагностика доступна всегда.',
-            'In-flight checks finish. Manual checks remain available.',
-          ),
-        ),
-        row(
-          'node_reachability_interval',
-          t('Связь с агентами', 'Agent connectivity'),
-          t(
-            'Watch проверяет время последнего сигнала агента. Для оповещения нужны два подтверждения.',
-            'Watch evaluates the latest heartbeat. Alerts require two confirmations.',
-          ),
-          [30, 60, 120, 300],
-        ),
-        row(
-          'node_service_interval',
-          t('Службы и входы нод', 'Node services and listeners'),
-          t(
-            'Watch проверяет входы Xray и назначенные туннели через агентов. Отчёты служб поступают отдельно.',
-            'Watch schedules listener and tunnel checks. Service telemetry arrives independently.',
-          ),
-          [60, 120, 300, 600],
-        ),
-        row(
-          'unit_synthetic_interval',
-          t('HTTPS через Xray', 'HTTPS via Xray'),
-          t(
-            'Запрос с сервера панели через доступные служебному аккаунту входы и каскады Flow. Прямые ветки включены.',
-            'From the panel through accessible Flow entries and relays. Direct branches are included.',
-          ),
-          [300, 600, 900, 1800, 3600],
-        ),
-      ),
-      availabilitySettings({ card, t, row, toggle, draft }),
-      card(
-        t('Уведомления Watch', 'Watch notifications'),
-        t('Подтверждённые проблемы нод и восстановления.', 'Confirmed node incidents and recoveries.'),
-        toggle(
-          'panel',
-          t('В панели', 'In the panel'),
-          t(
-            'Показывать инциденты Watch в разделе «Здоровье». Статус агентов виден всегда.',
-            'Show Watch incidents in Health. Agent status is always visible.',
-          ),
-        ),
-        h(
-          'a',
-          {
-            href: '/new/settings?tab=telegram',
-            style: { color: 'var(--axo-accent)', textDecoration: 'underline' },
-          },
-          t('Настроить уведомления в Telegram ↗', 'Telegram settings ↗'),
-        ),
-        note(tgHint),
-        note(
-          t(
-            'Изменения настроек и инцидентов всегда записываются в журнал аудита.',
-            'Settings and incident changes are always audited.',
-          ),
-        ),
-      ),
-      card(
-        t('Хранение метрик нод', 'Node metrics retention'),
-        t(
-          'История нагрузки процессора, памяти, диска и сети.',
-          'CPU, memory, disk and network usage history.',
-        ),
-        row(
-          'metrics_retention_days',
-          t('Срок хранения', 'Retention'),
-          t(
-            'Core удаляет более старые точки раз в час. Уменьшение срока необратимо.',
-            'Core deletes older samples hourly. Shortening retention is irreversible.',
-          ),
-          [...new Set([7, 14, 31, 60, 90, base.metrics_retention_days])].sort((a, b) => a - b),
-          (n) => n + t(' дн.', ' days'),
-        ),
-      ),
-    ),
     h(
       'div',
-      { className: 'hp-footer' },
+      { className: 'hp-columns' },
       h(
-        'div',
-        { role: feedback && feedback !== 'saved' ? 'alert' : 'status', className: 'hp-note' },
-        message ||
-          (!base.can_manage
-            ? t('Только просмотр', 'Read only')
-            : dirty
-              ? t('Есть несохранённые изменения', 'Unsaved changes')
-              : ''),
-      ),
-      base.can_manage &&
-        h(
-          'div',
-          { className: 'hp-actions' },
-          h(
-            Button,
-            {
-              variant: 'outline',
-              disabled: busy || (!dirty && !conflict && feedback !== 'load'),
-              onClick: reset,
-            },
-            conflict || feedback === 'load' ? t('Загрузить заново', 'Reload') : t('Отменить', 'Discard'),
+        'aside',
+        { className: 'hp-monitor' },
+        card(
+          t('Мониторинг проекта', 'Project monitoring'),
+          t(
+            'Фактические результаты служб. Обновляются каждые 30 секунд.',
+            'Live worker reports. Updated every 30 seconds.',
           ),
           h(
-            Button,
-            { loading: busy, disabled: !dirty || busy || conflict, onClick: save },
-            t('Сохранить', 'Save'),
+            'div',
+            { className: 'hp-workers' },
+            worker('watch', t('Ноды · Watch', 'Nodes · Watch')),
+            worker('tunnels', t('Туннели · Xray', 'Tunnels · Xray')),
+          ),
+          h(
+            'div',
+            { className: 'hp-row' },
+            note(
+              t(
+                'Расписание и каналы действуют для всех проектов панели.',
+                'The schedule and channels apply to the entire panel.',
+              ),
+            ),
+            h(
+              Button,
+              { size: 'sm', variant: 'outline', onClick: refresh },
+              t('Обновить статус', 'Refresh status'),
+            ),
+          ),
+          canViewNodes && h('a', { href: '/new/nodes' }, t('К нодам ↗', 'View nodes ↗')),
+        ),
+      ),
+      h(
+        'fieldset',
+        { disabled: locked, inert: locked ? true : undefined },
+        card(
+          t('Расписание проверок', 'Check schedule'),
+          t(
+            'Пауза останавливает автоматические проверки Watch и Xray. Агенты продолжают присылать метрики.',
+            'Pausing stops scheduled Watch and Xray checks. Agents still send metrics.',
+          ),
+          toggle(
+            'scheduler_enabled',
+            t('Автоматические проверки', 'Scheduled checks'),
+            t(
+              'Уже начатые проверки завершатся. Ручная диагностика доступна всегда.',
+              'In-flight checks finish. Manual checks remain available.',
+            ),
+          ),
+          row(
+            'node_reachability_interval',
+            t('Связь с агентами', 'Agent connectivity'),
+            t(
+              'Watch проверяет время последнего сигнала агента. Для оповещения нужны два подтверждения.',
+              'Watch evaluates the latest heartbeat. Alerts require two confirmations.',
+            ),
+            [30, 60, 120, 300],
+          ),
+          row(
+            'node_service_interval',
+            t('Службы и входы нод', 'Node services and listeners'),
+            t(
+              'Watch проверяет входы Xray и назначенные туннели через агентов. Отчёты служб поступают отдельно.',
+              'Watch schedules listener and tunnel checks. Service telemetry arrives independently.',
+            ),
+            [60, 120, 300, 600],
+          ),
+          row(
+            'unit_synthetic_interval',
+            t('HTTPS через Xray', 'HTTPS via Xray'),
+            t(
+              'Запрос с сервера панели через доступные служебному аккаунту входы и каскады Flow. Прямые ветки включены.',
+              'From the panel through accessible Flow entries and relays. Direct branches are included.',
+            ),
+            [300, 600, 900, 1800, 3600],
           ),
         ),
+        availabilitySettings({ card, t, row, toggle, draft }),
+        card(
+          t('Уведомления Watch', 'Watch notifications'),
+          t('Подтверждённые проблемы нод и восстановления.', 'Confirmed node incidents and recoveries.'),
+          toggle(
+            'panel',
+            t('В панели', 'In the panel'),
+            t(
+              'Показывать инциденты Watch в разделе «Здоровье». Статус агентов виден всегда.',
+              'Show Watch incidents in Health. Agent status is always visible.',
+            ),
+          ),
+          h(
+            'a',
+            {
+              href: '/new/settings?tab=telegram',
+              style: { color: 'var(--axo-accent)', textDecoration: 'underline' },
+            },
+            t('Настроить уведомления в Telegram ↗', 'Telegram settings ↗'),
+          ),
+          note(tgHint),
+          note(
+            t(
+              'Изменения настроек и инцидентов всегда записываются в журнал аудита.',
+              'Settings and incident changes are always audited.',
+            ),
+          ),
+        ),
+        card(
+          t('Хранение метрик нод', 'Node metrics retention'),
+          t(
+            'История нагрузки процессора, памяти, диска и сети.',
+            'CPU, memory, disk and network usage history.',
+          ),
+          row(
+            'metrics_retention_days',
+            t('Срок хранения', 'Retention'),
+            t(
+              'Core удаляет более старые точки раз в час. Уменьшение срока необратимо.',
+              'Core deletes older samples hourly. Shortening retention is irreversible.',
+            ),
+            [...new Set([7, 14, 31, 60, 90, base.metrics_retention_days])].sort((a, b) => a - b),
+            (n) => n + t(' дн.', ' days'),
+          ),
+        ),
+      ),
+    ),
+    renderActions(
+      h(
+        'div',
+        { className: 'hp-footer' },
+        h(
+          'div',
+          { role: feedback && feedback !== 'saved' ? 'alert' : 'status', className: 'hp-note' },
+          message ||
+            (!base.can_manage
+              ? t('Только просмотр', 'Read only')
+              : dirty
+                ? t('Есть несохранённые изменения', 'Unsaved changes')
+                : ''),
+        ),
+        base.can_manage &&
+          h(
+            'div',
+            { className: 'hp-actions' },
+            h(
+              Button,
+              {
+                variant: 'ghost',
+                disabled: busy || (!dirty && !conflict && feedback !== 'load'),
+                onClick: reset,
+              },
+              conflict || feedback === 'load' ? t('Загрузить заново', 'Reload') : t('Отменить', 'Discard'),
+            ),
+            h(
+              Button,
+              { loading: busy, disabled: !dirty || busy || conflict, onClick: save },
+              t('Сохранить', 'Save'),
+            ),
+          ),
+      ),
     ),
   );
   function availabilitySettings({ card, t, row, toggle, draft }) {

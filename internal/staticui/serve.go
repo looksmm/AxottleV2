@@ -55,6 +55,9 @@ func Serve(w http.ResponseWriter, r *http.Request, static fs.FS) {
 }
 
 func serve(w http.ResponseWriter, r *http.Request, static fs.FS, cache *sync.Map) {
+	if ServeFlag(w, r) {
+		return
+	}
 	if RetiredRoute(path.Clean("/" + r.URL.Path)) {
 		http.NotFound(w, r)
 		return

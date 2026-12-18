@@ -34,7 +34,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           aria-invalid={invalid || undefined}
           className={cn(
             baseField,
-            "h-10 rounded-[14px] text-sm",
+            "h-10 rounded-[var(--axo-radius-sm)] text-sm",
             leftIcon ? "pl-10" : "pl-4",
             rightIcon ? "pr-10" : "pr-4",
             invalid && "border-[var(--axo-status-crit)]",

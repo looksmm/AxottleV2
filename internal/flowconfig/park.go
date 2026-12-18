@@ -84,3 +84,38 @@ type HAResource struct {
 	Version int64           `json:"version"`
 	Spec    json.RawMessage `json:"spec"`
 }
+
+// Listener resolves the same port and address aliases for the park and compiler.
+func (s HASpec) Listener(id, nodeIP string) (HALink, bool) {
+	if id == "" || s.Instance == nil {
+		return HALink{}, false
+	}
+	for _, l := range s.Instance.Listeners {
+		if l.ID != id {
+			continue
+		}
+		if l.Port == 0 {
+			l.Port = l.ListenPort
+		}
+		for _, address := range []string{l.Address, l.Advertise, s.Instance.Address, nodeIP} {
+			if host := strings.TrimSpace(address); host != "" {
+				l.Address = host
+				break
+			}
+		}
+		if l.Bind = strings.TrimSpace(l.Bind); l.Bind == "" {
+			l.Bind = "0.0.0.0"
+		}
+		bind, err := netip.ParseAddr(l.Bind)
+		if err != nil || bind.Zone() != "" || !Endpoint(l.Address, l.Port) {
+			return HALink{}, false
+		}
+		if l.Source != "" {
+			if ip, err := netip.ParseAddr(l.Source); err != nil || ip.Zone() != "" {
+				return HALink{}, false
+			}
+		}
+		return l, true
+	}
+	return HALink{}, false
+}

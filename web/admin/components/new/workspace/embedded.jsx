@@ -1,4 +1,5 @@
 'use client';
+import { Layers } from 'lucide-react';
 import * as React from 'react';
 import { Button } from '@/components/new/button';
 import { Dialog as Modal } from '@/components/new/dialog';
@@ -50,7 +51,7 @@ export function FleetPanel() {
   if (usePresentation().workspace_tools !== 'enabled' || !can('nodes.operate')) return null;
   return (
     <>
-      <Button variant="outline" onClick={() => set(true)}>
+      <Button variant="outline" leftIcon={<Layers size={16} />} onClick={() => set(true)}>
         Массовая установка
       </Button>
       <ProjectScreen mode="nodes" open={open} onClose={() => set(false)} />

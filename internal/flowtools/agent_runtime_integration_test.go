@@ -12,14 +12,14 @@ import (
 
 // Exercise the actual agent protocol. No trigger supplies the task result.
 func TestNativeAgentReports(t *testing.T) {
-	db := engineFixture(t, "nodes agents node_current_status node_metrics node_network_state node_ips agent_tasks abuse_qos_overrides")
+	db := engineFixture(t, "nodes agents node_services node_events node_current_status node_metrics node_network_state node_ips agent_tasks abuse_qos_overrides")
 	const token = "test-node-registered-agent"
 	hash, err := bcrypt.GenerateFromPassword([]byte(token), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip) VALUES('node','project','Entry','192.0.2.1')`)
-	fixtureSQL(t, db, `INSERT INTO agents(id,node_id,auth_token_hash,auth_token_prefix) VALUES('a','node',$1,$2)`, string(hash), token[:12])
+	fixtureSQL(t, db, `INSERT INTO agents(id,node_id,auth_token_hash,auth_token_prefix,enrolled_at) VALUES('a','node',$1,$2,now()-interval '1 minute')`, string(hash), token[:12])
 	plane := nativeengine.NewAgentPlane(db, nil)
 	call := func(method, path, data string, status int) string {
 		t.Helper()
@@ -51,6 +51,17 @@ func TestNativeAgentReports(t *testing.T) {
 	check("SELECT count(*)::text FROM agents WHERE hostname='rolledback'", "0")
 	check("SELECT count(*)::text FROM node_metrics", "1")
 	fixtureSQL(t, db, `ALTER TABLE status_unavailable RENAME TO node_current_status`)
+	call("POST", "metrics", `{"mem_total_bytes":100,"disk_total_bytes":100,"disk_used_bytes":0}`, 200)
+	check("SELECT (extra_json->>'cpu_missing')||'/'||(extra_json->>'mem_missing')||'/'||(extra_json->>'disk_missing') FROM node_metrics ORDER BY id DESC LIMIT 1", "true/true/false")
+	check("SELECT (extra_json->>'rx_missing')||'/'||(extra_json->>'tx_missing') FROM node_metrics ORDER BY id DESC LIMIT 1", "true/true")
+	call("POST", "metrics", `{"net_rx_bps":0,"net_tx_bps":125000}`, 200)
+	check("SELECT (extra_json->>'rx_missing')||'/'||(extra_json->>'tx_missing') FROM node_metrics ORDER BY id DESC LIMIT 1", "false/false")
+	for _, state := range []string{"unknown", "active", "inactive", "inactive", "active"} {
+		call("POST", "services", `{"services":[{"name":"docker:remnanode","state":"`+state+`"}]}`, 200)
+	}
+	call("POST", "services", `{"timestamp":"2020-01-01T00:00:00Z","services":[{"name":"docker:remnanode","state":"inactive"}]}`, 200)
+	check("SELECT count(*)::text FROM node_events WHERE kind='remnanode.state'", "2")
+	check("SELECT state FROM node_services WHERE name='docker:remnanode'", "active")
 	fixtureSQL(t, db, `INSERT INTO abuse_qos_overrides(id,user_uuid,node_id,rate_kbps,expires_at) VALUES
  ('mine','user1','node',1000,now()+interval '1 hour'),('other','user2','node2',2000,NULL),('expired','user3','node',500,now()-interval '1 hour')`)
 	overrides := call("GET", "qos-overrides", "", 200)

@@ -75,6 +75,11 @@ export function createListActions({
           'Очистка прервана. Откройте удаление повторно, чтобы завершить его.',
           'Cleanup was interrupted. Reopen this dialog to resume.',
         );
+      if (e?.code === 'pool.name_taken')
+        return t(
+          'В этом проекте уже есть пул с таким названием. Укажите другое название.',
+          'This project already has a pool with that name. Choose another name.',
+        );
       if (/changed|409/.test(reason))
         return t(
           'Данные изменились. Обновите список и проверьте ещё раз.',

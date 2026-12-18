@@ -93,8 +93,13 @@ func (a *APIPlane) checkParkProxy(w http.ResponseWriter, r *http.Request, op *Op
 	} else {
 		panel["error"] = "Проверка HTTPS через прокси не прошла."
 	}
-	if _, err := a.db.ExecContext(r.Context(), `UPDATE proxy_park_items SET health_status=$3,latency_ms=$4,last_checked_at=now() WHERE project_id=$1 AND id=$2 AND extract(epoch from updated_at)::text=$5`, project, id, status, ms, p.Version); err != nil {
+	resultRow, err := a.db.ExecContext(r.Context(), `UPDATE proxy_park_items SET health_status=$3,latency_ms=$4,last_checked_at=now(),last_error=CASE WHEN $3='healthy' THEN '' ELSE 'Проверка HTTPS через прокси не прошла.' END WHERE project_id=$1 AND id=$2 AND enabled AND archived_at IS NULL AND extract(epoch from updated_at)::text=$5`, project, id, status, ms, p.Version)
+	if err != nil {
 		storageFailure(w)
+		return
+	}
+	if n, err := resultRow.RowsAffected(); err != nil || n != 1 {
+		writeJSON(w, 409, map[string]string{"error": "Прокси изменён во время проверки. Повторите проверку."})
 		return
 	}
 	result := map[string]any{"panel": panel}

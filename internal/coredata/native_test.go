@@ -40,7 +40,7 @@ func TestNativeWorkspace(t *testing.T) {
 		}
 	}
 	var ok bool
-	if err := db.QueryRow(`SELECT count(*)=4 AND to_regclass('flow_blocks') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL AND to_regclass('proxy_park_items') IS NOT NULL AND to_regclass('schema_migrations') IS NULL AND to_regclass('support_tickets') IS NULL FROM core_schema_migrations`).Scan(&ok); err != nil || !ok {
+	if err := db.QueryRow(`SELECT count(*)=5 AND to_regclass('flow_blocks') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL AND to_regclass('proxy_park_items') IS NOT NULL AND to_regclass('schema_migrations') IS NULL AND to_regclass('support_tickets') IS NULL FROM core_schema_migrations`).Scan(&ok); err != nil || !ok {
 		t.Fatal(err, ok)
 	}
 	if _, err := db.Exec(`INSERT INTO projects(id,name) VALUES ('a','A'),('b','B');
@@ -49,6 +49,16 @@ func TestNativeWorkspace(t *testing.T) {
 	}
 	if _, err := db.Exec(`UPDATE nodes SET project_id='b' WHERE id='n'`); err == nil {
 		t.Fatal("cross-project reassignment")
+	}
+	if _, err := db.Exec(`INSERT INTO node_groups(id, project_id, name) VALUES
+		('pa', 'a', 'Transit'), ('pb', 'b', 'Transit'), ('old', NULL, 'Transit')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, owner := range []any{"a", nil} {
+		_, err := db.Exec(`INSERT INTO node_groups(id, project_id, name) VALUES ('duplicate', $1, 'Transit')`, owner)
+		if err == nil {
+			t.Fatalf("duplicate pool accepted for owner %v", owner)
+		}
 	}
 }
 func TestNativeNoPartialAdoption(t *testing.T) {

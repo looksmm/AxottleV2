@@ -13,7 +13,7 @@ import (
 func TestFlowOverview(t *testing.T) {
 	db := engineFixture(t, `nodes agents node_current_status node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks
  synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions connection_bundle_versions
- system_settings node_groups node_group_members external_probe_results external_probe_providers flow_destination_failure_windows audit_log`)
+ system_settings node_groups node_group_members flow_graphs flow_blocks flow_balancers external_probe_results external_probe_providers flow_destination_failure_windows audit_log`)
 	fixtureSQL(t, db, tcprelay.Schema)
 	fixtureSQL(t, db, `INSERT INTO projects(id,name) VALUES ('outside','Outside');
  INSERT INTO nodes(id,project_id,name,ip,status) VALUES ('n','project','Entry','192.0.2.1','active'),('import','project','Imported','192.0.2.2','imported');
@@ -97,7 +97,17 @@ func TestFlowOverview(t *testing.T) {
 	fixtureSQL(t, db, `UPDATE node_config_contributions SET profile_role='transit' WHERE id='c2'`)
 	call("GET", "health/destination-failures?limit=1", 200, `"failures":5`, `"max_confirmed_session_floor":1`, `"visible_domains":1`, `"primary_failure_class":"dns"`, `"top_domains":[`)
 	path := "connection-units/verification"
-	call("GET", path, 200, `"queued":0`)
+	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip) VALUES ('relay','project','Relay One','192.0.2.9');
+ INSERT INTO connection_bundle_versions(id,bundle_id,version_type,version_number,graph_snapshot_json) VALUES
+ ('v1','first','applied',1,'{"blocks":[{"type":"tcp_relay","data":{"relay_id":"relay","target_id":"n"}}]}'),
+ ('d2','second','draft',2,'{"blocks":[{"data":{"node_group_id":"next"}},{"data":{"node_group_id":"next"}}]}'),
+ ('v4','other','applied',1,'{"blocks":[{"data":{"node_group_id":"pool"}}]}');
+ INSERT INTO node_groups(id,name,project_id,graph_json) VALUES ('next','New pool','project','{"private":"never-serialize"}');`)
+	dir := call("GET", "node-groups?view=directory", 200, `"source":"active"`, `"source":"draft"`, `"version_id":"v2"`, `"version_id":"d2"`)
+	if strings.Count(dir, `"flow_id":"second"`) != 2 || strings.Contains(dir, `"other"`) || strings.Contains(dir, `"graph"`) || strings.Contains(dir, "192.0.2.") {
+		t.Fatalf("unscoped or duplicate directory: %s", dir)
+	}
+	call("GET", path, 200, `"queued":0`, `"active_version_id":"v1"`, `"relay_name":"Relay One"`)
 	call("POST", path+"?flow_id=other", 404)
 	call("POST", path+"?flow_id=draft", 404)
 	s := call("POST", path, 200, `"queued":1`, `"waiting":0`)

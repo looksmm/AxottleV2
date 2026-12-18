@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useSession } from '@/lib/state';
 import { useI18n } from '@/lib/i18n';
 import { Button } from '@/components/new/button';
@@ -9,42 +9,35 @@ import { Dialog as Modal } from '@/components/new/dialog';
 import { Select } from '@/components/new/select';
 import { Services, Warp } from '@/components/new/operations/services';
 import { createRelayService } from '@/components/new/relay-service';
-import { Operations, Tabs, useProjectAPI } from '@/components/new/operations/host';
+import { Operations, useProjectAPI } from '@/components/new/operations/host';
+import { pollVisible } from '@/components/new/operations/poll.cjs';
+import { nodeRow, percent } from '@/components/new/workspace/node-model.mjs';
+import { NodeHeader, Host, sections } from './node-header';
+import { Overview, Panel } from './overview';
+import { tabName } from './detail-model.mjs';
+import s from './detail.module.css';
 const Relay = createRelayService({ Button, Input, Field, Modal, Select, useLocale: useI18n });
 const path = {
   warp: 'agent/tasks',
-  agent: 'agent',
   tasks: 'agent/tasks',
   domains: 'domains',
-  services: 'agent/services',
+  services: 'agent/services?view=current',
   network: 'network',
   site: 'selfsteal',
-  events: 'events',
-};
-const tabs = {
-  warp: 'WARP',
-  agent: 'Агент',
-  tasks: 'Задачи',
-  domains: 'Домены и TLS',
-  network: 'Сеть',
-  services: 'Службы',
-  site: 'SelfSteal',
-  relay: 'Ретранслятор',
-  events: 'События',
-  monitoring: 'Доступность',
 };
 export default function Page() {
   const { project, can } = useSession();
   const [id, select] = useState('');
   useEffect(() => select(location.pathname.split('/').filter(Boolean).pop()), []);
   if (!project || !id || !can('nodes.view')) return <p>Выберите доступный проект</p>;
-  return <NodePage key={project.id + id} project={project.id} id={id} can={can} />;
+  return <NodePage key={project.id + ':' + id} project={project.id} id={id} can={can} />;
 }
 function NodePage({ project, id, can }) {
+  const content = useRef(null);
   const api = useProjectAPI(project),
-    base = '/nodes/' + id;
+    base = '/nodes/' + encodeURIComponent(id);
   const [node, show] = useState(null),
-    [tab, go] = useState(new URLSearchParams(location.search).get('tab') || 'agent'),
+    [tab, setTab] = useState(() => tabName(location.search)),
     [data, set] = useState(null),
     [error, fail] = useState(''),
     [busy, lock] = useState(false),
@@ -52,45 +45,73 @@ function NodePage({ project, id, can }) {
     [template, select] = useState(''),
     [refresh, reload] = useState(0);
   const edit = can('nodes.operate');
-  const roles = {
-    relay: edit,
-    monitoring: can('health.view') || can('health.manage'),
-    site: can('selfsteal.view') || can('selfsteal.manage'),
-  };
-  const items = Object.entries(tabs)
-    .filter(([k]) => roles[k] !== false)
-    .map(([value, label]) => ({ value, label }));
-  const active = items.some((i) => i.value === tab) ? tab : 'agent';
+  const canView = can('connection_units.view');
+  const items = sections(can);
+  const active = items.some(([k]) => k === tab) ? tab : 'overview';
+  const dashboard = ['overview', 'metrics', 'events'].includes(active);
+  const templates = can('selfsteal.manage');
+  const current = node ? nodeRow(node, canView) : null;
+  useEffect(() => {
+    function back() {
+      set(null);
+      report('');
+      setTab(tabName(location.search));
+    }
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, []);
+  function go(key) {
+    if (key === active) return;
+    const url = new URL(location.href);
+    url.searchParams.set('tab', key);
+    window.history.pushState(null, '', url);
+    set(null);
+    report('');
+    setTab(key);
+    if (content.current?.getBoundingClientRect().top < 0) {
+      content.current.scrollIntoView({ block: 'start' });
+    }
+  }
   useEffect(() => {
     let live = true,
-      t;
+      timer;
     fail('');
     set(null);
     async function read() {
+      let header = false;
       try {
-        const n = await api.get(base);
+        const n = await api.get(base + '?view=directory');
         if (!live) return;
+        if (n.project_id !== project || n.id !== id) throw Error('Карточка недоступна в этом проекте');
+        header = true;
         show(n);
         const r = path[active] ? await api.get(base + '/' + path[active]) : {};
-        if (active === 'site' && can('selfsteal.manage'))
-          r.templates = (await api.get('/decoy/templates')).templates;
         if (!live) return;
+        if (active === 'site' && templates) r.templates = (await api.get('/decoy/templates')).templates;
+        if (!live) return;
+        fail('');
         set(r);
         if (
           ['tasks', 'warp'].includes(active) &&
           r.tasks?.some((t) => ['pending', 'running', 'leased'].includes(t.status))
         )
-          t = setTimeout(read, 5000);
+          timer = setTimeout(read, 5000);
       } catch (e) {
-        if (live) fail(e.message);
+        if (live) {
+          if (!header) show(null);
+          set(null);
+          fail(e.message);
+        }
       }
     }
-    read();
+    const stop = dashboard ? pollVisible(read, 30000) : null;
+    if (!dashboard) read();
     return () => {
       live = false;
-      clearTimeout(t);
+      stop?.();
+      clearTimeout(timer);
     };
-  }, [active, refresh, api]);
+  }, [active, base, api, project, id, dashboard, refresh, templates, canView]);
   async function send(action, body, title, method = 'post') {
     if (busy || !confirm(title + ' · ' + node.name + '?')) return;
     lock(true);
@@ -110,168 +131,191 @@ function NodePage({ project, id, can }) {
       lock(false);
     }
   }
-  return (
-    <div className="space-y-4">
-      <div className="flex items-center flex-wrap gap-3">
-        <a href="/new/nodes">← Ноды</a>
-        <h1 className="text-xl font-semibold">{node?.name}</h1>
-        {node?.ip} · {node?.agent_status}
-        <Button variant="outline" onClick={() => reload((v) => v + 1)}>
-          Обновить
-        </Button>
+  const retry = () => reload((i) => i + 1);
+  if (!current)
+    return error ? (
+      <div role="alert">
+        {error}{' '}
+        <Button variant="outline" onClick={retry}>
+          Повторить
+        </Button>{' '}
+        <a href="/new/nodes?from=node">К нодам</a>
       </div>
-      <Tabs
+    ) : (
+      <p>Загружаем ноду…</p>
+    );
+  return (
+    <div ref={content} className={s.root}>
+      <NodeHeader
+        node={current}
+        row={node}
         items={items}
-        value={active}
-        onChange={(k) => {
-          set(null);
-          go(k);
-          report('');
-          history.replaceState(null, '', '?tab=' + k);
-        }}
+        active={active}
+        navigate={go}
+        refresh={retry}
+        api={api}
+        project={project}
+        canView={canView}
       />
-      {error && <p role="alert">{error}</p>}
-      {note && <p role="status">{note}</p>}
-      {!data && !error && <p>Загружаем…</p>}
-      {data && active === 'agent' && (
-        <Card>
-          {data.agent ? (
-            <div className="space-y-2">
-              <strong>{node.agent_version}</strong>
-              <p>
-                {node.os_name} {node.arch}
-              </p>
-              <p>
-                CPU {node.cpu_percent ?? '—'} % · RAM {node.memory_percent ?? '—'} % · Диск{' '}
-                {node.disk_percent ?? '—'} %
-              </p>
-              <p>
-                Последняя связь ·{' '}
-                {data.agent.last_heartbeat_at
-                  ? new Date(data.agent.last_heartbeat_at).toLocaleString()
-                  : 'Нет замеров'}
-              </p>
+      <div className={s.content}>
+        {error && <p role="alert">{error}</p>}
+        {note && <p role="status">{note}</p>}
+        {dashboard ? (
+          <Overview
+            api={api}
+            node={current}
+            row={node}
+            active={active}
+            items={items}
+            canView={canView}
+            go={go}
+            refresh={refresh}
+          />
+        ) : (
+          !data && !error && <p>Загружаем…</p>
+        )}
+        {data && active === 'agent' && (
+          <Panel
+            title="Агент Axottle"
+            action={<span data-tone={current.agent.tone}>{current.agent.label}</span>}
+          >
+            <Host node={current} row={node} />
+            <div className={s.routeList}>
+              {current.metrics.map((m) => (
+                <button type="button" className={s.route} key={m.key} onClick={() => go('metrics')}>
+                  {m.name} · {percent(m.value)}
+                </button>
+              ))}
             </div>
+          </Panel>
+        )}
+        {data &&
+          active === 'monitoring' &&
+          (node.status === 'active' && node.management_mode === 'axottle_managed' ? (
+            <Operations section="monitoring" id={id} />
           ) : (
-            'Нет зарегистрированного агента'
-          )}
-        </Card>
-      )}
-      {data && active === 'monitoring' && <Operations section="monitoring" id={id} />}
-      {data && active === 'relay' && <Relay project={project} nodeId={id} />}
-      {data && active === 'services' && <Services {...{ api, base, edit, busy, send }} />}
-      {data && active === 'warp' && <Warp {...{ node, edit, busy, send }} tasks={data.tasks || []} />}
-      {data && active === 'site' && (
-        <Card className="space-y-3">
-          <strong>{data.validation?.domain || 'Домен не назначен'}</strong>
-          <p>
-            DNS · {data.validation?.dns_resolves ? 'Подтверждён' : 'Проверьте адрес'} · TLS ·{' '}
-            {data.validation?.ssl_valid ? 'Действителен' : 'Не подтверждён'}
-          </p>
-          <p>{data.deployment?.deploy_status || 'Сайт не установлен'}</p>
-          {data.validation?.reasons?.map((r, i) => (
-            <p key={i}>{r.message}</p>
+            <Card>Проверки доступны для активных управляемых нод.</Card>
           ))}
-          {edit && can('selfsteal.manage') && (
-            <>
-              <Select
-                value={template}
-                options={(data.templates || []).map((t) => ({ value: t.id, label: t.name }))}
-                onChange={select}
-                placeholder="Шаблон сайта"
-              />
-              <Button
-                disabled={!template || !data.validation?.can_enable || busy}
-                onClick={() => send('selfsteal', { template_id: template }, 'Установить сайт')}
-              >
-                Установить
-              </Button>
-              {data.deployment && (
-                <Button
-                  disabled={busy}
-                  variant="danger"
-                  onClick={() => send('selfsteal', undefined, 'Удалить сайт', 'delete')}
-                >
-                  Удалить сайт
-                </Button>
-              )}
-            </>
-          )}
-        </Card>
-      )}
-      {data && active === 'network' && (
-        <Card className="space-y-3">
-          <strong>{data.primary_ip || node.ip}</strong>
-          {(data.addresses || []).map((a, i) => (
-            <p key={i}>
-              {typeof a === 'string' ? a : a.address || a.ip} {a.interface}
+        {data && active === 'relay' && <Relay project={project} nodeId={id} />}
+        {data && active === 'services' && <Services {...{ api, base, edit, busy, send }} />}
+        {data && active === 'warp' && <Warp {...{ node, edit, busy, send }} tasks={data.tasks || []} />}
+        {data && active === 'site' && (
+          <Card className="space-y-3">
+            <strong>{data.validation?.domain || 'Домен не назначен'}</strong>
+            <p>
+              DNS · {data.validation?.dns_resolves ? 'Подтверждён' : 'Проверьте адрес'} · TLS ·{' '}
+              {data.validation?.ssl_valid ? 'Действителен' : 'Не подтверждён'}
             </p>
-          ))}
-          {edit && (
-            <Button disabled={busy} onClick={() => send('network/refresh', {}, 'Запросить сетевые адреса')}>
-              Запросить адреса
-            </Button>
-          )}
-        </Card>
-      )}
-      {data && ['services', 'domains', 'events', 'tasks'].includes(active) && (
-        <>
-          {!Object.keys(data[active] || {}).length && <p>Записей пока нет</p>}
-          {(Array.isArray(data[active]) ? data[active] : Object.values(data[active] || {})).map((r, i) => (
-            <Card key={r.id || i} className="space-y-2">
-              <strong>{r.kind || r.domain || r.name || r.title || r.service || r.id}</strong> ·{' '}
-              {r.status || r.state || r.cert_status}
-              {r.created_at && <p>{new Date(r.created_at).toLocaleString()}</p>}
-              {active === 'domains' && edit && (
-                <div className="flex flex-wrap gap-2">
+            <p>{data.deployment?.deploy_status || 'Сайт не установлен'}</p>
+            {data.validation?.reasons?.map((r, i) => (
+              <p key={i}>{r.message}</p>
+            ))}
+            {edit && can('selfsteal.manage') && (
+              <>
+                <Select
+                  value={template}
+                  options={(data.templates || []).map((t) => ({ value: t.id, label: t.name }))}
+                  onChange={select}
+                  placeholder="Шаблон сайта"
+                />
+                <Button
+                  disabled={!template || !data.validation?.can_enable || busy}
+                  onClick={() => send('selfsteal', { template_id: template }, 'Установить сайт')}
+                >
+                  Установить
+                </Button>
+                {data.deployment && (
                   <Button
-                    variant="outline"
                     disabled={busy}
-                    onClick={() => send('domains/' + r.id + '/check', {}, 'Проверить DNS')}
+                    variant="danger"
+                    onClick={() => send('selfsteal', undefined, 'Удалить сайт', 'delete')}
                   >
-                    Проверить DNS
+                    Удалить сайт
                   </Button>
-                  <Button
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() =>
-                      send('domains/' + r.id + '/certificate/inspect', {}, 'Проверить сертификат')
-                    }
-                  >
-                    Проверить TLS
-                  </Button>
-                  {can('nodes.edit') && node.domain !== r.domain && (
+                )}
+              </>
+            )}
+          </Card>
+        )}
+        {data && active === 'network' && (
+          <Card className="space-y-3">
+            <strong>{data.primary_ip || node.ip}</strong>
+            {(data.addresses || []).map((a, i) => (
+              <p key={i}>
+                {typeof a === 'string' ? a : a.address || a.ip} {a.interface}
+              </p>
+            ))}
+            {edit && (
+              <Button disabled={busy} onClick={() => send('network/refresh', {}, 'Запросить сетевые адреса')}>
+                Запросить адреса
+              </Button>
+            )}
+          </Card>
+        )}
+        {data && ['services', 'domains', 'tasks'].includes(active) && (
+          <>
+            {!Object.keys(data[active] || {}).length && <p>Записей пока нет</p>}
+            {(Array.isArray(data[active]) ? data[active] : Object.values(data[active] || {})).map((r, i) => (
+              <Card key={r.id || i} className="space-y-2">
+                <strong>{r.kind || r.domain || r.name || r.title || r.service || r.id}</strong> ·{' '}
+                {r.status || r.state || r.cert_status}
+                {(r.created_at || r.ts) && <p>{new Date(r.created_at || r.ts).toLocaleString('ru-RU')}</p>}
+                {active === 'services' && r.sub_state && <small>{r.sub_state}</small>}
+                {active === 'domains' && edit && (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => send('domains/' + r.id + '/check', {}, 'Проверить DNS')}
+                    >
+                      Проверить DNS
+                    </Button>
                     <Button
                       variant="outline"
                       disabled={busy}
                       onClick={() =>
-                        send('domains/' + r.id + '/activate', {}, 'Сделать ' + r.domain + ' основным доменом')
+                        send('domains/' + r.id + '/certificate/inspect', {}, 'Проверить сертификат')
                       }
                     >
-                      Сделать основным
+                      Проверить TLS
                     </Button>
-                  )}
-                  {can('nodes.edit') && (
-                    <Button
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() =>
-                        send(
-                          'domains/' + r.id + '/certificate/' + (r.cert_not_after ? 'renew' : 'issue'),
-                          {},
-                          'Запросить сертификат',
-                        )
-                      }
-                    >
-                      Запросить сертификат
-                    </Button>
-                  )}
-                </div>
-              )}
-            </Card>
-          ))}
-        </>
-      )}
+                    {can('nodes.edit') && node.domain !== r.domain && (
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
+                          send(
+                            'domains/' + r.id + '/activate',
+                            {},
+                            'Сделать ' + r.domain + ' основным доменом',
+                          )
+                        }
+                      >
+                        Сделать основным
+                      </Button>
+                    )}
+                    {can('nodes.edit') && (
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
+                          send(
+                            'domains/' + r.id + '/certificate/' + (r.cert_not_after ? 'renew' : 'issue'),
+                            {},
+                            'Запросить сертификат',
+                          )
+                        }
+                      >
+                        Запросить сертификат
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </Card>
+            ))}
+          </>
+        )}
+      </div>
     </div>
   );
 }

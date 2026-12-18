@@ -151,16 +151,8 @@ func (h *staticUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2b. Built-in crisp vector SVG country flags & OS badges for /assets/flags/*.svg & /assets/os/*.svg
-	if strings.HasPrefix(reqPath, "/assets/flags/") && strings.HasSuffix(strings.ToLower(reqPath), ".svg") {
-		if svg, ok := renderFlagSVG(path.Base(reqPath)); ok {
-			w.Header().Set("Content-Type", "image/svg+xml; charset=utf-8")
-			w.Header().Set("Cache-Control", "public, max-age=86400")
-			w.WriteHeader(http.StatusOK)
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(svg)
-			}
-			return
-		}
+	if staticui.ServeFlag(w, r) {
+		return
 	}
 	if strings.HasPrefix(reqPath, "/assets/os/") && strings.HasSuffix(strings.ToLower(reqPath), ".svg") {
 		if svg, ok := renderOSIconSVG(path.Base(reqPath)); ok {

@@ -57,6 +57,7 @@ export function useText() {
 }
 interface Session {
   me: Account | null;
+  scope: string;
   projects: Project[];
   project: Project | null;
   ready: boolean;
@@ -64,6 +65,29 @@ interface Session {
   can: (p: string) => boolean;
   choose: (id: string) => void;
   refresh: () => Promise<void>;
+}
+// A dirty editor can veto navigation. Only commit the project in the
+// destination document, after checking membership in the projects response.
+const PENDING_WORKSPACE = WORKSPACE_KEY + ".pending";
+export function openWorkspaceList(path: string, id: string) {
+  const hash =
+    "#workspace-" + crypto.getRandomValues(new Uint32Array(4)).join("-");
+  try {
+    sessionStorage.setItem(PENDING_WORKSPACE, JSON.stringify({ hash, id }));
+  } catch {
+    window.location.replace(path);
+    return;
+  }
+  window.location.replace(path + hash);
+}
+function pendingWorkspace() {
+  const pending = sessionStorage.getItem(PENDING_WORKSPACE);
+  if (!pending) return "";
+  sessionStorage.removeItem(PENDING_WORKSPACE);
+  const { hash, id } = JSON.parse(pending);
+  if (!hash || hash !== location.hash) return "";
+  history.replaceState(history.state, "", location.pathname + location.search);
+  return id;
 }
 const Context = createContext<Session | null>(null);
 export function SessionProvider({ children }: { children: React.ReactNode }) {
@@ -88,6 +112,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         sessionStorage.getItem(WORKSPACE_KEY) ||
         localStorage.getItem(WORKSPACE_KEY) ||
         "";
+      saved = pendingWorkspace() || saved;
     } catch {}
     choose(
       data.projects.some((p) => p.id === saved)
@@ -142,6 +167,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<Session>(
     () => ({
       me,
+      // Scope cached responses and saved views to the current access rights.
+      scope: JSON.stringify([
+        project?.id,
+        me?.id,
+        me?.role,
+        me?.is_bootstrap_superuser,
+        [...(me?.permissions || [])].sort(),
+      ]),
       projects,
       project,
       ready,
@@ -160,9 +193,9 @@ export function useSession() {
   return v;
 }
 export function useResource<T>(path: string | null) {
-  const { project } = useSession();
+  const { project, scope } = useSession();
   const projectID = project?.id || "";
-  const cacheKey = path ? `${projectID}\0${path}` : "";
+  const cacheKey = path ? `${scope}\0${path}` : "";
   const [data, setData] = useState<T | null>(() =>
     cacheKey ? readCachedResource<T>(cacheKey) : null,
   ),

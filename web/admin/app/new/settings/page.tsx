@@ -1,5 +1,5 @@
 "use client";
-import { Operations } from '@/components/new/operations/host';
+import { Operations } from "@/components/new/operations/host";
 import { SignInMethods } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
 import { useAxoTheme } from "../theme";
@@ -73,137 +73,113 @@ export default function Settings() {
       "America/New_York",
     ]),
   ];
-  return (
-    <>
-      <PageHeader
-        title={text("Настройки", "Settings")}
-        description={text(
-          "Параметры панели и оформление",
-          "Panel preferences and appearance",
-        )}
-      />
-      {presentation.workspace_tools==='enabled' && <Operations/>}
-      <div className="grid gap-5 lg:grid-cols-2">
-        <Card>
-          <CardHeader title={text("Общие настройки", "General preferences")} />
-          {!session.can("settings.view") ? (
-            <p>
-              {text(
-                "Нет доступа к общим настройкам",
-                "No access to general preferences",
-              )}
-            </p>
-          ) : resource.loading ? (
-            <InlineLoader />
-          ) : resource.error ? (
-            <ErrorState message={resource.error} onRetry={resource.refresh} />
-          ) : (
-            <form onSubmit={save} className="space-y-4">
-              <FormField
-                label={text("Название панели", "Panel name")}
-                htmlFor="panel-name"
-              >
-                <Input
-                  id="panel-name"
-                  maxLength={120}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  disabled={busy || !session.can("settings.manage")}
-                />
-              </FormField>
-              <FormField
-                label={text(
-                  "Язык панели по умолчанию",
-                  "Default panel language",
-                )}
-              >
-                <Select
-                  value={language}
-                  onChange={setLanguage}
-                  disabled={busy || !session.can("settings.manage")}
-                  ariaLabel={text(
-                    "Язык панели по умолчанию",
-                    "Default panel language",
-                  )}
-                  options={[
-                    { value: "ru", label: "Русский" },
-                    { value: "en", label: "English" },
-                    ...(!["ru", "en"].includes(language)
-                      ? [{ value: language, label: language }]
-                      : []),
-                  ]}
-                />
-              </FormField>
-              <FormField label={text("Часовой пояс", "Timezone")}>
-                <Select
-                  value={timezone}
-                  onChange={setTimezone}
-                  disabled={busy || !session.can("settings.manage")}
-                  searchable
-                  ariaLabel={text("Часовой пояс", "Timezone")}
-                  options={zones.map((value) => ({ value, label: value }))}
-                />
-              </FormField>
-              {error && (
-                <p
-                  role="alert"
-                  className="text-sm text-[var(--axo-status-crit)]"
-                >
-                  {error}
-                </p>
-              )}
-              {session.can("settings.manage") && (
-                <Button type="submit" loading={busy}>
-                  {text("Сохранить", "Save")}
-                </Button>
-              )}
-            </form>
-          )}
-        </Card>
-        <Card>
-          <CardHeader
-            title={text("Оформление", "Appearance")}
-            description={text(
-              "Сохраняется в этом браузере",
-              "Saved in this browser",
-            )}
-          />
-          <div className="space-y-6">
-            <FormField label={text("Тема", "Theme")}>
-              <Segmented
-                value={theme.mode}
-                onChange={theme.setMode}
-                options={[
-                  { value: "light", label: text("Светлая", "Light") },
-                  { value: "dark", label: text("Тёмная", "Dark") },
-                ]}
+  const general = (
+    <div className="grid gap-5 lg:grid-cols-2">
+      <Card>
+        <CardHeader title={text("Общие настройки", "General preferences")} />
+        {!session.can("settings.view") ? (
+          <p>{text("Нет доступа к общим настройкам", "No access to general preferences")}</p>
+        ) : resource.loading ? (
+          <InlineLoader />
+        ) : resource.error ? (
+          <ErrorState message={resource.error} onRetry={resource.refresh} />
+        ) : (
+          <form onSubmit={save} className="space-y-4">
+            <FormField label={text("Название панели", "Panel name")} htmlFor="panel-name">
+              <Input
+                id="panel-name"
+                maxLength={120}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                disabled={busy || !session.can("settings.manage")}
               />
             </FormField>
-            <FormField label={text("Цвет акцента", "Accent color")}>
-              <Segmented
-                value={theme.palette}
-                onChange={theme.setPalette}
-                options={[
-                  { value: "coral", label: text("Коралловый", "Coral") },
-                  { value: "mint", label: text("Мятный", "Mint") },
-                ]}
-              />
-            </FormField>
-            <FormField label={text("Язык интерфейса", "Interface language")}>
+            <FormField label={text("Язык панели по умолчанию", "Default panel language")}>
               <Select
-                value={lang}
-                onChange={(v) => setLang(v as "ru" | "en")}
-                ariaLabel={text("Язык интерфейса", "Interface language")}
+                value={language}
+                onChange={setLanguage}
+                disabled={busy || !session.can("settings.manage")}
+                ariaLabel={text("Язык панели по умолчанию", "Default panel language")}
                 options={[
                   { value: "ru", label: "Русский" },
                   { value: "en", label: "English" },
+                  ...(!["ru", "en"].includes(language)
+                    ? [{ value: language, label: language }]
+                    : []),
                 ]}
               />
             </FormField>
-          </div>
-        </Card>
-      </div>
-      <SignInMethods/>
+            <FormField label={text("Часовой пояс", "Timezone")}>
+              <Select
+                value={timezone}
+                onChange={setTimezone}
+                disabled={busy || !session.can("settings.manage")}
+                searchable
+                ariaLabel={text("Часовой пояс", "Timezone")}
+                options={zones.map((value) => ({ value, label: value }))}
+              />
+            </FormField>
+            {error && (
+              <p role="alert" className="text-sm text-[var(--axo-status-crit)]">
+                {error}
+              </p>
+            )}
+            {session.can("settings.manage") && (
+              <Button type="submit" loading={busy}>
+                {text("Сохранить", "Save")}
+              </Button>
+            )}
+          </form>
+        )}
+      </Card>
+      <Card>
+        <CardHeader
+          title={text("Оформление", "Appearance")}
+          description={text("Сохраняется в этом браузере", "Saved in this browser")}
+        />
+        <div className="space-y-6">
+          <FormField label={text("Тема", "Theme")}>
+            <Segmented
+              value={theme.mode}
+              onChange={theme.setMode}
+              options={[
+                { value: "light", label: text("Светлая", "Light") },
+                { value: "dark", label: text("Тёмная", "Dark") },
+              ]}
+            />
+          </FormField>
+          <FormField label={text("Цвет акцента", "Accent color")}>
+            <Segmented
+              value={theme.palette}
+              onChange={theme.setPalette}
+              options={[
+                { value: "coral", label: text("Коралловый", "Coral") },
+                { value: "mint", label: text("Мятный", "Mint") },
+              ]}
+            />
+          </FormField>
+          <FormField label={text("Язык интерфейса", "Interface language")}>
+            <Select
+              value={lang}
+              onChange={(v) => setLang(v as "ru" | "en")}
+              ariaLabel={text("Язык интерфейса", "Interface language")}
+              options={[
+                { value: "ru", label: "Русский" },
+                { value: "en", label: "English" },
+              ]}
+            />
+          </FormField>
+        </div>
+      </Card>
+    </div>
+  );
+  const title = text("Настройки", "Settings");
+  return presentation.workspace_tools === "enabled" ? (
+    <Operations title={title} general={general} auth={<SignInMethods />} />
+  ) : (
+    <>
+      <PageHeader title={title} />
+      {general}
     </>
   );
 }

@@ -1,0 +1,259 @@
+import { StatusLabel } from '../section-nav';
+import React from 'react';
+import { ArrowUpRight, ArrowRight, Server } from 'lucide-react';
+import { useSession } from '@/lib/state';
+import { checks, memberState, poolMemberState, result, visiblePools } from './config-model.mjs';
+import s from './configs.module.css';
+
+export function Indicator({ info: [tone, text] }) {
+  return (
+    <StatusLabel tone={tone} className={s.indicator}>
+      {text}
+    </StatusLabel>
+  );
+}
+export function Meter({ values, label }) {
+  const count = values.filter(([t]) => t === 'ok').length;
+  const text = values.length ? count + ' / ' + values.length : '—';
+  const title = label + ' · ' + text;
+  return (
+    <span className={s.meter} title={title} aria-label={title}>
+      <span aria-hidden>
+        {values.slice(0, 12).map(([tone, status], i) => (
+          <i key={i} data-tone={tone} title={status} />
+        ))}
+      </span>
+      {text}
+    </span>
+  );
+}
+export function Scheme({ row, pool = false, full = false, overview = false }) {
+  return (
+    <a
+      className={full ? s.open : s.scheme}
+      href={
+        '/new/' +
+        (pool ? 'node-groups/' : 'connection-units/') +
+        encodeURIComponent(row.id) +
+        (overview ? '?from=overview' : '')
+      }
+    >
+      {full ? 'Открыть схему' : 'Схема'}
+      <ArrowUpRight size={14} aria-hidden />
+    </a>
+  );
+}
+function caption(link) {
+  if (link.sources.has('active')) return 'Опубликовано';
+  if (link.sources.has('draft')) return 'В черновике';
+  return 'Требует сверки';
+}
+export function Links({ items, pool = false, describe = false }) {
+  return (
+    <span className={s.links}>
+      {items?.length
+        ? items.map((link) => (
+            <a
+              key={link.id}
+              href={
+                (pool ? '/new/node-groups' : '/new/connection-units') + '?show=' + encodeURIComponent(link.id)
+              }
+            >
+              {link.name}
+              {describe && <small>{caption(link)}</small>}
+            </a>
+          ))
+        : '—'}
+    </span>
+  );
+}
+function NodeName({ member }) {
+  const { can } = useSession();
+  return can('nodes.view') ? (
+    <a href={'/new/nodes/' + encodeURIComponent(member.node_id)}>{member.node_name}</a>
+  ) : (
+    <span>{member.node_name}</span>
+  );
+}
+function when(value) {
+  return value
+    ? new Date(value).toLocaleString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    : '';
+}
+function Member({ m }) {
+  return (
+    <div className={s.member}>
+      <span>
+        {m.relay_name && <>{m.relay_name} → </>}
+        <NodeName member={m} />
+      </span>
+      <span>
+        {m.online ? 'Агент в сети' : 'Агент не в сети'} ·{' '}
+        {{ active: 'Служба работает', inactive: 'Служба остановлена' }[m.service] || 'Служба не проверена'}
+      </span>
+      <span>
+        {m.inlets?.length
+          ? m.inlets.map((i) => (
+              <span
+                key={i.port + i.protocol}
+                className="block"
+                data-tone={{ listening: 'ok', missing: 'crit' }[i.status] || 'muted'}
+              >
+                {i.protocol.toUpperCase()}/{i.port} ·{' '}
+                {{ listening: 'Слушает', missing: 'Не слушает' }[i.status] || 'Нет замера'}{' '}
+                {when(i.checked_at)}
+              </span>
+            ))
+          : 'Нет проверяемых портов'}
+      </span>
+    </div>
+  );
+}
+const reasons = {
+  timeout: 'Истекло время ожидания',
+  no_access: 'Нет доступа',
+  https: 'Ошибка HTTPS',
+  entry_changed: 'Вход изменён',
+  unexpected_response: 'Неожиданный ответ',
+  route_missing: 'Маршрут отсутствует',
+};
+function Tunnel({ tunnel }) {
+  return (
+    <>
+      {tunnel && (
+        <div className={s.tunnel} data-failed={!!tunnel.failed}>
+          <h3>
+            Туннель <Indicator info={result(tunnel)} />{' '}
+            {tunnel.checks?.length > 0 && (
+              <small>
+                Прошли {tunnel.successful} из {tunnel.checks.length}
+              </small>
+            )}
+            <small>{when(tunnel.observed_at)}</small>
+          </h3>
+          {tunnel.checks
+            ?.filter((c) => c.status !== 'ok')
+            .map((c, i) => (
+              <p key={i} data-tone={c.status === 'failed' ? 'crit' : 'muted'}>
+                {c.name} · {reasons[c.code] || c.code || (c.status === 'failed' ? 'Сбой' : 'Нет замера')}
+              </p>
+            ))}
+        </div>
+      )}
+    </>
+  );
+}
+function Analytics({ cells }) {
+  return (
+    <>
+      <div className={s.cells}>
+        {Object.entries(checks).map(([key, title]) => {
+          const cell = cells?.[key];
+          return (
+            <div key={key} title={when(cell?.observed_at)}>
+              <span>{title}</span>
+              {key === 'capacity' && Number.isFinite(cell?.max_utilization_percent) && (
+                <small>
+                  {{ memory: 'ОЗУ', cpu: 'CPU', disk: 'Диск' }[cell.max_utilization_resource]}{' '}
+                  {Math.round(cell.max_utilization_percent)}%
+                </small>
+              )}
+              <Indicator info={result(cell)} />
+            </div>
+          );
+        })}
+      </div>
+      {cells?.latency?.p95_latency_ms > 0 && (
+        <small>
+          Задержка P95 за последние 24 часа после применения · успешных замеров{' '}
+          {cells.latency.latency_sample_count} · последний {when(cells.latency.observed_at)}
+        </small>
+      )}
+    </>
+  );
+}
+export function FlowDetails({ row, health }) {
+  const applied = !!row.active_version_id,
+    links = visiblePools(row);
+  const transit = row.members.filter((m) => m.role !== 'entry');
+  const extra = row.links.filter((l) => !links.includes(l));
+  return (
+    <>
+      <h3>
+        {applied ? 'Опубликовано' : 'Ещё не опубликовано'}
+        {row.node_count > 0 && <small>Нод · {row.node_count}</small>}
+        {applied && row.draft && <small>Есть неприменённые изменения</small>}
+        {row.state?.observed?.last_checked_at && (
+          <small>Проверено {when(row.state.observed.last_checked_at)}</small>
+        )}
+      </h3>
+      {row.ready?.pending && <p data-tone="warn">Нужно сверить результат незавершённого применения.</p>}
+      {applied && row.entries.length > 0 && (
+        <div className={s.route}>
+          <div>
+            <Server size={17} />
+            Порты входов <Meter label="Подтверждённые порты" values={row.entries.map(memberState)} />
+          </div>
+          {links.length > 0 && (
+            <>
+              <ArrowRight size={18} />
+              <Links pool items={links} />
+            </>
+          )}
+        </div>
+      )}
+      {health && applied && <Tunnel tunnel={row.cells?.tunnel} />}
+      {extra.length > 0 && <Links pool items={extra} describe />}
+      {applied && (
+        <>
+          {row.entries.length > 0 && (
+            <div className={s.block}>
+              <h3>Входные ноды</h3>
+              {row.entries.map((m) => (
+                <Member key={m.node_id} m={m} />
+              ))}
+            </div>
+          )}
+          {transit.length > 0 && (
+            <details className={s.block}>
+              <summary>Остальные участники · {transit.length}</summary>
+              {transit.map((m) => (
+                <Member key={m.node_id + m.role} m={m} />
+              ))}
+            </details>
+          )}
+          {!row.members.length && <p>Нет сведений об активных входах этой версии.</p>}
+          {health && <Analytics cells={row.cells} />}
+        </>
+      )}
+    </>
+  );
+}
+export function PoolDetails({ row }) {
+  return (
+    <>
+      <div className={s.block}>
+        <h3>
+          Допущено к работе · {row.eligible_count} из {row.member_count}
+        </h3>
+        {row.members.map((m) => (
+          <div className={s.member} key={m.node_id}>
+            <NodeName member={m} />
+            <Indicator info={poolMemberState(m)} />
+          </div>
+        ))}
+      </div>
+      <h3>Связанные Flow · {row.flow_usage_count}</h3>
+      {row.flow_usage_count > 0 && <Links items={row.links} describe />}
+      {row.flow_usage_count > row.links.length && (
+        <small>Часть привязок вне текущего списка Flow. До их снятия пул используется.</small>
+      )}
+      {row.balancer_usage_count > 0 && <small>Балансировщиков · {row.balancer_usage_count}</small>}
+    </>
+  );
+}

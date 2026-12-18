@@ -91,14 +91,16 @@ type inletCheck struct {
 	Checked *time.Time `json:"checked_at,omitempty"`
 }
 type readinessMember struct {
-	ID      string       `json:"node_id"`
-	Name    string       `json:"node_name"`
-	Role    string       `json:"role"`
-	Online  bool         `json:"online"`
-	Service string       `json:"service"`
-	Inlets  []inletCheck `json:"inlets"`
+	RelayName string       `json:"relay_name,omitempty"`
+	ID        string       `json:"node_id"`
+	Name      string       `json:"node_name"`
+	Role      string       `json:"role"`
+	Online    bool         `json:"online"`
+	Service   string       `json:"service"`
+	Inlets    []inletCheck `json:"inlets"`
 }
 type readinessFlow struct {
+	Version string            `json:"active_version_id"`
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
 	Status  string            `json:"overall_status"`
@@ -185,12 +187,20 @@ func (a *APIPlane) readReadiness(ctx context.Context, pid, id string) (readiness
  WHERE cb.project_id=$1 AND ($2='' OR cb.id=$2) AND coalesce(cb.active_version_id,'')<>''
  AND cb.status<>'archived' AND cb.work_state<>'archived'
  )
- SELECT b.id,b.name,b.observed,b.pending,n.id,n.name,c.profile_role,
+ SELECT b.id,b.name,b.active_version_id,b.observed,b.pending,n.id,n.name,c.profile_role,
  coalesce(a.status='online' AND a.last_heartbeat_at>=now()-interval '120 seconds',false),
  CASE WHEN s.updated_at>=now()-interval '3 minutes' THEN
  CASE WHEN 'active' IN (s.services_json->>'docker:remnanode',s.services_json->>'remnanode.service') THEN 'active'
  WHEN s.services_json->>'docker:remnanode' IN ('failed','inactive') THEN 'inactive' ELSE 'unknown' END ELSE 'unknown' END,
- c.body_fragment_json,c.inbound_tags_json,j.results
+ c.body_fragment_json,c.inbound_tags_json,j.results,
+ CASE WHEN c.profile_role='entry' THEN coalesce((
+  SELECT relay.name FROM connection_bundle_versions v
+  CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.graph_snapshot_json->'blocks')='array'
+    THEN v.graph_snapshot_json->'blocks' ELSE '[]' END) block
+  JOIN nodes relay ON relay.id=block#>>'{data,relay_id}' AND relay.project_id=b.project_id
+  WHERE v.id=b.active_version_id AND v.bundle_id=b.id AND block->>'type'='tcp_relay'
+   AND block#>>'{data,target_id}'=n.id LIMIT 1
+ ),'') ELSE '' END
  FROM applied b
  LEFT JOIN node_config_contributions c ON c.bundle_id=b.id AND c.status='active' AND c.version_id=b.active_version_id
  LEFT JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id AND n.status<>'removed'
@@ -226,7 +236,7 @@ func (a *APIPlane) readReadiness(ctx context.Context, pid, id string) (readiness
 		var m readinessMember
 		var fragment, tags, result []byte
 
-		if err := rows.Scan(&f.ID, &f.Name, &f.Status, &f.Pending, &node, &name, &role, &m.Online, &m.Service, &fragment, &tags, &result); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Version, &f.Status, &f.Pending, &node, &name, &role, &m.Online, &m.Service, &fragment, &tags, &result, &m.RelayName); err != nil {
 			return report, err
 		}
 		if len(report.Flows) == 0 || report.Flows[len(report.Flows)-1].ID != f.ID {

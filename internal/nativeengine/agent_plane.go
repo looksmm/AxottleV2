@@ -1105,20 +1105,20 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	var m struct {
 		Timestamp      *time.Time `json:"timestamp"`
-		CPUPercent     float64    `json:"cpu_percent"`
+		CPUPercent     *float64   `json:"cpu_percent"`
 		LoadAvg1       float64    `json:"load_avg_1"`
 		LoadAvg5       float64    `json:"load_avg_5"`
 		LoadAvg15      float64    `json:"load_avg_15"`
 		MemTotalBytes  int64      `json:"mem_total_bytes"`
-		MemUsedBytes   int64      `json:"mem_used_bytes"`
+		MemUsedBytes   *int64     `json:"mem_used_bytes"`
 		SwapTotalBytes int64      `json:"swap_total_bytes"`
 		SwapUsedBytes  int64      `json:"swap_used_bytes"`
 		DiskTotalBytes int64      `json:"disk_total_bytes"`
-		DiskUsedBytes  int64      `json:"disk_used_bytes"`
+		DiskUsedBytes  *int64     `json:"disk_used_bytes"`
 		NetRxBytes     int64      `json:"net_rx_bytes"`
 		NetTxBytes     int64      `json:"net_tx_bytes"`
-		NetRxBps       float64    `json:"net_rx_bps"`
-		NetTxBps       float64    `json:"net_tx_bps"`
+		NetRxBps       *float64   `json:"net_rx_bps"`
+		NetTxBps       *float64   `json:"net_tx_bps"`
 		UptimeSeconds  int64      `json:"uptime_seconds"`
 	}
 	if err := decodeJSONLimit(r, &m, 64<<10); err != nil {
@@ -1130,6 +1130,19 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		ts = m.Timestamp.UTC()
 	}
 
+	// The historical numeric columns are NOT NULL. Preserve omitted readings
+	// alongside the sample so a missing reading cannot look like an idle host.
+	var cpu float64
+	var memUsed, diskUsed int64
+	if m.CPUPercent != nil {
+		cpu = *m.CPUPercent
+	}
+	if m.MemUsedBytes != nil {
+		memUsed = *m.MemUsedBytes
+	}
+	if m.DiskUsedBytes != nil {
+		diskUsed = *m.DiskUsedBytes
+	}
 	ctx := r.Context()
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1156,12 +1169,13 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			$1, $2, $3, $4, $5, $6, $7,
 			$8, $9, $10, $11,
 			$12, $13, $14, $15,
-			$16, $17, $18, '{}'::jsonb
+			coalesce($16::float8,0), coalesce($17::float8,0), $18, jsonb_build_object('received_at',now(),'cpu_missing',$19::boolean,
+			 'mem_missing',$20::boolean,'disk_missing',$21::boolean,'rx_missing',$16::float8 IS NULL,'tx_missing',$17::float8 IS NULL)
 		)`,
-		ident.NodeID, ident.ID, ts, m.CPUPercent, m.LoadAvg1, m.LoadAvg5, m.LoadAvg15,
-		m.MemTotalBytes, m.MemUsedBytes, m.SwapTotalBytes, m.SwapUsedBytes,
-		m.DiskTotalBytes, m.DiskUsedBytes, m.NetRxBytes, m.NetTxBytes,
-		m.NetRxBps, m.NetTxBps, m.UptimeSeconds,
+		ident.NodeID, ident.ID, ts, cpu, m.LoadAvg1, m.LoadAvg5, m.LoadAvg15,
+		m.MemTotalBytes, memUsed, m.SwapTotalBytes, m.SwapUsedBytes,
+		m.DiskTotalBytes, diskUsed, m.NetRxBytes, m.NetTxBytes,
+		m.NetRxBps, m.NetTxBps, m.UptimeSeconds, m.CPUPercent == nil, m.MemUsedBytes == nil, m.DiskUsedBytes == nil,
 	)
 	if err != nil {
 		log.Printf("native-agent metrics insert failed node=%s: %v", ident.NodeID, err)
@@ -1171,10 +1185,10 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	var memPct, diskPct float64
 	if m.MemTotalBytes > 0 {
-		memPct = 100.0 * float64(m.MemUsedBytes) / float64(m.MemTotalBytes)
+		memPct = 100.0 * float64(memUsed) / float64(m.MemTotalBytes)
 	}
 	if m.DiskTotalBytes > 0 {
-		diskPct = 100.0 * float64(m.DiskUsedBytes) / float64(m.DiskTotalBytes)
+		diskPct = 100.0 * float64(diskUsed) / float64(m.DiskTotalBytes)
 	}
 	if _, err = tx.ExecContext(ctx, `
 		INSERT INTO node_current_status (
@@ -1189,7 +1203,7 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			load_avg_1 = EXCLUDED.load_avg_1,
 			uptime_seconds = EXCLUDED.uptime_seconds,
 			updated_at = now()`,
-		ident.NodeID, m.CPUPercent, memPct, diskPct, m.LoadAvg1, m.UptimeSeconds,
+		ident.NodeID, cpu, memPct, diskPct, m.LoadAvg1, m.UptimeSeconds,
 	); err != nil {
 		storageFailure(w)
 		return
@@ -1248,8 +1262,20 @@ func (p *AgentPlane) handleServices(w http.ResponseWriter, r *http.Request) {
 		if state == "" {
 			state = "unknown"
 		}
-		summary[name] = state
-		_, err = tx.ExecContext(ctx, `
+		// Service snapshots are overwritten. Retain the time of actual
+		// transitions for the chart, without emitting periodic duplicates.
+		var prior string
+		if name == "docker:remnanode" || name == "remnanode.service" {
+			err = tx.QueryRowContext(ctx, `SELECT s.state FROM node_services s
+              JOIN agents a ON a.id=s.agent_id AND a.node_id=s.node_id
+              WHERE s.node_id=$1 AND s.name=$2 AND s.agent_id=$3 AND s.ts>=a.enrolled_at
+              AND s.ts<$4 AND $4<=now()+interval '1 minute' FOR UPDATE OF s`, ident.NodeID, name, ident.ID, ts).Scan(&prior)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				storageFailure(w)
+				return
+			}
+		}
+		res, err := tx.ExecContext(ctx, `
 			INSERT INTO node_services (node_id, agent_id, name, state, sub_state, detail, ts)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			ON CONFLICT (node_id, name) DO UPDATE SET
@@ -1257,12 +1283,41 @@ func (p *AgentPlane) handleServices(w http.ResponseWriter, r *http.Request) {
 				state = EXCLUDED.state,
 				sub_state = EXCLUDED.sub_state,
 				detail = EXCLUDED.detail,
-				ts = EXCLUDED.ts`,
+				ts = EXCLUDED.ts
+            WHERE node_services.ts < EXCLUDED.ts OR node_services.ts>now()+interval '1 minute'
+              OR node_services.agent_id IS DISTINCT FROM EXCLUDED.agent_id`,
 			ident.NodeID, ident.ID, name, state, svc.SubState, svc.Detail, ts,
 		)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": "service summary write failed"})
 			return
+		}
+		count, err := res.RowsAffected()
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		if count == 0 {
+			continue
+		}
+		summary[name] = state
+		if prior != "" && prior != "unknown" && prior != state && (prior == "active" || state == "active") {
+			var severity, message string
+			switch state {
+			case "active":
+				severity, message = "info", "Remnanode запущен"
+			case "failed", "inactive", "stopped", "exited", "dead", "absent":
+				severity, message = "error", "Remnanode остановлен"
+			default:
+				continue
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO node_events(node_id,agent_id,kind,severity,message,created_at,details_json)
+              VALUES ($1,$2,'remnanode.state',$3,$4,$5,jsonb_build_object('service',$6::text,'from',$7::text,'to',$8::text))`,
+				ident.NodeID, ident.ID, severity, message, ts, name, prior, state)
+			if err != nil {
+				storageFailure(w)
+				return
+			}
 		}
 	}
 	if len(summary) > 0 {

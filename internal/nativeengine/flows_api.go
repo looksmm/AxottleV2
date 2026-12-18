@@ -38,7 +38,7 @@ func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
 	if len(parts) == 0 || !agentIDPattern.MatchString(parts[0]) {
 		return false
 	}
-	if !a.HasEngine && len(parts) > 1 && (parts[0] == "haproxy-park" || parts[0] == "proxy-park") {
+	if !a.HasEngine && len(parts) > 1 && (parts[0] == "haproxy-park" || parts[0] == "proxy-park" || parts[0] == "resource-park") {
 		a.flowPark(w, r, parts)
 		return true
 	}

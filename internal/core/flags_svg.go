@@ -3,26 +3,7 @@ package core
 import (
 	"fmt"
 	"strings"
-
-	"github.com/looksmm/axottle/internal/countryflags"
 )
-
-func renderFlagSVG(filename string) ([]byte, bool) {
-	base := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(filename), ".svg"))
-	if base == "" {
-		return nil, false
-	}
-	if svg, ok := countryflags.Lookup(base); ok {
-		return []byte(svg), true
-	}
-	if len(base) == 2 && base[0] >= 'a' && base[0] <= 'z' && base[1] >= 'a' && base[1] <= 'z' {
-		code := strings.ToUpper(base)
-		svg := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 48"><rect width="64" height="48" rx="6" fill="#1f2937"/><text x="32" y="30" text-anchor="middle" font-family="system-ui,sans-serif" font-size="20" font-weight="700" fill="#e5e7eb">%s</text></svg>`, code)
-		return []byte(svg), true
-	}
-	svg, _ := countryflags.Lookup("unknown")
-	return []byte(svg), true
-}
 
 func renderOSIconSVG(filename string) ([]byte, bool) {
 	base := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(filename), ".svg"))

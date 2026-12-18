@@ -262,7 +262,10 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
               <>
                 <Choice
                   title="Сервер или пул HAProxy"
-                  items={pairs(inventory.ha)}
+                  items={inventory.ha.map((r) => ({
+                    value: r.id,
+                    label: r.name + (r.kind === 'pool' ? ' · пул' : ' · сервер'),
+                  }))}
                   value={payload.haproxy_resource_id}
                   onChange={(v) => set({ haproxy_resource_id: v, haproxy_listener_id: '' })}
                 />
@@ -285,7 +288,18 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
             )}
             {type === 'external_transit_node' && text('vless_uri', 'Ссылка VLESS', 'password')}
             {type === 'external_proxy' &&
-              choose('proxy_park_item_id', 'Внешний прокси', pairs(inventory.proxy))}
+              choose(
+                'proxy_park_item_id',
+                'Внешний прокси',
+                inventory.proxy.map((p) => ({
+                  value: p.id,
+                  label: p.name + (p.enabled === false ? ' · отключён' : ''),
+                  disabled: p.enabled === false,
+                })),
+              )}
+            {['l4_relay', 'external_proxy'].includes(type) && inventory.missing?.[type] && (
+              <p role="alert">Справочник недоступен. Обновите схему перед изменением привязки.</p>
+            )}
             {type === 'warp' && (
               <>
                 {choose('backend', 'Служба', ['native_wireguard', 'psiphon'])}

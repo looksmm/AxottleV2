@@ -63,7 +63,29 @@ async function test() {
     // Place the trigger near the lower edge so the menu has to open upward.
     for (const [width, height] of [[1280, 720], [390, 844]]) {
       await a.setViewportSize({ width, height });
-      await visit('settings?tab=health');
+      await visit('settings');
+      if (width === 390) {
+        const drawer = button('Открыть меню');
+        await drawer.click();
+        await a.locator('#core-navigation').waitFor();
+        assert.equal(await a.locator('main').evaluate((m) => !!m.closest('[inert]')), true);
+        await a.keyboard.press('Escape');
+        await a.locator('#core-navigation').waitFor({ state: 'hidden' });
+        await a.waitForFunction(() => document.activeElement?.getAttribute('aria-controls') === 'core-navigation');
+      }
+      const general = a.getByRole('tab', { name: 'Общие', exact: true });
+      await general.press('ArrowRight');
+      const scheduler = a.getByRole('switch', { name: 'Автоматические проверки' });
+      await scheduler.waitFor();
+      assert.equal(new URL(a.url()).searchParams.get('tab'), 'health');
+      assert.equal(await a.locator('#panel-name').count(), 0);
+      const wasEnabled = await scheduler.isChecked();
+      await scheduler.press('Space');
+      assert.equal(await scheduler.isChecked(), !wasEnabled);
+      assert.ok(await button('Сохранить').isEnabled());
+      await button('Отменить').click();
+      assert.equal(await scheduler.isChecked(), wasEnabled);
+      assert.ok(await button('Сохранить').isDisabled());
       const interval = a.getByRole('button', { name: 'Связь с агентами', exact: true });
       const selected = (await interval.innerText()).trim();
       const next = selected === '30 сек.' ? '1 мин.' : '30 сек.';
@@ -141,6 +163,31 @@ async function test() {
     assert.notEqual(fresh.revision, old.revision);
     assert.equal((await call(pool, { revision: old.revision, graph: old.graph }, 'PATCH')).status(), 409);
     assert.deepEqual((await api(pool)).graph, fresh.graph);
+    await visit('haproxy');
+    const itemName = 'Park ' + Date.now();
+    const details = a.getByRole('region', { name: 'Сведения о ресурсе' });
+    const resourceDialog = a.getByRole('dialog');
+    await button('Добавить · Внешний прокси').click();
+    await resourceDialog.getByLabel('Название', { exact: true }).fill(itemName);
+    await resourceDialog.getByLabel('Адрес', { exact: true }).fill('proxy-' + Date.now() + '.example.org');
+    await button('Новая группа').click();
+    await resourceDialog.getByLabel('Название группы').fill(itemName);
+    await button('Создать группу').click();
+    const toggle = resourceDialog.getByRole('checkbox', { name: 'Включён' });
+    await toggle.click();
+    await button('Сохранить').click();
+    await details.getByRole('heading', { name: itemName, exact: true }).waitFor();
+    await details.getByText('Отключён').waitFor();
+    await a.reload();
+    await details.getByText('Группа · ' + itemName).waitFor();
+    assert.equal(await button('Проверить с панели').count(), 0);
+    await button('Изменить').click();
+    await toggle.click();
+    await button('Сохранить').click();
+    await resourceDialog.waitFor({ state: 'hidden' });
+    await details.getByText('Нет замера').waitFor();
+    await button('Проверить с панели').waitFor();
+    console.log('Proxy group, disabled state, reload and re-enable OK');
     await a.setViewportSize({ width: 390, height: 844 });
     for (const path of [
       flow,
@@ -180,6 +227,9 @@ async function test() {
       })
     ).id;
     for (const tab of [
+      'overview',
+      'metrics',
+      'availability',
       'agent',
       'tasks',
       'domains',
@@ -192,6 +242,9 @@ async function test() {
     ]) {
       await visit('nodes/' + node + '?tab=' + tab);
       assert.ok((await a.getByRole('tab', { selected: true }).count()) > 0, tab);
+      if (tab === 'availability') {
+        assert.equal((await a.getByRole('tab', { selected: true }).innerText()).trim(), 'Доступность');
+      }
     }
     await a.route('**/api/v1/engine/capabilities', async (r) => {
       const response = await r.fetch();
