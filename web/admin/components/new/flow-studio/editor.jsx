@@ -644,6 +644,41 @@ function Workspace({ project, id, pool, can }) {
             {tab === 'План' && plan && (
               <>
                 <strong>{plan.status === 'compiled' ? 'План собран' : 'Требуется проверка'}</strong>
+                {(plan.websocket_entries || []).map((w) => (
+                  <Card key={w.block_id}>
+                    <div className="space-y-2 break-words">
+                      <strong>WebSocket · TLS{w.external ? ' · Внешний вход' : ''}</strong>
+                      <dl className="grid gap-3 sm:grid-cols-2 text-sm">
+                        <div>
+                          <dt className="text-[var(--axo-text-muted)]">Адрес в подписке</dt>
+                          <dd>
+                            {w.address}:{w.port}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[var(--axo-text-muted)]">Принимающая нода</dt>
+                          <dd>
+                            {w.node} · {w.origin}:{w.origin_port}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-[var(--axo-text-muted)]">Host и SNI</dt>
+                          <dd>{w.address}</dd>
+                        </div>
+                        <div>
+                          <dt className="text-[var(--axo-text-muted)]">Путь</dt>
+                          <dd className="break-all">{w.path}</dd>
+                        </div>
+                      </dl>
+                      {w.cloudflare && (
+                        <p className="text-sm">
+                          Cloudflare · проверка параметров. Доступность туннеля проверяется отдельно после
+                          публикации.
+                        </p>
+                      )}
+                    </div>
+                  </Card>
+                ))}
                 {(plan.issues || []).map((issue, i) => (
                   <Card key={i}>
                     <p>{issue.message || issue.params?.message || issue.code}</p>

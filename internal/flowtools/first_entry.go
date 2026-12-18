@@ -185,6 +185,8 @@ func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg str
 	field := "assigned_node_ids"
 	if code == "flow.entry_port_conflict" {
 		field = "transport"
+	} else if code == "flow.ws_certificate" {
+		field = "tls"
 	} else if code == "flow.relay_path" {
 		field = "relay_id"
 	}
@@ -242,6 +244,12 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				continue
 			}
 			issue := func(code, sev, msg string) { bindingIssue(doc, n, block, code, sev, msg) }
+			if !transit {
+				if err := checkWebCertificate(ctx, s.Database, n, in); err != nil {
+					issue("flow.ws_certificate", "error", n.Name+" · "+err.Error())
+					continue
+				}
+			}
 			x, conn, wizardErr := wizardEntry(ctx, s.Database, project, n)
 			if rw == nil {
 				if wizardErr == nil && (transit || ownSiteEntry(in, n)) {

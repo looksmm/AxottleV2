@@ -28,6 +28,8 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
   const [priority, rank] = useState(item.data?.priority ?? 100);
   const [raw, setRaw] = useState(null);
   const [problem, fail] = useState('');
+  const transports = React.useRef(new Map());
+  const ws = type === 'entry_node' && payload.transport === 'ws';
   const set = (fields) => update((old) => ({ ...old, ...fields }));
   const text = (key, title, kind = 'text') => (
     <Field label={title}>
@@ -49,8 +51,33 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
   const ha = inventory.ha.find((x) => x.id === payload.haproxy_resource_id);
   function apply() {
     try {
-      const next = raw === null ? payload : JSON.parse(raw);
+      let next = raw === null ? payload : JSON.parse(raw);
       if (!next || Array.isArray(next) || typeof next !== 'object') throw Error('Ожидается объект JSON.');
+      if (type === 'entry_node' && next.transport === 'ws' && next.protocol !== 'hysteria2' && raw === null) {
+        const path = next.transport_settings?.path || '/';
+        if (
+          path.length > 1024 ||
+          /[^\x21-\x7e]/.test(path) ||
+          !path.startsWith('/') ||
+          path.includes('//') ||
+          /[?#%\\\s]/.test(path) ||
+          path.split('/').some((v) => v === '.' || v === '..')
+        )
+          throw Error('Проверьте путь WebSocket. Укажите путь от / без пробелов и параметров.');
+        const host = next.transport_settings?.host?.trim() || '';
+        const sni = next.tls?.serverName?.trim() || '';
+        if (host && sni && sni.toLowerCase() !== host.toLowerCase())
+          throw Error('Host и SNI должны совпадать с доменом входа.');
+        next = {
+          ...next,
+          security: 'tls',
+          tls: { serverName: sni },
+          flow: '',
+          reality: undefined,
+          protocol_template: undefined,
+          transport_settings: { host, path },
+        };
+      }
       if (type) {
         save({
           ...item,
@@ -122,7 +149,13 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                             onChange={(e) => {
                               const list = e.target.checked ? [...ids, n.id] : ids.filter((k) => k !== n.id);
                               const next = { assigned_node_ids: list };
-                              if (e.target.checked && list.length === 1 && n.domain && !payload.reality?.dest)
+                              if (
+                                !ws &&
+                                e.target.checked &&
+                                list.length === 1 &&
+                                n.domain &&
+                                !payload.reality?.dest
+                              )
                                 Object.assign(next, {
                                   node_domain: n.domain,
                                   reality: {
@@ -162,7 +195,12 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                           max={65535}
                           value={payload.advanced?.port ?? 443}
                           onChange={(e) =>
-                            set({ advanced: { ...payload.advanced, port: Number(e.target.value) } })
+                            set({
+                              advanced: {
+                                ...payload.advanced,
+                                port: Number(e.target.value),
+                              },
+                            })
                           }
                         />
                       </Field>
@@ -170,11 +208,106 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                         <>
                           <Choice
                             title="Транспорт"
-                            items={['tcp', 'xhttp', 'grpc', 'ws']}
+                            items={['tcp', 'xhttp', 'grpc', { value: 'ws', label: 'WebSocket' }]}
                             value={payload.transport}
-                            onChange={(v) => set({ transport: v, flow: '', protocol_template: undefined })}
+                            onChange={(v) => {
+                              if (v === payload.transport) return;
+                              const { transport_settings, security, flow, tls, reality, protocol_template } =
+                                payload;
+                              transports.current.set(payload.transport, {
+                                transport_settings,
+                                security,
+                                flow,
+                                tls,
+                                reality,
+                                protocol_template,
+                              });
+                              const previous = transports.current.get(v);
+                              if (previous) return set({ transport: v, ...previous });
+                              const next = {
+                                transport: v,
+                                flow: '',
+                                protocol_template: undefined,
+                                transport_settings: {},
+                              };
+                              if (type === 'entry_node' && v === 'ws') {
+                                Object.assign(next, {
+                                  security: 'tls',
+                                  reality: undefined,
+                                  tls: undefined,
+                                  transport_settings: { path: '/' },
+                                });
+                              } else if (ws) {
+                                Object.assign(next, {
+                                  tls: undefined,
+                                  security: 'reality',
+                                });
+                              }
+                              set(next);
+                            }}
                           />
-                          {choose('security', 'Защита', ['reality', 'tls'])}
+                          {ws ? (
+                            <>
+                              <Choice
+                                title="Защита"
+                                items={['tls']}
+                                value="tls"
+                                disabled
+                                onChange={() => {}}
+                              />
+                              <Field label="Путь WebSocket">
+                                <Input
+                                  aria-label="Путь WebSocket"
+                                  placeholder="/"
+                                  value={payload.transport_settings?.path ?? ''}
+                                  onChange={(e) =>
+                                    set({
+                                      transport_settings: {
+                                        ...payload.transport_settings,
+                                        path: e.target.value,
+                                      },
+                                    })
+                                  }
+                                />
+                              </Field>
+                              <Field label="Host">
+                                <Input
+                                  aria-label="Host"
+                                  placeholder="Домен входа"
+                                  value={payload.transport_settings?.host ?? ''}
+                                  onChange={(e) =>
+                                    set({
+                                      transport_settings: {
+                                        ...payload.transport_settings,
+                                        host: e.target.value,
+                                      },
+                                    })
+                                  }
+                                />
+                              </Field>
+                              <Field label="SNI">
+                                <Input
+                                  aria-label="SNI"
+                                  placeholder="Домен входа"
+                                  value={payload.tls?.serverName ?? ''}
+                                  onChange={(e) =>
+                                    set({
+                                      tls: {
+                                        ...payload.tls,
+                                        serverName: e.target.value,
+                                      },
+                                    })
+                                  }
+                                />
+                              </Field>
+                              <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
+                                Оставьте Host и SNI пустыми для автоматического выбора публичного домена. На
+                                принимающей ноде нужен действующий сертификат её домена. Xray помечает WebSocket как устаревающий транспорт.
+                              </p>
+                            </>
+                          ) : (
+                            choose('security', 'Защита', ['reality', 'tls'])
+                          )}
                           {payload.transport === 'xhttp' && (
                             <>
                               <Choice
@@ -182,7 +315,12 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                                 items={['auto', 'packet-up', 'stream-up', 'stream-one']}
                                 value={payload.transport_settings?.mode || 'auto'}
                                 onChange={(v) =>
-                                  set({ transport_settings: { ...payload.transport_settings, mode: v } })
+                                  set({
+                                    transport_settings: {
+                                      ...payload.transport_settings,
+                                      mode: v,
+                                    },
+                                  })
                                 }
                               />
                               <Field label="Путь">
@@ -200,13 +338,18 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                               </Field>
                             </>
                           )}
-                          {payload.security === 'reality' && (
+                          {!ws && payload.security === 'reality' && (
                             <>
                               <Field label="Цель REALITY">
                                 <Input
                                   value={payload.reality?.dest || ''}
                                   onChange={(e) =>
-                                    set({ reality: { ...payload.reality, dest: e.target.value } })
+                                    set({
+                                      reality: {
+                                        ...payload.reality,
+                                        dest: e.target.value,
+                                      },
+                                    })
                                   }
                                 />
                               </Field>
@@ -227,7 +370,14 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                                 title="Fingerprint"
                                 items={['chrome', 'firefox', 'safari', 'ios', 'edge', 'android']}
                                 value={payload.reality?.fingerprint}
-                                onChange={(v) => set({ reality: { ...payload.reality, fingerprint: v } })}
+                                onChange={(v) =>
+                                  set({
+                                    reality: {
+                                      ...payload.reality,
+                                      fingerprint: v,
+                                    },
+                                  })
+                                }
                               />
                             </>
                           )}
@@ -284,6 +434,28 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
               <>
                 {text('address', 'Адрес')}
                 {text('port', 'Порт', 'number')}
+                <Choice
+                  title="Проверка совместимости"
+                  items={[
+                    { value: 'external', label: 'Внешний вход' },
+                    {
+                      value: 'cloudflare',
+                      label: 'Cloudflare · WebSocket + TLS',
+                    },
+                  ]}
+                  value={payload.cloudflare ? 'cloudflare' : 'external'}
+                  onChange={(v) => set({ cloudflare: v === 'cloudflare' })}
+                />
+                <p className="text-sm text-[var(--axo-text-muted)]">
+                  В подписку попадёт этот адрес. Службой и сертификатом внешнего входа вы управляете
+                  самостоятельно. Агент здесь не требуется.
+                </p>
+                {payload.cloudflare && (
+                  <p className="text-sm">
+                    Core проверит домен, порт HTTPS и совместимость транспорта. DNS и настройки Cloudflare
+                    останутся без изменений.
+                  </p>
+                )}
               </>
             )}
             {type === 'external_transit_node' && text('vless_uri', 'Ссылка VLESS', 'password')}
@@ -335,7 +507,9 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                   <>
                     {(payload.conditions || []).map((r, i) => {
                       function change(p) {
-                        set({ conditions: payload.conditions.map((v, j) => (i === j ? { ...v, ...p } : v)) });
+                        set({
+                          conditions: payload.conditions.map((v, j) => (i === j ? { ...v, ...p } : v)),
+                        });
                       }
                       return (
                         <div key={i} className="grid gap-2 sm:grid-cols-[140px_1fr_auto]">
@@ -351,12 +525,18 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                             aria-label="Значения через запятую"
                             value={(r.values || []).join(',')}
                             onChange={(e) =>
-                              change({ values: e.target.value.split(',').map((v) => v.trim()) })
+                              change({
+                                values: e.target.value.split(',').map((v) => v.trim()),
+                              })
                             }
                           />
                           <Button
                             variant="ghost"
-                            onClick={() => set({ conditions: payload.conditions.filter((_, j) => j !== i) })}
+                            onClick={() =>
+                              set({
+                                conditions: payload.conditions.filter((_, j) => j !== i),
+                              })
+                            }
                           >
                             Убрать
                           </Button>
@@ -366,7 +546,9 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                     <Button
                       variant="outline"
                       onClick={() =>
-                        set({ conditions: [...(payload.conditions || []), { type: 'domain', values: [] }] })
+                        set({
+                          conditions: [...(payload.conditions || []), { type: 'domain', values: [] }],
+                        })
                       }
                     >
                       Добавить условие

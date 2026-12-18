@@ -115,6 +115,12 @@ function Member({ m }) {
   );
 }
 const reasons = {
+  ws_identity: 'WebSocket · проверьте адрес, Host, SNI и путь в подписке',
+  ws_tls: 'WebSocket · ошибка подключения или TLS',
+  ws_forbidden: 'WebSocket · сервер отказал в доступе (HTTP 403)',
+  ws_upgrade: 'WebSocket · сервер не подтвердил переключение протокола',
+  ws_tunnel: 'WebSocket подключён, запрос через туннель не прошёл',
+  unsupported: 'Проверка этого транспорта недоступна',
   timeout: 'Истекло время ожидания',
   no_access: 'Нет доступа',
   https: 'Ошибка HTTPS',

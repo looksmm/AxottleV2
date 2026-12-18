@@ -145,6 +145,10 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 		return nil, false, nil
 	}
 	var cached struct {
+		WebSockets []json.RawMessage `json:"websocket_entries"`
+		Snapshot   struct {
+			Blocks []dcBlock `json:"blocks"`
+		} `json:"graph_snapshot"`
 		Palette         palettePlan                 `json:"palette"`
 		Paths           flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 		Relays          map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
@@ -167,6 +171,14 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 		return nil, false, nil
 	}
 	if cached.Compiler == "direct-go" {
+		// Plans predating WS validation lack reviewed endpoint identities.
+		if len(cached.WebSockets) == 0 {
+			for _, b := range cached.Snapshot.Blocks {
+				if b.Type == "entry_node" && transportName(b.Data, "transport") == "ws" {
+					return nil, false, nil
+				}
+			}
+		}
 		if len(cached.Palette.Resources) > 0 {
 			_, v, e := readPark(ctx, db, project, cached.Palette.Resources)
 			if e != nil || cached.Palette.checkVersions(v) != nil {
@@ -783,6 +795,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	entryInboundBlockIDs := map[string]string{}
 	entryFingerprints := map[string]string{}
 	siteChecks := map[string]bool{}
+	var wsEntries []map[string]any
 	entryBlockTag := map[string]string{}
 	entryDomainStrategy := "IPIfNonMatch"
 
@@ -834,7 +847,32 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 				issues = append(issues, protocolIssue(eb.ID, err.Error()))
 				continue
 			}
+			if transportName(eb.Data, "transport") == "ws" {
+				tag += "-ws"
+			}
 			inb, fp = buildEntryInbound(tag, eb.Data, in.Nodes[activeNids[0]], in.Configurator.Fingerprint)
+			if _, ws := wsStream(inb); ws {
+				id := activeNids[0]
+				if e := configureWebSocket(inb, eb.Data, nids, in.Nodes[id], palette.plan.Fronts[id]); e != nil {
+					issues = append(issues, protocolIssue(eb.ID, e.Error()))
+					continue
+				}
+				// WS serves the entry, not a REALITY client listener on each exit.
+				palette.plan.ViaEntry = true
+				ss, _ := wsStream(inb)
+				ws := wsSettings(ss)
+				n := in.Nodes[id]
+				port := intVal(inb["port"])
+				row := map[string]any{"block_id": eb.ID, "node": n.Name, "origin": n.Domain, "origin_port": port, "address": ws.Host, "port": port, "path": ws.Path}
+				if fronts := palette.plan.Fronts[id]; len(fronts) > 0 {
+					front := fronts[0]
+					block := blocksByID[front.Block]
+					row["port"] = front.Port
+					row["external"] = block.Type == "external_ingress"
+					row["cloudflare"] = block.Data["cloudflare"] == true
+				}
+				wsEntries = append(wsEntries, row)
+			}
 		}
 		for _, id := range activeNids {
 			if b, ok := in.Relays[id]; ok && !validRelayEntry(inb, b, in.Nodes[id]) {
@@ -1411,6 +1449,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 
 	if palette.plan.enabled() {
 		doc["palette"] = palette.plan
+		if len(wsEntries) > 0 {
+			doc["websocket_entries"] = wsEntries
+		}
 	}
 	if in.GeoDirect != nil {
 		doc["geo_direct"] = in.GeoDirect

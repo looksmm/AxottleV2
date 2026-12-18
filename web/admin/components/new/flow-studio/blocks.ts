@@ -107,7 +107,7 @@ export const blocks: readonly Definition[] = [
     icon: 'network',
     color: 'cyan',
     connect: 'gateway',
-    initial: () => ({ address: '', port: 443, forwarding: 'haproxy' }),
+    initial: () => ({ address: '', port: 443, cloudflare: false }),
   },
   {
     key: 'l4_relay',

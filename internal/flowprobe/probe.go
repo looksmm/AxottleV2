@@ -52,6 +52,7 @@ func check(ctx context.Context, binary string, r route) result {
 	if r.problem != "" {
 		return skip(r.problem)
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 17*time.Second)
 	defer cancel()
 	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", r.address)
@@ -116,6 +117,9 @@ func check(ctx context.Context, binary string, r route) result {
 		code := "https"
 		if e, ok := err.(net.Error); ok && e.Timeout() {
 			code = "timeout"
+		}
+		if r.ws != nil && parent.Err() == nil {
+			code = r.ws.diagnose(parent, ip.String())
 		}
 		return result{Name: r.name, Status: "failed", Code: code}
 	}

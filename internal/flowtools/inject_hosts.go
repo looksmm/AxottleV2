@@ -34,6 +34,7 @@ type injectRelayTarget struct {
 	Port         int
 	SNI          string
 	Path         string
+	WSHost       string
 	ProfileUUID  string
 	InboundUUID  string
 	VlessRouteID int
@@ -811,6 +812,7 @@ func reconcileConfiguratorClientDelivery(
 					Port:         r.Port,
 					SNI:          r.SNI,
 					Path:         r.Path,
+					WSHost:       r.WSHost,
 					Fingerprint:  relayFP,
 					ProfileUUID:  r.ProfileUUID,
 					InboundUUID:  r.InboundUUID,
@@ -827,6 +829,7 @@ func reconcileConfiguratorClientDelivery(
 					Port:         r.Port,
 					SNI:          r.SNI,
 					Path:         r.Path,
+					WSHost:       r.WSHost,
 					Fingerprint:  relayFP,
 					ProfileUUID:  r.ProfileUUID,
 					InboundUUID:  r.InboundUUID,
@@ -848,6 +851,7 @@ func reconcileConfiguratorClientDelivery(
 						Port:         r.Port,
 						SNI:          r.SNI,
 						Path:         r.Path,
+						WSHost:       r.WSHost,
 						Fingerprint:  relayFP,
 						ProfileUUID:  r.ProfileUUID,
 						InboundUUID:  r.InboundUUID,
@@ -864,6 +868,7 @@ func reconcileConfiguratorClientDelivery(
 						Port:         r.Port,
 						SNI:          r.SNI,
 						Path:         r.Path,
+						WSHost:       r.WSHost,
 						Fingerprint:  relayFP,
 						ProfileUUID:  r.ProfileUUID,
 						InboundUUID:  r.InboundUUID,

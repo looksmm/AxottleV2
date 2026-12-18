@@ -108,7 +108,14 @@ func (a *paletteCompiler) fronts(in *dcCompileInput) {
 		if b.Type == "external_ingress" {
 			address := strings.TrimSpace(stringVal(b.Data["address"]))
 			p := intVal(b.Data["port"])
-			if !flowconfig.Endpoint(address, p) {
+			if cf, ok := b.Data["cloudflare"].(bool); b.Data["cloudflare"] != nil && !ok {
+				a.fail(b.ID, "Проверьте значение параметра Cloudflare.")
+				continue
+			} else if cf && (!cloudflareHTTPS(p) || !flowconfig.WebDomain(address) || cur.Data["transport"] != "ws" || cur.Data["security"] != "tls") {
+				a.fail(b.ID, "Для проверки совместимости с Cloudflare укажите публичный домен, поддерживаемый порт HTTPS и вход WebSocket с TLS.")
+				continue
+			}
+			if !wholeNumber(b.Data["port"]) || !flowconfig.Endpoint(address, p) {
 				a.fail(b.ID, "Задайте публичный IP или домен без https:// и порт от 1 до 65535.")
 				continue
 			}

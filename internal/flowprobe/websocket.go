@@ -1,0 +1,97 @@
+package flowprobe
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/tls"
+	"encoding/base64"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/looksmm/axottle/internal/flowconfig"
+)
+
+type wsCheck struct {
+	endpoint flowconfig.WebSocket
+	port     int
+}
+
+func wsRoute(id, iid, name string, h host, s stream) route {
+	bad := route{name: name, problem: "ws_identity"}
+	if s.Security != "tls" || h.KeepSniBlank || h.OverrideSniFromAddress {
+		return bad
+	}
+	ws := s.WSSettings
+	if h.Path != "" && h.Path != first(ws.Path, "/") || h.Host != "" && ws.Host != "" && !strings.EqualFold(h.Host, ws.Host) {
+		return bad
+	}
+	ws.Host = first(h.Host, ws.Host)
+	verified, e := ws.Resolve(h.Address, h.SNI)
+	if e != nil {
+		return bad
+	}
+	// Reconstruct from validated scalar values only. Never copy inbound TLS
+	// credentials, custom headers, dialers, socket options or DNS into a probe.
+	return route{inbound: iid, name: name, address: h.Address, ws: &wsCheck{verified, h.Port}, outbound: map[string]any{
+		"protocol":       "vless",
+		"settings":       map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
+		"streamSettings": map[string]any{"network": "ws", "security": "tls", "tlsSettings": map[string]any{"serverName": verified.Host, "alpn": []string{"http/1.1"}, "minVersion": "1.2"}, "wsSettings": verified},
+	}}
+}
+
+func hasHeaderToken(header, token string) bool {
+	for _, part := range strings.Split(header, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), token) {
+			return true
+		}
+	}
+	return false
+}
+
+// Only diagnose a failed synthetic tunnel. A successful upgrade or website
+// cannot by itself turn a failed client request into a successful measurement.
+func (w wsCheck) diagnose(ctx context.Context, ip string) string {
+	addr := net.JoinHostPort(ip, strconv.Itoa(w.port))
+	config := &tls.Config{ServerName: w.endpoint.Host, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12}
+	dial := &net.Dialer{Timeout: 3 * time.Second}
+	tr := &http.Transport{TLSClientConfig: config, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial.DialContext(ctx, "tcp", addr) }, MaxResponseHeaderBytes: 32768}
+	defer tr.CloseIdleConnections()
+	return w.upgrade(ctx, tr)
+}
+
+func (w wsCheck) upgrade(ctx context.Context, tr http.RoundTripper) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var nonce [16]byte
+	rand.Read(nonce[:])
+	key := base64.StdEncoding.EncodeToString(nonce[:])
+	u := url.URL{Scheme: "https", Host: net.JoinHostPort(w.endpoint.Host, strconv.Itoa(w.port)), Path: w.endpoint.Path}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "ws_identity"
+	}
+	req.Host = w.endpoint.Host
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Key", key)
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return "ws_tls"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden {
+		return "ws_forbidden"
+	}
+	// SHA-1 is the RFC 6455 handshake constant, not an authentication scheme.
+	digest := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	if resp.StatusCode != 101 || !hasHeaderToken(resp.Header.Get("Connection"), "upgrade") || !strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") || resp.Header.Get("Sec-WebSocket-Accept") != base64.StdEncoding.EncodeToString(digest[:]) {
+		return "ws_upgrade"
+	}
+	return "ws_tunnel"
+}

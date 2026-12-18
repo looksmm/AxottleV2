@@ -60,14 +60,16 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 	// Only the first relay has a public host in injectHosts mode. Additional
 	// entries must belong to this same applied revision and connection.
 	entries, err := db.QueryContext(ctx, `SELECT b.id,b.active_version_id,n.connection_id,n.id,r.resource_id,
- CASE WHEN coalesce(r.metadata_json->>'tcp_relay_id','')<>'' THEN r.metadata_json->>'client_address' ELSE coalesce(nullif(n.domain,''),n.ip::text,'') END,
- c.inbound_tags_json->>0,CASE WHEN coalesce(r.metadata_json->>'tcp_relay_id','')<>'' THEN r.metadata_json->>'client_port' ELSE c.body_fragment_json#>>'{inbounds,0,port}' END,false
+ CASE WHEN coalesce(r.metadata_json->>'client_address','')<>'' AND r.metadata_json->>'client_port' ~ '^[0-9]{1,5}$' THEN r.metadata_json->>'client_address' ELSE coalesce(nullif(n.domain,''),n.ip::text,'') END,
+ c.inbound_tags_json->>0,CASE WHEN coalesce(r.metadata_json->>'client_address','')<>'' AND r.metadata_json->>'client_port' ~ '^[0-9]{1,5}$' THEN r.metadata_json->>'client_port' ELSE c.body_fragment_json#>>'{inbounds,0,port}' END,false
  FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.version_id=b.active_version_id
  JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id
  JOIN flow_generated_resources r ON r.bundle_id=b.id AND r.version_id=b.active_version_id
  AND r.resource_type='remnawave_config_profile' AND r.ownership='managed_by_flow_builder'
  AND r.metadata_json->>'role'='entry' AND r.metadata_json->>'node_id'=n.id AND r.metadata_json->>'connection_id'=n.connection_id
  WHERE b.project_id=$1 AND c.status='active' AND c.profile_role='entry' AND n.status='active'
+ AND (coalesce(r.metadata_json->>'tcp_relay_id','')='' OR
+      (coalesce(r.metadata_json->>'client_address','')<>'' AND r.metadata_json->>'client_port' ~ '^[0-9]{1,5}$'))
  AND c.inbound_tags_json->>0<>'' AND c.body_fragment_json#>>'{inbounds,0,port}' ~ '^[0-9]{1,5}$'
  UNION ALL
  SELECT DISTINCT b.id,b.active_version_id,n.connection_id,n.id,r.resource_id,

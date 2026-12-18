@@ -30,6 +30,7 @@ type host struct {
 }
 type ref struct{ UUID, Tag string }
 type stream struct {
+	WSSettings        flowconfig.WebSocket
 	Security, Network string
 	RealitySettings   struct {
 		PrivateKey            string
@@ -65,6 +66,7 @@ type catalog struct {
 	profiles map[string]profile
 }
 type route struct {
+	ws       *wsCheck
 	inbound  string
 	node     string
 	name     string
@@ -171,7 +173,13 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 				"streamSettings": map[string]any{"network": "hysteria", "security": "tls", "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h3"}, "minVersion": "1.3"}, "hysteriaSettings": map[string]any{"version": 2, "auth": id}},
 			}}
 		}
-		if id == "" || h.Port < 1 || h.Port > 65535 || in.Protocol != "vless" || s.Security != "reality" || s.Network != "xhttp" || in.Settings.Decryption != "none" || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress {
+		if id == "" || h.Port < 1 || h.Port > 65535 || in.Protocol != "vless" || in.Settings.Decryption != "none" || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress {
+			return skip("unsupported")
+		}
+		if s.Network == "ws" {
+			return wsRoute(id, iid, name, h, s)
+		}
+		if s.Security != "reality" || s.Network != "xhttp" {
 			return skip("unsupported")
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(r.PrivateKey)

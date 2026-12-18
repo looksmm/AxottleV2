@@ -728,6 +728,20 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, tcprelay.ErrBinding
 		}
 		candidates := append([]int{port}, alternateEntryPorts[:]...)
+		if ss, ws := wsStream(inbound); ws {
+			if e := checkWebCertificate(ctx, s.Database, nodesByID[node], inbound); e != nil {
+				return true, e
+			}
+			host := nodesByID[node].Domain
+			if fronts := plan.Palette.Fronts[node]; len(fronts) > 0 {
+				host = fronts[0].Address
+			}
+			opts := wsSettings(ss)
+			_, err := opts.Resolve(host, opts.Host)
+			if err != nil || opts.Host == "" || !plan.Palette.ViaEntry || transportName(ss, "security") != "tls" || rw.bindings[node].starter != nil {
+				return true, errors.New("Пересоберите план WebSocket. Проверьте TLS, домен и порт входа.")
+			}
+		}
 		if isHysteria(inbound) {
 			if len(entryProfile.NodeIDs) != 1 || transitProfile != nil || plan.Compiler != "direct-go" {
 				return true, errors.New("Пересоберите отдельный прямой вход Hysteria2.")
@@ -759,6 +773,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		chosen, _ := resolveSafeEntryPort(port, guard.live.Config, nodesByID[node], inspected)
 		if _, ok := approved[node]; ok && chosen != 443 {
 			return true, tcprelay.ErrBinding
+		}
+		if _, ws := wsStream(inbound); ws && chosen != port {
+			return true, errors.New("Порт WebSocket занят. Выберите свободный TCP-порт и пересоберите план.")
 		}
 		if fronts := plan.Palette.Fronts[node]; len(fronts) > 0 && (chosen != fronts[0].TargetPort || port != chosen) {
 			return true, errors.New("Порт принимающей ноды занят или изменился. Проверьте переадресацию.")
@@ -1002,7 +1019,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if hostAddr == "" {
 			hostAddr = nm.IP
 		}
-		xhttpPath := extractXHTTPPath(rawInbound)
+		ss, isWS := wsStream(rawInbound)
 
 		delete(nodeFragment, "_explicitPingConfig")
 		fragBytes, _ := json.Marshal(nodeFragment)
@@ -1015,21 +1032,21 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 		}
 		pushed = append(pushed, pushedEntry{
-			NodeID:       entryNodeID,
-			NodeName:     nm.Name,
-			RemnaNodeID:  nm.RemnawaveNodeID,
-			ProfileUUID:  profileUUID,
-			ProfileName:  profileName,
-			InboundUUID:  inboundUUID,
-			InboundTag:   activeTag,
-			HostRemark:   remark,
-			HostAddress:  hostAddr,
-			SNI:          hostAddr,
-			HostPort:     entryPort,
-			XHTTPPath:    xhttpPath,
-			FragmentJSON: fragBytes,
-			InboundTags:  []string{activeTag},
-			OutboundTags: outTags,
+			NodeID:        entryNodeID,
+			NodeName:      nm.Name,
+			RemnaNodeID:   nm.RemnawaveNodeID,
+			ProfileUUID:   profileUUID,
+			ProfileName:   profileName,
+			InboundUUID:   inboundUUID,
+			InboundTag:    activeTag,
+			HostRemark:    remark,
+			HostAddress:   hostAddr,
+			SNI:           hostAddr,
+			HostPort:      entryPort,
+			TransportPath: entryPath(rawInbound),
+			FragmentJSON:  fragBytes,
+			InboundTags:   []string{activeTag},
+			OutboundTags:  outTags,
 		})
 		if b, ok := approved[entryNodeID]; ok {
 			pushed[len(pushed)-1].setRelay(b)
@@ -1037,6 +1054,11 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if fronts := plan.Palette.Fronts[entryNodeID]; len(fronts) > 0 {
 			pe := &pushed[len(pushed)-1]
 			pe.HostAddress, pe.HostPort = fronts[0].Address, fronts[0].Port
+		}
+		if isWS {
+			pe := &pushed[len(pushed)-1]
+			pe.WSHost = wsSettings(ss).Host
+			pe.SNI = pe.WSHost
 		}
 	}
 	_ = entryObsSelectors
@@ -1055,7 +1077,8 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			Address:      pe.HostAddress,
 			Port:         pe.HostPort,
 			SNI:          pe.SNI,
-			Path:         pe.XHTTPPath,
+			Path:         pe.TransportPath,
+			WSHost:       pe.WSHost,
 			ProfileUUID:  pe.ProfileUUID,
 			InboundUUID:  pe.InboundUUID,
 			VlessRouteID: routeID,
@@ -1066,7 +1089,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			if i == 0 {
 				continue
 			}
-			relays = append(relays, injectRelayTarget{NodeID: pe.NodeID, NodeName: fmt.Sprintf("%s-ha-%d", pe.NodeName, i+1), Address: front.Address, Port: front.Port, SNI: pe.SNI, Path: pe.XHTTPPath, ProfileUUID: pe.ProfileUUID, InboundUUID: pe.InboundUUID, VlessRouteID: routeID})
+			relays = append(relays, injectRelayTarget{NodeID: pe.NodeID, NodeName: fmt.Sprintf("%s-ha-%d", pe.NodeName, i+1), Address: front.Address, Port: front.Port, SNI: pe.SNI, Path: pe.TransportPath, WSHost: pe.WSHost, ProfileUUID: pe.ProfileUUID, InboundUUID: pe.InboundUUID, VlessRouteID: routeID})
 		}
 	}
 	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, activeTransit, nodesByID, relays, clientTransport, exitRouteByTag, access.selected)
@@ -1093,7 +1116,8 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			Address:              pe.HostAddress,
 			Port:                 pe.HostPort,
 			SNI:                  pe.SNI,
-			Path:                 pe.XHTTPPath,
+			Path:                 pe.TransportPath,
+			WSHost:               pe.WSHost,
 			Fingerprint:          pubFP,
 			ServerDescription:    bundle.ServerDescription,
 			ProfileUUID:          pe.ProfileUUID,
@@ -1717,11 +1741,17 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		if !compatibleTCP(requested, sharedInbound) {
 			return nil, "", fmt.Errorf("На TCP/%d уже работает %s. В блоке выбран %s. Для общего входа выберите %s или укажите свободный порт.", newPort, transportLabel(sharedInbound), transportLabel(requested), transportLabel(sharedInbound))
 		}
+		if err := checkSharedWS(requested, sharedInbound); err != nil {
+			return nil, "", err
+		}
 		activeTag = stringVal(sharedInbound["tag"])
 	} else {
 		for _, item := range sliceAny(fragment["inbounds"]) {
 			if m := cloneMap(item); m != nil {
 				if hasExitOnNewPort {
+					if _, ws := wsStream(m); ws {
+						return nil, "", errors.New("Для WebSocket нужен свободный порт. На выбранном порту уже работает транзитный вход.")
+					}
 					chainEntryInboundOntoPort(&finalInbounds, m, newPort, nodeDomain)
 				} else {
 					m["listen"] = "0.0.0.0"
@@ -2237,11 +2267,16 @@ func filterRulesForInbound(rules []any, inboundTag string) []any {
 	return out
 }
 
-func extractXHTTPPath(in map[string]any) string {
-	ss, _ := in["streamSettings"].(map[string]any)
-	xs, _ := ss["xhttpSettings"].(map[string]any)
-	if p, _ := xs["path"].(string); p != "" {
-		return p
+func entryPath(in map[string]any) string {
+	ss, ws := wsStream(in)
+	if ws {
+		return firstNonEmpty(wsSettings(ss).Path, "/")
+	}
+	for _, key := range []string{"xhttpSettings", "splithttpSettings"} {
+		xs, _ := ss[key].(map[string]any)
+		if p := stringVal(xs["path"]); p != "" {
+			return p
+		}
 	}
 	return "/"
 }
@@ -2498,22 +2533,23 @@ func (p *pushedEntry) setRelay(b tcprelay.Binding) {
 }
 
 type pushedEntry struct {
-	SNI, RelayID string
-	NodeID       string
-	NodeName     string
-	RemnaNodeID  string
-	ProfileUUID  string
-	ProfileName  string
-	InboundUUID  string
-	InboundTag   string
-	HostUUID     string
-	HostRemark   string
-	HostAddress  string
-	HostPort     int
-	XHTTPPath    string
-	FragmentJSON []byte
-	InboundTags  []string
-	OutboundTags []string
+	SNI, RelayID  string
+	NodeID        string
+	NodeName      string
+	RemnaNodeID   string
+	ProfileUUID   string
+	ProfileName   string
+	InboundUUID   string
+	InboundTag    string
+	HostUUID      string
+	HostRemark    string
+	HostAddress   string
+	HostPort      int
+	TransportPath string
+	WSHost        string
+	FragmentJSON  []byte
+	InboundTags   []string
+	OutboundTags  []string
 }
 
 func recordApplyIntent(ctx context.Context, db *sql.DB, project, flow, plan, revision, draft, graph string) (string, string, error) {
@@ -2911,6 +2947,7 @@ type hostUpsertParams struct {
 	Port                 int
 	SNI                  string
 	Path                 string
+	WSHost               string
 	Fingerprint          string
 	ServerDescription    string
 	ProfileUUID          string
@@ -2983,7 +3020,17 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 			"configProfileInboundUuid": p.InboundUUID,
 		},
 	}
-	if c.transport.Managed && !p.Hysteria && p.Path != "" {
+	if p.WSHost != "" {
+		ws, e := (flowconfig.WebSocket{Host: p.WSHost, Path: p.Path}).Resolve(p.Address, p.SNI)
+		if e != nil {
+			return "", e
+		}
+		payload["host"], payload["path"], payload["sni"] = ws.Host, ws.Path, ws.Host
+		payload["alpn"] = "http/1.1"
+		payload["xhttpExtraParams"] = nil
+		payload["overrideSniFromAddress"] = false
+		payload["keepSniBlank"] = false
+	} else if c.transport.Managed && !p.Hysteria && p.Path != "" {
 		payload["xhttpExtraParams"] = c.transport.Extra(c.extras[existingHostUUID])
 	}
 	if p.Hysteria {
@@ -2992,7 +3039,7 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 		payload["fingerprint"] = nil
 		payload["alpn"] = "h3"
 		p.VlessRouteID = 0
-	} else if p.Path != "" {
+	} else if p.WSHost == "" && p.Path != "" {
 		payload["path"] = p.Path
 	}
 	if p.VlessRouteID > 0 {

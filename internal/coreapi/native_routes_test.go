@@ -612,7 +612,7 @@ func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 	CREATE TABLE remnawave_connections(id text,project_id text);
 	CREATE TABLE node_group_members(node_id text,drained boolean,enabled boolean);
 	CREATE TABLE node_suppressions(node_id text,state text,expires_at timestamptz);
-	CREATE TABLE connection_bundles(id text,name text);
+	CREATE TABLE connection_bundles(id text,name text,project_id text);
 	CREATE TABLE node_config_contributions(node_id text,bundle_id text,profile_role text,status text);
 	INSERT INTO projects(id,name) VALUES ('pa','A');
 	INSERT INTO nodes(id,project_id,name,status,traffic_status,agent_status,location_json)
@@ -623,8 +623,8 @@ func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 	UPDATE nodes SET remnawave_node_id='bound-rw', connection_id='rw' WHERE id='bound';
 	INSERT INTO remnawave_nodes_snapshot VALUES ('rw','bound-rw','disconnected',
 	'{"isConnected":false,"configProfile":{"activeConfigProfileUuid":"p1","activeInbounds":[{"uuid":"in1"}]}}',now());
-	INSERT INTO connection_bundles VALUES ('flow','Flow');
-	INSERT INTO node_config_contributions VALUES ('applied','flow','entry','active'),('draft','flow','entry','draft')`)
+	INSERT INTO connection_bundles VALUES ('flow','Flow','pa'),('other-flow','Other','pb');
+	INSERT INTO node_config_contributions VALUES ('applied','flow','entry','active'),('draft','flow','entry','draft'),('draft','other-flow','entry','active')`)
 	if err != nil {
 		t.Fatal(err)
 	}
