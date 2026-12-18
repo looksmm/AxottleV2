@@ -5,13 +5,19 @@ import { Dialog as Modal } from '@/components/new/dialog';
 import { FormField as Field, Input } from '@/components/new/input';
 import { useSession } from '@/lib/state';
 import { usePresentation } from '@/lib/presentation';
+import { Inspector } from './inspector';
 import { createConnections } from './connections';
 import { createWorkspace } from './tools';
 import { createBackupHistory } from '../backups/history';
 
 const History = createBackupHistory({ React, Button });
 const fields = { React, Button, Modal, Input, Field };
-const controls = { embedded: true, ...fields, History, Connections: createConnections(fields) };
+const controls = {
+  embedded: true,
+  ...fields,
+  History,
+  Connections: createConnections({ ...fields, Inspector }),
+};
 const Login = createWorkspace({ ...controls, mode: 'login' });
 const Auth = createWorkspace({ ...controls, mode: 'auth' });
 const Backups = createWorkspace({ ...controls, mode: 'backups' });

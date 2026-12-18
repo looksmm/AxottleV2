@@ -1,0 +1,30 @@
+# route | primary API under /api/v1 | access for primary action | browser coverage
+index|login|public|workspace
+login|auth/login|public|workspace
+setup|setup/admin|bootstrap|embedded
+new|workspace/checklist|session|workspace
+new/accounts|auth/accounts|accounts.manage|workspace
+new/agent-updates|agent/update-rollouts|nodes.view + nodes.operate|source-studio
+new/audit-log|audit-log|audit.view|workspace
+new/backups|engine/backups|global + backups.view|workspace
+new/connection-units|connection-units|connection_units.view|directory
+new/connection-units/editor|connection-units/:id/graph|connection_units.view + edit / apply|source-studio
+new/connection-units/verification|connection-units/verification|connection_units.view|source-studio
+new/connections|remnawave/connections|remnawave.view + manage|connections
+new/enrollment|agent/fleet-enrollment|nodes.operate|workspace
+new/flows|connection-units|flow_archives + connection_units.view|workspace
+new/franchises|franchises|settings.manage + nodes.operate + subscribers.manage + remnawave.manage|source-studio
+new/geo-assets|geo-assets|geo_assets.view|source-studio
+new/haproxy|connection-units/haproxy-park/resources|connection_units.edit|source-studio
+new/health|health/availability|health.view / health.manage|source-studio
+new/mcp|mcp|nodes.view + connection_units.view|workspace
+new/node-groups|node-groups|connection_units.view|directory
+new/node-groups/editor|node-groups/:id|connection_units.view + edit|source-studio
+new/nodes|nodes|nodes.view|directory
+new/nodes/editor|nodes/:id|nodes.view + nodes.operate|source-studio
+new/profile|auth/me|session|workspace
+new/projects|projects|session|workspace
+new/security|security/overview|security.view + nodes.view|source-studio
+new/settings|health/settings|settings.view|workspace
+new/statuspage|statuspage|statuspage.view|source-studio
+new/subscription-page|subscription-page|subscription_page.view|source-studio

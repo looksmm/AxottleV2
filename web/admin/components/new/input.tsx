@@ -3,7 +3,7 @@
 import theme from "./button-theme/classes.json";
 
 import {
-  forwardRef,
+  forwardRef, cloneElement, isValidElement, useId,
   type InputHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
@@ -104,6 +104,12 @@ export function FormField({
   children: React.ReactNode;
   className?: string;
 }) {
+  const generated = useId();
+  if (label && isValidElement<{id?:string}>(children) &&
+      (children.type === Input || children.type === Textarea || children.type === "input" || children.type === "textarea" || children.type === "select")) {
+    htmlFor = children.props.id || htmlFor || generated;
+    children = cloneElement(children, {id:htmlFor});
+  }
   return (
     <div className={cn("flex flex-col gap-1.5", className)}>
       {label && (

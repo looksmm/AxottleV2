@@ -1,0 +1,381 @@
+import React, { useState } from 'react';
+import { Button } from '../button';
+import { Input, FormField as Field } from '../input';
+import { Select } from '../select';
+import { Dialog } from '../dialog';
+import { label } from './graph.mjs';
+const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
+function Choice({ title, items, value, onChange, disabled }) {
+  const options = items.map((i) => (typeof i === 'string' ? { label: i, value: i } : i));
+  if (value && !options.some((o) => o.value === value))
+    options.push({ label: value + ' · нет в списке', value });
+  return (
+    <Field label={title}>
+      <Select
+        ariaLabel={title}
+        searchable={options.length > 7}
+        disabled={disabled}
+        value={value || ''}
+        options={options}
+        onChange={onChange}
+      />
+    </Field>
+  );
+}
+export function Properties({ item, inventory, save, close, locked, pool }) {
+  const type = item.data?.blockType;
+  const [payload, update] = useState(item.data?.payload || item.data?.condition || {});
+  const [priority, rank] = useState(item.data?.priority ?? 100);
+  const [raw, setRaw] = useState(null);
+  const [problem, fail] = useState('');
+  const set = (fields) => update((old) => ({ ...old, ...fields }));
+  const text = (key, title, kind = 'text') => (
+    <Field label={title}>
+      <Input
+        type={kind}
+        value={payload[key] ?? ''}
+        onChange={(e) => set({ [key]: kind === 'number' ? Number(e.target.value) : e.target.value })}
+      />
+    </Field>
+  );
+  const choose = (key, title, items) => (
+    <Choice title={title} items={items} value={payload[key]} onChange={(v) => set({ [key]: v })} />
+  );
+  const ids = payload.assigned_node_ids || [];
+  const kind = type === 'transit_node' && !pool && payload.node_group_id ? 'pool' : 'nodes';
+  const listeners = (inventory.listeners || []).filter(
+    (r) => r.backend === payload.backend || !payload.backend,
+  );
+  const ha = inventory.ha.find((x) => x.id === payload.haproxy_resource_id);
+  function apply() {
+    try {
+      const next = raw === null ? payload : JSON.parse(raw);
+      if (!next || Array.isArray(next) || typeof next !== 'object') throw Error('Ожидается объект JSON.');
+      if (type) {
+        save({
+          ...item,
+          data: {
+            ...item.data,
+            payload: next,
+            status: 'ok',
+            label: next.label || next.name || item.data.label,
+          },
+        });
+      } else {
+        if (!Number.isSafeInteger(priority) || priority < 1) throw Error('Проверьте приоритет.');
+        save({ ...item, data: { ...item.data, priority, condition: { ...next, priority } } });
+      }
+    } catch (e) {
+      fail(e.message);
+    }
+  }
+  return (
+    <Dialog
+      open
+      size="lg"
+      title={type ? label(type) : 'Условия перехода'}
+      onClose={close}
+      footer={
+        <>
+          <Button variant="ghost" onClick={close}>
+            Закрыть
+          </Button>
+          {!locked && <Button onClick={apply}>Готово</Button>}
+        </>
+      }
+    >
+      <fieldset className="space-y-3 min-w-0" disabled={locked}>
+        {problem && <p role="alert">{problem}</p>}
+        {raw === null ? (
+          <>
+            {type && text(type === 'tcp_relay' ? 'name' : 'label', 'Подпись блока')}
+            {['entry_node', 'transit_node'].includes(type) && (
+              <>
+                {type === 'transit_node' && !pool && (
+                  <Choice
+                    title="Назначение"
+                    value={kind}
+                    items={[
+                      { value: 'nodes', label: 'Ноды' },
+                      { value: 'pool', label: 'Внутренняя точка' },
+                    ]}
+                    onChange={(v) =>
+                      set({
+                        node_group_id: v === 'pool' ? inventory.pools[0]?.id || '' : undefined,
+                        assignment_mode: v === 'pool' ? 'node_group' : 'nodes',
+                        assigned_node_ids: [],
+                      })
+                    }
+                  />
+                )}
+                {kind === 'pool' ? (
+                  choose('node_group_id', 'Внутренняя точка', pairs(inventory.pools))
+                ) : (
+                  <>
+                    <div className="text-sm">Серверы</div>
+                    <div className="max-h-40 overflow-auto grid sm:grid-cols-2 gap-2">
+                      {inventory.nodes.map((n) => (
+                        <label key={n.id} className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={ids.includes(n.id)}
+                            onChange={(e) => {
+                              const list = e.target.checked ? [...ids, n.id] : ids.filter((k) => k !== n.id);
+                              const next = { assigned_node_ids: list };
+                              if (e.target.checked && list.length === 1 && n.domain && !payload.reality?.dest)
+                                Object.assign(next, {
+                                  node_domain: n.domain,
+                                  reality: {
+                                    ...payload.reality,
+                                    dest: n.domain + ':8443',
+                                    serverNames: [n.domain],
+                                    fingerprint: 'chrome',
+                                  },
+                                });
+                              set(next);
+                            }}
+                          />
+                          {n.name}
+                        </label>
+                      ))}
+                      {!inventory.nodes.length && <p>Нет доступных серверов</p>}
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Choice
+                        title="Протокол"
+                        value={payload.protocol || 'vless'}
+                        items={['vless', 'hysteria2']}
+                        onChange={(v) =>
+                          set({
+                            protocol: v,
+                            transport: v === 'vless' ? 'xhttp' : 'udp',
+                            security: v === 'vless' ? 'reality' : 'tls',
+                            flow: '',
+                            protocol_template: v === 'vless' ? 'vless_xhttp_reality' : 'hysteria2',
+                          })
+                        }
+                      />
+                      <Field label="Порт">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={65535}
+                          value={payload.advanced?.port ?? 443}
+                          onChange={(e) =>
+                            set({ advanced: { ...payload.advanced, port: Number(e.target.value) } })
+                          }
+                        />
+                      </Field>
+                      {payload.protocol !== 'hysteria2' && (
+                        <>
+                          <Choice
+                            title="Транспорт"
+                            items={['tcp', 'xhttp', 'grpc', 'ws']}
+                            value={payload.transport}
+                            onChange={(v) => set({ transport: v, flow: '', protocol_template: undefined })}
+                          />
+                          {choose('security', 'Защита', ['reality', 'tls'])}
+                          {payload.transport === 'xhttp' && (
+                            <>
+                              <Choice
+                                title="Режим XHTTP"
+                                items={['auto', 'packet-up', 'stream-up', 'stream-one']}
+                                value={payload.transport_settings?.mode || 'auto'}
+                                onChange={(v) =>
+                                  set({ transport_settings: { ...payload.transport_settings, mode: v } })
+                                }
+                              />
+                              <Field label="Путь">
+                                <Input
+                                  value={payload.transport_settings?.path || ''}
+                                  onChange={(e) =>
+                                    set({
+                                      transport_settings: {
+                                        ...payload.transport_settings,
+                                        path: e.target.value,
+                                      },
+                                    })
+                                  }
+                                />
+                              </Field>
+                            </>
+                          )}
+                          {payload.security === 'reality' && (
+                            <>
+                              <Field label="Цель REALITY">
+                                <Input
+                                  value={payload.reality?.dest || ''}
+                                  onChange={(e) =>
+                                    set({ reality: { ...payload.reality, dest: e.target.value } })
+                                  }
+                                />
+                              </Field>
+                              <Field label="SNI">
+                                <Input
+                                  value={payload.reality?.serverNames?.join(',') || ''}
+                                  onChange={(e) =>
+                                    set({
+                                      reality: {
+                                        ...payload.reality,
+                                        serverNames: e.target.value.split(',').map((s) => s.trim()),
+                                      },
+                                    })
+                                  }
+                                />
+                              </Field>
+                              <Choice
+                                title="Fingerprint"
+                                items={['chrome', 'firefox', 'safari', 'ios', 'edge', 'android']}
+                                value={payload.reality?.fingerprint}
+                                onChange={(v) => set({ reality: { ...payload.reality, fingerprint: v } })}
+                              />
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+            {type === 'tcp_relay' && (
+              <>
+                <Choice
+                  title="Сервер и входной порт"
+                  value={payload.relay_id ? payload.relay_id + '/' + payload.target_id : ''}
+                  items={listeners.map((r) => ({
+                    value: r.id + '/' + r.target_id,
+                    label: r.name + ' · ' + r.port + ' → ' + r.bridge,
+                  }))}
+                  onChange={(v) => {
+                    const [relay_id, target_id] = v.split('/');
+                    set({ relay_id, target_id });
+                  }}
+                />
+                {!listeners.length && (
+                  <p>Нет проверенных пар для этой службы. Настройте ретранслятор в карточке ноды.</p>
+                )}
+                <p>Проведите связь от точки выдачи через этот блок к входной ноде выбранного моста.</p>
+              </>
+            )}
+            {type === 'l4_relay' && (
+              <>
+                <Choice
+                  title="Сервер или пул HAProxy"
+                  items={pairs(inventory.ha)}
+                  value={payload.haproxy_resource_id}
+                  onChange={(v) => set({ haproxy_resource_id: v, haproxy_listener_id: '' })}
+                />
+                {ha?.spec?.instance &&
+                  choose(
+                    'haproxy_listener_id',
+                    'Порт',
+                    (ha.spec.instance.listeners || []).map((i) => ({
+                      value: i.id,
+                      label: (i.address || i.bind_address || '') + ':' + (i.port || i.listen_port),
+                    })),
+                  )}
+              </>
+            )}
+            {type === 'external_ingress' && (
+              <>
+                {text('address', 'Адрес')}
+                {text('port', 'Порт', 'number')}
+              </>
+            )}
+            {type === 'external_transit_node' && text('vless_uri', 'Ссылка VLESS', 'password')}
+            {type === 'external_proxy' &&
+              choose('proxy_park_item_id', 'Внешний прокси', pairs(inventory.proxy))}
+            {type === 'warp' && (
+              <>
+                {choose('backend', 'Служба', ['native_wireguard', 'psiphon'])}
+                {text('psiphon_port', 'Порт Psiphon', 'number')}
+              </>
+            )}
+            {type === 'blackhole' && choose('response_type', 'Ответ', ['none', 'http'])}
+            {type === 'internet' &&
+              choose('domainStrategy', 'Стратегия адресов', [
+                'AsIs',
+                'UseIP',
+                'ForceIP',
+                'ForceIPv4',
+                'ForceIPv6',
+              ])}
+            {(!type || type === 'route_rule') && (
+              <>
+                {!type && (
+                  <Field label="Приоритет">
+                    <Input
+                      type="number"
+                      min={1}
+                      value={priority}
+                      onChange={(e) => rank(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
+                {choose(type ? 'condition_type' : 'route_mode', 'Условие', [
+                  { value: 'all', label: 'Весь трафик' },
+                  { value: 'conditions', label: 'По списку' },
+                ])}
+                {(payload.route_mode === 'conditions' || payload.condition_type === 'conditions') && (
+                  <>
+                    {(payload.conditions || []).map((r, i) => {
+                      function change(p) {
+                        set({ conditions: payload.conditions.map((v, j) => (i === j ? { ...v, ...p } : v)) });
+                      }
+                      return (
+                        <div key={i} className="grid gap-2 sm:grid-cols-[140px_1fr_auto]">
+                          <Select
+                            value={r.type}
+                            options={['domain', 'ip', 'geosite', 'geoip', 'protocol', 'port'].map((v) => ({
+                              label: v,
+                              value: v,
+                            }))}
+                            onChange={(type) => change({ type })}
+                          />
+                          <Input
+                            aria-label="Значения через запятую"
+                            value={(r.values || []).join(',')}
+                            onChange={(e) =>
+                              change({ values: e.target.value.split(',').map((v) => v.trim()) })
+                            }
+                          />
+                          <Button
+                            variant="ghost"
+                            onClick={() => set({ conditions: payload.conditions.filter((_, j) => j !== i) })}
+                          >
+                            Убрать
+                          </Button>
+                        </div>
+                      );
+                    })}
+                    <Button
+                      variant="outline"
+                      onClick={() =>
+                        set({ conditions: [...(payload.conditions || []), { type: 'domain', values: [] }] })
+                      }
+                    >
+                      Добавить условие
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+            <Button variant="ghost" onClick={() => setRaw(JSON.stringify(payload, null, 2))}>
+              Дополнительные параметры JSON
+            </Button>
+          </>
+        ) : (
+          <Field label="Параметры JSON">
+            <textarea
+              className="w-full font-mono p-3 text-xs bg-transparent border rounded-xl"
+              rows={12}
+              value={raw}
+              onChange={(e) => setRaw(e.target.value)}
+            />
+          </Field>
+        )}
+      </fieldset>
+    </Dialog>
+  );
+}

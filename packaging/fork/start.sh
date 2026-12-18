@@ -1,8 +1,7 @@
 #!/bin/sh
-# Use Core's native engine and the existing local UI export.
+# The signed binary includes the full UI.
 set -eu
 export AXOTTLE_ENGINE_PATH=""
 unset AXOTTLE_ENGINE_SOCKET
-export AXOTTLE_STATIC_UI_DIR=/var/lib/axottle-fork/ui-static
-test -r "$AXOTTLE_STATIC_UI_DIR/index.html"
+unset AXOTTLE_STATIC_UI_DIR
 exec /var/lib/axottle-fork/current serve

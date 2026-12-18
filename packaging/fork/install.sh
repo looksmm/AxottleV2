@@ -8,7 +8,6 @@ dest=/usr/local/lib/axottle-fork
 state=/var/lib/axottle-fork
 drop=/etc/systemd/system/axottle.service.d/80-signed-core.conf
 [ ! -e "$drop" ] && [ ! -e "$state/current" ] || { echo "channel already installed" >&2; exit 1; }
-[ -r "$state/ui-static/index.html" ] || { echo "Install the local UI export in $state/ui-static first." >&2; exit 1; }
 [ -f /etc/axottle/axottle.env ] && id axottle >/dev/null
 case "$(uname -m)" in x86_64) arch=amd64;; aarch64) arch=arm64;; *) exit 2;; esac
 openssl dgst -sha256 -verify "$here/release.pub" -signature "$1/fork-manifest.sig" "$1/fork-manifest.json"

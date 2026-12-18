@@ -94,6 +94,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
           },
         ]
       : []),
+    ...(presentation.workspace_tools==="enabled" && (session.can("health.view")||session.can("health.manage"))
+       ? [{href:"/new/health",label:text("Доступность","Availability"),icon:Activity}]:[]),
+    ...(presentation.workspace_tools==="enabled" && session.can("nodes.view")&&(session.can("security.view")||session.can("security.manage"))
+       ? [{href:"/new/security",label:text("Безопасность","Security"),icon:KeyRound}]:[]),
     ...(session.can("settings.view")
       ? [
           {

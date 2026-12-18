@@ -20,6 +20,9 @@ var securitySchema string
 //go:embed native.sql
 var nativeSchema string
 
+//go:embed inspector.sql
+var inspectorSchema string
+
 //go:embed workspace.sql
 var workspaceSchema string
 
@@ -121,6 +124,9 @@ func migrate(ctx context.Context, database *sql.DB, native bool) error {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO core_schema_migrations(version) VALUES('004_workspace')`); err != nil {
 				return err
 			}
+		}
+		if _, err := tx.ExecContext(ctx, inspectorSchema); err != nil {
+			return fmt.Errorf("install account schedule: %w", err)
 		}
 	}
 	return tx.Commit()

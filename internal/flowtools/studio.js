@@ -10,7 +10,7 @@ const studioPanels = {
     poolReview.expire = setTimeout(() => { poolReview.manual = ''; }, 2500);
   },
   mount(parent, kind, id, workspace) {
-    if (!workspace || workspace !== project() || location.pathname.match(flowPath)?.[1] !== id) return;
+    if (!workspace || workspace !== project() || (location.pathname.match(flowPath)?.[1] !== id && location.pathname !== '/new/node-groups/'+id)) return;
     const box = element('section', '', kind === 'xrayjson' ? 'xj-card' : 'axo-ext-card axo-pool-geo-panel');
     if (kind === 'xrayjson') {
       parent.append(box);

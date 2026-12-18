@@ -87,6 +87,11 @@ func run() error {
 		socket = "" // The source distribution supervises its own sibling process.
 	}
 	staticUIDir := strings.TrimSpace(os.Getenv("AXOTTLE_STATIC_UI_DIR"))
+	// An old launcher exports the 1.2 static directory unconditionally.
+	// The full embedded release supplies its own matched assets.
+	if version.EngineRequired == "embedded" && os.Getenv("AXOTTLE_USE_LEGACY_UI") != "1" {
+		staticUIDir = ""
+	}
 	if engine == "" && socket == "" && staticUIDir == "" && version.EngineRequired == "true" {
 		return fmt.Errorf("this paired distribution requires axottle-engine alongside the core binary")
 	}
@@ -179,6 +184,7 @@ func run() error {
 		return err
 	}
 	activeHandler.Store(handler)
+	go handler.RunAccountSchedule(ctx)
 	defer handler.Close()
 	host, port := os.Getenv("AXOTTLE_HOST"), os.Getenv("AXOTTLE_PORT")
 	if host == "" {

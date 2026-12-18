@@ -1,0 +1,211 @@
+/* Only for a disposable database. Never calls Apply or any agent operations. */
+const { chromium } = require('playwright');
+const fs = require('node:fs'),
+  assert = require('node:assert/strict');
+const baseURL = process.env.AXOTTLE_TEST_ORIGIN;
+assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(baseURL));
+const dir = process.env.AXOTTLE_TEST_SHOTS;
+async function test() {
+  const b = await chromium.launch();
+  try {
+    const c = await b.newContext({ baseURL, viewport: { width: 1440, height: 940 } });
+    const headers = { Origin: baseURL, Referer: baseURL + '/' };
+    const call = async (path, data, method = data ? 'POST' : 'GET') =>
+      c.request.fetch('/api/v1/' + path, { method, headers, data });
+    const api = async (...args) => {
+      const r = await call(...args);
+      assert.ok(r.ok(), args[0] + r.status());
+      return r.json();
+    };
+    await api('auth/login', {
+      username: process.env.AXOTTLE_TEST_USER,
+      password: fs.readFileSync(process.env.AXOTTLE_TEST_PASSWORD_FILE, 'utf8').trim(),
+    });
+    await c.route('**/*', (r) => (new URL(r.request().url()).origin === baseURL ? r.continue() : r.abort()));
+    const id = (await api('projects')).projects[0].id;
+    headers['X-Axottle-Project'] = id;
+    await c.addInitScript((id) => sessionStorage.setItem('axo.workspace', id), id);
+    const flow =
+      'connection-units/' +
+      (await api('connection-units', { name: 'Browser ' + Date.now(), mode: 'standalone' })).id;
+    const pool =
+      'node-groups/' + (await api('node-groups', { name: 'Pool ' + Date.now(), type: 'transit_pool' })).id;
+    const a = await c.newPage(),
+      errors = [];
+    a.setDefaultTimeout(4500);
+    a.on('pageerror', (e) => {
+      errors.push(e.message);
+      console.error(e.message.slice(0, 160));
+    });
+    a.on('response', (r) => {
+      if (r.status() >= 400) errors.push([r.status(), new URL(r.url()).pathname]);
+    });
+    const button = (name) => a.getByRole('button', { name, exact: true }).first();
+    const block = (key) => a.locator('[data-onboarding="canvas.palette.' + key + '"]');
+    const visit = async (n) => {
+      await a.goto('/new/' + n);
+      await a.locator('main').waitFor();
+      await a.waitForTimeout(500);
+    };
+    async function tabs(names) {
+      for (const name of names) {
+        await button(name).click();
+        await a.waitForTimeout(550);
+        const d = a.getByRole('dialog').last();
+        const body = (await d.innerText()).replaceAll('\n', ' ');
+        console.log(name, body.slice(0, 127));
+        assert.ok(body.length > name.length + 3);
+        await a.keyboard.press('Escape');
+        await d.waitFor({ state: 'hidden' });
+      }
+    }
+    await visit(flow);
+    await tabs(['Настройки', 'Версии', 'Выдача', 'IPv6']);
+    await block('tcp_relay_nginx').click();
+    const nodes = a.locator('.react-flow__node');
+    assert.equal(await nodes.count(), 3);
+    const relay = nodes.nth(2);
+    await relay.click({ button: 'right' });
+    await button('Копировать').click();
+    assert.equal(await nodes.count(), 4);
+    await nodes.nth(3).click({ button: 'right' });
+    await button('Удалить').click();
+    assert.equal(await nodes.count(), 3);
+    await relay.dblclick();
+    await a.getByRole('dialog').locator('input').first().fill('Studio relay');
+    await button('Готово').click();
+    const point = async (loc) => {
+      const r = await loc.boundingBox();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    };
+    await a.waitForTimeout(300);
+    const s = await point(nodes.filter({ hasText: 'Browser ' }).locator('.source')),
+      t = await point(relay.locator('.target'));
+    await a.mouse.move(s.x, s.y);
+    await a.mouse.down();
+    await a.mouse.move(t.x, t.y, { steps: 20 });
+    await a.mouse.up();
+    await a.locator('.react-flow__edge').first().waitFor();
+    const save = async (method) => {
+      const resp = a.waitForResponse((r) => r.request().method() === method && r.url().includes('/api/v1/'));
+      await button('Сохранить').click();
+      const r = await resp;
+      if (!r.ok()) throw Error('save ' + r.status() + ' ' + (await r.text()).slice(0, 183));
+      await a
+        .getByText(/Черновик сохранён|Точка сохранена/)
+        .first()
+        .waitFor();
+    };
+    await save('PUT');
+    await visit(flow);
+    await a.getByText('Studio relay', { exact: true }).waitFor();
+    const graph = await api(flow + '/graph');
+    await button('Проверить план').click();
+    await a.getByRole('dialog').waitFor();
+    await a.keyboard.press('Escape');
+    await a.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.equal(graph.blocks.find((v) => v.type === 'tcp_relay').data.backend, 'nginx');
+    assert.equal(graph.edges.length, 1);
+    if (dir) await a.screenshot({ path: dir + '/editor.png' });
+    await visit(pool);
+    await tabs(['Балансировка', 'Связанные Flow', 'Гео']);
+    const old = await api(pool);
+    await block('blackhole').click();
+    await save('PATCH');
+    const fresh = await api(pool);
+    assert.notEqual(fresh.revision, old.revision);
+    assert.equal((await call(pool, { revision: old.revision, graph: old.graph }, 'PATCH')).status(), 409);
+    assert.deepEqual((await api(pool)).graph, fresh.graph);
+    await a.setViewportSize({ width: 390, height: 844 });
+    for (const path of [
+      flow,
+      pool,
+      'haproxy',
+      'agent-updates',
+      'franchises',
+      'statuspage',
+      'subscription-page',
+      'geo-assets',
+      'settings?tab=health',
+      'security',
+      'health',
+      'connection-units/verification',
+      'nodes',
+      'connections',
+    ]) {
+      await visit(path);
+      const width = await a.evaluate(() => document.documentElement.scrollWidth);
+      console.log(path.split('/')[0], width);
+      assert.ok(width <= 391);
+      if (dir) await a.screenshot({ path: dir + '/' + path.split('/')[0] + '-mobile.png' });
+    }
+
+    await a.setViewportSize({ width: 1440, height: 940 });
+    const node = (
+      await api('nodes', {
+        name: 'Browser ' + Date.now(),
+        ip:
+          '2001:db8::' +
+          Date.now()
+            .toString(16)
+            .match(/.{1,4}/g)
+            .join(':'),
+        management_mode: 'axottle_managed',
+        country_code: 'DE',
+      })
+    ).id;
+    for (const tab of [
+      'agent',
+      'tasks',
+      'domains',
+      'network',
+      'services',
+      'site',
+      'events',
+      'monitoring',
+      'warp',
+    ]) {
+      await visit('nodes/' + node + '?tab=' + tab);
+      assert.ok((await a.getByRole('tab', { selected: true }).count()) > 0, tab);
+    }
+    await a.route('**/api/v1/engine/capabilities', async (r) => {
+      const response = await r.fetch();
+      await r.fulfill({ response, json: { ...(await response.json()), node_wizard: true } });
+    });
+    await a.route('**/api/v1/remnawave/**', (r) =>
+      r.fulfill({ json: { connections: [{ id: 'local', name: 'Lab' }], profiles: [] } }),
+    );
+    await a.route('**/api/v1/nodes/install/**', (r) => {
+      const action = new URL(r.request().url()).pathname.split('/').pop();
+      if (!['standby', 'sources', 'unfinished', 'relay-targets', 'resume', 'incomplete'].includes(action))
+        errors.push('unexpected setup request ' + action);
+      return r.fulfill({ json: { items: [], nodes: [], targets: [] } });
+    });
+    await visit('nodes');
+    await button('Установить по SSH').click();
+    const dialog = a.getByRole('dialog').last();
+    const next = () => dialog.getByRole('button', { name: 'Продолжить', exact: true }).click();
+    await dialog.locator('input').first().fill('LabSetup');
+    await next();
+    await dialog.getByLabel('IP-адрес', { exact: true }).fill('192.0.2.220');
+    await dialog.locator('input[type=password]').fill('fixture');
+    await next();
+    await dialog
+      .getByText(/Primary config/)
+      .first()
+      .waitFor();
+    await next();
+    await dialog.locator('input[type=checkbox]').first().uncheck();
+    await next();
+    await a.keyboard.press('Escape');
+    console.log('Node cards and SSH wizard OK');
+    assert.deepEqual(errors, []);
+    console.log('Source studio OK');
+  } finally {
+    await b.close();
+  }
+}
+test().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

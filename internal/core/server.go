@@ -790,3 +790,5 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.proxy.ServeHTTP(w, request)
 }
+
+func (s *Server) RunAccountSchedule(ctx context.Context) { s.apiPlane.RunAccountSchedule(ctx) }

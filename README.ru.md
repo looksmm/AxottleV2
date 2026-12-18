@@ -2,13 +2,13 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Всё сложное — проще." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.2.2</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.3.0</strong></a></p>
 <p align="center"><strong>Всё сложное — проще.</strong></p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/source-runtime.md">Сборка из исходников</a></p>
 
 Официальный репозиторий форка и источник подписанных обновлений — [looksmm/axottle](https://github.com/looksmm/axottle).
 
-Подписанный релиз 1.2.2 использует встроенный Engine. [Запуск с пустой базой, обновление интерфейса и ограничения](docs/embedded-1.2.ru.md).
+Подписанный релиз 1.3.0 использует встроенный Engine. [Запуск с пустой базой, обновление интерфейса и ограничения](docs/embedded-1.3.ru.md).
 
 В ветке `main` Core, Engine, Agent и Xray собираются из исходников. Порядок запуска на отдельном Linux-сервере, доступные функции и статус переноса приведены в [инструкции](docs/source-runtime.md). Каталог возможностей ниже относится к действующему производственному дистрибутиву.
 
@@ -91,7 +91,7 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 curl -fsSL https://raw.githubusercontent.com/looksmm/axottle/main/install.sh | bash
 ```
 
-Команда проверяет или подключает подписанный канал обновлений на настроенной панели с локальным интерфейсом, БД и службой systemd. Для нового сервера см. [сборку из исходников](docs/source-runtime.md).
+Команда проверяет или подключает подписанный канал обновлений на настроенной панели с БД и службой systemd. Для нового сервера см. [сборку из исходников](docs/source-runtime.md).
 
 ## Документация
 
@@ -104,7 +104,7 @@ curl -fsSL https://raw.githubusercontent.com/looksmm/axottle/main/install.sh | b
 <details>
 <summary><strong>Сборка из исходников</strong></summary>
 
-В этом репозитории находятся исходники общей основы Axottle. Прикладные модули поставляются отдельно: сборка одного этого checkout не включает все описанные выше возможности продукта. Для полной установки требуется отдельно поставляемый runtime.
+Core включает Engine и интерфейс из web/admin. Для подключения внешних сервисов нужны их собственные настройки.
 
 Нужны Go версии из `go.mod`, Node.js из `web/admin/.nvmrc`, npm и Python 3.
 
@@ -112,11 +112,11 @@ curl -fsSL https://raw.githubusercontent.com/looksmm/axottle/main/install.sh | b
 
 ```sh
 python3 scripts/open-core/build-ui.py
-go build -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/axottle/internal/version.Version=$(cat VERSION) -X github.com/looksmm/axottle/internal/version.EngineBase=v2.0.5" -o axottle ./cmd/axottle-core
+go build -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/axottle/internal/version.Version=$(cat VERSION) -X github.com/looksmm/axottle/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/axottle/internal/version.EngineRequired=embedded" -o axottle ./cmd/axottle-core
 go test ./...
 ```
 
-Для самостоятельного запуска в режиме разработки задайте `AXOTTLE_DB_URL` и постоянный `AXOTTLE_SECRET_KEY`, затем выполните `AXOTTLE_HOST=127.0.0.1 ./axottle serve`. Отдельный бинарник движка можно указать через `AXOTTLE_ENGINE_PATH`, а соединение с уже запущенным движком — через `AXOTTLE_ENGINE_SOCKET`.
+Для запуска, обновления и отката используйте [инструкцию для встроенной панели](docs/embedded-1.3.ru.md).
 
 Исходники этого репозитория распространяются под MIT: [LICENSE](LICENSE). У отдельно поставляемых модулей и сторонних компонентов свои условия.
 

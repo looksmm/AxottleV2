@@ -1,5 +1,5 @@
 // The same project-scoped screen is used by both admin builds.
-export function createConnections({ React, Button, Input, Field, Modal }) {
+export function createConnections({ React, Button, Input, Field, Modal, Inspector }) {
   const format = (v) => (v ? new Date(v).toLocaleString('ru-RU') : 'Ещё не выполнялась');
   const labels = {
     nodes: 'Ноды',
@@ -250,6 +250,7 @@ export function createConnections({ React, Button, Input, Field, Modal }) {
                 Пользователей в снимке · {details.total_users} · {format(details.users_at)}
               </p>
             )}
+            {Inspector && <Inspector key={details.connection_id+details.revision} id={details.connection_id} project={project} />}
             {canManage &&
               (details.can_remove ? (
                 <Button

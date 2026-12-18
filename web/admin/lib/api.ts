@@ -21,6 +21,7 @@ export async function request<T>(
     signal?: AbortSignal;
     project?: string;
     setupToken?: string;
+    graphStamp?: string;
   } = {},
 ): Promise<T> {
   const method = (options.method || "GET").toUpperCase();
@@ -41,6 +42,7 @@ export async function request<T>(
       ...(options.body !== undefined
         ? { "Content-Type": "application/json" }
         : {}),
+      ...(options.graphStamp ? {"X-Axottle-Graph-Stamp": options.graphStamp} : {}),
       ...(project ? { "X-Axottle-Project": project } : {}),
       ...(options.setupToken ? { "X-Axottle-Setup-Token": options.setupToken } : {}),
     },
@@ -60,6 +62,8 @@ export async function request<T>(
       data.code,
     );
   }
+  const stamp = res.headers.get("X-Axottle-Graph-Stamp");
+  if (stamp && data && typeof data==="object") Object.defineProperty(data,"graphStamp",{value:stamp});
   return data as T;
 }
 export interface Account {

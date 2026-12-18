@@ -59,6 +59,20 @@ func serve(w http.ResponseWriter, r *http.Request, static fs.FS, cache *sync.Map
 		http.NotFound(w, r)
 		return
 	}
+	if dest := editorAliases[strings.TrimSuffix(strings.TrimSuffix(r.URL.Path, "/"), ".html")]; dest != "" {
+		if _, err := fs.Stat(static, "new/connection-units/editor.html"); err == nil {
+			http.Redirect(w, r, dest, http.StatusTemporaryRedirect)
+			return
+		}
+	}
+	// One exported React entry per editor. The project-scoped API resolves
+	// the id. Never serve a cached HTML document for a missing asset.
+	if name := editorPage(r.URL.Path); name != "" {
+		if _, err := fs.Stat(static, name+".html"); err == nil {
+			r = r.Clone(r.Context())
+			r.URL.Path = "/" + name
+		}
+	}
 	if strings.EqualFold(path.Ext(r.URL.Path), ".txt") {
 		w.Header().Add("Vary", "RSC")
 		if r.Header.Get("RSC") != "1" {

@@ -71,10 +71,14 @@ func (a *APIPlane) workspaceRead(w http.ResponseWriter, r *http.Request) bool {
 			}
 		}
 		fleet := project && a.fleetAvailable(op)
+		agentVersion := ""
+		if project && op.Can("nodes.operate") && a.RolloutPolicy != nil {
+			agentVersion, _ = a.RolloutPolicy.Release()
+		}
 		wizard := project && canSetup(op) && a.install != nil && installOrigin.MatchString(a.install.origin) && a.install.bundle != nil
 		writeJSON(w, 200, map[string]any{"engine": "embedded", "mcp": project && op.Can("nodes.view") && op.Can("connection_units.view"), "flow_edit": project && op.Can("connection_units.edit"), "flow_apply": project && op.Can("connection_units.apply"),
 			"backup_history": backupReader(op), "backup_restore": restore, "backup_run": run, "node_wizard": wizard,
-			"telegram_invite": false, "fleet_enrollment": fleet, "cloud_init_campaign": fleet, "onboarding": project, "onboarding_endpoint": "/api/v1/workspace/checklist"})
+			"remnawave_inspector": project && op.Can("remnawave.view"), "user_schedule": project && op.Can("remnawave.manage"), "agent_rollout_version": agentVersion, "flow_studio": project && op.Can("connection_units.view"), "telegram_invite": false, "fleet_enrollment": fleet, "cloud_init_campaign": fleet, "onboarding": project, "onboarding_endpoint": "/api/v1/workspace/checklist"})
 	case "/api/v1/engine/backups":
 		if !backupReader(op) {
 			writeJSON(w, 403, map[string]string{"error": "global backups.view permission required"})

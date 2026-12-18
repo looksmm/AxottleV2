@@ -1,6 +1,7 @@
 'use client';
 import * as React from 'react';
 import { useState } from 'react';
+import { Select } from '../select';
 import { Trash2 } from 'lucide-react';
 import { useI18n } from '@/lib/i18n';
 import { useResource, useSession } from '@/lib/state';
@@ -13,6 +14,7 @@ import { Dialog } from '../dialog';
 import { InlineLoader, ErrorState } from '../state';
 import { PageHeader } from '../feedback';
 import { createListActions } from '../flow-studio/list-actions';
+import { Installation } from '../operations/install';
 import { FleetPanel } from './embedded';
 
 const kinds = {
@@ -70,6 +72,7 @@ function DirectoryPage({ kind, project }: { kind: Kind; project: string }) {
   const [busy, lock] = useState(false),
     [problem, fail] = useState(''),
     [note, report] = useState('');
+  const [mode, setMode] = useState("balanced");
   const [filter, search] = useState('');
   const [plan, show] = useState<(Plan & { name: string }) | null>(null);
   const pool = kind === 'pools',
@@ -134,7 +137,7 @@ function DirectoryPage({ kind, project }: { kind: Kind; project: string }) {
         ? { name, type: 'transit_pool' }
         : edit.id
           ? { name, description: field('description'), expected_updated_at: edit.updated_at }
-          : { name, description: field('description'), mode: 'standalone' };
+          : { name, description: field('description'), mode: field("mode")||"balanced" };
     await run(async () => {
       await request(path + (edit.id ? '/' + encodeURIComponent(edit.id) : ''), {
         method: edit.id ? 'PATCH' : 'POST',
@@ -168,7 +171,7 @@ function DirectoryPage({ kind, project }: { kind: Kind; project: string }) {
         title={title}
         actions={
           <div className="flex flex-wrap gap-2">
-            {nodes && <FleetPanel />}
+            {nodes && <><Button variant="outline" onClick={()=>location.assign("/new/agent-updates")}>Обновления агентов</Button><Installation project={project}/><FleetPanel /></>}
             {can(write) && (
               <Button disabled={busy} onClick={() => begin({})}>
                 {action}
@@ -180,12 +183,14 @@ function DirectoryPage({ kind, project }: { kind: Kind; project: string }) {
           nodes
             ? 'Создайте карточку и выберите её при установке агента через cloud-init.'
             : flow || pool
-              ? 'Управление записями проекта. Для работы на холсте нужен полный интерфейс Flow Studio.'
+              ? 'Откройте схему для редактирования блоков и связей.'
               : undefined
         }
       />
       <div className="space-y-4">
         <div className="flex items-center gap-2">
+          {flow && can(write) && <Button variant="outline" onClick={()=>location.assign('/new/haproxy')}>Ресурсы Flow</Button>}
+          {flow && <Button variant="outline" onClick={()=>location.assign('/new/connection-units/verification')}>Диагностика</Button>}
           <Input
             aria-label="Поиск"
             placeholder="Поиск"
@@ -236,6 +241,7 @@ function DirectoryPage({ kind, project }: { kind: Kind; project: string }) {
               )}
               {item.description && <p className="break-words">{item.description}</p>}
               <div className="mt-3 flex flex-wrap items-center gap-2">
+                <Button variant="secondary" onClick={()=>location.assign('/new/'+path+'/'+encodeURIComponent(item.id)+(nodes&&['site','tasks'].includes(new URLSearchParams(location.search).get('tab')||'')?location.search:''))}>{nodes?'Карточка ноды':'Открыть схему'}</Button>
                 {flow && can(write) && (
                   <Button variant="ghost" disabled={busy} onClick={() => begin(item)}>
                     Изменить
@@ -264,6 +270,7 @@ function DirectoryPage({ kind, project }: { kind: Kind; project: string }) {
           }}
         >
           <form className="space-y-4" onSubmit={save}>
+            {flow && !edit.id && <FormField label="Входные ноды"><input type="hidden" name="mode" value={mode}/><Select value={mode} onChange={setMode} options={[{value:"balanced",label:"Несколько входов"},{value:"standalone",label:"Один вход"}]}/></FormField>}
             <FormField required label="Название">
               <Input name="name" aria-label="Название" required defaultValue={edit.name} maxLength={120} />
             </FormField>

@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import time
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -23,13 +24,13 @@ def wait(ready):
     raise RuntimeError("local service did not start")
 
 
-def exercise(container, binary):
+def exercise(container, binary, previous=None, browser=False):
     def inside(*args):
         return subprocess.check_output(["docker", "exec", "-u", "postgres", container, *args], text=True).strip()
 
     wait(lambda: subprocess.call(["docker", "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0)
-    subprocess.run(["docker", "cp", str(binary), container + ":/tmp/axottle-core"], check=True)
+    subprocess.run(["docker", "cp", str(previous or binary), container + ":/tmp/axottle-core"], check=True)
     subprocess.run(["docker", "exec", container, "chmod", "755", "/tmp/axottle-core"], check=True)
     address = subprocess.check_output(["docker", "port", container, "19864/tcp"], text=True).strip()
     if not address.startswith("127.0.0.1:"):
@@ -73,72 +74,108 @@ def exercise(container, binary):
     project = api("projects", {"name": "Stage"})["id"]
     headers = {"X-Axottle-Project": project}
     flow = api("connection-units", {"name": "Test"}, headers, 201)["id"]
-    missing = api("connection-units/" + flow + "/compile", {}, headers, 422)
-    assert missing["code"] == "flow.empty_graph"
-    for path in ["engine/backups", "nodes", "health/settings", "security/readiness", "franchises",
-                 "geo-assets/direct", "health/external-providers", "search?q=Test", "notifications/telegram"]:
-        api(path, headers=headers)
-    # No external calls. Use a disposable database for a real dump and restore.
-    confirm = {"password": login["password"]}
-    assert not api("workspace/telegram/status")["enabled"]
-    api("workspace/telegram/login", {}, status=409)
-    assert api("workspace/telegram")["can_manage"]
-    api("workspace/keys", headers={"X-Axottle-Project": "different"}, status=403)
-    key = api("workspace/keys", {**confirm, "days": 1, "label": "test"}, headers, 201)
-    bearer = {"Authorization": "Bearer " + key["token"]}
-    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "flows"}}
-    api("workspace/mcp", rpc, status=401)
-    api("workspace/mcp", rpc, {**bearer, "Origin": "https://invalid.example"}, 403)
-    result = api("workspace/mcp", rpc, bearer)["result"]["content"][0]
-    assert set(json.loads(result["text"])[0]) == {"id", "name", "status"}
-    assert json.loads(result["text"])[0]["id"] == flow
-    assert api("workspace/mcp", {**rpc,"params":{"name":"apply"}}, bearer)["error"]["code"] == -32602
-    assert "token" not in api("workspace/keys", headers=headers)["keys"][0]
-    inside("psql","-XAt","-c","UPDATE core_mcp_access SET revoked_at=now()")
-    api("workspace/mcp", rpc, bearer, 401)
-    caps = api("engine/capabilities", headers=headers)
-    assert not api("workspace/fleet", headers=headers)["ready"]
-    assert not any(caps[k] for k in ("node_wizard", "fleet_enrollment", "cloud_init_campaign"))
-    assert not api("agent/fleet-enrollment", headers=headers)["available"]
-    assert not api("agent/cloud-init-campaign", headers=headers)["available"]
-    assert not api("engine/capabilities")["flow_edit"]
-    api("engine/capabilities", headers={"X-Axottle-Project": "different"}, status=403)
-    archives = api("workspace/archives")
-    assert caps["backup_run"] == archives["can_create"] == True
-    assert caps["backup_restore"] == archives["can_restore"] == True
-    api("workspace/fleet", {"node_ids":["x"]}, headers, 409)
-    archive = api("workspace/archives", confirm, status=201)["id"]
-    restore = "workspace/archives/" + archive + "/restore"
-    api(restore, {**confirm, "confirm":"wrong"}, status=400)
-    copy = api(restore, {**confirm, "confirm":archive}, status=201)["database"]
-    assert copy.startswith("axottle_restore_")
-    assert inside("psql", "-XAt", "-d", copy, "-c", "select count(*) from sessions") == "0"
-    assert inside("psql", "-XAt", "-d", copy, "-c", "select id from connection_bundles") == flow
-    assert api("workspace/archives")["archives"][0]["restored_db"] == copy
-    inside("truncate", "-s", "1024", "/tmp/axo-test/archives/" + archive + ".age")
-    api(restore, {**confirm, "confirm":archive}, status=409)
-    print("MCP project & revocation, provider gates, encrypted backup, isolated restore, corruption rejection OK")
+    if not previous:
+        missing = api("connection-units/" + flow + "/compile", {}, headers, 422)
+        assert missing["code"] == "flow.empty_graph"
+        for path in ["engine/backups", "nodes", "health/settings", "security/readiness", "franchises",
+                     "geo-assets/direct", "health/external-providers", "search?q=Test", "notifications/telegram"]:
+            api(path, headers=headers)
+        # No external calls. Use a disposable database for a real dump and restore.
+        confirm = {"password": login["password"]}
+        assert not api("workspace/telegram/status")["enabled"]
+        api("workspace/telegram/login", {}, status=409)
+        assert api("workspace/telegram")["can_manage"]
+        api("workspace/keys", headers={"X-Axottle-Project": "different"}, status=403)
+        key = api("workspace/keys", {**confirm, "days": 1, "label": "test"}, headers, 201)
+        bearer = {"Authorization": "Bearer " + key["token"]}
+        rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "flows"}}
+        api("workspace/mcp", rpc, status=401)
+        api("workspace/mcp", rpc, {**bearer, "Origin": "https://invalid.example"}, 403)
+        result = api("workspace/mcp", rpc, bearer)["result"]["content"][0]
+        assert set(json.loads(result["text"])[0]) == {"id", "name", "status"}
+        assert json.loads(result["text"])[0]["id"] == flow
+        assert api("workspace/mcp", {**rpc,"params":{"name":"apply"}}, bearer)["error"]["code"] == -32602
+        assert "token" not in api("workspace/keys", headers=headers)["keys"][0]
+        inside("psql","-XAt","-c","UPDATE core_mcp_access SET revoked_at=now()")
+        api("workspace/mcp", rpc, bearer, 401)
+        caps = api("engine/capabilities", headers=headers)
+        assert not api("workspace/fleet", headers=headers)["ready"]
+        assert not any(caps[k] for k in ("node_wizard", "fleet_enrollment", "cloud_init_campaign"))
+        assert not api("agent/fleet-enrollment", headers=headers)["available"]
+        assert not api("agent/cloud-init-campaign", headers=headers)["available"]
+        assert not api("engine/capabilities")["flow_edit"]
+        api("engine/capabilities", headers={"X-Axottle-Project": "different"}, status=403)
+        archives = api("workspace/archives")
+        assert caps["backup_run"] == archives["can_create"] == True
+        assert caps["backup_restore"] == archives["can_restore"] == True
+        api("workspace/fleet", {"node_ids":["x"]}, headers, 409)
+        archive = api("workspace/archives", confirm, status=201)["id"]
+        restore = "workspace/archives/" + archive + "/restore"
+        api(restore, {**confirm, "confirm":"wrong"}, status=400)
+        copy = api(restore, {**confirm, "confirm":archive}, status=201)["database"]
+        assert copy.startswith("axottle_restore_")
+        assert inside("psql", "-XAt", "-d", copy, "-c", "select count(*) from sessions") == "0"
+        assert inside("psql", "-XAt", "-d", copy, "-c", "select id from connection_bundles") == flow
+        assert api("workspace/archives")["archives"][0]["restored_db"] == copy
+        inside("truncate", "-s", "1024", "/tmp/axo-test/archives/" + archive + ".age")
+        api(restore, {**confirm, "confirm":archive}, status=409)
+        print("MCP project & revocation, provider gates, encrypted backup, isolated restore, corruption rejection OK")
     base = "connection-units/" + flow + "/"
     for path in ["resources", "graph", "versions", "configurator", "delivery", "xray-json"]:
         api(base + path, headers=headers)
     api(base + "delivery", headers={"X-Axottle-Project": "different"}, status=403)
+    baseline=api(base+"graph",headers=headers)
     inside("sh", "-ec", 'pid=$(cat /tmp/axo.pid); kill -TERM "$pid"')
     wait(lambda: inside("sh", "-c", 'kill -0 "$(cat /tmp/axo.pid)" 2>/dev/null || echo stopped') == "stopped")
+    if previous:
+        subprocess.run(["docker", "cp", str(binary), container + ":/tmp/axottle-core"],check=True)
+        subprocess.run(["docker","exec",container,"chmod","755","/tmp/axottle-core"],check=True)
     start()
     api("auth/login", login)
     if api("engine/capabilities")["engine"] != "embedded" or api(base + "delivery", headers=headers)["active"]:
         raise RuntimeError("unexpected engine or publication state")
+
+    original = api(base+"graph",headers=headers)
+    missing=api(base+'compile',{},headers,422)
+    assert missing["code"] == "flow.empty_graph"
+    if original!=baseline: raise RuntimeError("upgrade changed the stored draft")
+    if not api('engine/capabilities', headers=headers).get('flow_studio'):
+        raise RuntimeError("new editor capability missing")
+    if browser:
+        with tempfile.TemporaryDirectory() as folder:
+            secret = Path(folder)/'password'
+            secret.write_text(login['password'])
+            fixture = secrets.token_hex(18)
+            subprocess.run(['docker','cp',str(Path(__file__).with_name('test-remna-fixture.pl')),container+':/tmp/mock.pl'],check=True)
+            subprocess.run(['docker','exec',container,'chmod','444','/tmp/mock.pl'],check=True)
+            subprocess.run(['docker','exec','-du','postgres',container,'env','AXO_FIXTURE='+fixture,'perl','/tmp/mock.pl'],check=True)
+            for name in ['workspace','connections','directory','source-studio']:
+                subprocess.run(['node',str(Path(__file__).with_name('test-'+name+'.cjs'))],check=True,
+                    env={**os.environ,'AXOTTLE_TEST_REMNA_FIXTURE':fixture,'AXOTTLE_TEST_USER':login['username'],'AXOTTLE_TEST_PASSWORD_FILE':str(secret),'AXOTTLE_TEST_ORIGIN':origin})
+    if previous:
+        inside("sh","-ec",'kill -TERM "$(cat /tmp/axo.pid)"')
+        wait(lambda: inside("sh","-c",'kill -0 "$(cat /tmp/axo.pid)" 2>/dev/null || echo stopped') == "stopped")
+        subprocess.run(["docker","cp",str(previous),container+":/tmp/axottle-core"],check=True)
+        subprocess.run(["docker","exec",container,"chmod","755","/tmp/axottle-core"],check=True)
+        start()
+        api("auth/login",login)
+        if api(base+"graph",headers=headers)!=original:
+            raise RuntimeError("rollback changed the stored draft")
+        print('Upgrade and rollback passed',previous)
     print("Embedded Core passed setup, resource checks, project isolation and persisted draft after restart")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    binary = parser.parse_args().binary.resolve(strict=True)
+    parser.add_argument("--previous",type=Path)
+    parser.add_argument("--browser",action="store_true")
+    args=parser.parse_args()
+    binary = args.binary.resolve(strict=True)
     container = subprocess.check_output(["docker", "run", "--rm", "-d", "-p", "127.0.0.1::19864",
                                          "-e", "POSTGRES_PASSWORD", "postgres:17"], text=True,
                                          env={**os.environ, "POSTGRES_PASSWORD": secrets.token_hex(24)}).strip()
     try:
-        exercise(container, binary)
+        exercise(container, binary, args.previous, args.browser)
     finally:
         subprocess.run(["docker", "stop", "-t", "4", container], check=True, stdout=subprocess.DEVNULL)

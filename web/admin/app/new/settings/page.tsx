@@ -1,4 +1,5 @@
 "use client";
+import { Operations } from '@/components/new/operations/host';
 import { SignInMethods } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
 import { useAxoTheme } from "../theme";
@@ -81,6 +82,7 @@ export default function Settings() {
           "Panel preferences and appearance",
         )}
       />
+      {presentation.workspace_tools==='enabled' && <Operations/>}
       <div className="grid gap-5 lg:grid-cols-2">
         <Card>
           <CardHeader title={text("Общие настройки", "General preferences")} />

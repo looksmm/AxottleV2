@@ -66,6 +66,9 @@ func (a *APIPlane) handleRemnawaveFull(w http.ResponseWriter, r *http.Request) b
 		if len(parts) == 2 && agentIDPattern.MatchString(parts[0]) {
 			connID := parts[0]
 			switch parts[1] {
+			case "inspector":
+				a.inspectConnection(w, r, connID)
+				return true
 			case "overview":
 				if r.Method == http.MethodGet {
 					a.connectionOverview(w, r, connID)

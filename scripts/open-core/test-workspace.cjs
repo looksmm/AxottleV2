@@ -69,7 +69,8 @@ const { chromium } = require('playwright'),
       await btn('Подтвердить').click();
       await a.getByText('Мои ключи · 0', { exact: true }).waitFor();
       await a.goto('/new/nodes');
-      await btn('Массовые операции').click();
+      const embedded=await a.locator('meta[name="axottle-studio"]').count()
+      await btn(embedded?'Массовая установка':'Массовые операции').click();
       await a.locator('[data-engine-screen="nodes"]').waitFor();
       await a.waitForTimeout(430);
       if (out.size) throw Error([...out].join(' , '));

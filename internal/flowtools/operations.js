@@ -657,7 +657,10 @@ function opsSchedule(){
   if(!opsFrame)opsFrame=requestAnimationFrame(()=>{opsFrame=0;opsControls();});
 }
 // Standalone tests and legacy scripts can load the controls without a canvas.
+if(typeof document==='undefined'||document.querySelector?.('meta[name="axottle-studio"]')?.content!=='source'){
 if (typeof observer === 'undefined') new MutationObserver(opsSchedule).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-selected']});
 window.addEventListener('hashchange',opsSchedule);
 document.addEventListener?.('visibilitychange',opsSchedule);
 opsControls();
+
+}

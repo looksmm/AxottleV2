@@ -8,6 +8,8 @@ import "@/components/core.css";
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
     <AxoThemeProvider>
+      <meta name="axottle-studio" content="source" />
+      <link rel="stylesheet" href="/axottle-assets/operations.css" />
       <ToastProvider>
         <SessionProvider>
           <Shell>{children}</Shell>

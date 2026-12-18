@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
 
 
 NOTICE = re.compile(r'(?i)(?:licen[cs]e|copying|notice|copyright)(?:[._-].*)?')
@@ -137,9 +138,7 @@ def main():
     install_dependencies(ui, env)
     subprocess.run(['npm', 'run', 'build'], cwd=ui, env=env, check=True)
     output = ui / 'out'
-    for route in ['index.html', 'login.html', 'setup.html', 'new.html', 'new/projects.html', 'new/nodes.html', 'new/flows.html', 'new/accounts.html', 'new/settings.html', 'new/statuspage.html', 'new/geo-assets.html', 'new/audit-log.html', 'new/profile.html','new/backups.html','new/mcp.html','new/enrollment.html','new/connection-units.html','new/node-groups.html','new/connections.html']:
-        if not (output / route).is_file():
-            raise SystemExit('Public UI route was not built: ' + route)
+    subprocess.run([sys.executable, str(Path(__file__).with_name('check-screens.py')), str(output)], check=True)
     for file in output.rglob('*'):
         if file.is_symlink() or file.suffix == '.map':
             raise SystemExit('Unexpected symlink or source map in the public UI build.')

@@ -40,7 +40,7 @@ async function publishPoolRows(doc,live,report,write=opsWrite){
 const poolReview={key:'',seq:0,timer:null,manual:''};
 // The native editor also autosaves while blocks are dragged. Refresh the
 // counter silently for those writes, and open the list on explicit Save.
-if(typeof document!=='undefined')document.addEventListener('click',event=>{
+if(typeof document!=='undefined'&&(typeof document==='undefined'||document.querySelector?.('meta[name="axottle-studio"]')?.content!=='source'))document.addEventListener('click',event=>{
   if (document.querySelector?.('meta[name="axottle-studio"]')) return;
   const save=event.target.closest?.('main button');
   if(!save||save.closest('dialog,[role=dialog]')||!isTransitPoolView()||!/^Сохранить(?: пул| изменения)?$|^Save(?: pool| changes)?$/i.test(save.textContent.trim()))return;

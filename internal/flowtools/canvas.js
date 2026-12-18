@@ -134,8 +134,8 @@ function track(e){
   const g=e.target.closest?.('.react-flow__edge[data-id]');
   if(g) lastEdge={id:g.dataset.id,canvas:g.closest('.react-flow'),url:location.pathname};
 }
-document.addEventListener('pointerover',track,true);
-document.addEventListener('focusin',track,true);
+if(typeof document==='undefined'||document.querySelector?.('meta[name="axottle-studio"]')?.content!=='source'){document.addEventListener('pointerover',track,true);}
+if(typeof document==='undefined'||document.querySelector?.('meta[name="axottle-studio"]')?.content!=='source'){document.addEventListener('focusin',track,true);}
 function addEdgeAction(menu){
   const flow=location.pathname.match(flowPath)?.[1];
   if(!flowLinksEnabled || !flow || !lastEdge || lastEdge.url!==location.pathname || !lastEdge.canvas?.contains(menu)) return;
@@ -268,4 +268,4 @@ const observer=new MutationObserver(records=>{
 });
 
 
-observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['href','aria-selected']});visit(document.body);
+if(typeof document==='undefined'||document.querySelector?.('meta[name="axottle-studio"]')?.content!=='source'){observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['href','aria-selected']});visit(document.body);}

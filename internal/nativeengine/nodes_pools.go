@@ -1606,12 +1606,15 @@ func (a *APIPlane) handleUpdateNodeGroupGraph(w http.ResponseWriter, r *http.Req
 		return
 	}
 	graphMap := body
+	revision := strField(body, "revision")
 	if nested, ok := body["graph"].(map[string]any); hasKey(body, "graph") {
 		if !ok {
 			badPoolGraph(w)
 			return
 		}
 		graphMap = nested
+	} else {
+		delete(graphMap, "revision")
 	}
 	b, _ := json.Marshal(graphMap)
 	tx, err := a.db.BeginTx(r.Context(), nil)
@@ -1621,7 +1624,10 @@ func (a *APIPlane) handleUpdateNodeGroupGraph(w http.ResponseWriter, r *http.Req
 	}
 	defer tx.Rollback()
 
-	if _, err := tx.ExecContext(r.Context(), `UPDATE node_groups SET graph_json = $2::jsonb, updated_at = now() WHERE id = $1`, gid, string(b)); err != nil {
+	if _, ok := lockPool(w, r, tx, gid, projID, revision); !ok {
+		return
+	}
+	if _, err := tx.ExecContext(r.Context(), `UPDATE node_groups SET graph_json = $2::jsonb, updated_at = greatest(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id = $1`, gid, string(b)); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save pool graph"})
 		return
 	}

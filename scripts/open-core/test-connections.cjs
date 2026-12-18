@@ -8,7 +8,8 @@ const { randomUUID } = require('node:crypto');
   const origin = process.env.AXOTTLE_TEST_ORIGIN;
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   const b = await chromium.launch();
-  const credential = randomUUID();
+  const fixture = process.env.AXOTTLE_TEST_REMNA_FIXTURE;
+  const credential = fixture || randomUUID();
   const mock = http.createServer((req, res) => {
     if (req.headers.authorization !== 'Bearer ' + credential) {
       res.writeHead(401);
@@ -52,10 +53,16 @@ const { randomUUID } = require('node:crypto');
       await a.goto('/new/connections');
       await btn('Подключить панель').click();
       await field('Название').fill('RemnaFixture');
-      await field('URL API').fill('http://127.0.0.1:' + mock.address().port);
+      await field('URL API').fill('http://127.0.0.1:' + (fixture ? 19865 : mock.address().port));
       await field('Токен API').fill(credential);
       await btn('Сохранить').click();
       await a.getByText('Ожидает проверки', { exact: true }).waitFor();
+      if (await a.locator('meta[name="axottle-studio"]').count()) {
+        await btn('Инспектор Remnawave').click();
+        await btn('Сохранить расписание').click();
+        await btn('Подтвердить').click();
+        await a.getByText('Операция завершена', {exact:true}).waitFor();
+      }
       await btn('Проверить API').click();
       await a.getByText('Подключено', { exact: true }).waitFor();
       await btn('Синхронизировать').click();
