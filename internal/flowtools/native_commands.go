@@ -41,6 +41,20 @@ func (c NativeCommands) Compile(w http.ResponseWriter, r *http.Request, project,
 		log.Printf("compile flow=%s: %v", flow, err)
 		response(w, 503, map[string]string{"error": "Не удалось прочитать или собрать текущий черновик Flow."})
 	case !ok:
+		// A newly created canvas only has the gateway and Internet. Distinguish it
+		// from graphs that contain unsupported blocks without storing a fake plan.
+		var blank bool
+		if r.Method == http.MethodPost && c.Service.Database != nil {
+			err = c.Service.Database.QueryRowContext(r.Context(), `SELECT EXISTS(
+             SELECT FROM connection_bundles b JOIN flow_graphs g ON g.bundle_id=b.id AND g.version_id=b.draft_version_id
+             WHERE b.id=$1 AND b.project_id=$2 AND NOT EXISTS(
+               SELECT FROM flow_blocks f WHERE f.graph_id=g.id AND f.type NOT IN ('gateway_root','internet')
+             ))`, flow, project).Scan(&blank)
+			if err == nil && blank {
+				response(w, 422, map[string]string{"code": "flow.empty_graph", "error": "В черновике пока нет маршрута. Добавьте вход и соедините блоки в Flow Studio."})
+				return
+			}
+		}
 		response(w, 422, map[string]string{"code": "flow.unsupported_graph", "error": "Нет черновика или в схеме есть неподдерживаемые блоки. Проверьте входы и состав пулов."})
 	default:
 		w.Header().Set("X-Axottle-Compiler", "direct-go")

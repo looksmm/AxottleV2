@@ -14,6 +14,10 @@ func backupReader(op *Operator) bool {
 	return op != nil && (op.IsBootstrapSuperuser || op.GlobalProjects) && op.Can("backups.view")
 }
 
+func (a *APIPlane) fleetAvailable(op *Operator) bool {
+	return op.Can("nodes.operate") && op.Can("nodes.view") && a.Workspace != nil && a.Workspace.FleetReady()
+}
+
 func (a *APIPlane) workspaceRead(w http.ResponseWriter, r *http.Request) bool {
 	if a.HasEngine {
 		return false
@@ -42,11 +46,35 @@ func (a *APIPlane) workspaceRead(w http.ResponseWriter, r *http.Request) bool {
 	}
 	switch p {
 	case "/api/v1/engine/capabilities":
-		global := op.GlobalProjects || op.IsBootstrapSuperuser
-		fleet := op.Can("nodes.operate") && op.Can("nodes.view")
-		writeJSON(w, 200, map[string]any{"engine": "embedded", "mcp": op.Can("nodes.view") && op.Can("connection_units.view"), "flow_edit": op.Can("connection_units.edit"), "flow_apply": op.Can("connection_units.apply"),
-			"backup_history": backupReader(op), "backup_restore": global && op.Can("backups.view") && op.Can("backups.restore"), "backup_run": global && op.Can("backups.view") && op.Can("backups.manage"), "node_wizard": op.Can("nodes.create"),
-			"telegram_invite": false, "fleet_enrollment": fleet, "cloud_init_campaign": fleet, "onboarding": true, "onboarding_endpoint": "/api/v1/workspace/checklist"})
+		var run, restore bool
+		if backupReader(op) && a.Workspace != nil {
+			access, err := a.Workspace.ArchivesReady(r.Context(), op.ID, op.Can("backups.manage"), op.Can("backups.restore"))
+			if err != nil {
+				storageFailure(w)
+				return true
+			}
+			run, restore = access.CanCreate(), access.CanRestore()
+		}
+		project := false
+		if r.Header.Get("X-Axottle-Project") != "" {
+			id, ok := a.requireProject(w, r, op)
+			if !ok {
+				return true
+			}
+			if err := a.db.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT FROM projects WHERE id=$1)", id).Scan(&project); err != nil {
+				storageFailure(w)
+				return true
+			}
+			if !project {
+				writeJSON(w, 403, map[string]string{"error": "project access denied"})
+				return true
+			}
+		}
+		fleet := project && a.fleetAvailable(op)
+		wizard := project && canSetup(op) && a.install != nil && installOrigin.MatchString(a.install.origin) && a.install.bundle != nil
+		writeJSON(w, 200, map[string]any{"engine": "embedded", "mcp": project && op.Can("nodes.view") && op.Can("connection_units.view"), "flow_edit": project && op.Can("connection_units.edit"), "flow_apply": project && op.Can("connection_units.apply"),
+			"backup_history": backupReader(op), "backup_restore": restore, "backup_run": run, "node_wizard": wizard,
+			"telegram_invite": false, "fleet_enrollment": fleet, "cloud_init_campaign": fleet, "onboarding": project, "onboarding_endpoint": "/api/v1/workspace/checklist"})
 	case "/api/v1/engine/backups":
 		if !backupReader(op) {
 			writeJSON(w, 403, map[string]string{"error": "global backups.view permission required"})
@@ -76,8 +104,8 @@ func (a *APIPlane) workspaceRead(w http.ResponseWriter, r *http.Request) bool {
 		if p == "/api/v1/agent/cloud-init-campaign" {
 			kind = "cloud_init"
 		}
-		// A legacy token is evidence of a previous campaign, not authority to
-		// issue more credentials. Only the single-node installer can enroll here.
+		// This compatibility endpoint only reports older campaign tokens.
+		// Issuing per-node credentials is handled by the workspace service.
 		var count int
 		var expiry sql.NullTime
 		err := a.db.QueryRowContext(r.Context(), `SELECT count(*),max(expires_at) FROM agent_enrollment_tokens
@@ -86,7 +114,7 @@ func (a *APIPlane) workspaceRead(w http.ResponseWriter, r *http.Request) bool {
 			storageFailure(w)
 			return true
 		}
-		state := map[string]any{"available": op.Can("nodes.operate"), "campaign": nil, "legacy_tokens": count, "endpoint": "/api/v1/workspace/fleet"}
+		state := map[string]any{"available": a.fleetAvailable(op), "campaign": nil, "legacy_tokens": count, "endpoint": "/api/v1/workspace/fleet"}
 		if expiry.Valid {
 			state["last_expiry"] = expiry.Time
 		}

@@ -1,5 +1,16 @@
 // The same React tree, project scope and shared controls as the host application.
-export function createWorkspace({ React, Button, Input, Field, Modal, current, mode, History }) {
+export function createWorkspace({
+  React,
+  Button,
+  Input,
+  Field,
+  Modal,
+  current,
+  mode,
+  History,
+  Connections = null,
+  embedded = false,
+}) {
   const { useState, useEffect } = React;
   const date = (value) =>
     new Date(value).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
@@ -35,6 +46,18 @@ export function createWorkspace({ React, Button, Input, Field, Modal, current, m
     const data = await res.json().catch(() => null);
     if (!res.ok || !data) throw Error(data?.error || 'Панель не ответила. Обновите страницу.');
     return data;
+  }
+  function archiveIssue(issue) {
+    return (
+      {
+        permission: 'Не хватает прав на эту операцию.',
+        createdb: 'Для восстановления в отдельную базу нужна роль PostgreSQL с правом CREATEDB.',
+        pg_restore: 'Установите pg_restore на сервере панели.',
+        pg_dump: 'Установите pg_dump на сервере панели.',
+        archive_storage: 'Проверьте каталог данных и ключ установки.',
+        postgres_uri: 'Укажите подключение к PostgreSQL в формате URI.',
+      }[issue] || 'Проверьте права и настройки PostgreSQL.'
+    );
   }
   function Copy({ value, label = 'Скопировать' }) {
     const [msg, set] = useState('');
@@ -219,15 +242,15 @@ export function createWorkspace({ React, Button, Input, Field, Modal, current, m
       if (!data) return null;
       const titles = {
         connections: 'Подключить Remnawave',
-        nodes: 'Зарегистрировать агента',
+        nodes: 'Проверить связь с агентом',
         flows: 'Опубликовать первый Flow',
         totp: 'Включить двухфакторную защиту',
       };
       const href = {
         connections: '/new/connections',
         nodes: '/new/nodes',
-        flows: '/new/connection-units',
-        totp: '/new/settings?tab=accounts',
+        flows: embedded ? '/new/connection-units' : '/new/connection-units?section=flows',
+        totp: embedded ? '/new/profile' : '/new/settings?tab=accounts',
       };
       return (
         <details className="axo-ext-card mt-4" data-engine-screen="checklist">
@@ -346,10 +369,10 @@ export function createWorkspace({ React, Button, Input, Field, Modal, current, m
                 </Button>
               )}
               <div className="axo-studio-bar">
-                <a className="axo-action" href="/new/settings?tab=accounts">
+                <a className="axo-action" href={embedded ? '/new/profile' : '/new/settings?tab=accounts'}>
                   Учётные записи и 2FA
                 </a>
-                <a className="axo-action" href="/new/settings?tab=telegram">
+                <a className="axo-action" href={embedded ? '/new/settings' : '/new/settings?tab=telegram'}>
                   Настроить уведомления
                 </a>
               </div>
@@ -435,7 +458,7 @@ export function createWorkspace({ React, Button, Input, Field, Modal, current, m
                   Создать копию
                 </Button>
               ) : (
-                <p>Для создания копий нужны pg_dump и право управления архивами.</p>
+                <p>{archiveIssue(data.create_issue)}</p>
               )}
               {data.archives.map((item) => (
                 <div key={item.id} className="space-y-2">
@@ -468,12 +491,7 @@ export function createWorkspace({ React, Button, Input, Field, Modal, current, m
                   )}
                 </div>
               ))}
-              {!data.can_restore && (
-                <p>
-                  Для восстановления нужны pg_restore, право восстановления и разрешение PostgreSQL на
-                  создание баз.
-                </p>
-              )}
+              {!data.can_restore && <p>{archiveIssue(data.restore_issue)}</p>}
             </section>
             <History key={tick} />
           </>
@@ -631,6 +649,7 @@ export function createWorkspace({ React, Button, Input, Field, Modal, current, m
   }
   function Scoped() {
     const project = React.useSyncExternalStore(subscribe, scope, scope);
+    if (mode === 'connections' && project) return <Connections key={project} project={project} />;
     return project ? <Panel key={project} project={project} /> : <p>Выберите проект.</p>;
   }
   if (mode === 'login') return Login;
@@ -641,6 +660,6 @@ export function createWorkspace({ React, Button, Input, Field, Modal, current, m
           <Scoped />
         </Modal>
       ) : null;
-  if (mode === 'mcp' || mode === 'home') return Scoped;
+  if (mode === 'mcp' || mode === 'home' || mode === 'connections') return Scoped;
   return Panel;
 }

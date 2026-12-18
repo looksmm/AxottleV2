@@ -1,4 +1,5 @@
 "use client";
+import {ProjectChecklist} from "@/components/new/workspace/embedded";
 import Link from "next/link";
 import { usePresentation } from "@/lib/presentation";
 import { FolderOpen, ShieldCheck, UsersRound } from "lucide-react";
@@ -60,6 +61,7 @@ export default function Overview() {
           </Link>
         </Card>
       </div>
+      <ProjectChecklist/>
       {can("accounts.manage") && (
         <Card className="mt-5">
           <CardHeader

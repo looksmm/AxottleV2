@@ -1223,7 +1223,7 @@ func (a *APIPlane) handleRemnawaveSync(w http.ResponseWriter, r *http.Request, c
 	if !allowed {
 		return
 	}
-	cid, apiURL, token, err := a.resolveRemnawaveConn(r.Context(), pid, connID)
+	cid, apiURL, token, revision, err := a.remnaSnapshot(r.Context(), pid, connID)
 	if err != nil || apiURL == "" {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "connection not found"})
 		return
@@ -1245,7 +1245,7 @@ func (a *APIPlane) handleRemnawaveSync(w http.ResponseWriter, r *http.Request, c
 		list, valid := value.([]any)
 		if err == nil && code == 200 && valid {
 			if resource.path == "/api/nodes" {
-				_, err = a.saveRemnawaveNodes(r.Context(), pid, cid, list)
+				_, err = a.saveRemnawaveNodes(r.Context(), pid, cid, list, revision)
 			}
 			if err == nil {
 				out[resource.field] = len(list)
@@ -1264,7 +1264,11 @@ func (a *APIPlane) handleRemnawaveSync(w http.ResponseWriter, r *http.Request, c
 	}
 	var lastSync sql.NullTime
 	err = a.db.QueryRowContext(r.Context(), `UPDATE remnawave_connections SET status=CASE WHEN $3 THEN 'connected' ELSE 'error' END,
-		last_sync_at=CASE WHEN $3 THEN now() ELSE last_sync_at END,last_test_at=now() WHERE id=$1 AND project_id=$2 RETURNING last_sync_at`, cid, pid, success).Scan(&lastSync)
+		last_sync_at=CASE WHEN $3 THEN now() ELSE last_sync_at END,last_test_at=now() WHERE id=$1 AND project_id=$2 AND xmin::text=$4 RETURNING last_sync_at`, cid, pid, success, revision).Scan(&lastSync)
+	if err == sql.ErrNoRows {
+		connectionChanged(w)
+		return
+	}
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "sync result could not be saved"})
 		return

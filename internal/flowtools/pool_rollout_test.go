@@ -61,7 +61,7 @@ func TestPoolPublicationGuards(t *testing.T) {
 }
 
 func TestPoolRolloutAccessAndMembership(t *testing.T) {
-	db := engineFixture(t, "connection_bundles connection_bundle_versions flow_graphs flow_blocks flow_edges flow_compile_plans node_groups node_group_members nodes node_ips agents node_config_contributions core_flow_apply_operations system_settings health_unit_status connection_bundle_nodes")
+	db := engineFixture(t, "connection_bundles connection_bundle_versions flow_graphs flow_blocks flow_edges flow_compile_plans flow_balancers node_groups node_group_members nodes node_ips agents node_config_contributions core_flow_apply_operations system_settings health_unit_status connection_bundle_nodes")
 	api := nativeengine.NewAPIPlane(db, nil)
 	service := LocalReality{Database: db}
 	fixtureSQL(t, db, `INSERT INTO node_groups(id,project_id,type,name) VALUES ('pool','project','transit_pool','Pool');

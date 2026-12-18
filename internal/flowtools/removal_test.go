@@ -54,6 +54,12 @@ func TestRemovalDraftAndPoint(t *testing.T) {
 			t.Fatalf("project isolation %s %d", path, w.Code)
 		}
 	}
+	flow := call("GET", unit, "", 200)
+	edit := fmt.Sprintf(`{"name":"Other","expected_updated_at":"%s"}`, flow["updated_at"])
+	call("PATCH", unit, edit, 200)
+	call("PATCH", unit, edit, 409)
+	call("PATCH", unit, `{"name":"  "}`, 400)
+	call("PATCH", unit, fmt.Sprintf(`{"name":%q}`, flow["name"]), 200)
 	first := call("GET", pool, "", 200)
 	if first["flow_usage_count"] != float64(1) {
 		t.Fatal(first)
@@ -75,6 +81,13 @@ func TestRemovalDraftAndPoint(t *testing.T) {
 	}
 	fixtureSQL(t, db, `UPDATE connection_bundles SET active_version_id=NULL`)
 	call("DELETE", pool+"?revision="+first["revision"].(string), "", 409)
+	call("DELETE", pool, "", 409)
+	fixtureSQL(t, db, `INSERT INTO flow_balancers (id,name,node_group_id,project_id) VALUES('b','B','point','project')`)
+	if d := call("GET", pool, "", 200); d["balancer_usage_count"] != float64(1) {
+		t.Fatal(d)
+	}
+	call("DELETE", pool+"?revision="+after["revision"].(string), "", 409)
+	fixtureSQL(t, db, `DELETE FROM flow_balancers WHERE id='b'`)
 	call("DELETE", pool+"?revision="+after["revision"].(string), "", 200)
 	call("GET", pool, "", 404)
 	var updated time.Time

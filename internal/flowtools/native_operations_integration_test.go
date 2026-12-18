@@ -13,7 +13,7 @@ import (
 )
 
 func TestNativeOperationResults(t *testing.T) {
-	db := engineFixture(t, `nodes agents node_current_status node_ips node_domains node_groups node_group_members
+	db := engineFixture(t, `nodes agents node_current_status node_ips node_domains flow_balancers node_groups node_group_members
  node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks node_network_state
  external_probe_results external_probe_providers connection_bundle_versions synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions flow_blocks flow_graphs
  decoy_site_templates decoy_site_deployments geo_asset_assignments security_profiles integrations agent_update_rollouts

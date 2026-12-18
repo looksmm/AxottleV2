@@ -49,7 +49,9 @@ def exercise(container, binary):
         with res:
             if res.status != status:
                 raise RuntimeError(f"{path} returned {res.status}, expected {status}")
-            return json.loads(res.read()) if status == 200 or status == 201 else None
+            if status in (200, 201) or res.headers.get_content_type() == "application/json":
+                return json.load(res)
+            return None
 
     def start():
         subprocess.run(["docker", "exec", "-du", "postgres", container, "env",
@@ -71,6 +73,8 @@ def exercise(container, binary):
     project = api("projects", {"name": "Stage"})["id"]
     headers = {"X-Axottle-Project": project}
     flow = api("connection-units", {"name": "Test"}, headers, 201)["id"]
+    missing = api("connection-units/" + flow + "/compile", {}, headers, 422)
+    assert missing["code"] == "flow.empty_graph"
     for path in ["engine/backups", "nodes", "health/settings", "security/readiness", "franchises",
                  "geo-assets/direct", "health/external-providers", "search?q=Test", "notifications/telegram"]:
         api(path, headers=headers)
@@ -92,7 +96,16 @@ def exercise(container, binary):
     assert "token" not in api("workspace/keys", headers=headers)["keys"][0]
     inside("psql","-XAt","-c","UPDATE core_mcp_access SET revoked_at=now()")
     api("workspace/mcp", rpc, bearer, 401)
+    caps = api("engine/capabilities", headers=headers)
     assert not api("workspace/fleet", headers=headers)["ready"]
+    assert not any(caps[k] for k in ("node_wizard", "fleet_enrollment", "cloud_init_campaign"))
+    assert not api("agent/fleet-enrollment", headers=headers)["available"]
+    assert not api("agent/cloud-init-campaign", headers=headers)["available"]
+    assert not api("engine/capabilities")["flow_edit"]
+    api("engine/capabilities", headers={"X-Axottle-Project": "different"}, status=403)
+    archives = api("workspace/archives")
+    assert caps["backup_run"] == archives["can_create"] == True
+    assert caps["backup_restore"] == archives["can_restore"] == True
     api("workspace/fleet", {"node_ids":["x"]}, headers, 409)
     archive = api("workspace/archives", confirm, status=201)["id"]
     restore = "workspace/archives/" + archive + "/restore"

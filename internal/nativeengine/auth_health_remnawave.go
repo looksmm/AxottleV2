@@ -826,7 +826,7 @@ func (a *APIPlane) handleListRemnawaveConnections(w http.ResponseWriter, r *http
 		return
 	}
 	rows, err := a.db.QueryContext(r.Context(), `
-		SELECT id, name, api_url, coalesce(status,'unknown'), last_test_at, last_sync_at, created_at, coalesce(project_id,'')
+		SELECT id,xmin::text, name, api_url, CASE WHEN status='connected' AND last_test_at IS NULL AND last_sync_at IS NULL THEN 'pending' ELSE coalesce(status,'unknown') END, last_test_at, last_sync_at, created_at, coalesce(project_id,'')
 		FROM remnawave_connections
 		WHERE ($1 = '' OR project_id = $1)
 		ORDER BY created_at ASC`, pid)
@@ -837,16 +837,17 @@ func (a *APIPlane) handleListRemnawaveConnections(w http.ResponseWriter, r *http
 	defer rows.Close()
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		var id, name, apiURL, status, projID string
+		var id, revision, name, apiURL, status, projID string
 		var lastTest, lastSync sql.NullTime
 		var created time.Time
-		if err := rows.Scan(&id, &name, &apiURL, &status, &lastTest, &lastSync, &created, &projID); err != nil {
+		if err := rows.Scan(&id, &revision, &name, &apiURL, &status, &lastTest, &lastSync, &created, &projID); err != nil {
 			rows.Close()
 			storageFailure(w)
 			return
 		}
 		item := map[string]any{
 			"id":         id,
+			"revision":   revision,
 			"name":       name,
 			"api_url":    apiURL,
 			"status":     status,
@@ -867,7 +868,7 @@ func (a *APIPlane) handleListRemnawaveConnections(w http.ResponseWriter, r *http
 	}
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"connections": list, "items": list})
+	writeJSON(w, http.StatusOK, map[string]any{"connections": list, "items": list, "can_manage": op.Can("remnawave.manage")})
 }
 
 func (a *APIPlane) handleGetRemnawaveConnection(w http.ResponseWriter, r *http.Request, connID string) {
@@ -883,7 +884,7 @@ func (a *APIPlane) handleGetRemnawaveConnection(w http.ResponseWriter, r *http.R
 	var lastTest, lastSync sql.NullTime
 	var created time.Time
 	err := a.db.QueryRowContext(r.Context(), `
-		SELECT name, api_url, coalesce(status,'unknown'), last_test_at, last_sync_at, created_at, coalesce(project_id,'')
+		SELECT name, api_url, CASE WHEN status='connected' AND last_test_at IS NULL AND last_sync_at IS NULL THEN 'pending' ELSE coalesce(status,'unknown') END, last_test_at, last_sync_at, created_at, coalesce(project_id,'')
 		FROM remnawave_connections WHERE id = $1`, connID,
 	).Scan(&name, &apiURL, &status, &lastTest, &lastSync, &created, &projID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -948,13 +949,17 @@ func (a *APIPlane) handleRemnawaveRuntime(w http.ResponseWriter, r *http.Request
 		FROM remnawave_runtimes WHERE connection_id = $1`, connID,
 	).Scan(&execMode, &st, &composeFile, &projDir, &projName, &pgCont, &pgDB, &pgUser, &pgHost, &pgPort, &dbSrc, &appRaw, &discAt, &lastErr)
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	if errors.Is(err, sql.ErrNoRows) {
+		var status string
+		if err = a.db.QueryRowContext(r.Context(), `SELECT CASE WHEN status='connected' AND last_test_at IS NULL AND last_sync_at IS NULL THEN 'pending' ELSE status END FROM remnawave_connections WHERE id=$1`, connID).Scan(&status); err != nil {
+			storageFailure(w)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"connection_id": connID, "status": status, "execution_mode": "api", "app_containers": []any{}})
+		return
+	}
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"connection_id":  connID,
-			"status":         "connected",
-			"execution_mode": "api",
-			"app_containers": []any{},
-		})
+		storageFailure(w)
 		return
 	}
 	apps := []any{}

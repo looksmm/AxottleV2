@@ -11,7 +11,14 @@ const page = (route, hash) => [
   '_next/static/chunks/app/' + route + '/page-' + hash.slice(0, 16) + '.js',
   hash,
 ];
+const list = require('./flow-actions.cjs');
+const connections = [
+  '_next/static/chunks/app/new/connections/page-e2bf25992fa4d81c.js',
+  '87e9800187c16143f688a722c62fb2a2a4b356f5ce2920b5ec15ed9593210fe6',
+];
 const shared = {
+  connections,
+  actions: list.listPage,
   home: page('new', 'a6a5284087fd99af9cafb9b585393654ca1c56ddd609917d41c7ccdcf9f488f9'),
   nodes: page('new/nodes', '4fae91a2fadbb0516ecb42fe28ccf21417a40c7985487d16a03ed74e3742e1d1'),
   login: page('login', '5775eca9f6c5350a4bb24b1f5e77393020c24e6a500a972858b9a36a04b7ed8e'),
@@ -37,11 +44,50 @@ function compile(fileName) {
   if (result.diagnostics?.length) throw Error('Invalid JSX in ' + fileName);
   return result.outputText;
 }
-const code = compile('backups/history.jsx') + '\n' + compile('workspace/tools.jsx');
+const code =
+  compile('workspace/connections.jsx') +
+  '\n' +
+  compile('backups/history.jsx') +
+  '\n' +
+  compile('workspace/tools.jsx');
 const asset =
   '_next/static/chunks/axottle-tools-' +
   crypto.createHash('sha256').update(code).digest('hex').slice(0, 16) +
   '.js';
+// Replace the entire retired inspector page module. Leave the export's
+// shared chunk modules and its route registration untouched.
+function bindConnections(s) {
+  const tree = ts.createSourceFile('connections.js', s, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const matches = [];
+  function visit(n) {
+    if (ts.isPropertyAssignment(n) && n.name.getText(tree) === '0x176d3' && ts.isArrowFunction(n.initializer))
+      matches.push(n.initializer);
+    else ts.forEachChild(n, visit);
+  }
+  visit(tree);
+  if (matches.length !== 1) throw Error('Missing connections module');
+  const fn = matches[0];
+  const source = `(module,exports,load)=>{
+    'use strict';
+    load.r(exports);
+    load.d(exports,{default:()=>ConnectionsPage});
+    let Screen;
+    function ConnectionsPage(){
+      const React=load(0x2f53);
+      if(!Screen){
+        const fields=load(0x11449);
+        const controls={React,Button:load(0x419f).$,Field:fields.zB,Input:fields.pd,Modal:load(0x17683).lG};
+        Screen=React.lazy(()=>import('/${asset}').then(m=>({default:m.createWorkspace({
+          ...controls,Connections:m.createConnections(controls),mode:'connections',current:load(0x97e4).vA,
+        })})));
+      }
+      return React.createElement(React.Suspense,{fallback:null},React.createElement(Screen));
+    }
+  }`;
+  const result = s.slice(0, fn.getStart(tree)) + source + s.slice(fn.end);
+  new vm.Script(result);
+  return result;
+}
 const bindings = {
   home: ['_0x48aeb1', '_0x477945'],
   auth: ['_0x4fb717', '_0x420c0b'],
@@ -51,6 +97,8 @@ const bindings = {
   nodes: ['_0x508a03', '_0x102b8a'],
 };
 function adapt(mode, s) {
+  if (mode === 'connections') return bindConnections(s);
+  if (mode === 'actions') return list.upgrade(s);
   const [load, fn] = bindings[mode];
   function at(a) {
     const i = s.indexOf(a);
@@ -136,4 +184,40 @@ function upgrade(root, dest) {
   });
   emit(dest);
 }
-module.exports = { shared, previous, asset, adapt, emit, upgrade };
+const oldTools = '_next/static/chunks/axottle-tools-fd68649406fed887.js';
+const from121 = {
+  connections,
+  actions: list.listPage,
+  login: page('login', '40d182fb8cae3f97206b245ed4566baea0afe84ed077d4e564275bb8c6af1c71'),
+  home: page('new', '80db99fc2fdd949325fe096ddc34c40934813dc1b910531a5387c41838bd3c26'),
+  nodes: page('new/nodes', '6458915a305fe8fcf097c667160fc628b64f981738b5db8590c2cd8230127d4f'),
+  mcp: page('new/mcp', '073ef854fadc711d14590267964e790b1413e8587255b2f0ea000138a2f1180c'),
+  backups: page('new/backups', 'af424a6ecf2f1e453b62742c7e201d6dd2e9b714b18505660df1df3e92669d15'),
+  auth: page('new/settings', '21a522b6fa99e12f26d177889c98c9f8fd079140ff1bc819c9af9f3fcbe3b70b'),
+};
+function upgrade121(root, dest) {
+  const hash = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(path.join(root, oldTools)))
+    .digest('hex');
+  if (hash !== 'fd68649406fed88744460a4aad75e2ff9969d65ed4b2b328c3f56b2fb87f9585')
+    throw Error('Different workspace module');
+  prepareExport(root, dest, {
+    required: 'new/connection-units/_.html',
+    removed: [oldTools],
+    inputs: from121,
+    clientModule: true,
+    studio: true,
+    forbidden: /function FlowActions\(\{ item,/,
+    transform(name, s) {
+      if (name === 'connections') return bindConnections(s);
+      if (name === 'actions') return list.upgrade(s);
+      if (!s.includes(oldTools)) throw Error('Missing workspace import');
+      const next = s.replaceAll(oldTools, asset);
+      new vm.Script(next);
+      return next;
+    },
+  });
+  emit(dest);
+}
+module.exports = { oldTools, upgrade121, shared, previous, asset, adapt, emit, upgrade };

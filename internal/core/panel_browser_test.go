@@ -60,7 +60,7 @@ func TestFlowBrowser(t *testing.T) {
 	if err := os.WriteFile(file, res.Body.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), "node", "--test", "../../scripts/open-core/flow-relay.test.cjs")
+	cmd := exec.CommandContext(t.Context(), "node", "--test", "../../scripts/open-core/flow-relay.test.cjs", "../../scripts/open-core/flow-actions.test.cjs")
 	cmd.Env = append(os.Environ(), "AXOTTLE_CLIENT_MODULE="+file, "AXOTTLE_TEST_BROWSER=1")
 	if raw, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, raw)

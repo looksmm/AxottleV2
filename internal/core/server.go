@@ -27,6 +27,7 @@ import (
 
 	"github.com/looksmm/axottle/internal/applyreceipt"
 	"github.com/looksmm/axottle/internal/authhttp"
+	"github.com/looksmm/axottle/internal/coredata"
 	"github.com/looksmm/axottle/internal/enginebridge"
 	"github.com/looksmm/axottle/internal/flowtools"
 	"github.com/looksmm/axottle/internal/geoassets"
@@ -130,6 +131,7 @@ func New(cfg Config) (*Server, error) {
 		s.maintenanceCancel = mCancel
 		s.agentPlane.StartMaintenance(mCtx)
 		s.apiPlane = nativeengine.NewAPIPlane(s.database, s.agentPlane)
+		s.apiPlane.Workspace, _ = cfg.Application.(coredata.WorkspaceRuntime)
 		s.apiPlane.Secrets = cfg.Secrets
 		s.apiPlane.FlowRemoval = s.localReality.RemoveFlow
 		s.apiPlane.HasEngine = s.engine != nil

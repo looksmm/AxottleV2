@@ -6,7 +6,8 @@ import {
   Activity,
   Archive,
   KeyRound,
-  ServerCog,
+  Network,
+  Cable,
   Globe2,
   QrCode,
   Store,
@@ -71,12 +72,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
       ? [{ href: "/new/franchises", label: text("Франшизы", "Franchises"), icon: Store }] : []),
     ...(session.can("statuspage.view")
       ? [{ href: "/new/statuspage", label: "Statuspage", icon: Activity }] : []),
-    ...(presentation.node_agents === "enabled" && session.can("nodes.view")
+    ...((presentation.node_agents === "enabled" || presentation.workspace_tools==="enabled") && session.can("nodes.view")
       ? [{ href: "/new/nodes", label: text("Ноды", "Nodes"), icon: Server }] : []),
     ...(presentation.flow_archives === "enabled" && session.can("connection_units.view")
       ? [{ href: "/new/flows", label: text("Архив Flow", "Flow archive"), icon: Workflow }] : []),
-    ...(presentation.workspace_tools==="enabled" && session.can("nodes.operate") && session.can("nodes.view")
-      ? [{href:"/new/enrollment",label:text("Установка агентов","Agent enrollment"),icon:ServerCog}]:[]),
+    ...(presentation.workspace_tools==="enabled" && session.can("remnawave.view")
+      ? [{href:"/new/connections",label:"Remnawave",icon:Cable}]:[]),
+    ...(presentation.workspace_tools==="enabled" && session.can("connection_units.view")
+      ? [{href:"/new/connection-units",label:"Flow",icon:Workflow},
+         {href:"/new/node-groups",label:text("Внутренние точки","Internal points"),icon:Network}]:[]),
     ...(presentation.workspace_tools==="enabled" && session.can("nodes.view") && session.can("connection_units.view")
       ? [{href:"/new/mcp",label:"MCP",icon:KeyRound}]:[]),
     ...(presentation.workspace_tools==="enabled" && session.can("backups.view")

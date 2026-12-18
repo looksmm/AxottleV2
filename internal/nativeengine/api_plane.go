@@ -23,6 +23,7 @@ import (
 
 	"github.com/looksmm/axottle/internal/agenttasks"
 	"github.com/looksmm/axottle/internal/auth"
+	"github.com/looksmm/axottle/internal/coredata"
 	"github.com/looksmm/axottle/internal/statuspage"
 )
 
@@ -72,6 +73,7 @@ func (o *Operator) CanAccessProject(projectID string) bool {
 // Postgres (auth/me, projects, node agent, task queue async/sync, metrics, services)
 // so core requests no longer depend on the closed Axottle Engine.
 type APIPlane struct {
+	Workspace     coredata.WorkspaceRuntime
 	PointJSON     *pointjson.Service
 	Commands      FlowCommands
 	FlowRemoval   func(http.ResponseWriter, *http.Request, string, string, string, bool)

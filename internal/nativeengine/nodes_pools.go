@@ -1249,12 +1249,18 @@ const poolReferences = `
  THEN o.source_graph->'blocks' ELSE '[]'::jsonb END) x WHERE o.status='reconciliation_required'`
 
 const poolSelect = `SELECT g.id,g.name,coalesce(g.description,''),coalesce(g.type,'logical'),coalesce(g.policy_json::text,'{}'),coalesce(g.graph_json::text,'{}'),coalesce(g.project_id,''),g.created_at,g.updated_at,
- coalesce(m.items,'[]'::jsonb),coalesce(m.eligible,0),coalesce(m.healthy,0),coalesce(usage.count,0)
+ coalesce(m.items,'[]'::jsonb),coalesce(m.eligible,0),coalesce(m.healthy,0),coalesce(usage.count,0),
+ (SELECT count(*) FROM flow_balancers b WHERE b.node_group_id=g.id)
  FROM node_groups g
  LEFT JOIN (
  SELECT m.group_id,jsonb_agg(jsonb_build_object('node_id',m.node_id,'enabled',m.enabled,'drained',m.drained,'priority',m.priority,'weight',m.weight,'node_name',coalesce(n.name,''),'ip',coalesce(n.ip,''),'domain',coalesce(n.domain,''),'agent_status',coalesce(a.status,'offline')) ORDER BY m.priority,n.name,m.node_id) AS items,
  count(*) FILTER(WHERE m.enabled AND NOT m.drained) AS eligible,count(*) FILTER(WHERE m.enabled AND NOT m.drained AND a.status='online') AS healthy
- FROM node_group_members m LEFT JOIN nodes n ON n.id=m.node_id LEFT JOIN agents a ON a.node_id=m.node_id GROUP BY m.group_id
+ FROM node_group_members m LEFT JOIN nodes n ON n.id=m.node_id LEFT JOIN LATERAL (
+     SELECT CASE WHEN status='online' AND (last_heartbeat_at IS NULL OR
+        last_heartbeat_at NOT BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds')
+        THEN 'offline' ELSE status END AS status FROM agents
+     WHERE node_id=m.node_id AND role='node' ORDER BY last_heartbeat_at DESC NULLS LAST,created_at DESC,id LIMIT 1
+ ) a ON true GROUP BY m.group_id
  ) m ON m.group_id=g.id
  LEFT JOIN (SELECT gid,count(DISTINCT bundle_id) AS count FROM (` + poolReferences + `) refs GROUP BY gid) usage ON usage.gid=g.id `
 
@@ -1265,8 +1271,8 @@ func scanPool(row taskScanner) (map[string]any, string, error) {
 	var gid, name, desc, typ, polRaw, graphRaw, projID string
 	var created, updated time.Time
 	var membersRaw []byte
-	var eligibleCount, healthyCount, usageCount int
-	err := row.Scan(&gid, &name, &desc, &typ, &polRaw, &graphRaw, &projID, &created, &updated, &membersRaw, &eligibleCount, &healthyCount, &usageCount)
+	var eligibleCount, healthyCount, usageCount, balancers int
+	err := row.Scan(&gid, &name, &desc, &typ, &polRaw, &graphRaw, &projID, &created, &updated, &membersRaw, &eligibleCount, &healthyCount, &usageCount, &balancers)
 	if err != nil {
 		return nil, "", err
 	}
@@ -1302,6 +1308,7 @@ func scanPool(row taskScanner) (map[string]any, string, error) {
 		"healthy_runtime_members": healthyCount,
 		"usage_count":             usageCount,
 		"flow_usage_count":        usageCount,
+		"balancer_usage_count":    balancers,
 		"revision":                revision,
 		"created_at":              created,
 		"updated_at":              updated,
@@ -1318,7 +1325,7 @@ func (a *APIPlane) handleListNodeGroups(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
-	rows, err := a.db.QueryContext(r.Context(), poolSelect+"WHERE ($1='' OR g.project_id=$1 OR g.project_id IS NULL) ORDER BY g.name,g.id", pid)
+	rows, err := a.db.QueryContext(r.Context(), poolSelect+"WHERE g.project_id=$1 ORDER BY g.name,g.id", pid)
 	if err != nil {
 		storageFailure(w)
 		return
@@ -1667,16 +1674,16 @@ func (a *APIPlane) handleDeleteNodeGroup(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, 409, map[string]string{"error": "project busy", "code": "pool.busy"})
 		return
 	}
-	doc, ok := lockPool(w, r, tx, gid, projID, r.URL.Query().Get("revision"))
+	revision := strings.TrimSpace(r.URL.Query().Get("revision"))
+	if revision == "" {
+		writeJSON(w, 409, map[string]string{"error": "pool revision required", "code": "pool.changed"})
+		return
+	}
+	doc, ok := lockPool(w, r, tx, gid, projID, revision)
 	if !ok {
 		return
 	}
-	var bound bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM flow_balancers WHERE node_group_id=$1)`, gid).Scan(&bound); err != nil {
-		storageFailure(w)
-		return
-	}
-	if bound || doc["flow_usage_count"] != 0 {
+	if doc["balancer_usage_count"] != 0 || doc["flow_usage_count"] != 0 {
 		writeJSON(w, 409, map[string]string{"error": "pool in use", "code": "pool.in_use"})
 		return
 	}

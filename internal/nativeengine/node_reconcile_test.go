@@ -50,7 +50,7 @@ func TestManagedProfileSnapshot(t *testing.T) {
 		for _, node := range []string{"one", "two"} {
 			rows = append(rows, map[string]any{"uuid": node, "configProfile": map[string]any{"activeConfigProfileUuid": value}})
 		}
-		if _, err := a.saveRemnawaveNodes(t.Context(), "p", "c", rows); err != nil {
+		if _, err := a.saveRemnawaveNodes(t.Context(), "p", "c", rows, ""); err != nil {
 			t.Fatal(err)
 		}
 		var got string

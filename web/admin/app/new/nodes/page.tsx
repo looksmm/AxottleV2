@@ -17,7 +17,14 @@ type AgentUpdate = { id: string; previous: string; target: string; state: string
 type Node = { updater_ready: boolean; available_agent?: string; update?: AgentUpdate; id: string; name: string; status: string; last_seen_at: string | null; agent_version: string; can_check_xray: boolean; xray_check?: XrayCheck };
 type Invitation = { enrollment_token: string; expires_at: string };
 
+import { Directory } from "@/components/new/workspace/directory";
+import { usePresentation } from "@/lib/presentation";
 export default function Nodes() {
+  const {workspace_tools}=usePresentation();
+  return workspace_tools==="enabled"?<Directory kind="nodes"/>:<ArchiveNodes/>;
+}
+
+function ArchiveNodes() {
   const { project } = useSession(), t = useText();
   return project ? <ProjectNodes key={project.id} project={project.id} /> : <PageHeader title={t("Выберите проект", "Select a project")} />;
 }

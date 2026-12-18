@@ -10,6 +10,7 @@ import (
 	"github.com/looksmm/axottle/internal/secretstore"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -17,13 +18,14 @@ import (
 
 type rwCacheEntry struct {
 	data      any
+	revision  string
 	expiresAt time.Time
 }
 
 var (
 	rwCacheMu sync.RWMutex
 	rwCache   = map[string]rwCacheEntry{}
-	rwHTTP    = &http.Client{Timeout: 12 * time.Second}
+	rwHTTP    = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 )
 
 func (a *APIPlane) handleRemnawaveFull(w http.ResponseWriter, r *http.Request) bool {
@@ -64,6 +66,11 @@ func (a *APIPlane) handleRemnawaveFull(w http.ResponseWriter, r *http.Request) b
 		if len(parts) == 2 && agentIDPattern.MatchString(parts[0]) {
 			connID := parts[0]
 			switch parts[1] {
+			case "overview":
+				if r.Method == http.MethodGet {
+					a.connectionOverview(w, r, connID)
+					return true
+				}
 			case "test":
 				if r.Method == http.MethodPost {
 					a.handleRemnawaveTest(w, r, connID)
@@ -81,27 +88,32 @@ func (a *APIPlane) handleRemnawaveFull(w http.ResponseWriter, r *http.Request) b
 }
 
 func (a *APIPlane) resolveRemnawaveConn(ctx context.Context, projectID, connID string) (id, apiURL, token string, err error) {
-	if connID != "" {
-		if !agentIDPattern.MatchString(connID) {
-			return "", "", "", sql.ErrNoRows
-		}
-		err = a.db.QueryRowContext(ctx, `
-			SELECT id, api_url, api_token_encrypted
-			FROM remnawave_connections
-			WHERE id = $1 AND project_id = $2`, connID, projectID,
-		).Scan(&id, &apiURL, &token)
-	} else {
-		err = a.db.QueryRowContext(ctx, `
-			SELECT id, api_url, api_token_encrypted
-			FROM remnawave_connections
-			WHERE project_id = $1
-			ORDER BY created_at ASC LIMIT 1`, projectID,
-		).Scan(&id, &apiURL, &token)
+	id, apiURL, token, _, err = a.remnaSnapshot(ctx, projectID, connID)
+	return
+}
+
+// A response from a slow server belongs to the exact saved credentials with
+// which it started. Never write it over an edit, sync or a later test.
+func (a *APIPlane) remnaSnapshot(ctx context.Context, projectID, connID string) (id, apiURL, token, revision string, err error) {
+	if connID != "" && !agentIDPattern.MatchString(connID) {
+		return "", "", "", "", sql.ErrNoRows
 	}
+	err = a.db.QueryRowContext(ctx, `SELECT id,api_url,api_token_encrypted,xmin::text
+    FROM remnawave_connections WHERE project_id=$1 AND ($2='' OR id=$2)
+    ORDER BY created_at,id LIMIT 1`, projectID, connID).Scan(&id, &apiURL, &token, &revision)
 	if err == nil {
 		token, err = a.Secrets.RemnawaveToken(ctx, id, token)
 	}
-	return strings.TrimSpace(id), strings.TrimRight(strings.TrimSpace(apiURL), "/"), strings.TrimSpace(token), err
+	return strings.TrimSpace(id), strings.TrimRight(strings.TrimSpace(apiURL), "/"), strings.TrimSpace(token), revision, err
+}
+
+func validRemnaURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == ""
+}
+
+func connectionChanged(w http.ResponseWriter) {
+	writeJSON(w, 409, map[string]string{"code": "connection.changed", "error": "Подключение изменилось. Повторите проверку."})
 }
 
 func fetchRemnawaveJSON(ctx context.Context, apiURL, token, endpoint string) (map[string]any, int, error) {
@@ -158,7 +170,7 @@ func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.
 		return
 	}
 	connParam := strings.TrimSpace(r.URL.Query().Get("connection_id"))
-	connID, apiURL, token, err := a.resolveRemnawaveConn(r.Context(), pid, connParam)
+	connID, apiURL, token, revision, err := a.remnaSnapshot(r.Context(), pid, connParam)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		storageFailure(w)
 		return
@@ -181,7 +193,7 @@ func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.
 	rwCacheMu.RLock()
 	entry, found := rwCache[cacheKey]
 	rwCacheMu.RUnlock()
-	if found && time.Now().Before(entry.expiresAt) {
+	if found && entry.revision == revision && time.Now().Before(entry.expiresAt) {
 		w.Header().Set("X-Axottle-Engine", "native-go")
 		writeJSON(w, http.StatusOK, entry.data)
 		return
@@ -235,7 +247,7 @@ func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.
 		"items":           squads,
 	}
 	rwCacheMu.Lock()
-	rwCache[cacheKey] = rwCacheEntry{data: out, expiresAt: time.Now().Add(30 * time.Second)}
+	rwCache[cacheKey] = rwCacheEntry{revision: revision, data: out, expiresAt: time.Now().Add(30 * time.Second)}
 	rwCacheMu.Unlock()
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -336,34 +348,51 @@ func (a *APIPlane) handleRemnawaveTest(w http.ResponseWriter, r *http.Request, c
 		APIURL       string `json:"api_url"`
 		APIToken     string `json:"api_token"`
 	}
-	_ = decodeJSONLimit(r, &req, 16<<10)
+	if r.ContentLength != 0 && decodeJSONLimit(r, &req, 16<<10) != nil || connID != "" && req.ConnectionID != "" && req.ConnectionID != connID {
+		writeJSON(w, 400, map[string]string{"error": "invalid test request"})
+		return
+	}
 	if connID == "" {
 		connID = req.ConnectionID
 	}
 	apiURL := strings.TrimRight(strings.TrimSpace(req.APIURL), "/")
 	token := strings.TrimSpace(req.APIToken)
-	if apiURL == "" || token == "" {
+	var revision string
+	// A one-off test of unsaved settings is never evidence for a stored connection.
+	if apiURL == "" && token == "" {
 		var err error
-		connID, apiURL, token, err = a.resolveRemnawaveConn(r.Context(), pid, connID)
-		if err != nil || apiURL == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "connection not configured"})
+		connID, apiURL, token, revision, err = a.remnaSnapshot(r.Context(), pid, connID)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "error": "connection not configured"})
 			return
 		}
 	}
-	_, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/internal-squads")
-	okTest := err == nil && code == http.StatusOK
-	if connID != "" {
-		st := "error"
-		if okTest {
-			st = "connected"
+	if !validRemnaURL(apiURL) || token == "" {
+		writeJSON(w, 400, map[string]string{"error": "Укажите адрес API и токен вместе."})
+		return
+	}
+	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/internal-squads")
+	data, _ := doc["response"].(map[string]any)
+	_, valid := data["internalSquads"].([]any)
+	okTest := err == nil && code == http.StatusOK && valid
+	if revision != "" {
+		result, err := a.db.ExecContext(r.Context(), `UPDATE remnawave_connections SET status=CASE WHEN $2 THEN 'connected' ELSE 'error' END,last_test_at=now() WHERE id=$1 AND project_id=$3 AND xmin::text=$4`, connID, okTest, pid, revision)
+		if err != nil {
+			storageFailure(w)
+			return
 		}
-		_, _ = a.db.ExecContext(r.Context(), `UPDATE remnawave_connections SET status = $2, last_test_at = now() WHERE id = $1 AND project_id = $3`, connID, st, pid)
+		if n, _ := result.RowsAffected(); n != 1 {
+			connectionChanged(w)
+			return
+		}
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	if !okTest {
 		errMsg := fmt.Sprintf("HTTP %d", code)
-		if err != nil {
-			errMsg = err.Error()
+		if code == 0 {
+			errMsg = "Не удалось подключиться к Remnawave."
+		} else if code == http.StatusOK {
+			errMsg = "В ответе Remnawave отсутствует список сквадов."
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "status": "error", "error": errMsg})
 		return
@@ -390,7 +419,7 @@ func (a *APIPlane) handleCreateRemnawaveConnection(w http.ResponseWriter, r *htt
 		APIURL   string `json:"api_url"`
 		APIToken string `json:"api_token"`
 	}
-	if err := decodeJSONLimit(r, &req, 16<<10); err != nil || strings.TrimSpace(req.Name) == "" || strings.TrimSpace(req.APIURL) == "" || strings.TrimSpace(req.APIToken) == "" {
+	if err := decodeJSONLimit(r, &req, 16<<10); err != nil || strings.TrimSpace(req.Name) == "" || !validRemnaURL(req.APIURL) || strings.TrimSpace(req.APIToken) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, api_url and api_token are required"})
 		return
 	}
@@ -412,13 +441,18 @@ func (a *APIPlane) handleCreateRemnawaveConnection(w http.ResponseWriter, r *htt
 	}
 	_, err = tx.ExecContext(r.Context(), `
 		INSERT INTO remnawave_connections (id, name, api_url, api_token_encrypted, status, project_id, created_at)
-		VALUES ($1, $2, $3, $4, 'connected', $5, now())`,
+		VALUES ($1, $2, $3, $4, 'pending', $5, now())`,
 		id, strings.TrimSpace(req.Name), strings.TrimRight(strings.TrimSpace(req.APIURL), "/"), ref, pid,
 	)
 	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {
+		var pg interface{ SQLState() string }
+		if errors.As(err, &pg) && pg.SQLState() == "23505" {
+			writeJSON(w, 409, map[string]string{"error": "В проекте уже есть подключение Remnawave."})
+			return
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save connection"})
 		return
 	}
@@ -439,6 +473,7 @@ func (a *APIPlane) handleUpdateRemnawaveConnection(w http.ResponseWriter, r *htt
 		return
 	}
 	var req struct {
+		Revision string `json:"revision"`
 		Name     string `json:"name"`
 		APIURL   string `json:"api_url"`
 		APIToken string `json:"api_token"`
@@ -447,12 +482,33 @@ func (a *APIPlane) handleUpdateRemnawaveConnection(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	if strings.TrimSpace(req.APIURL) != "" && !validRemnaURL(req.APIURL) {
+		writeJSON(w, 400, map[string]string{"error": "invalid API URL"})
+		return
+	}
 	tx, err := a.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "connection transaction unavailable"})
 		return
 	}
 	defer tx.Rollback()
+	nextURL := strings.TrimRight(strings.TrimSpace(req.APIURL), "/")
+	if nextURL != "" && strings.TrimSpace(req.APIToken) == "" {
+		var current string
+		err = tx.QueryRowContext(r.Context(), `SELECT api_url FROM remnawave_connections WHERE id=$1 AND project_id=$2 FOR UPDATE`, connID, pid).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
+			return
+		}
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		if strings.TrimRight(current, "/") != nextURL {
+			writeJSON(w, 400, map[string]string{"error": "При смене адреса укажите новый токен."})
+			return
+		}
+	}
 	ref := ""
 	if strings.TrimSpace(req.APIToken) != "" {
 		ref = secretstore.RemnawaveReference(connID)
@@ -461,14 +517,21 @@ func (a *APIPlane) handleUpdateRemnawaveConnection(w http.ResponseWriter, r *htt
 		UPDATE remnawave_connections
 		SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
 		    api_url = CASE WHEN $3 <> '' THEN $3 ELSE api_url END,
-		    api_token_encrypted = CASE WHEN $4 <> '' THEN $4 ELSE api_token_encrypted END
-		WHERE id = $1 AND project_id = $5`,
-		connID, strings.TrimSpace(req.Name), strings.TrimRight(strings.TrimSpace(req.APIURL), "/"), ref, pid,
+		    api_token_encrypted = CASE WHEN $4 <> '' THEN $4 ELSE api_token_encrypted END,
+            status = CASE WHEN ($3<>'' AND $3<>api_url) OR $4<>'' THEN 'pending' ELSE status END,
+            last_test_at = CASE WHEN ($3<>'' AND $3<>api_url) OR $4<>'' THEN NULL ELSE last_test_at END,
+            last_sync_at = CASE WHEN ($3<>'' AND $3<>api_url) OR $4<>'' THEN NULL ELSE last_sync_at END
+		WHERE id = $1 AND project_id = $5 AND ($6='' OR xmin::text=$6)`,
+		connID, strings.TrimSpace(req.Name), strings.TrimRight(strings.TrimSpace(req.APIURL), "/"), ref, pid, req.Revision,
 	)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n == 0 {
 			err = sql.ErrNoRows
 		}
+	}
+	if errors.Is(err, sql.ErrNoRows) && req.Revision != "" {
+		connectionChanged(w)
+		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "connection not found"})
@@ -514,6 +577,30 @@ func (a *APIPlane) handleDeleteRemnawaveConnection(w http.ResponseWriter, r *htt
 		return
 	}
 	defer tx.Rollback()
+	var revision string
+	ctx := r.Context()
+	err = tx.QueryRowContext(ctx, `SELECT xmin::text FROM remnawave_connections WHERE id=$1 AND project_id=$2 FOR UPDATE`, connID, pid).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
+		return
+	}
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if revision != r.URL.Query().Get("revision") {
+		connectionChanged(w)
+		return
+	}
+	bound, err := connectionUses(ctx, tx, connID, pid)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if bound != (connectionCounts{}) {
+		writeJSON(w, 409, map[string]string{"code": "connection.in_use", "error": "Подключение используется. Проверьте связи и обновите список."})
+		return
+	}
 	res, err := tx.ExecContext(r.Context(), `DELETE FROM remnawave_connections WHERE id = $1 AND project_id=$2`, connID, pid)
 	if err == nil {
 		if n, _ := res.RowsAffected(); n == 0 {

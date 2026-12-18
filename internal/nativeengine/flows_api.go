@@ -251,7 +251,7 @@ func (a *APIPlane) handleCreateFlow(w http.ResponseWriter, r *http.Request) {
 		GatewayVisibility string         `json:"gateway_visibility"`
 		BalancerSettings  map[string]any `json:"balancer_settings"`
 	}
-	if err := decodeJSONLimit(r, &req, 64<<10); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := decodeJSONLimit(r, &req, 64<<10); err != nil || !validPoolName(strings.TrimSpace(req.Name)) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "flow name is required"})
 		return
 	}
@@ -364,11 +364,26 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	if hasKey(body, "name") && !validPoolName(strField(body, "name")) {
+		writeJSON(w, 400, map[string]string{"error": "invalid name", "code": "flow.name_invalid"})
+		return
+	}
+	// Older editors do not send a timestamp. A list action always pins the version
+	// that was actually displayed, including concurrent edits to the graph.
+	var expected *time.Time
+	if hasKey(body, "expected_updated_at") {
+		v, err := time.Parse(time.RFC3339Nano, strField(body, "expected_updated_at"))
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": "invalid timestamp"})
+			return
+		}
+		expected = &v
+	}
 	var balRaw string
 	if b, ok := body["balancer_settings"].(map[string]any); ok {
 		balRaw = string(flowconfig.BalancerJSON(b, false))
 	}
-	_, err = a.db.ExecContext(r.Context(), `
+	res, err := a.db.ExecContext(r.Context(), `
 		UPDATE connection_bundles
 		SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
 		    display_name = CASE WHEN $3 THEN $4 ELSE display_name END,
@@ -379,8 +394,8 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 		    status = CASE WHEN status='applied' AND $12 <> '' AND balancer_settings_json IS DISTINCT FROM nullif($12,'')::jsonb THEN 'ready_to_apply' ELSE status END,
 		    work_state = CASE WHEN work_state='applied' AND $12 <> '' AND balancer_settings_json IS DISTINCT FROM nullif($12,'')::jsonb THEN 'dirty' ELSE work_state END,
 		    balancer_settings_json = CASE WHEN $12 <> '' THEN $12::jsonb ELSE balancer_settings_json END,
-		    updated_at = now()
-		WHERE id = $1`,
+		    updated_at = greatest(clock_timestamp(),updated_at+interval '1 microsecond')
+		WHERE id = $1 AND project_id=$13 AND ($14::timestamptz IS NULL OR updated_at=$14)`,
 		flowID,
 		strField(body, "name"),
 		hasKey(body, "display_name"), strField(body, "display_name"),
@@ -388,10 +403,14 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 		hasKey(body, "server_description"), strField(body, "server_description"),
 		strField(body, "mode"),
 		hasKey(body, "internal_squad_id"), strField(body, "internal_squad_id"),
-		balRaw,
+		balRaw, projID, expected,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update flow"})
+		return
+	}
+	if rows, _ := res.RowsAffected(); rows != 1 {
+		writeJSON(w, 409, map[string]string{"code": "flow.changed", "error": "flow changed"})
 		return
 	}
 	a.handleGetFlow(w, r, flowID)

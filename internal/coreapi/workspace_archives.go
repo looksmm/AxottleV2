@@ -22,30 +22,57 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/looksmm/axottle/internal/auth"
+	"github.com/looksmm/axottle/internal/coredata"
 )
 
 var archiveID = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+func (s *Server) ArchivesReady(ctx context.Context, id string, manage, restore bool) (coredata.ArchiveAccess, error) {
+	var access coredata.ArchiveAccess
+	var create bool
+	err := s.db.QueryRowContext(ctx, `SELECT a.is_bootstrap_superuser OR a.global_projects, p.rolsuper OR p.rolcreatedb FROM admins a JOIN pg_roles p ON p.rolname=current_user WHERE a.id=$1 AND a.status='active'`, id).Scan(&access.Global, &create)
+	if err != nil || !access.Global {
+		return access, err
+	}
+	ws := s.workspace
+	config := ""
+	if ws == nil || ws.dir == "" || ws.key == "" {
+		config = "archive_storage"
+	} else if u, err := url.Parse(ws.dsn); err != nil || (u.Scheme != "postgresql" && u.Scheme != "postgres") {
+		config = "postgres_uri"
+	}
+	access.CreateIssue, access.RestoreIssue = config, config
+	if !manage {
+		access.CreateIssue = "permission"
+	} else if _, err := exec.LookPath("pg_dump"); config == "" && err != nil {
+		access.CreateIssue = "pg_dump"
+	}
+	if !restore {
+		access.RestoreIssue = "permission"
+	} else if !create {
+		access.RestoreIssue = "createdb"
+	} else if _, err := exec.LookPath("pg_restore"); config == "" && err != nil {
+		access.RestoreIssue = "pg_restore"
+	}
+	return access, nil
+}
+
 func (s *Server) workspaceArchives(w http.ResponseWriter, r *http.Request) {
 	a := auth.AdminFromContext(r.Context())
 	ctx := r.Context()
-	var global, create bool
-	err := s.db.QueryRowContext(ctx, `SELECT a.is_bootstrap_superuser OR a.global_projects, p.rolsuper OR p.rolcreatedb FROM admins a JOIN pg_roles p ON p.rolname=current_user WHERE a.id=$1`, a.ID).Scan(&global, &create)
-	if err != nil || !global || !a.Can(auth.PermBackupsView) {
+	access, err := s.ArchivesReady(ctx, a.ID, a.Can(auth.PermBackupsManage), a.Can(auth.PermBackupsRestore))
+	if err != nil || !access.Global || !a.Can(auth.PermBackupsView) {
 		failure(w, 403, "Нужен общий доступ к резервным копиям")
 		return
 	}
-	_, dumpErr := exec.LookPath("pg_dump")
-	_, restoreErr := exec.LookPath("pg_restore")
-	mayRun := a.Can(auth.PermBackupsManage) && dumpErr == nil
-	mayRestore := a.Can(auth.PermBackupsRestore) && create && restoreErr == nil
+	mayRun, mayRestore := access.CanCreate(), access.CanRestore()
 	if r.Method == "GET" {
 		var rows json.RawMessage
 		if err = s.db.QueryRowContext(ctx, "SELECT coalesce(json_agg(h),'[]') FROM (SELECT id,created_at,size_bytes,restored_db,restored_at FROM core_archives ORDER BY created_at DESC LIMIT 100) h").Scan(&rows); err != nil {
 			failure(w, 500, "Не удалось получить список архивов")
 			return
 		}
-		respond(w, 200, map[string]any{"archives": rows, "can_create": mayRun, "can_restore": mayRestore})
+		respond(w, 200, map[string]any{"archives": rows, "can_create": mayRun, "can_restore": mayRestore, "create_issue": access.CreateIssue, "restore_issue": access.RestoreIssue})
 		return
 	}
 	id := r.PathValue("id")

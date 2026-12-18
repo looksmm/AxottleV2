@@ -16,6 +16,10 @@ const fleetEligible = ` n.status NOT IN ('archived','deleted') AND n.remnawave_d
  AND NOT EXISTS(SELECT 1 FROM agents WHERE node_id=n.id)
  AND NOT EXISTS(SELECT 1 FROM agent_enrollment_tokens WHERE node_id=n.id AND revoked_at IS NULL AND used_at IS NULL AND expires_at>now())`
 
+func (s *Server) FleetReady() bool {
+	return s.workspace != nil && s.workspace.origin != "" && !s.credentialBoundary.Blocked()
+}
+
 func (s *Server) workspaceFleet(w http.ResponseWriter, r *http.Request) {
 	a := auth.AdminFromContext(r.Context())
 	project := r.Header.Get("X-Axottle-Project")
@@ -37,7 +41,7 @@ func (s *Server) workspaceFleet(w http.ResponseWriter, r *http.Request) {
 			fail()
 			return
 		}
-		respond(w, 200, map[string]any{"nodes": nodes, "history": status, "ready": host != ""})
+		respond(w, 200, map[string]any{"nodes": nodes, "history": status, "ready": s.FleetReady()})
 	case "DELETE":
 		res, err := s.db.ExecContext(ctx, `UPDATE agent_enrollment_tokens t SET revoked_at=now() FROM core_enrollment_batches b WHERE b.batch_id=$1 AND t.id=b.token_id AND t.project_id=$2 AND t.used_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>now()`, r.PathValue("id"), project)
 		if err != nil {
@@ -55,7 +59,7 @@ func (s *Server) workspaceFleet(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
-		if host == "" {
+		if !s.FleetReady() {
 			failure(w, 409, "Для cloud-init задайте публичный HTTPS-адрес панели")
 			return
 		}

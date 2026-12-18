@@ -57,7 +57,7 @@ function adapt(name, s, renamed) {
     if (b <= a) throw Error('Unexpected Flow editor layout');
     s = s.slice(0, a) + value + s.slice(b);
   };
-  if (['home','auth','mcp','nodes','login','backups'].includes(name)) return require('./workspace-ui.cjs').adapt(name,s);
+  if (['connections','actions','home','auth','mcp','nodes','login','backups'].includes(name)) return require('./workspace-ui.cjs').adapt(name,s);
   if (name==='settings') return require('./flow-settings.cjs')(s, name);
   if (name === 'services')
     return require('./node-services.cjs').bind(require('./panel.cjs').componentSource(name, s));
@@ -174,6 +174,7 @@ function adapt(name, s, renamed) {
 }
 function migrate(root, dest) {
   const workspace = require('./workspace-ui.cjs');
+  if (fs.existsSync(path.join(root,workspace.oldTools))) return workspace.upgrade121(root,dest);
   if (fs.existsSync(path.join(root, workspace.previous.auth[0]))) return workspace.upgrade(root,dest);
   const sourcePanels = fs.existsSync(path.join(root, '_next/static/chunks/8944.ddbfb5d90fadaea7.js'));
   const withResources = fs.existsSync(path.join(root, '_next/static/chunks/8944.f4924ae656aa7f94.js'));

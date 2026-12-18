@@ -5,11 +5,13 @@ import { Dialog as Modal } from '@/components/new/dialog';
 import { FormField as Field, Input } from '@/components/new/input';
 import { useSession } from '@/lib/state';
 import { usePresentation } from '@/lib/presentation';
+import { createConnections } from './connections';
 import { createWorkspace } from './tools';
 import { createBackupHistory } from '../backups/history';
 
 const History = createBackupHistory({ React, Button });
-const controls = { React, Button, Modal, Input, Field, History };
+const fields = { React, Button, Modal, Input, Field };
+const controls = { embedded: true, ...fields, History, Connections: createConnections(fields) };
 const Login = createWorkspace({ ...controls, mode: 'login' });
 const Auth = createWorkspace({ ...controls, mode: 'auth' });
 const Backups = createWorkspace({ ...controls, mode: 'backups' });
@@ -48,4 +50,16 @@ export function FleetPanel() {
       <ProjectScreen mode="nodes" open={open} onClose={() => set(false)} />
     </>
   );
+}
+
+export function ProjectChecklist() {
+  const { project } = useSession();
+  return usePresentation().workspace_tools === 'enabled' && project ? <ProjectScreen mode="home" /> : null;
+}
+
+export function ProjectConnections() {
+  const { can } = useSession();
+  if (usePresentation().workspace_tools !== 'enabled' || !can('remnawave.view'))
+    return <p>Раздел недоступен.</p>;
+  return <ProjectScreen mode="connections" />;
 }

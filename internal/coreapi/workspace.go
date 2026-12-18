@@ -105,9 +105,9 @@ func (s *Server) workspaceChecklist(w http.ResponseWriter, r *http.Request) {
 		perm auth.Permission
 		sql  string
 	}{
-		{"connections", auth.PermRemnawaveView, "SELECT EXISTS(SELECT 1 FROM remnawave_connections WHERE project_id=$1)"},
-		{"nodes", auth.PermNodesView, "SELECT EXISTS(SELECT 1 FROM agents a JOIN nodes n ON n.id=a.node_id WHERE n.project_id=$1 AND n.status NOT IN ('archived','deleted'))"},
-		{"flows", auth.PermUnitsView, "SELECT EXISTS(SELECT 1 FROM connection_bundles WHERE project_id=$1 AND active_version_id IS NOT NULL)"},
+		{"connections", auth.PermRemnawaveView, "SELECT EXISTS(SELECT 1 FROM remnawave_connections WHERE project_id=$1 AND status='connected' AND (last_test_at IS NOT NULL OR last_sync_at IS NOT NULL))"},
+		{"nodes", auth.PermNodesView, "SELECT EXISTS(SELECT 1 FROM agents a JOIN nodes n ON n.id=a.node_id WHERE n.project_id=$1 AND n.status NOT IN ('archived','deleted','removed') AND a.role='node' AND a.status='online' AND a.last_heartbeat_at BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds')"},
+		{"flows", auth.PermUnitsView, "SELECT EXISTS(SELECT 1 FROM connection_bundles WHERE project_id=$1 AND nullif(active_version_id,'') IS NOT NULL)"},
 	} {
 		if !a.Can(q.perm) {
 			continue

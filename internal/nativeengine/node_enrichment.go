@@ -525,7 +525,7 @@ func (a *APIPlane) syncRemnawaveNodesSnapshot(ctx context.Context, projectID str
 	rwSnapLastSync[projectID] = time.Now()
 	rwSnapSyncMu.Unlock()
 
-	connID, apiURL, token, err := a.resolveRemnawaveConn(ctx, projectID, "")
+	connID, apiURL, token, revision, err := a.remnaSnapshot(ctx, projectID, "")
 	if err != nil || apiURL == "" || token == "" {
 		return 0
 	}
@@ -537,21 +537,21 @@ func (a *APIPlane) syncRemnawaveNodesSnapshot(ctx context.Context, projectID str
 	if !ok {
 		return 0
 	}
-	count, err := a.saveRemnawaveNodes(ctx, projectID, connID, rawList)
+	count, err := a.saveRemnawaveNodes(ctx, projectID, connID, rawList, revision)
 	if err != nil {
 		return 0
 	}
 	return count
 }
 
-func (a *APIPlane) saveRemnawaveNodes(ctx context.Context, projectID, connID string, rawList []any) (int, error) {
+func (a *APIPlane) saveRemnawaveNodes(ctx context.Context, projectID, connID string, rawList []any, revision string) (int, error) {
 	tx, err := a.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	var locked string
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM remnawave_connections WHERE id=$1 AND project_id=$2 FOR UPDATE", connID, projectID).Scan(&locked); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM remnawave_connections WHERE id=$1 AND project_id=$2 AND ($3='' OR xmin::text=$3) FOR UPDATE", connID, projectID, revision).Scan(&locked); err != nil {
 		return 0, err
 	}
 	seen := make([]string, 0, len(rawList))

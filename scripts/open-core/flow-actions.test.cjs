@@ -4,7 +4,7 @@ const fs = require('fs'),
 const { test } = require('node:test');
 const { migrate } = require('./flow-actions.cjs');
 const os = require('node:os');
-const fixture = process.env.AXOTTLE_UI_170_FIXTURE;
+const fixture = process.env.AXOTTLE_UI_BASE || process.env.AXOTTLE_UI_170_FIXTURE;
 test(
   'Flow Studio actions in the exported panel',
   { skip: !fixture || !process.env.AXOTTLE_TEST_BROWSER },
@@ -13,7 +13,8 @@ test(
     const root = fs.mkdtempSync(p.join(os.tmpdir(), 'axo-browser-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const ui = p.join(root, 'ui');
-    migrate(fixture, ui);
+    if (process.env.AXOTTLE_UI_BASE) require('./flow-relay.cjs').migrate(fixture,ui);
+    else migrate(fixture, ui);
     let b = await chromium.launch({ headless: true }),
       page = await b.newPage({ locale: 'ru-RU', viewport: { width: 1360, height: 940 } });
     page.setDefaultTimeout(6000);
@@ -72,10 +73,15 @@ test(
       err.push(e.message);
     });
     await page.context().addCookies([{ url: 'https://test.invalid/', name: 'axo_authed', value: '1' }]);
+    await page.addInitScript(() => sessionStorage.setItem('axo.workspace','p'));
     await page.route('**/*', async (r) => {
       const u = new URL(r.request().url()),
         k = u.pathname;
       if (u.hostname !== 'test.invalid') return r.abort();
+      if (k==='/axottle-assets/flow-tools.js') return r.fulfill({
+        contentType:'text/javascript',
+        body:process.env.AXOTTLE_CLIENT_MODULE ? fs.readFileSync(process.env.AXOTTLE_CLIENT_MODULE) : 'export const panelFetch=window.fetch.bind(window);',
+      });
       if (k.startsWith('/api/')) {
         seen.push(k);
 
