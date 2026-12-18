@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { addBlock, blockMime, copyRelay, freePosition, relayLinkAllowed } from './blocks';
+import { addBlock, blockMime, freePosition, relayLinkAllowed } from './blocks';
 import { Palette } from './palette';
 import { createRelayEditor } from './relay-editor';
 
@@ -104,84 +104,11 @@ export function createStudio(host) {
     );
   }
 
-  // This clipboard is local to the current Flow. Never put inventory or
-  // credentials on the OS clipboard or intercept text edits and dialogs.
-  function Actions() {
-    const { canvas, scope, inventory } = React.useContext(StudioContext);
-    const clipboard = React.useRef(null);
-    const selected = canvas.nodes.filter((n) => n.selected);
-    const node = selected.length === 1 ? selected[0] : null;
-    const canEdit = !scope.pool && !scope.readOnly;
-    const editable =
-      canEdit &&
-      node &&
-      (node.data.blockType === 'l4_relay' || (node.data.blockType === 'tcp_relay' && scope.canSelectRelay));
-    const { t } = inventory;
-    function duplicate(source) {
-      const graph = copyRelay(snapshot(canvas), scope, source, make);
-      if (graph) commit(canvas, graph);
-    }
-    function remove() {
-      canvas.onNodesChange([{ id: node.id, type: 'remove' }]);
-    }
-    React.useEffect(() => {
-      if (!canEdit) return;
-      function keydown(event) {
-        if (
-          event.defaultPrevented ||
-          event.repeat ||
-          event.isComposing ||
-          event.altKey ||
-          event.shiftKey ||
-          event.target.closest?.('input,textarea,select,[contenteditable=true],[role=textbox]') ||
-          document.querySelector('[role=dialog],dialog[open]') ||
-          window.getSelection()?.toString()
-        )
-          return;
-        if (!canvas.panelRef.current?.getClientRects().length) return;
-        if (!(event.metaKey || event.ctrlKey)) {
-          if (editable && event.key === 'Delete') {
-            event.preventDefault();
-            remove();
-          }
-          return;
-        }
-        const key = event.key.toLowerCase();
-        if (key === 'v' && clipboard.current) {
-          event.preventDefault();
-          duplicate(clipboard.current);
-        } else if (editable && key === 'c') {
-          event.preventDefault();
-          clipboard.current = node;
-        } else if (editable && key === 'd') {
-          event.preventDefault();
-          duplicate(node);
-        }
-      }
-      window.addEventListener('keydown', keydown);
-      return () => window.removeEventListener('keydown', keydown);
-    });
-    if (!editable) return null;
-    return (
-      <div
-        className="absolute flex gap-2"
-        style={{ bottom: 12, left: '50%', transform: 'translateX(-50%)', zIndex: 5 }}
-      >
-        <host.Button variant="outline" size="sm" onClick={() => duplicate(node)}>
-          {t('Дублировать', 'Duplicate')}
-        </host.Button>
-        <host.Button variant="outline" size="sm" onClick={remove}>
-          {t('Удалить блок', 'Delete block')}
-        </host.Button>
-      </div>
-    );
-  }
   const Surface = React.forwardRef(function Surface({ children, ...props }, ref) {
     const { canvas, drop, scope } = React.useContext(StudioContext);
     return (
       <div {...props} ref={ref} onDrop={drop}>
         {children}
-        <Actions key={JSON.stringify([canvas.project, canvas.flow])} />
         {canvas.compact && scope.canSelectRelay && (
           <div className="absolute" style={{ top: 8, left: 8, zIndex: 5 }}>
             <Sidebar />

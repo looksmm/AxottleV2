@@ -9,7 +9,6 @@ const {
   blocks,
   visibleBlocks,
   addBlock,
-  copyRelay,
   relayLinkAllowed,
 } = require('../../web/admin/components/new/flow-studio/blocks.ts');
 const scope = {
@@ -99,7 +98,7 @@ test('Neither a click nor forged drag data can add protected blocks or bypass sc
   assert.equal(insert('route_rule', pool, g).node.data.payload.priority, 100);
 });
 
-test('The three relay presets are disconnected, movable and duplicable without duplicating edges', () => {
+test('All relay presets start disconnected and keep native deletion enabled', () => {
   for (const key of ['l4_relay', 'tcp_relay_nginx', 'tcp_relay_systemd']) {
     const { node, graph, openEditor } = insert(key);
     assert.equal(openEditor, false);
@@ -112,15 +111,7 @@ test('The three relay presets are disconnected, movable and duplicable without d
       ['root>e', 'e>z'],
     );
     if (key !== 'l4_relay') assert.deepEqual(node.data.payload, { backend: key.slice(10) });
-    node.data.healthSeverity = 'error';
-    graph.edges.push(make.edge('root', node.id));
-    const copy = copyRelay(graph, scope, node, { ...make, id: () => 'copy' });
-    assert.equal(copy.nodes.at(-1).id, 'copy');
-    assert.equal(copy.nodes.at(-1).data.healthSeverity, undefined);
-    assert.deepEqual(copy.nodes.at(-1).data.payload, node.data.payload);
-    assert.notEqual(copy.nodes.at(-1).data.payload, node.data.payload);
-    assert.equal(copy.edges.length, 3);
-    assert.equal(copyRelay(graph, { ...scope, readOnly: true }, node, make), null);
+    assert.equal(insert(key, { readOnly: true }), null);
   }
 });
 test('Manual relay connections have one gateway and one entry, in either edit order', () => {
@@ -159,6 +150,8 @@ test(
     );
     assert.doesNotMatch(js, /relayStudio\.|_0x574f92|_0x23f35f|_0x850d6c/);
     assert.match(js, /data-flow-palette/);
+    assert.doesNotMatch(js, /copyRelay|onNodesChange:_0x32e499,queue:|Дублировать|Удалить блок/);
+    assert.match(js, /'onNodesChange':_0x32e499/);
     const op = {
       username: 'root',
       id: 'u',
@@ -358,6 +351,13 @@ test(
         await Promise.all([response, action()]);
       };
       const node = (id) => page.locator('.react-flow__node[data-id="' + id + '"]');
+      async function selectWithoutToolbar(id) {
+        const block = node(id);
+        await block.click();
+        await page.locator('.react-flow__node.selected[data-id="' + id + '"]').waitFor();
+        assert.equal(await button('Дублировать').count(), 0);
+        assert.equal(await button('Удалить блок').count(), 0);
+      }
       const links = () => graph.edges.map((e) => e.source_block_id + '>' + e.target_block_id).sort();
       const connect = async (a, b) => {
         const start = await node(a).locator('.react-flow__handle.source').first().boundingBox();
@@ -388,8 +388,8 @@ test(
       assert.deepEqual(siteChanges, []);
       await button('Отмена', modal).click();
       assert.deepEqual(writes, []);
-      await card.click();
-      await saved(() => button('Удалить блок').click());
+      await selectWithoutToolbar('r');
+      await saved(() => page.keyboard.press('Backspace'));
       assert.deepEqual(links(), ['e>z']);
       assert(!graph.blocks.some((n) => n.type === 'tcp_relay'));
       await saved(() =>
@@ -422,14 +422,13 @@ test(
       assert.deepEqual(links(), ['e>z', 'g>' + id, id + '>e'].sort());
       await page.reload();
       await card.filter({ hasText: 'WL-2 → RU-5' }).waitFor();
-      await node(id).getByText('Мой ретранслятор').click();
+      await node(id).getByText('Мой ретранслятор').waitFor();
+      await selectWithoutToolbar(id);
+      const writesBeforeCopy = writes.length;
       await page.keyboard.press('Control+c');
-      await saved(() => page.keyboard.press('Control+v'));
-      const clone = graph.blocks.find((n) => n.type === 'tcp_relay' && n.id !== id);
-      assert.deepEqual(clone.data, configured.data);
-      assert.equal(graph.edges.length, 3);
-      await saved(() => page.keyboard.press('Backspace'));
-      assert(!graph.blocks.some((n) => n.id === clone.id));
+      await page.keyboard.press('Control+v');
+      assert.equal(await page.locator('[data-axo-relay]').count(), 1);
+      assert.equal(writes.length, writesBeforeCopy);
       assert.deepEqual(links(), ['e>z', 'g>' + id, id + '>e'].sort());
       await saved(() => button('systemd', palette).click());
       const sys = graph.blocks.find((n) => n.data.backend === 'systemd');
@@ -441,8 +440,8 @@ test(
       await page.getByText('WL-3 · TCP/443', { exact: true }).last().click();
       await saved(() => button('Сохранить', modal).click());
       assert.equal(graph.blocks.find((n) => n.id === sys.id).data.relay_id, 'wl3');
-      await node(sys.id).click();
-      await saved(() => page.keyboard.press('Delete'));
+      await selectWithoutToolbar(sys.id);
+      await saved(() => page.keyboard.press('Backspace'));
       assert(!graph.blocks.some((n) => n.id === sys.id));
       conflict = true;
       const beforeConflict = JSON.stringify(graph);
@@ -461,6 +460,7 @@ test(
       await saved(() => button('HAProxy', palette).dragTo(canvas, { targetPosition: { x: 225, y: 230 } }));
       const ha = graph.blocks.find((n) => n.type === 'l4_relay');
       assert.equal(ha.data.haproxy_resource_id, '');
+      await selectWithoutToolbar(ha.id);
       await node(ha.id).dblclick();
       await modal.getByText('HAProxy на холсте').waitFor();
       await button('Отмена', modal).click();

@@ -71,6 +71,10 @@ function adapt(name, s, renamed) {
         '\n     const flowIcons=',
         `\n     const studioSource=${bundle()}(_0x85e246);`,
       );
+      // Only the original canvas handles selection and keyboard deletion.
+      if (s.includes('onNodesChange:_0x32e499,queue:')) {
+        replace('onNodesChange:_0x32e499,queue:', 'queue:');
+      }
       new vm.Script(s);
       return s;
     }
@@ -157,7 +161,7 @@ function adapt(name, s, renamed) {
       `flowStudio.Provider,{
       readOnly:_0x1dda2c,compact:_0x4c5ada,pool:_0x407212,mode:_0x4b6cb1,t:_0x1d6127,
       project:_0x7765c9,flow:_0x5d36f6,nodes:_0x5f139c,edges:_0x2ef8fb,
-      onNodesChange:_0x32e499,queue:_0x31cba1,
+      queue:_0x31cba1,
       nodesRef:_0x30075b,edgesRef:_0x25f830,setNodes:_0x2c055f,setEdges:_0x17be5c,
       walkthrough:_0x4b79e1,initialEditor:_0x5e5385,panelRef:_0x3e1f52,screenToFlow:_0x9338e9,
       report:_0x213ada,value:`,
@@ -167,7 +171,29 @@ function adapt(name, s, renamed) {
   return s;
 }
 function migrate(root, dest) {
-  const current = fs.existsSync(path.join(root, '_next/static/chunks/8944.6ac175d55657efe4.js'));
+  const withResources = fs.existsSync(path.join(root, '_next/static/chunks/8944.f4924ae656aa7f94.js'));
+  const previous = fs.existsSync(path.join(root, '_next/static/chunks/8944.6ac175d55657efe4.js'));
+  const studioAssets = withResources
+    ? {
+        canvas: [
+          '_next/static/chunks/8944.f4924ae656aa7f94.js',
+          'f4924ae656aa7f94b01edced2134ed32c8081b35d4ebacb91df25260b54cbb08',
+        ],
+        runtime: [
+          '_next/static/chunks/webpack-fd868227a639ba3a.js',
+          'fd868227a639ba3a0c378efcac5356908a7f8ed8351b6bf5a48001950a088342',
+        ],
+      }
+    : {
+        canvas: [
+          '_next/static/chunks/8944.6ac175d55657efe4.js',
+          '6ac175d55657efe46070bbd662bd38db02446f63a68735c804c138b1c14ed0b7',
+        ],
+        runtime: [
+          '_next/static/chunks/webpack-44eb741af3072b18.js',
+          '44eb741af3072b18ac485c785d7323a0a376363be864653e2f06d6e632e2a838',
+        ],
+      };
   const withDomain = fs.existsSync(path.join(root, '_next/static/chunks/8944.2c1e6018f8f28151.js'));
   const withSite = fs.existsSync(path.join(root, '_next/static/chunks/8944.c506fbb02272094e.js'));
   const nativeInspector = fs.existsSync(path.join(root, '_next/static/chunks/8944.894fc6c4e7235221.js'));
@@ -176,10 +202,7 @@ function migrate(root, dest) {
   prepareExport(root, dest, {
     required: 'new/connection-units/_.html',
     removed: [],
-    inputs: current ? {
-      canvas: ['_next/static/chunks/8944.6ac175d55657efe4.js','6ac175d55657efe46070bbd662bd38db02446f63a68735c804c138b1c14ed0b7'],
-      runtime: ['_next/static/chunks/webpack-44eb741af3072b18.js','44eb741af3072b18ac485c785d7323a0a376363be864653e2f06d6e632e2a838']
-    } : withDomain
+    inputs: withResources || previous ? studioAssets : withDomain
       ? {
           ...require('./panel.cjs').panelInputs(),
           canvas: [
@@ -252,7 +275,7 @@ function migrate(root, dest) {
     transform: adapt,
     // A capability marker in the export tells Core the application owns
     // the client. It does not depend on a filename or display language.
-    clientModule: current || withDomain,
+    clientModule: withResources || previous || withDomain,
 
     forbidden:
       /0b3546ae896706da|7595a305afed2c65|5e0934e2e769e0c6|629e08ba7241e8e5|1be4f2f873b54a4e|c69c09c24f2079d6|894fc6c4e7235221|5acbe86a1729114d|relayStudio\.palette/,

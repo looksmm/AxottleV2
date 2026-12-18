@@ -285,29 +285,6 @@ export function relayPreset(backend: unknown) {
   return blocks.find((b) => b.backend && b.backend === backend);
 }
 
-export function copyRelay(graph: Graph, scope: PaletteScope, source: Block, make: Factory) {
-  const { blockType, payload } = source.data;
-  const item =
-    blockType === 'tcp_relay'
-      ? relayPreset(payload.backend)
-      : blockType === 'l4_relay'
-        ? blocks.find((b) => b.key === 'l4_relay')
-        : undefined;
-  if (!item) return null;
-  const position = freePosition(graph.nodes, { x: source.position.x, y: source.position.y + 140 });
-  const next = addBlock(graph, scope, item.key, position, make, () => source.data.label);
-  if (!next) return null;
-  // Only copy persisted settings, never transient health or graph connections.
-  next.node.data = {
-    blockType,
-    label: source.data.label,
-    payload: structuredClone(payload),
-    status: source.data.status,
-  };
-  next.node.selected = true;
-  return next.graph;
-}
-
 // Use the same restriction on drag preview and on commit. Only the server
 // may resolve a registered listener. Either end can be connected first.
 export function relayLinkAllowed(
