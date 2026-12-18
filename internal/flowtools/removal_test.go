@@ -194,7 +194,7 @@ func TestRemovalAppliedResumesAndPreservesPeers(t *testing.T) {
 	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip,domain) VALUES('node','project','node','192.0.2.1','node.example')`)
 	fixtureSQL(t, db, `INSERT INTO flow_generated_resources(id,bundle_id,version_id,resource_type,resource_id,ownership,last_synced_at,metadata_json) VALUES
  ('host',$1,'live','remnawave_host',$2,'managed_by_flow_builder',now(),jsonb_build_object('connection_id','conn','role','standard','profile_uuid',$3::text,'inbound_uuid',$4::text)),
- ('profile',$1,'live','remnawave_config_profile',$3,'managed_by_flow_builder',now(),'{"connection_id":"conn","role":"entry","node_id":"node","name":"axottle-entry-test"}')`, flow, hostID, profileID, inID)
+ ('profile',$1,'live','remnawave_config_profile',$3,'managed_by_flow_builder',now(),'{"connection_id":"conn","role":"entry","node_id":"node","name":"axottle-entry-test","ha_nodes":["ha1"]}')`, flow, hostID, profileID, inID)
 	if err := flowconfig.BindSystem(t.Context(), db, "project", "conn", squad); err != nil {
 		t.Fatal(err)
 	}
@@ -211,6 +211,26 @@ func TestRemovalAppliedResumesAndPreservesPeers(t *testing.T) {
 	if w.Code != 403 {
 		t.Fatal("applied removal missing apply guard")
 	}
+	var tasks []string
+	svc.ReadTask = func(*http.Request, string, any) int { t.Fatal("unexpected async poll"); return 500 }
+	svc.PostTask = func(_ *http.Request, path string, raw, target any) int {
+		req := raw.(map[string]any)
+		kind := req["kind"].(string)
+		tasks = append(tasks, kind)
+		body := req["payload"].(map[string]any)
+		if path != "/api/v1/nodes/ha1/agent/tasks" || (kind != "haproxy.status" && body["flow_id"] != flow) {
+			t.Fatal(path, kind)
+		}
+		if kind == "haproxy.apply" && len(body["contributions"].([]haContribution)) != 0 {
+			t.Fatal("deletion must remove only this Flow")
+		}
+		result, _ := json.Marshal(map[string]any{"installed": true, "ready": true, "verified": true, "applied_hash": body["desired_hash"], "transaction_token": "test"})
+		if kind == "haproxy.commit" || kind == "haproxy.rollback" {
+			result = []byte(`{"committed":true,"rolled_back":true}`)
+		}
+		*target.(*firewallTask) = firewallTask{ID: "test", Node: "ha1", Kind: kind, Status: "succeeded", Result: result}
+		return 201
+	}
 	before := preview()
 	if len(before["hosts"].([]any)) != 2 || before["account"] != user.Username {
 		t.Fatal(before)
@@ -226,12 +246,19 @@ func TestRemovalAppliedResumesAndPreservesPeers(t *testing.T) {
 	}
 	mu.Unlock()
 	call("DELETE", unit+"?revision="+before["revision"].(string), "", 409)
+	if !slices.Equal(tasks, []string{"haproxy.status", "haproxy.inspect", "haproxy.apply", "haproxy.rollback"}) {
+		t.Fatal(tasks)
+	}
+	tasks = nil
 	next := preview()
 	if next["resuming"] != true || len(next["hosts"].([]any)) != 1 {
 		t.Fatal(next)
 	}
 	call("DELETE", unit+"?revision="+next["revision"].(string), "", 200)
 	call("GET", unit, "", 404)
+	if !slices.Equal(tasks, []string{"haproxy.status", "haproxy.inspect", "haproxy.apply", "haproxy.commit"}) {
+		t.Fatal(tasks)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	raw, _ := json.Marshal(cfg)

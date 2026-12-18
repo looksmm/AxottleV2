@@ -125,6 +125,7 @@ func flowAccess(r *http.Request, read Reader, flow, project string) int {
 }
 
 type compiledPlanDoc struct {
+	Palette      palettePlan                 `json:"palette"`
 	RelayPaths   flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 	Relays       map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
 	FirstEntries map[string]firstEntry       `json:"first_entries"`
@@ -541,6 +542,20 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, nil
 		}
 	}
+	park, versions, err := readPark(ctx, lock, project, plan.Palette.Resources)
+	if err != nil {
+		return true, err
+	}
+	if err = plan.Palette.checkVersions(versions); err != nil {
+		return true, err
+	}
+	if err = s.authorizeOutputs(ctx, project, &plan, park); err != nil {
+		return true, err
+	}
+	priorHA, err := activeHANodes(ctx, lock, project, flow)
+	if err != nil {
+		return true, err
+	}
 	approved, err := plan.RelayPaths.Resolve(ctx, lock, project, cfg.Relays)
 	if err != nil || !maps.Equal(plan.Relays, approved) || len(approved) > 0 && plan.Compiler != "direct-go" {
 		return true, tcprelay.ErrBinding
@@ -656,6 +671,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	// and inspect the entry block's client-facing transport (e.g. xhttp, grpc, raw)
 	// so direct EU exits in inject_hosts mode use the exact protocol chosen by the user.
 	configMode := cfg.Mode
+	if plan.Palette.ViaEntry && configMode == ConfiguratorModeInjectHosts {
+		configMode = ConfiguratorModeInjectHostsRelays
+	}
 	directClientAccess := configMode == ConfiguratorModeInjectHosts
 	clientTransport := extractEntryClientTransport(entryProfile)
 	clientTransport.DisableXHTTPPing = cfg.DisableXHTTPPing
@@ -742,6 +760,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if _, ok := approved[node]; ok && chosen != 443 {
 			return true, tcprelay.ErrBinding
 		}
+		if fronts := plan.Palette.Fronts[node]; len(fronts) > 0 && (chosen != fronts[0].TargetPort || port != chosen) {
+			return true, errors.New("Порт принимающей ноды занят или изменился. Проверьте переадресацию.")
+		}
 		if chosen == 0 {
 			response(w, http.StatusConflict, map[string]any{"code": "no_available_entry_port", "node_id": node, "ports": candidates, "message": "Входные порты заняты или недоступны"})
 			return true, nil
@@ -768,6 +789,15 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	bundle.DraftVersionID = frozenDraft
 	draftGraphRaw = frozenGraph
 	draftPorts = draftGraphPorts(frozenGraph)
+	ha, haErr := s.beginHA(r, read, plan, priorHA)
+	if haErr != nil {
+		return true, haErr
+	}
+	defer func() {
+		if e := ha.finish("rollback"); e != nil {
+			log.Printf("HAProxy rollback for %s: %v", flow, e)
+		}
+	}()
 	if err := access.provision(ctx, rw); err != nil {
 		return true, fmt.Errorf("регистрация транзитного доступа: %w", err)
 	}
@@ -1004,6 +1034,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if b, ok := approved[entryNodeID]; ok {
 			pushed[len(pushed)-1].setRelay(b)
 		}
+		if fronts := plan.Palette.Fronts[entryNodeID]; len(fronts) > 0 {
+			pe := &pushed[len(pushed)-1]
+			pe.HostAddress, pe.HostPort = fronts[0].Address, fronts[0].Port
+		}
 	}
 	_ = entryObsSelectors
 
@@ -1027,7 +1061,18 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			VlessRouteID: routeID,
 		})
 	}
+	for _, pe := range pushed {
+		for i, front := range plan.Palette.Fronts[pe.NodeID] {
+			if i == 0 {
+				continue
+			}
+			relays = append(relays, injectRelayTarget{NodeID: pe.NodeID, NodeName: fmt.Sprintf("%s-ha-%d", pe.NodeName, i+1), Address: front.Address, Port: front.Port, SNI: pe.SNI, Path: pe.XHTTPPath, ProfileUUID: pe.ProfileUUID, InboundUUID: pe.InboundUUID, VlessRouteID: routeID})
+		}
+	}
 	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, activeTransit, nodesByID, relays, clientTransport, exitRouteByTag, access.selected)
+	if plan.Palette.ViaEntry {
+		topo = injectTopology{Relays: relays}
+	}
 	templateUUID, hiddenCount, err := reconcileConfiguratorClientDelivery(ctx, rw, s.Database, flow, configMode, bundle, hostsBefore, topo, clientTransport)
 	if err != nil {
 		return true, fmt.Errorf("configure client delivery (%s): %w", configMode, err)
@@ -1081,6 +1126,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, fmt.Errorf("проверка System: %w", err)
 		}
 	}
+	if err := ha.finish("commit"); err != nil {
+		return true, err
+	}
 	// 3. Commit applied state in PostgreSQL so Axottle UI shows "applied" and
 	//    Xray JSON (pointjson) sees the published host points immediately.
 	newVersionID, newVersionNum, err := commitSharedTransitApply(ctx, s.Database, commitParams{
@@ -1096,6 +1144,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		PushedNodes:  pushed,
 		PushedExits:  pushedExits,
 		TransitCount: len(activeTransit),
+		HANodes:      slices.Sorted(maps.Keys(plan.Palette.HA)),
 	})
 	if err != nil {
 		return true, fmt.Errorf("commit apply state: %w", err)
@@ -1238,6 +1287,7 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 	// Bind by the compiler's block identity before using credentials. A shared
 	// port and SNI do not distinguish a direct exit from its WARP peer.
 	roles := make(map[[2]string]bool)
+	policies := map[[2]string]string{}
 	if transitProfile != nil {
 		routing, _ := transitProfile.Body["routing"].(map[string]any)
 		var routes []map[string]any
@@ -1252,6 +1302,7 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 			}
 			for _, node := range transitProfile.InboundNodeIDs[inTag] {
 				roles[[2]string{block, node}] = inboundUsesWarp(inTag, routes)
+				policies[[2]string{block, node}] = policySuffix(inTag, routes)
 			}
 		}
 	}
@@ -1296,6 +1347,10 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 		if warp, known := roles[[2]string{entryProfile.OutboundBlockIDs[tag], targetNodeID}]; known {
 			var matched []activeTransitInbound
 			for _, candidate := range liveList {
+				suffix := policies[[2]string{entryProfile.OutboundBlockIDs[tag], targetNodeID}]
+				if !matchesPolicy(candidate.Tag, suffix) {
+					continue
+				}
 				if candidate.isTransit() && candidate.Port == wantPort && candidate.IsWarp == warp {
 					matched = append(matched, candidate)
 				}
@@ -1467,7 +1522,7 @@ func buildExitRouteMap(flowID string, outbounds []any) map[string]int {
 		if om == nil || stringVal(om["protocol"]) != "vless" {
 			continue
 		}
-		if t := stringVal(om["tag"]); t != "" {
+		if t := stringVal(om["tag"]); t != "" && !strings.HasPrefix(t, "graph-") {
 			tags = append(tags, t)
 		}
 	}
@@ -2473,6 +2528,7 @@ func recordApplyIntent(ctx context.Context, db *sql.DB, project, flow, plan, rev
 }
 
 type commitParams struct {
+	HANodes      []string
 	Project      string
 	Flow         string
 	PlanID       string
@@ -2569,7 +2625,7 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 			id   string
 			meta map[string]any
 		}{
-			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID, "tcp_relay_id": r.RelayID, "client_address": r.HostAddress, "client_port": r.HostPort, "client_sni": r.SNI}},
+			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID, "tcp_relay_id": r.RelayID, "ha_nodes": append([]string{}, p.HANodes...), "client_address": r.HostAddress, "client_port": r.HostPort, "client_sni": r.SNI}},
 			{"remnawave_host", r.HostUUID, map[string]any{"name": r.HostRemark, "address": r.HostAddress, "port": r.HostPort, "role": "standard", "node_id": r.NodeID, "local_ref": r.NodeID, "inbound_tag": r.InboundTag, "inbound_uuid": r.InboundUUID, "profile_uuid": r.ProfileUUID, "connection_id": p.ConnectionID}},
 			{"remnawave_node", r.RemnaNodeID, map[string]any{"node_id": r.NodeID, "role": "entry", "configured": true, "connection_id": p.ConnectionID}},
 		} {
@@ -4021,6 +4077,9 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		if len(sids) > 0 {
 			existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])] = ex
 		}
+		if strings.Contains(stringVal(ex["tag"]), "-policy-") {
+			continue
+		}
 		roleKey := fmt.Sprintf("%d|%v", port, inboundUsesWarp(stringVal(ex["tag"]), existingRules))
 		existingByPortWarp[roleKey] = ex
 	}
@@ -4048,6 +4107,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 	addedTagMap := map[string]string{} // old plan tag -> new exit tag
 	selected := map[string]bool{}      // shared exits can also serve unrelated Flows
 	usedExitTags := map[string]bool{}
+	replacePolicy := map[string]bool{}
 	for _, ex := range finalInbounds {
 		if t := stringVal(ex["tag"]); t != "" {
 			usedExitTags[t] = true
@@ -4069,14 +4129,29 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 			m["port"] = 2053
 		}
 		wantWarp := inboundUsesWarp(oldTag, planRules)
+		policy := policySuffix(oldTag, planRules)
+		if policy != "" {
+			for _, prior := range finalInbounds {
+				t := stringVal(prior["tag"])
+				if matchesPolicy(t, policy) && externalPortOfExitInbound(prior) == port {
+					selected[t] = true
+					replacePolicy[t] = true
+					addedTagMap[oldTag] = t
+					break
+				}
+			}
+			if addedTagMap[oldTag] != "" {
+				continue
+			}
+		}
 		sids := inboundShortIDs(m)
-		if len(sids) > 0 {
-			if prior, ok := existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])]; ok && inboundUsesWarp(stringVal(prior["tag"]), existingRules) == wantWarp {
+		if policy == "" && len(sids) > 0 {
+			if prior, ok := existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])]; ok && matchesPolicy(stringVal(prior["tag"]), "") && inboundUsesWarp(stringVal(prior["tag"]), existingRules) == wantWarp {
 				selected[stringVal(prior["tag"])] = true
 				continue
 			}
 		}
-		if prior, ok := existingByPortWarp[fmt.Sprintf("%d|%v", port, wantWarp)]; ok {
+		if prior, ok := existingByPortWarp[fmt.Sprintf("%d|%v", port, wantWarp)]; ok && policy == "" {
 			selected[stringVal(prior["tag"])] = true
 			continue
 		}
@@ -4086,6 +4161,9 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 			roleSlug = "warp"
 		}
 		newTag := fmt.Sprintf("exit-%s-%d-%s", nodeSlug, port, roleSlug)
+		if policy != "" {
+			newTag = fmt.Sprintf("exit-%s-%d%s", nodeSlug, port, policy)
+		}
 		for idx := 2; usedExitTags[newTag]; idx++ {
 			newTag = fmt.Sprintf("exit-%s-%d-%s-%d", nodeSlug, port, roleSlug, idx)
 		}
@@ -4101,7 +4179,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		// listener's REALITY identity. Xray accepts the first matching hop.
 		var candidates []activeTransitInbound
 		for _, live := range liveList {
-			if live.Port == port && live.IsWarp == wantWarp && live.isTransit() {
+			if matchesPolicy(live.Tag, policy) && live.Port == port && live.IsWarp == wantWarp && live.isTransit() {
 				candidates = append(candidates, live)
 			}
 		}
@@ -4114,7 +4192,9 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		if len(inboundShortIDs(m)) > 0 {
 			existingByPortShort[fmt.Sprintf("%d|%s", port, inboundShortIDs(m)[0])] = m
 		}
-		existingByPortWarp[fmt.Sprintf("%d|%v", port, wantWarp)] = m
+		if policy == "" {
+			existingByPortWarp[fmt.Sprintf("%d|%v", port, wantWarp)] = m
+		}
 	}
 
 	if len(finalInbounds) == 0 {
@@ -4139,6 +4219,9 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 	var existingDispatchRules []map[string]any
 	neededWarpPrefixes := map[string]bool{}
 	for _, r := range existingRules {
+		if tags := sliceStrings(r["inboundTag"]); len(tags) == 1 && replacePolicy[tags[0]] {
+			continue
+		}
 		isDispatch := false
 		for _, it := range sliceStrings(r["inboundTag"]) {
 			if strings.HasSuffix(it, "_dispatch") {
@@ -4199,7 +4282,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		baseTransit := append([]map[string]any(nil), finalInbounds...)
 		for _, base := range baseTransit {
 			baseTag := stringVal(base["tag"])
-			if strings.Contains(baseTag, "-client-") {
+			if strings.Contains(baseTag, "-client-") || !matchesPolicy(baseTag, "") {
 				continue
 			}
 			extPort := externalPortOfExitInbound(base)
@@ -4317,12 +4400,15 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 					break
 				}
 			}
-			if directClientAccess || hasClientInbound {
+			if directClientAccess || hasClientInbound || slices.ContainsFunc(group, func(m map[string]any) bool { return !matchesPolicy(stringVal(m["tag"]), "") }) {
 				// Deterministic chain order:
 				// 0: transit direct (:: extPort) -> 1: transit warp (127.0.0.1:10000+port) ->
 				// 2: client-transport direct -> 3: client-transport warp -> nm.Domain:443 self-steal!
 				rank := func(m map[string]any) int {
 					t := stringVal(m["tag"])
+					if !matchesPolicy(t, "") {
+						return 4
+					}
 					isClient := strings.Contains(t, "-client-")
 					isWarp := inboundUsesWarp(t, finalRules) || strings.Contains(t, "-warp")
 					r := 0
@@ -4410,6 +4496,12 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		}
 		outByTag[t] = om
 		finalOutbounds = append(finalOutbounds, om)
+	}
+	for _, r := range finalRules {
+		tag := stringVal(r["outboundTag"])
+		if strings.HasPrefix(tag, "graph-") && planOutByTag[tag] != nil {
+			addOut(planOutByTag[tag])
+		}
 	}
 	for _, om := range existingOutbounds {
 		addOut(om)

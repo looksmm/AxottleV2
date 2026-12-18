@@ -62,7 +62,7 @@ func TestNativeOperationResults(t *testing.T) {
 	fixtureSQL(t, db, `INSERT INTO health_unit_status(connection_unit_id,overall_status,last_checked_at) VALUES('flow','healthy',now()-interval '2 hours')`)
 	call("GET", "connection-units/flow", "", 200, `"freshness":"stale"`)
 	call("GET", "node-groups", "", 200, `"member_count":1`)
-	call("PUT", "node-groups/pool/graph", `{"blocks":[{"type":"transit_node","data":{"assigned_node_ids":["missing"]}}]}`, 503, "error")
+	call("PUT", "node-groups/pool/graph", `{"blocks":[{"type":"external_proxy"},{"type":"blackhole"},{"type":"external_transit_node"},{"type":"route_rule"},{"type":"transit_node","data":{"assigned_node_ids":["missing"]}}]}`, 503, "error")
 	call("GET", "node-groups/pool", "", 200, `"member_count":1`)
 	call("GET", "nodes/node/geo-asset-state", "", 200, `"profile_id":"assigned"`)
 	call("POST", "nodes/node/geo-asset-rollback", "{}", 501, "error")

@@ -25,12 +25,12 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 16
+const directDeliveryVersion = 17
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
-// without calling the closed Axottle Engine. For exotic/unsupported block types
-// (e.g. haproxy, cdn, external_proxy) or when no DB is attached, it returns
+// without calling the closed Axottle Engine. For unsupported graph types or
+// when no DB is attached, it returns
 // false so the caller cleanly falls back to the upstream Engine proxy.
 func (s *LocalReality) DirectCompile(w http.ResponseWriter, r *http.Request, read Reader) bool {
 	if s == nil || s.Database == nil {
@@ -145,6 +145,7 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 		return nil, false, nil
 	}
 	var cached struct {
+		Palette         palettePlan                 `json:"palette"`
 		Paths           flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 		Relays          map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
 		PoolVersions    map[string]string           `json:"pool_versions"`
@@ -166,6 +167,12 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 		return nil, false, nil
 	}
 	if cached.Compiler == "direct-go" {
+		if len(cached.Palette.Resources) > 0 {
+			_, v, e := readPark(ctx, db, project, cached.Palette.Resources)
+			if e != nil || cached.Palette.checkVersions(v) != nil {
+				return nil, false, e
+			}
+		}
 		if len(cached.PoolVersions) > 0 {
 			for id, want := range cached.PoolVersions {
 				pool, err := loadCompilePool(ctx, db, project, id)
@@ -270,6 +277,8 @@ type dcPoolMember struct {
 }
 
 type dcCompileInput struct {
+	Park             parkInventory
+	ResourceVersions resourceKeys
 	Relays           map[string]tcprelay.Binding
 	RelayOptions     []tcprelay.Binding
 	RelayError       error
@@ -600,6 +609,12 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 		return in, true, err
 	}
 	in.Nodes = nodes
+	if keys := graphResources(in); len(keys) != 0 {
+		in.Park, in.ResourceVersions, err = readPark(ctx, db, project, keys)
+		if err != nil {
+			return in, true, err
+		}
+	}
 	in.Roles, err = loadNodeRoles(ctx, db, project)
 	if err != nil {
 		return in, true, err
@@ -668,14 +683,19 @@ func dcRandomHex16() string {
 }
 
 func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
-	// Verify all top-level and pool block types are supported.
+	originalBlocks, originalEdges := in.Blocks, in.Edges
+	for _, b := range originalBlocks {
+		if !flowconfig.SupportsBlock(b.Type, false) {
+			return nil, false, nil
+		}
+	}
+	var palette paletteCompiler
+	palette.prepare(&in)
 	blocksByID := map[string]dcBlock{}
 	var entryBlocks []dcBlock
 	var internetBlockID string
 	for _, b := range in.Blocks {
-		if !flowconfig.SupportsBlock(b.Type, false) {
-			return nil, false, nil
-		}
+
 		blocksByID[b.ID] = b
 		if b.Type == "entry_node" {
 			entryBlocks = append(entryBlocks, b)
@@ -684,7 +704,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			internetBlockID = b.ID
 		}
 	}
-	if len(entryBlocks) == 0 && !flowconfig.HasRelay(in.Blocks) {
+	if len(entryBlocks) == 0 && !flowconfig.HasRelay(in.Blocks) && len(palette.issues) == 0 {
 		return nil, false, nil
 	}
 	for _, pool := range in.Pools {
@@ -695,7 +715,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		}
 	}
 
-	issues := make([]map[string]any, 0)
+	issues := append([]map[string]any{}, palette.issues...)
 	paths, badBlock, problem := flowconfig.RelayTopology(in.Blocks, in.Edges)
 	if len(paths) > 0 {
 		in.Relays, badBlock = paths.Match(in.RelayOptions)
@@ -721,7 +741,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 				continue
 			}
 			for _, id := range sliceStrings(entry.Data["assigned_node_ids"]) {
-				if _, viaRelay := in.Relays[id]; in.PublishedBridges[id] && !viaRelay {
+				if _, viaRelay := in.Relays[id]; in.PublishedBridges[id] && !viaRelay && len(palette.plan.Fronts[id]) == 0 {
 					issues = append(issues, map[string]any{"code": "flow.relay_path", "field": "assigned_node_ids", "block_id": entry.ID, "severity": "error", "message": "Раньше этот вход работал через ретранслятор. Восстановите цепочку или явно соедините точку выдачи со входом для прямого подключения."})
 					break
 				}
@@ -839,7 +859,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		}
 	}
 
-	if in.RelayError != nil && !flowconfig.HasRelay(in.Blocks) {
+	if in.RelayError != nil && len(entryBlocks) > 0 && !flowconfig.HasRelay(in.Blocks) {
 		issues = append(issues, protocolIssue(entryBlocks[0].ID, tcprelay.ErrBinding.Error()))
 	}
 	for id := range in.Relays {
@@ -901,6 +921,14 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	var firstPoolPolicy map[string]any
 
 	for _, blk := range in.Blocks {
+		if isExitBlock(blk.Type) {
+			for _, e := range in.Edges {
+				if e.TargetBlockID == blk.ID && blocksByID[e.SourceBlockID].Type == "entry_node" {
+					blockToDirectOutbound[blk.ID] = palette.emit(blk, "", &entryOutbounds, entryOutboundBlockIDs)
+					break
+				}
+			}
+		}
 		if blk.Type != "transit_node" {
 			continue
 		}
@@ -940,7 +968,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			sortedPoolBlocks := append([]dcBlock(nil), pool.Blocks...)
 			sort.Slice(sortedPoolBlocks, func(i, j int) bool { return sortedPoolBlocks[i].ID < sortedPoolBlocks[j].ID })
 			for _, pb := range sortedPoolBlocks {
-				if pb.Type != "transit_node" {
+				if pb.Type != "transit_node" || palette.conditionalOnly[blk.ID+"/pool/"+pb.ID] {
 					continue
 				}
 				// Find downstream warp block in pool graph (if any).
@@ -1065,6 +1093,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 				transitFingerprints[transitInTag] = fp
 			}
 
+			if palette.transit(ex.compositeID, transitInTag, &transitOutbounds, transitOutboundBlockIDs, &transitForwardRules) {
+				continue
+			}
 			if ex.warpBlock != nil {
 				warpBase := fmt.Sprintf("warp-%s-%s", dcPrefix12(blk.ID), dcShortHash(in.Bundle.ID, "warp", ex.warpCompID))
 				if !warpAdded[warpBase] {
@@ -1095,6 +1126,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			}
 		}
 
+		if len(selectorTags) == 0 {
+			continue
+		}
 		if assignMode == "node_group" || len(selectorTags) > 1 {
 			balTag := fmt.Sprintf("pool-selector-%s-%s", dcPrefix12(blk.ID), dcShortHash(in.Bundle.ID, "pool", blk.ID))
 			blockToBalancerTag[blk.ID] = balTag
@@ -1142,6 +1176,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		}
 	}
 	sort.SliceStable(entryEdges, func(i, j int) bool {
+		if palette.plan.ViaEntry {
+			return byPriority(entryEdges[i], entryEdges[j])
+		}
 		if entryEdges[i].Priority != entryEdges[j].Priority {
 			return entryEdges[i].Priority > entryEdges[j].Priority
 		}
@@ -1273,7 +1310,15 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		rawRules = append(rawRules, cloneMap(rule))
 	}
 	preview := classifyInjectTargets(injectTopology{Relays: make([]injectRelayTarget, len(entryNodeIDs))}, previewExits, rawRules, resolvedBalancers)
-	clientTemplate := buildBalancerTemplateSummary(in.Bundle.ID, in.Configurator.Mode, preview, cfg, in.GeoDirect)
+	deliveryMode := in.Configurator.Mode
+	if palette.plan.ViaEntry {
+		preview = injectTopology{Relays: preview.Relays}
+		if deliveryMode == ConfiguratorModeInjectHosts {
+			deliveryMode = ConfiguratorModeInjectHostsRelays
+			issues = append(issues, map[string]any{"code": "flow.entry_routing", "severity": "info", "message": "Чтобы соблюсти правила схемы, клиент подключится через входы Flow без обхода напрямую к выходам."})
+		}
+	}
+	clientTemplate := buildBalancerTemplateSummary(in.Bundle.ID, deliveryMode, preview, cfg, in.GeoDirect)
 	if in.GeoDirect == nil || in.GeoDirect.Inline() {
 		if err := geoassets.CheckClientSelectors(clientTemplate["body"]); err != nil {
 			issues = append(issues, map[string]any{"code": "flow.client_geo_selector", "severity": "error", "message": err.Error()})
@@ -1299,6 +1344,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	if len(in.Relays) > 0 {
 		revData["tcp_relay_endpoints"] = in.Relays
+	}
+	if palette.plan.enabled() {
+		revData["palette"] = palette.plan
 	}
 	revBytes, _ := json.Marshal(revData)
 	revSum := sha256.Sum256(revBytes)
@@ -1344,8 +1392,8 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			"balancer_settings": in.Bundle.BalancerSettings,
 		},
 		"graph_snapshot": map[string]any{
-			"blocks": in.Blocks,
-			"edges":  in.Edges,
+			"blocks": originalBlocks,
+			"edges":  originalEdges,
 			"layout": map[string]any{},
 		},
 		"dns_preflight": map[string]any{
@@ -1361,6 +1409,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		},
 	}
 
+	if palette.plan.enabled() {
+		doc["palette"] = palette.plan
+	}
 	if in.GeoDirect != nil {
 		doc["geo_direct"] = in.GeoDirect
 		doc["client_template"] = clientTemplate

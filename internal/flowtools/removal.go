@@ -32,6 +32,7 @@ type removalManifest struct {
 }
 type removalPlan struct {
 	Name      string        `json:"name"`
+	HANodes   []string      `json:"ha_nodes,omitempty"`
 	Applied   bool          `json:"applied"`
 	Resuming  bool          `json:"resuming"`
 	Revision  string        `json:"revision"`
@@ -111,6 +112,11 @@ func (s *LocalReality) RemoveFlow(w http.ResponseWriter, r *http.Request, projec
 	}
 	p.manifest = removalManifest{Project: project, Flow: flow, Active: active, Hosts: map[string]string{}, Templates: map[string]string{}, Profiles: map[string]string{}}
 	if p.Applied {
+		p.HANodes, e = activeHANodes(ctx, tx, project, flow)
+		if e != nil {
+			removalError(w, 500, "storage")
+			return
+		}
 		var saved []byte
 		e = tx.QueryRowContext(ctx, `SELECT source_graph FROM core_flow_apply_operations WHERE project_id=$1 AND flow_id=$2 AND status='removing'`, project, flow).Scan(&saved)
 		if e == nil {
@@ -159,7 +165,28 @@ func (s *LocalReality) RemoveFlow(w http.ResponseWriter, r *http.Request, projec
 		}
 	}
 	if p.Applied {
+		var cleanup *haTransaction
+		if len(p.HANodes) > 0 {
+			if s.ReadTask == nil || s.PostTask == nil {
+				removalError(w, 409, "incomplete")
+				return
+			}
+			// Empty contributions clear just this Flow. A retry can safely send
+			// them again if the response or the final database commit was lost.
+			cleanup, e = s.beginHA(r.WithContext(ctx), s.ReadTask, compiledPlanDoc{BundleID: flow, Revision: p.Revision}, p.HANodes)
+			if e != nil {
+				removalError(w, 409, "incomplete")
+				return
+			}
+		}
 		if e = p.execute(ctx); e != nil {
+			if cleanup != nil {
+				_ = cleanup.finish("rollback")
+			}
+			removalError(w, 409, "incomplete")
+			return
+		}
+		if cleanup != nil && cleanup.finish("commit") != nil {
 			removalError(w, 409, "incomplete")
 			return
 		}

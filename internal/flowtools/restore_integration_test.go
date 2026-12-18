@@ -432,4 +432,169 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	if err := db.QueryRow(`SELECT EXISTS(SELECT FROM connection_bundles b JOIN connection_bundle_versions v ON b.active_version_id=v.id JOIN flow_generated_resources r ON r.version_id=v.id WHERE b.id='flow' AND r.metadata_json->>'tcp_relay_id'='relay' AND r.metadata_json->>'client_address'='relay.example' AND r.metadata_json->>'client_sni'='entry.example' AND r.metadata_json->>'node_id'='node' AND v.graph_snapshot_json->'blocks' @> '[{"type":"tcp_relay"}]')`).Scan(&delivered); err != nil || !delivered {
 		t.Fatal("published path missing", err)
 	}
+
+	// Replace the previous TCP relay explicitly and check delivery of each route,
+	// not just presence in the capability endpoint.
+	expectRelay.Store(false)
+	w = httptest.NewRecorder()
+	if !api.Handle(w, fixtureRequest("GET", base+"graph", "")) || w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	save = fixtureRequest("PUT", base+"graph", `{
+ "relay_graph_version": 1,
+ "blocks": [
+  {
+   "id": "gw",
+   "type": "gateway_root"
+  },
+  {
+   "id": "r",
+   "type": "external_ingress",
+   "data": {
+    "address": "outside.example",
+    "port": 7443,
+    "forwarding": "dnat"
+   }
+  },
+  {
+   "id": "entry",
+   "type": "entry_node",
+   "data": {
+    "assigned_node_ids": [
+     "node"
+    ],
+    "transport": "xhttp",
+    "security": "reality",
+    "advanced": {
+     "port": 443
+    },
+    "reality": {
+     "dest": "entry.example:443",
+     "serverNames": [
+      "entry.example"
+     ]
+    }
+   }
+  },
+  {
+   "id": "out",
+   "type": "internet"
+  },
+  {
+   "id": "drop",
+   "type": "blackhole",
+   "data": {
+    "response_type": "http"
+   }
+  },
+  {
+   "id": "proxy",
+   "type": "external_proxy",
+   "data": {
+    "proxy_type": "http",
+    "address": "proxy.example.org",
+    "port": 8080
+   }
+  },
+  {
+   "id": "peer",
+   "type": "external_transit_node",
+   "data": {
+    "vless_uri": "vless://ae04b420-a48b-4be0-97b5-bc8b537dbd25@v.example.org:443?security=tls"
+   }
+  }
+ ],
+ "edges": [
+  {
+   "id": "one",
+   "source_block_id": "gw",
+   "target_block_id": "r"
+  },
+  {
+   "id": "two",
+   "source_block_id": "r",
+   "target_block_id": "entry"
+  },
+  {
+   "id": "edge",
+   "source_block_id": "entry",
+   "target_block_id": "out"
+  },
+  {
+   "id": "via-drop",
+   "source_block_id": "entry",
+   "target_block_id": "drop",
+   "priority": 300,
+   "condition": {
+    "route_mode": "conditions",
+    "conditions": [
+     {
+      "type": "domain",
+      "values": [
+       "drop.example.org"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "via-peer",
+   "source_block_id": "entry",
+   "target_block_id": "peer",
+   "priority": 300,
+   "condition": {
+    "route_mode": "conditions",
+    "conditions": [
+     {
+      "type": "domain",
+      "values": [
+       "peer.example.org"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "via-proxy",
+   "source_block_id": "entry",
+   "target_block_id": "proxy",
+   "priority": 300,
+   "condition": {
+    "route_mode": "conditions",
+    "conditions": [
+     {
+      "type": "domain",
+      "values": [
+       "proxy.example.org"
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}`)
+	save.Header.Set("X-Axottle-Graph-Stamp", w.Header().Get("X-Axottle-Graph-Stamp"))
+	w = httptest.NewRecorder()
+	if !api.Handle(w, save) || w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	w = httptest.NewRecorder()
+	plan = compiledPlanDoc{}
+	if !api.Handle(w, fixtureRequest("POST", base+"compile", "{}")) || w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Status != "compiled" {
+		t.Fatal("palette plan", w.Code, w.Body)
+	}
+	body, _ = json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
+	if res := apply(); res.Code != 200 || observedPort.Load() != 7443 {
+		t.Fatal("ingress apply", res.Code, res.Body)
+	}
+	found := map[string]bool{}
+	for _, o := range sliceAny(saved.Config["outbounds"]) {
+		out := cloneMap(o)
+		if strings.HasPrefix(stringVal(out["tag"]), "graph-") {
+			found[stringVal(out["protocol"])] = true
+		}
+	}
+	if !found["http"] || !found["vless"] || !found["blackhole"] {
+		t.Fatal("lost palette outputs in applied profile", found)
+	}
 }

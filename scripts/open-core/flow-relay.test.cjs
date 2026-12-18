@@ -307,7 +307,7 @@ test(
               flow_id: 'p1',
               project_id: 'p',
               can_edit: true,
-              block_types: ['transit_node', 'warp'],
+              block_types: ['transit_node', 'warp', 'external_proxy', 'external_transit_node', 'blackhole', 'route_rule'],
             },
             '/api/v1/connection-units/one/configurator': { mode: 'inject_hosts_relays' },
             '/api/v1/connection-units': { units: [unit] },
@@ -455,8 +455,11 @@ test(
       await modal.getByText(/Нет проверенных серверов/).waitFor();
       await button('Отмена', modal).click();
       // The same canvas on an engine that supports HAProxy retains its native editor.
-      cfg.block_types.push('l4_relay', 'blackhole');
+      cfg.block_types.push('l4_relay', 'blackhole', 'external_proxy', 'external_transit_node', 'external_ingress');
       await page.reload();
+      await button('HAProxy', palette).waitFor();
+      assert.equal(await palette.locator('button[data-onboarding]').count(), 10);
+      assert.equal(await button('OpenFlux', palette).count(), 0);
       await saved(() => button('HAProxy', palette).dragTo(canvas, { targetPosition: { x: 225, y: 230 } }));
       const ha = graph.blocks.find((n) => n.type === 'l4_relay');
       assert.equal(ha.data.haproxy_resource_id, '');
@@ -466,6 +469,18 @@ test(
       await button('Отмена', modal).click();
       await saved(() => palette.locator('[data-onboarding="canvas.palette.blackhole"]').click());
       assert.equal(graph.blocks.find((b) => b.type === 'blackhole').data.response_type, 'none');
+      for (const type of ['external_ingress', 'external_proxy', 'external_transit_node']) {
+        await saved(() => palette.locator('[data-onboarding="canvas.palette.' + type + '"]').click());
+        const added = graph.blocks.find((b) => b.type === type);
+        assert(added, type);
+        if (type === 'external_ingress') assert(links().includes('g>' + added.id));
+        else assert(links().includes(added.id + '>z'));
+        if (type === 'external_transit_node') {
+          await modal.locator('textarea').first().waitFor();
+          await page.reload();
+          await node(added.id).waitFor();
+        }
+      }
       await page.setViewportSize({ width: 390, height: 844 });
       await page.reload();
       await button('systemd', palette).waitFor();
@@ -479,6 +494,8 @@ test(
       await page.goto('https://test.invalid/new/connection-units/p1?kind=transit_pool');
       await page.locator('[data-onboarding^="canvas.palette."]').first().waitFor();
       assert.equal(await button('systemd').count(), 0);
+      assert.equal(await palette.locator('button[data-onboarding]').count(), 6);
+      assert.equal(await palette.locator('[data-onboarding="canvas.palette.route_rule"]').count(), 1);
       assert.deepEqual(errors, []);
       assert.deepEqual(otherWrites, []);
     } finally {

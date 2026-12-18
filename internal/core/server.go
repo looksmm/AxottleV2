@@ -146,6 +146,7 @@ func New(cfg Config) (*Server, error) {
 		}
 		s.apiPlane.RolloutPolicy = &s.agentPolicies
 		s.agentPolicies.Rollout = s.apiPlane.PollRollout
+		s.localReality.ReadTask = s.readJSON
 		s.localReality.PostTask = s.postJSON
 		if s.engine != nil {
 			s.engine.ApplyReceipt = applyreceipt.Store(s.database)

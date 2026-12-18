@@ -38,6 +38,10 @@ func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
 	if len(parts) == 0 || !agentIDPattern.MatchString(parts[0]) {
 		return false
 	}
+	if !a.HasEngine && len(parts) > 1 && (parts[0] == "haproxy-park" || parts[0] == "proxy-park") {
+		a.flowPark(w, r, parts)
+		return true
+	}
 	flowID := parts[0]
 	if len(parts) >= 2 && parts[1] == "xray-json" && !a.HasEngine {
 		a.flowPoint(w, r, append([]string{flowID}, parts[2:]...))

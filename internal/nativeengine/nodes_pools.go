@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/selfsteal"
 	"net/http"
 	"regexp"
@@ -1711,15 +1712,15 @@ func poolAssignments(graph map[string]any) ([]map[string]any, error) {
 			return nil, errBadPoolGraph
 		}
 		data, _ := block["data"].(map[string]any)
-		switch strField(block, "type") {
-		case "gateway_root", "pool_output", "warp", "internet":
+		kind := strField(block, "type")
+		if !flowconfig.SupportsBlock(kind, true) {
+			return nil, errBadPoolGraph
+		}
+		if kind != "transit_node" {
 			if _, present := data["assigned_node_ids"]; present {
 				return nil, errBadPoolGraph
 			}
 			continue
-		case "transit_node":
-		default:
-			return nil, errBadPoolGraph
 		}
 		list, ok := data["assigned_node_ids"].([]any)
 		if !ok {

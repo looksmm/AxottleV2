@@ -2,10 +2,10 @@ package flowconfig
 
 import "slices"
 
-// These are graph types, not palette presets. A native editor may only add
-// types the selected compiler can execute. Existing graphs are always readable.
-var flowTypes = []string{"gateway_root", "entry_node", "transit_node", "internet", "warp", RelayBlock}
-var poolTypes = []string{"gateway_root", "pool_output", "transit_node", "warp", "internet"}
+// These are graph types, not palette presets. Fixed endpoints are readable but
+// never offered by the UI as draggable blocks.
+var flowTypes = []string{"gateway_root", "entry_node", "transit_node", "external_ingress", "l4_relay", RelayBlock, "external_transit_node", "warp", "external_proxy", "blackhole", "internet"}
+var poolTypes = []string{"gateway_root", "pool_output", "transit_node", "route_rule", "external_transit_node", "warp", "external_proxy", "blackhole", "internet"}
 
 func BlockTypes(pool bool) []string {
 	if pool {

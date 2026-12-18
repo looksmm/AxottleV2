@@ -385,6 +385,7 @@ type LocalReality struct {
 	probeRelay  func(context.Context, tcprelay.Binding) error
 	Secrets     *secretstore.Service
 	Database    *sql.DB
+	ReadTask    Reader
 	PostTask    func(*http.Request, string, any, any) int
 	mu          sync.Mutex
 	jobs        map[string]*localJob
