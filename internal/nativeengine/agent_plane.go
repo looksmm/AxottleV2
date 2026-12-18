@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/looksmm/axottle/internal/agenttasks"
+	"github.com/looksmm/axottle/internal/enrollment"
 	"github.com/looksmm/axottle/internal/healthpolicy"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -352,6 +353,20 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A cloud-init file is an invitation for one unpaired card. Recheck
+	// project ownership on use, including the case where a different installer
+	// has already claimed this card since the file was issued.
+	batch := strings.HasPrefix(tokenID, enrollment.BatchPrefix)
+	if batch {
+		var target string
+		err = tx.QueryRowContext(ctx, `SELECT n.id FROM nodes n JOIN agent_enrollment_tokens t ON t.project_id=n.project_id AND t.node_id=n.id
+ JOIN core_enrollment_batches b ON b.token_id=t.id WHERE t.id=$1 AND n.id=$2 AND n.status NOT IN ('archived','deleted')
+ AND n.remnawave_deleted_at IS NULL FOR UPDATE OF n`, tokenID, nodeID.String).Scan(&target)
+		if err != nil || role != "node" || tokenKind != "single" {
+			writeJSON(w, 409, map[string]string{"error": "enrollment target unavailable"})
+			return
+		}
+	}
 	rawAuthToken := "axa_" + randomHex(24)
 	authPrefix := rawAuthToken[:12]
 	authHashBytes, err := bcrypt.GenerateFromPassword([]byte(rawAuthToken), bcrypt.DefaultCost)
@@ -421,11 +436,19 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				last_remote_addr = EXCLUDED.last_remote_addr,
 				enrolled_at = now(),
 				updated_at = now()
+            WHERE NOT $14::boolean
 			RETURNING id`,
 			agentID, nodeID.String, authHash, authPrefix, req.Hostname, req.AgentVersion,
 			req.OSFamily, req.OSDistro, req.OSVersion, req.KernelVersion, req.Arch, string(capsJSON),
-			remoteIP,
+			remoteIP, batch,
 		).Scan(&agentID)
+		if batch && errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, 409, map[string]string{"error": "node already paired"})
+			return
+		}
+		if batch && err == nil {
+			_, err = tx.ExecContext(ctx, "UPDATE nodes SET agent_status='online',management_mode='axottle_managed',status=CASE WHEN status IN ('planned','imported') THEN 'active' ELSE status END,updated_at=now() WHERE id=$1", nodeID.String)
+		}
 	}
 	if err != nil {
 		log.Printf("native-agent enroll upsert error: %v", err)

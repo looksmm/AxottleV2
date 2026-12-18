@@ -4,6 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Activity,
+  Archive,
+  KeyRound,
+  ServerCog,
   Globe2,
   QrCode,
   Store,
@@ -72,6 +75,12 @@ export function Shell({ children }: { children: React.ReactNode }) {
       ? [{ href: "/new/nodes", label: text("Ноды", "Nodes"), icon: Server }] : []),
     ...(presentation.flow_archives === "enabled" && session.can("connection_units.view")
       ? [{ href: "/new/flows", label: text("Архив Flow", "Flow archive"), icon: Workflow }] : []),
+    ...(presentation.workspace_tools==="enabled" && session.can("nodes.operate") && session.can("nodes.view")
+      ? [{href:"/new/enrollment",label:text("Установка агентов","Agent enrollment"),icon:ServerCog}]:[]),
+    ...(presentation.workspace_tools==="enabled" && session.can("nodes.view") && session.can("connection_units.view")
+      ? [{href:"/new/mcp",label:"MCP",icon:KeyRound}]:[]),
+    ...(presentation.workspace_tools==="enabled" && session.can("backups.view")
+      ? [{href:"/new/backups",label:text("Бэкапы","Backups"),icon:Archive}]:[]),
     ...(session.can("accounts.manage")
       ? [
           {

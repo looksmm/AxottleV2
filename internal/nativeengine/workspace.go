@@ -42,9 +42,11 @@ func (a *APIPlane) workspaceRead(w http.ResponseWriter, r *http.Request) bool {
 	}
 	switch p {
 	case "/api/v1/engine/capabilities":
-		writeJSON(w, 200, map[string]any{"engine": "embedded", "mcp": false, "flow_edit": op.Can("connection_units.edit"), "flow_apply": op.Can("connection_units.apply"),
-			"backup_history": backupReader(op), "backup_restore": false, "backup_run": false, "node_wizard": op.Can("nodes.create"),
-			"telegram_invite": false, "fleet_enrollment": false, "cloud_init_campaign": false, "onboarding": false})
+		global := op.GlobalProjects || op.IsBootstrapSuperuser
+		fleet := op.Can("nodes.operate") && op.Can("nodes.view")
+		writeJSON(w, 200, map[string]any{"engine": "embedded", "mcp": op.Can("nodes.view") && op.Can("connection_units.view"), "flow_edit": op.Can("connection_units.edit"), "flow_apply": op.Can("connection_units.apply"),
+			"backup_history": backupReader(op), "backup_restore": global && op.Can("backups.view") && op.Can("backups.restore"), "backup_run": global && op.Can("backups.view") && op.Can("backups.manage"), "node_wizard": op.Can("nodes.create"),
+			"telegram_invite": false, "fleet_enrollment": fleet, "cloud_init_campaign": fleet, "onboarding": true, "onboarding_endpoint": "/api/v1/workspace/checklist"})
 	case "/api/v1/engine/backups":
 		if !backupReader(op) {
 			writeJSON(w, 403, map[string]string{"error": "global backups.view permission required"})
@@ -84,7 +86,7 @@ func (a *APIPlane) workspaceRead(w http.ResponseWriter, r *http.Request) bool {
 			storageFailure(w)
 			return true
 		}
-		state := map[string]any{"available": false, "campaign": nil, "legacy_tokens": count, "reason": "Для установки используйте мастер добавления ноды."}
+		state := map[string]any{"available": op.Can("nodes.operate"), "campaign": nil, "legacy_tokens": count, "endpoint": "/api/v1/workspace/fleet"}
 		if expiry.Valid {
 			state["last_expiry"] = expiry.Time
 		}

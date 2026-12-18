@@ -10,6 +10,7 @@ import {
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { request } from "./api";
 interface Presentation {
+  workspace_tools?: string;
   node_agents?: string;
   flow_archives?: string;
   name: string;

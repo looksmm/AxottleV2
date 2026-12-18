@@ -57,7 +57,8 @@ function adapt(name, s, renamed) {
     if (b <= a) throw Error('Unexpected Flow editor layout');
     s = s.slice(0, a) + value + s.slice(b);
   };
-  if (['settings','backups','auth','mcp'].includes(name)) return require('./flow-settings.cjs')(s, name);
+  if (['home','auth','mcp','nodes','login','backups'].includes(name)) return require('./workspace-ui.cjs').adapt(name,s);
+  if (name==='settings') return require('./flow-settings.cjs')(s, name);
   if (name === 'services')
     return require('./node-services.cjs').bind(require('./panel.cjs').componentSource(name, s));
   if (name !== 'canvas' && name !== 'runtime') return require('./panel.cjs').transform(name, s);
@@ -172,6 +173,8 @@ function adapt(name, s, renamed) {
   return s;
 }
 function migrate(root, dest) {
+  const workspace = require('./workspace-ui.cjs');
+  if (fs.existsSync(path.join(root, workspace.previous.auth[0]))) return workspace.upgrade(root,dest);
   const sourcePanels = fs.existsSync(path.join(root, '_next/static/chunks/8944.ddbfb5d90fadaea7.js'));
   const withResources = fs.existsSync(path.join(root, '_next/static/chunks/8944.f4924ae656aa7f94.js'));
   const previous = fs.existsSync(path.join(root, '_next/static/chunks/8944.6ac175d55657efe4.js'));
@@ -206,6 +209,7 @@ function migrate(root, dest) {
     removed: [],
     studio: sourcePanels || withResources,
     inputs: sourcePanels || withResources ? {
+      ...workspace.shared,
       auth: [
         '_next/static/chunks/app/new/settings/page-856ef6261297586c.js',
         '856ef6261297586c2e16a20f9b422757dd8c466b752e713804aa64393dd2cdee',
@@ -304,6 +308,7 @@ function migrate(root, dest) {
     forbidden:
       /0b3546ae896706da|7595a305afed2c65|5e0934e2e769e0c6|629e08ba7241e8e5|1be4f2f873b54a4e|c69c09c24f2079d6|894fc6c4e7235221|5acbe86a1729114d|relayStudio\.palette/,
   });
+  if (sourcePanels || withResources) workspace.emit(dest);
 }
 if (require.main === module) migrate(...process.argv.slice(2));
 module.exports = { migrate };

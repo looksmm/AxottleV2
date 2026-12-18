@@ -1,0 +1,51 @@
+'use client';
+import * as React from 'react';
+import { Button } from '@/components/new/button';
+import { Dialog as Modal } from '@/components/new/dialog';
+import { FormField as Field, Input } from '@/components/new/input';
+import { useSession } from '@/lib/state';
+import { usePresentation } from '@/lib/presentation';
+import { createWorkspace } from './tools';
+import { createBackupHistory } from '../backups/history';
+
+const History = createBackupHistory({ React, Button });
+const controls = { React, Button, Modal, Input, Field, History };
+const Login = createWorkspace({ ...controls, mode: 'login' });
+const Auth = createWorkspace({ ...controls, mode: 'auth' });
+const Backups = createWorkspace({ ...controls, mode: 'backups' });
+
+export function TelegramLogin() {
+  return usePresentation().workspace_tools === 'enabled' ? <Login /> : null;
+}
+export function SignInMethods() {
+  return usePresentation().workspace_tools === 'enabled' ? <Auth /> : null;
+}
+export function ArchivePanel() {
+  return usePresentation().workspace_tools === 'enabled' ? <Backups /> : null;
+}
+
+function ProjectScreen({ mode, open, onClose }) {
+  const { project } = useSession();
+  const id = project?.id || '';
+  const Screen = React.useMemo(() => {
+    const signal = new AbortController().signal;
+    return createWorkspace({ ...controls, mode, current: () => ({ id, signal }) });
+  }, [mode, id]);
+  return <Screen key={id} open={open} onClose={onClose} />;
+}
+export function ProjectKeys() {
+  return usePresentation().workspace_tools === 'enabled' ? <ProjectScreen mode="mcp" /> : null;
+}
+export function FleetPanel() {
+  const [open, set] = React.useState(false);
+  const { can } = useSession();
+  if (usePresentation().workspace_tools !== 'enabled' || !can('nodes.operate')) return null;
+  return (
+    <>
+      <Button variant="outline" onClick={() => set(true)}>
+        Массовая установка
+      </Button>
+      <ProjectScreen mode="nodes" open={open} onClose={() => set(false)} />
+    </>
+  );
+}

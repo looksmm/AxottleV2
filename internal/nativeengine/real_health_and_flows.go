@@ -1108,25 +1108,12 @@ func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, ve
 	if len(snap.Layout) == 0 || string(snap.Layout) == "null" {
 		snap.Layout = json.RawMessage("{}")
 	}
-	// Keep any version metadata while recording the normalized graph.
-	var snapshot map[string]json.RawMessage
-	if err = json.Unmarshal([]byte(snapRaw), &snapshot); err != nil {
-		return err
-	}
-	snapshot["layout"] = snap.Layout
-	snapshot["blocks"], err = json.Marshal(snap.Blocks)
+	// A version may contain editor metadata unknown to today's compiler.
+	// Keep it while carrying over identifiers and routing priority resolved above.
+	snapRaw, err = restoredDraftSnapshot(snapRaw, snap.Blocks, snap.Edges)
 	if err != nil {
 		return err
 	}
-	snapshot["edges"], err = json.Marshal(snap.Edges)
-	if err != nil {
-		return err
-	}
-	updatedSnapshot, err := json.Marshal(snapshot)
-	if err != nil {
-		return err
-	}
-	snapRaw = string(updatedSnapshot)
 	// A restored snapshot starts a distinct draft. Cached plans and apply receipts
 	// keep their historical version IDs and cannot be selected for this graph.
 	restored := "ver_" + randomHex(12)

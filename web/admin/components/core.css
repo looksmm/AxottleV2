@@ -12,6 +12,7 @@
   position: sticky;
   top: 0;
   height: 100dvh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   padding: 24px 14px;
@@ -88,4 +89,20 @@
   .core-content {
     padding: 24px 16px;
   }
+}
+
+.core-content .axo-studio-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-block: 8px;
+}
+.core-content .axo-ext-card {
+  padding: 20px;
+  background: var(--axo-surface);
+  border: 1px solid var(--axo-border);
+  border-radius: 16px;
+  overflow-wrap: anywhere;
 }

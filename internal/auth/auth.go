@@ -198,44 +198,9 @@ func (s *Service) Login(ctx context.Context, username, password, totpCode string
 		return nil, errors.New("invalid credentials")
 	}
 
-	// A confirmed TOTP setup turns login into a two-step form. The password is
-	// checked first, then the same credentials are resubmitted with the code.
-	var secretID string
-	var lastCounter int64
-	err = s.db.QueryRowContext(ctx, `
-		SELECT secret_id, last_used_counter
-		FROM admin_totp
-		WHERE admin_id = $1 AND confirmed_at IS NOT NULL
-	`, admin.ID).Scan(&secretID, &lastCounter)
-	if err == nil {
-		if strings.TrimSpace(totpCode) == "" {
-			return nil, ErrTOTPRequired
-		}
-		if s.secrets == nil {
-			return nil, ErrSecretsUnavailable
-		}
-		secret, _, getErr := s.secrets.Get(ctx, secretID)
-		if getErr != nil {
-			return nil, fmt.Errorf("read totp secret: %w", getErr)
-		}
-		counter, ok := validateTOTPCounter(string(secret), totpCode, time.Now())
-		if !ok || counter <= lastCounter || !s.credentialBoundary.accepts(time.Unix(counter*30, 0)) {
-			return nil, ErrTOTPInvalid
-		}
-		res, updateErr := s.db.ExecContext(ctx, `
-			UPDATE admin_totp SET last_used_counter = $1, updated_at = NOW()
-			WHERE admin_id = $2 AND last_used_counter < $1
-		`, counter, admin.ID)
-		if updateErr != nil {
-			return nil, fmt.Errorf("record totp counter: %w", updateErr)
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return nil, ErrTOTPInvalid
-		}
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("read totp login state: %w", err)
+	if err := s.CheckSecondFactor(ctx, admin.ID, totpCode); err != nil {
+		return nil, err
 	}
-
 	// The password is right; the question left is whether this account still has
 	// anywhere to go. Checked before the session exists, so a refusal leaves
 	// nothing to clean up.
@@ -785,7 +750,12 @@ func (s *Service) Reauthenticate(ctx context.Context, adminID, password, totpCod
 	if bcrypt.CompareHashAndPassword([]byte(passwordHash.String), []byte(password)) != nil {
 		return ErrWrongPassword
 	}
-	// If TOTP is confirmed, require a valid code too.
+	return s.CheckSecondFactor(ctx, adminID, totpCode)
+}
+
+// CheckSecondFactor enforces the same replay protection for every login provider.
+// Call only after verifying the primary credential.
+func (s *Service) CheckSecondFactor(ctx context.Context, adminID, totpCode string) error {
 	var secretID string
 	var lastCounter int64
 	err := s.db.QueryRowContext(ctx, `

@@ -20,6 +20,9 @@ var securitySchema string
 //go:embed native.sql
 var nativeSchema string
 
+//go:embed workspace.sql
+var workspaceSchema string
+
 // Migrate installs only common tables. Legacy installations must first finish
 // their existing migrations in the matching engine, which preserves all module
 // data and performs historical account conversions before this baseline opens.
@@ -103,6 +106,19 @@ func migrate(ctx context.Context, database *sql.DB, native bool) error {
 				return fmt.Errorf("install native workspace: %w", err)
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO core_schema_migrations(version) VALUES('003_native_workspace')`); err != nil {
+				return err
+			}
+		}
+	}
+	if native {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM core_schema_migrations WHERE version='004_workspace')`).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			if _, err := tx.ExecContext(ctx, workspaceSchema); err != nil {
+				return fmt.Errorf("install workspace tools: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO core_schema_migrations(version) VALUES('004_workspace')`); err != nil {
 				return err
 			}
 		}

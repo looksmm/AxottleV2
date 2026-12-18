@@ -47,6 +47,9 @@ func (s *Server) presentation(w http.ResponseWriter, r *http.Request) {
 		failure(w, 503, "panel preferences unavailable")
 		return
 	}
+	if s.workspace != nil {
+		values["workspace_tools"] = "enabled"
+	}
 	if s.sourceEngine {
 		values["node_agents"] = "enabled"
 		values["flow_archives"] = "enabled"

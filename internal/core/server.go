@@ -343,7 +343,7 @@ func (s *Server) serveApplication(w http.ResponseWriter, request *http.Request) 
 }
 
 func commonAPIRoute(path string) bool {
-	return path == "/api/v1/setup/admin" || path == "/api/v1/setup/status" ||
+	return strings.HasPrefix(path, "/api/v1/workspace/") || path == "/api/v1/setup/admin" || path == "/api/v1/setup/status" ||
 		path == "/api/v1/auth/login" || path == "/api/v1/auth/totp" || strings.HasPrefix(path, "/api/v1/auth/totp/") ||
 		path == "/api/v1/auth/accounts" || strings.HasPrefix(path, "/api/v1/auth/accounts/")
 }
@@ -466,7 +466,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "backup service unavailable"})
 		return
 	}
-	if s.config.Application != nil && commonAPIRoute(r.URL.Path) {
+	if s.config.Application != nil && (commonAPIRoute(r.URL.Path) || s.engine == nil && s.database != nil && r.URL.Path == "/api/v1/auth/providers") {
 		s.serveApplication(w, request)
 		return
 	}

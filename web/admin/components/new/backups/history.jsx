@@ -21,9 +21,8 @@ export function createBackupHistory({React,Button}) {
     const d = state.data;
     const profiles = new Map(d?.profiles.map(p=>[p.id,p.name]));
     return <section className="space-y-4" data-engine-screen="backup-history">
-      <div className="axo-studio-bar"><h1 className="text-xl font-semibold">Резервные копии</h1>
-        <Button variant="outline" disabled={!d && !state.error} onClick={refresh}>Обновить</Button></div>
-      <p>Журнал хранится в базе панели. Встроенный Engine показывает историю. Создание и восстановление архивов из панели недоступны.</p>
+      <h2 className="text-xl font-semibold">История прежних резервных копий</h2>
+      {state.error && <Button variant="outline" onClick={refresh}>Повторить</Button>}
       {state.error ? <p role="alert">{state.error}</p> : !d ? <p role="status">Загружаем журнал…</p> : <>
         <section className="axo-ext-card"><h2>Профили · {d.profiles.length}</h2>
           {d.profiles.length===0 ? <p>Нет сохранённых профилей.</p> : <ul>{d.profiles.map(p=>

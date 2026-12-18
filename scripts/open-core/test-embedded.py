@@ -43,7 +43,7 @@ def exercise(container, binary):
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Origin": origin, "Content-Type": "application/json", **(headers or {})})
         try:
-            res = session.open(req, timeout=5)
+            res = session.open(req, timeout=20)
         except urllib.error.HTTPError as error:
             res = error
         with res:
@@ -74,6 +74,37 @@ def exercise(container, binary):
     for path in ["engine/backups", "nodes", "health/settings", "security/readiness", "franchises",
                  "geo-assets/direct", "health/external-providers", "search?q=Test", "notifications/telegram"]:
         api(path, headers=headers)
+    # No external calls. Use a disposable database for a real dump and restore.
+    confirm = {"password": login["password"]}
+    assert not api("workspace/telegram/status")["enabled"]
+    api("workspace/telegram/login", {}, status=409)
+    assert api("workspace/telegram")["can_manage"]
+    api("workspace/keys", headers={"X-Axottle-Project": "different"}, status=403)
+    key = api("workspace/keys", {**confirm, "days": 1, "label": "test"}, headers, 201)
+    bearer = {"Authorization": "Bearer " + key["token"]}
+    rpc = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "flows"}}
+    api("workspace/mcp", rpc, status=401)
+    api("workspace/mcp", rpc, {**bearer, "Origin": "https://invalid.example"}, 403)
+    result = api("workspace/mcp", rpc, bearer)["result"]["content"][0]
+    assert set(json.loads(result["text"])[0]) == {"id", "name", "status"}
+    assert json.loads(result["text"])[0]["id"] == flow
+    assert api("workspace/mcp", {**rpc,"params":{"name":"apply"}}, bearer)["error"]["code"] == -32602
+    assert "token" not in api("workspace/keys", headers=headers)["keys"][0]
+    inside("psql","-XAt","-c","UPDATE core_mcp_access SET revoked_at=now()")
+    api("workspace/mcp", rpc, bearer, 401)
+    assert not api("workspace/fleet", headers=headers)["ready"]
+    api("workspace/fleet", {"node_ids":["x"]}, headers, 409)
+    archive = api("workspace/archives", confirm, status=201)["id"]
+    restore = "workspace/archives/" + archive + "/restore"
+    api(restore, {**confirm, "confirm":"wrong"}, status=400)
+    copy = api(restore, {**confirm, "confirm":archive}, status=201)["database"]
+    assert copy.startswith("axottle_restore_")
+    assert inside("psql", "-XAt", "-d", copy, "-c", "select count(*) from sessions") == "0"
+    assert inside("psql", "-XAt", "-d", copy, "-c", "select id from connection_bundles") == flow
+    assert api("workspace/archives")["archives"][0]["restored_db"] == copy
+    inside("truncate", "-s", "1024", "/tmp/axo-test/archives/" + archive + ".age")
+    api(restore, {**confirm, "confirm":archive}, status=409)
+    print("MCP project & revocation, provider gates, encrypted backup, isolated restore, corruption rejection OK")
     base = "connection-units/" + flow + "/"
     for path in ["resources", "graph", "versions", "configurator", "delivery", "xray-json"]:
         api(base + path, headers=headers)

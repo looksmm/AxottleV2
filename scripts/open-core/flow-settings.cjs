@@ -7,8 +7,7 @@ const vm = require('node:vm');
 const ts = require('../../web/admin/node_modules/typescript');
 
 module.exports = function bind(s,kind='settings') {
-  const capability = ['auth','mcp'].includes(kind);
-  const fileName = capability ? '../workspace/capabilities.jsx' : kind === 'backups' ? '../backups/history.jsx' : 'settings.jsx';
+  const fileName='settings.jsx';
   const source = fs.readFileSync(path.resolve(__dirname, '../../web/admin/components/new/flow-studio', fileName),'utf8');
   const compiled = ts.transpileModule(source, {
     fileName, reportDiagnostics:true,
@@ -19,43 +18,6 @@ module.exports = function bind(s,kind='settings') {
     if (!s.includes(before) || s.indexOf(before)!==s.lastIndexOf(before)) throw Error('Unknown editor binding: '+before);
     s=s.replace(before,()=>after);
   };
-  if (capability) {
-    const loader = kind === 'auth' ? '_0x4fb717' : '_0xcd809c';
-    const anchor = kind === 'auth' ? 'function _0x420c0b(){' : 'function _0x2e7010(){';
-    if (kind === 'auth') replace('(_0x420c0b,{})', '(AxottleCapabilities,{})');
-    else replace("{'default':()=>_0x2e7010}", "{'default':()=>AxottleCapabilities}");
-    replace(anchor, `
-      let Screen;
-      function AxottleCapabilities(){
-        const React=${loader}(0x2f53);
-        if (!Screen) {
-          const exports={};
-          ${compiled.outputText}
-          Screen=exports.createCapabilities({React,Button:${loader}(0x419f).$,mode:'${kind}'});
-        }
-        return React.createElement(Screen);
-      }
-      `+anchor);
-    new vm.Script(s);
-    return s;
-  }
-  if (kind === 'backups') {
-    // Bind the route export directly. Resolve shared modules at render time.
-    replace("{'default':()=>_0x439011}", "{'default':()=>axottleHistory}");
-    replace('function _0x439011(){', `
-      let History;
-      function axottleHistory(){
-        if (!History) {
-          const exports={};
-          ${compiled.outputText}
-          History=exports.createBackupHistory({React:_0x8ad80d(0x2f53),Button:_0x8ad80d(0x419f).$});
-        }
-        return _0x8ad80d(0x2f53).createElement(History);
-      }
-      function _0x439011(){`);
-    new vm.Script(s);
-    return s;
-  }
   const entry='function _0x485c04(_0x25cfbb){';
   replace(entry,`
     const axoStudioClient=()=>import('/axottle-assets/flow-tools.js');

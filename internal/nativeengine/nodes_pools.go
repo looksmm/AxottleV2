@@ -8,10 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/enrollment"
 	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/selfsteal"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -1996,17 +1996,8 @@ func (a *APIPlane) handleCreateNodeEnrollmentToken(w http.ResponseWriter, r *htt
 	})
 }
 
-// Download to a file so the installer can persist its own signed update driver.
-var enrollmentHost = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
-
 func nodeInstallCommand(r *http.Request, nodeID, token string) string {
-	host := r.Host
-	if !enrollmentHost.MatchString(host) || !agentIDPattern.MatchString(nodeID) || !enrollTokenRe.MatchString(token) {
-		return ""
-	}
-	panel := "https://" + host
-	return `(set -eu; f=$(mktemp); trap 'rm -f -- "$f"' EXIT; curl --proto =https --proto-redir =https -fsSLo "$f" ` + panel +
-		"/install/looksmm-agent.sh; AXE_URL=" + panel + " AXE_NODE_ID=" + nodeID + " AXE_TOKEN=" + token + ` bash "$f")`
+	return enrollment.Command(r.Host, nodeID, token)
 }
 
 func hasKey(m map[string]any, key string) bool {

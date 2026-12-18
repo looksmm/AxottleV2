@@ -33,6 +33,7 @@ type Config struct {
 }
 
 type Server struct {
+	workspace          *workspace
 	agentRelease       *agentRelease
 	secrets            *secretstore.Service
 	sourceEngine       bool
@@ -132,6 +133,9 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		Audit: func(ctx context.Context, action, username, status string) {
 			s.audit.Log(ctx, audit.Entry{ActorType: "admin", ActorID: username, Action: action, ResourceType: "session", Status: status})
 		}}
+	if cfg.NativeWorkspace && !cfg.SourceEngine {
+		s.workspace = newWorkspace(cfg)
+	}
 	s.routes()
 	if cfg.UI != nil {
 		s.mux.Handle("/", cfg.UI)
@@ -162,6 +166,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/setup/admin", s.setupAdmin)
 	s.mux.HandleFunc("POST /api/v1/auth/login", s.sessions.Login)
 	private := http.NewServeMux()
+	if s.workspace != nil {
+		s.workspaceRoutes(private)
+	}
 	private.HandleFunc("GET /api/v1/auth/me", s.sessions.Me)
 	private.HandleFunc("GET /api/v1/auth/permissions", s.permissions)
 	private.HandleFunc("GET /api/v1/auth/accounts", s.guard(auth.PermAccountsManage, s.listAccounts))

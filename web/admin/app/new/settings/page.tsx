@@ -1,4 +1,5 @@
 "use client";
+import { SignInMethods } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
 import { useAxoTheme } from "../theme";
 import { Card, CardHeader } from "@/components/new/card";
@@ -200,6 +201,7 @@ export default function Settings() {
           </div>
         </Card>
       </div>
+      <SignInMethods/>
     </>
   );
 }

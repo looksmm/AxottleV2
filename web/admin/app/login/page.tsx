@@ -1,4 +1,5 @@
 "use client";
+import { TelegramLogin } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
 import { ArrowRight, Eye, EyeOff, Lock, UserRound } from "lucide-react";
 import { Button } from "@/components/new/button";
@@ -163,6 +164,7 @@ export default function Login() {
             >
               {text("Войти", "Sign in")}
             </Button>
+      <TelegramLogin/>
           </form>
         </section>
       </main>

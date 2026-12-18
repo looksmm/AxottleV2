@@ -104,3 +104,55 @@ func replaceDraft(ctx context.Context, tx *sql.Tx, project, flow, graph string, 
 	}
 	return nil
 }
+
+// Do not re-marshal the whole editor document through the compiler structs.
+// In particular an older snapshot without status, coordinates or optional
+// extension fields must survive discard-draft as well as a version rollback.
+func restoredDraftSnapshot(raw string, blocks []flowconfig.GraphBlock, edges []flowconfig.GraphEdge) (string, error) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return "", err
+	}
+	for _, key := range []string{"blocks", "edges"} {
+		var items []map[string]json.RawMessage
+		if doc[key] == nil && key == "edges" && len(edges) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(doc[key], &items); err != nil {
+			return "", err
+		}
+		if (key == "blocks" && len(items) != len(blocks)) || (key == "edges" && len(items) != len(edges)) {
+			return "", errors.New("restored graph size mismatch")
+		}
+		for i, row := range items {
+			if row == nil {
+				return "", errors.New("invalid restored graph item")
+			}
+			delete(row, "bundle_id")
+			delete(row, "graph_id")
+			if key == "blocks" {
+				row["id"], _ = json.Marshal(blocks[i].ID)
+				continue
+			}
+			edge := edges[i]
+			row["id"], _ = json.Marshal(edge.ID)
+			if row["priority"] != nil || edge.Priority != 100 {
+				row["priority"], _ = json.Marshal(edge.Priority)
+			}
+			if row["condition"] != nil {
+				condition, err := json.Marshal(edge.Condition)
+				if err != nil {
+					return "", err
+				}
+				row["condition"] = condition
+			}
+		}
+		encoded, err := json.Marshal(items)
+		if err != nil {
+			return "", err
+		}
+		doc[key] = encoded
+	}
+	encoded, err := json.Marshal(doc)
+	return string(encoded), err
+}
