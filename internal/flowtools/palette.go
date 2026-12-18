@@ -16,6 +16,7 @@ type frontDoor struct {
 	TargetPort int    `json:"target_port"`
 }
 type palettePlan struct {
+	WebPools  *webPoolPlan                `json:"web_pools,omitempty"`
 	Resources resourceKeys                `json:"resources,omitempty"`
 	Fronts    map[string][]frontDoor      `json:"fronts,omitempty"`
 	HA        map[string][]haContribution `json:"ha,omitempty"`
@@ -23,6 +24,7 @@ type palettePlan struct {
 	ViaEntry  bool                        `json:"via_entry,omitempty"`
 }
 type paletteCompiler struct {
+	webWarps        map[string]dcBlock
 	haIDs           map[string]string
 	conditionalOnly map[string]bool
 	flow            string
@@ -285,6 +287,9 @@ func (a *paletteCompiler) prepare(in *dcCompileInput) {
 	a.plan = palettePlan{ProxyAuth: map[string]string{}, Fronts: map[string][]frontDoor{}, HA: map[string][]haContribution{}, Resources: in.ResourceVersions}
 	in.Blocks = slices.Clone(in.Blocks)
 	in.Edges = slices.Clone(in.Edges)
+	if a.webPools(in) {
+		return
+	}
 	a.fronts(in)
 	nodes, from, to := indexGraph(in.Blocks, in.Edges)
 	for _, b := range in.Blocks {

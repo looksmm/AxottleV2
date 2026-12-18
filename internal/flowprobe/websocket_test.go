@@ -87,3 +87,16 @@ func TestWebSocketDiagnostic(t *testing.T) {
 		}
 	}
 }
+
+func TestWebPoolPublicAuthority(t *testing.T) {
+	h := host{Address: "front.example.org", Host: "front.example.org", SNI: "front.example.org", Path: "/pool/abcdef01", Port: 443}
+	s := stream{Security: "tls", Network: "ws", WSSettings: flowconfig.WebSocket{Host: "ws-abcdef01.edge.example.org", Path: h.Path}}
+	r := wsRoute("user", "in", "example", h, s)
+	if r.problem != "" || r.ws.endpoint.Host != h.Host {
+		t.Fatal(r.problem)
+	}
+	s.WSSettings.Host = "ws-00000000.edge.example.org"
+	if wsRoute("user", "in", "example", h, s).problem == "" {
+		t.Fatal("wrong origin")
+	}
+}

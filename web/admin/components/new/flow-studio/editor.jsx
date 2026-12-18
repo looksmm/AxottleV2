@@ -645,9 +645,12 @@ function Workspace({ project, id, pool, can }) {
               <>
                 <strong>{plan.status === 'compiled' ? 'План собран' : 'Требуется проверка'}</strong>
                 {(plan.websocket_entries || []).map((w) => (
-                  <Card key={w.block_id}>
+                  <Card key={[w.block_id, w.origin, w.path].join(':')}>
                     <div className="space-y-2 break-words">
-                      <strong>WebSocket · TLS{w.external ? ' · Внешний вход' : ''}</strong>
+                      <strong>
+                        WebSocket · TLS{w.external ? ' · Внешний вход' : ''}
+                        {(w.local || w.cdn_host) && (w.filtered ? ' · По доменам' : ' · По умолчанию')}
+                      </strong>
                       <dl className="grid gap-3 sm:grid-cols-2 text-sm">
                         <div>
                           <dt className="text-[var(--axo-text-muted)]">Адрес в подписке</dt>
@@ -658,7 +661,8 @@ function Workspace({ project, id, pool, can }) {
                         <div>
                           <dt className="text-[var(--axo-text-muted)]">Принимающая нода</dt>
                           <dd>
-                            {w.node} · {w.origin}:{w.origin_port}
+                            {w.node} · {w.origin}{!w.local && ':' + w.origin_port}
+                            {w.local && <div>Локально · 127.0.0.1:{w.origin_port}</div>}
                           </dd>
                         </div>
                         <div>
@@ -670,10 +674,16 @@ function Workspace({ project, id, pool, can }) {
                           <dd className="break-all">{w.path}</dd>
                         </div>
                       </dl>
+                      {w.cdn_host && (
+                        <p className="text-sm break-all">
+                          Создайте CNAME · {w.cdn_host} → {w.origin}. Включите проксирование.
+                        </p>
+                      )}
                       {w.cloudflare && (
                         <p className="text-sm">
-                          Cloudflare · проверка параметров. Доступность туннеля проверяется отдельно после
-                          публикации.
+                          {w.cdn_host
+                            ? 'Перед публикацией проверьте Full (strict) в Cloudflare и доступность каждого пути. Панель проверяет параметры плана и правила UFW, режим TLS в зоне остаётся без проверки.'
+                            : 'Cloudflare · проверка параметров. Доступность туннеля проверяется отдельно после публикации.'}
                         </p>
                       )}
                     </div>

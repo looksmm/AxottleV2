@@ -53,6 +53,14 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
     try {
       let next = raw === null ? payload : JSON.parse(raw);
       if (!next || Array.isArray(next) || typeof next !== 'object') throw Error('Ожидается объект JSON.');
+      if (type === 'transit_node' && next.pool_transport === 'ws_tls') {
+        if (next.ws_listener === 'cloudflare' && !next.ws_zone?.trim())
+          throw Error('Укажите зону Cloudflare без протокола и пути.');
+        if (!next.node_group_id || !Number.isInteger(next.ws_port) || next.ws_port < 1024 || next.ws_port > 65535)
+          throw Error('Выберите пул и локальный порт от 1024 до 65535.');
+        if (!/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(next.ws_prefix || '') || next.ws_prefix.length > 200)
+          throw Error('Укажите префикс пути, например /pool. Допустимы латинские буквы, цифры, дефис и подчёркивание.');
+      }
       if (type === 'entry_node' && next.transport === 'ws' && next.protocol !== 'hysteria2' && raw === null) {
         const path = next.transport_settings?.path || '/';
         if (
@@ -130,13 +138,73 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                       set({
                         node_group_id: v === 'pool' ? inventory.pools[0]?.id || '' : undefined,
                         assignment_mode: v === 'pool' ? 'node_group' : 'nodes',
+                        pool_transport: undefined,
+                        ws_zone: undefined,
+                        ws_listener: undefined,
+                        ws_port: undefined,
+                        ws_prefix: undefined,
                         assigned_node_ids: [],
                       })
                     }
                   />
                 )}
                 {kind === 'pool' ? (
-                  choose('node_group_id', 'Внутренняя точка', pairs(inventory.pools))
+                  <>
+                    {choose('node_group_id', 'Внутренняя точка', pairs(inventory.pools))}
+                    <Choice
+                      title="Транспорт в этом Flow"
+                      value={payload.pool_transport || 'inherit'}
+                      items={[
+                        { value: 'inherit', label: 'Из настроек пула' },
+                        { value: 'ws_tls', label: 'WebSocket + TLS' },
+                      ]}
+                      onChange={(v) =>
+                        set(v === 'ws_tls'
+                          ? { pool_transport: v, ws_port: 9444, ws_prefix: '/pool' }
+                          : { pool_transport: undefined, ws_port: undefined, ws_prefix: undefined, ws_listener: undefined, ws_zone: undefined })
+                      }
+                    />
+                    {payload.pool_transport === 'ws_tls' && (
+                      <>
+                        <p className="text-sm text-[var(--axo-text-muted)]">
+                          Соедините внешний вход с пулом, затем пул с интернетом. Для второго пула задайте
+                          домены на связи от входа. У каждого сервера будет свой путь в плане.
+                        </p>
+                        {text('ws_prefix', 'Префикс пути')}
+                        <Choice
+                          title="Приём на выходной ноде"
+                          value={payload.ws_listener || 'local'}
+                          items={[
+                            { value: 'local', label: 'Локально за Nginx' },
+                            { value: 'cloudflare', label: 'От Cloudflare · TCP/2087' },
+                          ]}
+                          onChange={(v) => set({
+                            ws_listener: v,
+                            ws_zone: v === 'cloudflare' ? '' : undefined,
+                            ws_port: v === 'cloudflare' ? 2087 : 9444,
+                          })}
+                        />
+                        {payload.ws_listener === 'cloudflare' ? (
+                          <>
+                            {text('ws_zone', 'Зона Cloudflare')}
+                            <p className="text-sm text-[var(--axo-text-muted)]">
+                              Включите проверку Cloudflare на внешнем входе. Создайте проксируемые CNAME из
+                              плана и проверьте Full (strict). Для TCP/2087 нужны правила UFW только для
+                              адресов Cloudflare. Панель проверит правила при применении.
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            {text('ws_port', 'Локальный порт Xray', 'number')}
+                            <p className="text-sm text-[var(--axo-text-muted)]">
+                              Xray откроет порт только на 127.0.0.1. Настройте пересылку в Nginx для
+                              каждого пути до выдачи подписки.
+                            </p>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </>
                 ) : (
                   <>
                     <div className="text-sm">Серверы</div>

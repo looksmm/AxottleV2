@@ -736,6 +736,19 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			if fronts := plan.Palette.Fronts[node]; len(fronts) > 0 {
 				host = fronts[0].Address
 			}
+			if wp := plan.Palette.WebPools; wp != nil {
+				if origin := wp.Origins[node]; origin != "" {
+					host = origin
+					if port != 2087 || localWeb(inbound) {
+						return true, errors.New("Перепроверьте порт Cloudflare.")
+					}
+					if err := s.checkWebACL(r, read, nodesByID[node], port); err != nil {
+						return true, err
+					}
+				} else if !localWeb(inbound) {
+					return true, errors.New("WebSocket должен слушать локальный адрес.")
+				}
+			}
 			opts := wsSettings(ss)
 			_, err := opts.Resolve(host, opts.Host)
 			if err != nil || opts.Host == "" || !plan.Palette.ViaEntry || transportName(ss, "security") != "tls" || rw.bindings[node].starter != nil {
@@ -936,6 +949,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 		}
 		nodeRules = appendPerExitVlessRouteRules(nodeRules, tag, entryOutbounds, exitRouteByTag)
+		nodeOuts := entryTransitOutbounds(entryOutbounds, bindings[entryNodeID])
+		if plan.Palette.WebPools != nil {
+			nodeOuts = webOutbounds(nodeOuts, nodeRules)
+		}
 		nodeFragment := map[string]any{
 			"log": map[string]any{"loglevel": "warning", "dnsLog": false},
 			"dns": map[string]any{
@@ -943,7 +960,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				"queryStrategy": "UseIP",
 			},
 			"inbounds":  []any{rawInbound},
-			"outbounds": entryTransitOutbounds(entryOutbounds, bindings[entryNodeID]),
+			"outbounds": nodeOuts,
 			"routing": map[string]any{
 				"domainStrategy": "IPIfNonMatch",
 				"rules":          nodeRules,
@@ -1000,12 +1017,24 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				}
 				return true, err
 			}
-		} else {
+		} else if plan.Palette.WebPools != nil {
+			// The Remnawave binding may be committed before Xray has picked up a
+			// new listener. Never publish an unconfirmed port or open it to everyone.
+			wait, cancel := context.WithTimeout(ctx, 45*time.Second)
+			err := waitForListener(wait, "TCP", entryPort, func() (portInspectState, bool) {
+				st, ok := s.inspectNodePorts(r.WithContext(wait), read, nm.ID, []int{entryPort})[entryPort]
+				return st, ok
+			}, func() error { return rw.reloadBoundListener(wait, *guard, activeTag) })
+			cancel()
+			if err != nil {
+				return true, fmt.Errorf("%s · %w", nm.Name, err)
+			}
+		} else if !localWeb(rawInbound) {
 			s.ensureEntryPortUFW(r, read, entryNodeID, nm, entryPort)
 		}
 
 		// Attach inboundUUID to the Flow's Internal Squad.
-		if bundle.InternalSquadID != "" {
+		if bundle.InternalSquadID != "" && plan.Palette.WebPools == nil {
 			if err := rw.addInboundToSquad(ctx, bundle.InternalSquadID, inboundUUID); err != nil {
 				return true, fmt.Errorf("remnawave update squad: %w", err)
 			}
@@ -1023,8 +1052,8 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 
 		delete(nodeFragment, "_explicitPingConfig")
 		fragBytes, _ := json.Marshal(nodeFragment)
-		outTags := make([]string, 0, len(entryOutbounds))
-		for _, o := range entryOutbounds {
+		outTags := make([]string, 0, len(nodeOuts))
+		for _, o := range nodeOuts {
 			if m, ok := o.(map[string]any); ok {
 				if ot, _ := m["tag"].(string); ot != "" {
 					outTags = append(outTags, ot)
@@ -1058,6 +1087,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if isWS {
 			pe := &pushed[len(pushed)-1]
 			pe.WSHost = wsSettings(ss).Host
+			if plan.Palette.WebPools != nil {
+				pe.WSHost = pe.HostAddress
+			}
 			pe.SNI = pe.WSHost
 		}
 	}
@@ -1095,6 +1127,21 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, activeTransit, nodesByID, relays, clientTransport, exitRouteByTag, access.selected)
 	if plan.Palette.ViaEntry {
 		topo = injectTopology{Relays: relays}
+		if wp := plan.Palette.WebPools; wp != nil {
+			topo, err = wp.split(relays)
+			if err != nil {
+				return true, err
+			}
+		}
+	}
+	if plan.Palette.WebPools != nil && bundle.InternalSquadID != "" {
+		ids := make([]string, 0, len(pushed))
+		for _, pe := range pushed {
+			ids = append(ids, pe.InboundUUID)
+		}
+		if err := rw.addInboundsToSquad(ctx, bundle.InternalSquadID, ids); err != nil {
+			return true, fmt.Errorf("remnawave update squad: %w", err)
+		}
 	}
 	templateUUID, hiddenCount, err := reconcileConfiguratorClientDelivery(ctx, rw, s.Database, flow, configMode, bundle, hostsBefore, topo, clientTransport)
 	if err != nil {
@@ -1713,6 +1760,14 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 			continue
 		}
 		if intVal(m["port"]) == newPort {
+			if localWeb(requested) || localWeb(m) {
+				if !localWeb(requested) || !localWeb(m) || sharedInbound != nil {
+					return nil, "", errors.New("Локальный порт WebSocket занят другим входом.")
+				}
+				sharedInbound = m
+				finalInbounds = append(finalInbounds, m)
+				continue
+			}
 			l := normalizeListen(stringVal(m["listen"]))
 			ip, parseErr := netip.ParseAddr(l)
 			isLoop := parseErr == nil && ip.IsLoopback()
@@ -1754,7 +1809,9 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 					}
 					chainEntryInboundOntoPort(&finalInbounds, m, newPort, nodeDomain)
 				} else {
-					m["listen"] = "0.0.0.0"
+					if !localWeb(m) {
+						m["listen"] = "0.0.0.0"
+					}
 					if newPort == 443 && nodeDomain != "" {
 						fixSelfLoopTarget(m, nodeDomain)
 					}

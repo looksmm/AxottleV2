@@ -178,6 +178,27 @@ async function test() {
     assert.deepEqual(ws.transport_settings, { path: '/events', host: 'edge.example.org' });
     assert.equal(ws.reality, undefined);
     console.log('WebSocket draft round trip OK');
+    await block('transit_node').click();
+    const choosePoolOption = async (label, name) => {
+      await wsDialog.getByRole('button', { name: label, exact: true }).click();
+      await a.getByRole('option', { name, exact: true }).click();
+    };
+    await choosePoolOption('Назначение', 'Внутренняя точка');
+    await choosePoolOption('Транспорт в этом Flow', 'WebSocket + TLS');
+    await wsDialog.getByLabel('Префикс пути', { exact: true }).fill('/test');
+    await choosePoolOption('Приём на выходной ноде', 'От Cloudflare · TCP/2087');
+    await wsDialog.getByLabel('Зона Cloudflare', { exact: true }).fill('edge.example.org');
+    await button('Готово').click();
+    await save('PUT');
+    await visit(flow);
+    const ref = (await api(flow + '/graph')).blocks.find((v) => v.type === 'transit_node').data;
+    assert.equal(ref.pool_transport, 'ws_tls');
+    assert.equal(ref.ws_prefix, '/test');
+    assert.equal(ref.ws_port, 2087);
+    assert.equal(ref.ws_listener, 'cloudflare');
+    assert.equal(ref.ws_zone, 'edge.example.org');
+    assert.ok(ref.node_group_id);
+    console.log('Flow WebSocket pool override round trip OK');
     await visit(pool);
     await tabs(['Балансировка', 'Связанные Flow', 'Гео']);
     const old = await api(pool);

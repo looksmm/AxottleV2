@@ -41,6 +41,7 @@ type injectRelayTarget struct {
 }
 
 type injectTopology struct {
+	AIRelays          []injectRelayTarget
 	missingBindings   []string
 	missingTransports []string
 	PrimaryExits      []injectExitTarget
@@ -507,6 +508,9 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 			})
 		}
 		cascades := max(1, exits) * len(topo.Relays)
+		if relayPrefix == tagAIR && len(topo.AIRelays) > 0 {
+			cascades = len(topo.AIRelays)
+		}
 		switch {
 		case direct && relay:
 			outbounds = append(outbounds, map[string]any{
@@ -838,7 +842,7 @@ func reconcileConfiguratorClientDelivery(
 					return "", 0, fmt.Errorf("hidden relay host %s: %w", rem, err)
 				}
 			}
-			if len(topo.AIDomains) > 0 {
+			if len(topo.AIDomains) > 0 && len(topo.AIRelays) == 0 {
 				emittedAIRelay := false
 				for _, ex := range topo.AIExits {
 					if ex.RelayVlessRoute <= 0 {
@@ -880,6 +884,12 @@ func reconcileConfiguratorClientDelivery(
 			}
 		}
 
+		for _, r := range topo.AIRelays {
+			rem := prefix + "ai_r_" + strings.ToLower(sanitizeProfileSuffix(r.NodeName, r.NodeID))
+			if err := upsertHidden(rem, hostUpsertParams{Address: r.Address, Port: r.Port, SNI: r.SNI, Path: r.Path, WSHost: r.WSHost, Fingerprint: relayFP, ProfileUUID: r.ProfileUUID, InboundUUID: r.InboundUUID, VlessRouteID: r.VlessRouteID}); err != nil {
+				return "", 0, fmt.Errorf("hidden filtered host %s: %w", rem, err)
+			}
+		}
 		tplName := clientTemplateName(flowID, mode)
 		tplDoc := buildInjectTemplate(flowID, mode, topo, bundle.BalancerSettings, bundle.GeoDirect)
 		templateUUID, err = rw.upsertTemplate(ctx, tplName, tplDoc)

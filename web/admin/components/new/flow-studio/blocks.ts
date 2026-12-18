@@ -297,7 +297,11 @@ export function relayLinkAllowed(
   const from = types.get(source), to = types.get(target);
   const input = front(target), output = front(source);
   if (!input && !output) return !edges.some(e => e.target === target && front(e.source));
-  if (source === target || edges.some(e => (output && e.source === source) ||
+  // One default and one domain route can leave the same external front.
+  const branches = edges.filter(e => e.source === source);
+  const split = from === 'external_ingress' && to === 'transit_node' &&
+    branches.length < 2 && branches.every(e => types.get(e.target) === 'transit_node');
+  if (source === target || edges.some(e => (output && !split && e.source === source) ||
       (e.target === target && !(from === 'tcp_relay' && to === 'entry_node' && types.get(e.source) === 'tcp_relay')))) return false;
   if (input && !output) return from === 'gateway_root';
   if (!input) return to === 'entry_node' || (from !== 'tcp_relay' && to === 'transit_node');

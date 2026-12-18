@@ -27,6 +27,10 @@ func wsRoute(id, iid, name string, h host, s stream) route {
 		return bad
 	}
 	ws := s.WSSettings
+	// A CDN terminates the public authority. Only the reviewed public name is dialed.
+	if i := strings.LastIndex(ws.Path, "/"); i >= 0 && len(ws.Path[i+1:]) == 8 && strings.HasPrefix(ws.Host, "ws-"+ws.Path[i+1:]+".") && flowconfig.WebDomain(ws.Host) && h.Host == h.Address && h.SNI == h.Address && h.Path == ws.Path {
+		ws.Host = h.Host
+	}
 	if h.Path != "" && h.Path != first(ws.Path, "/") || h.Host != "" && ws.Host != "" && !strings.EqualFold(h.Host, ws.Host) {
 		return bad
 	}

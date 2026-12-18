@@ -174,7 +174,7 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 		// Plans predating WS validation lack reviewed endpoint identities.
 		if len(cached.WebSockets) == 0 {
 			for _, b := range cached.Snapshot.Blocks {
-				if b.Type == "entry_node" && transportName(b.Data, "transport") == "ws" {
+				if b.Data["pool_transport"] == "ws_tls" || b.Type == "entry_node" && transportName(b.Data, "transport") == "ws" {
 					return nil, false, nil
 				}
 			}
@@ -857,6 +857,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 					issues = append(issues, protocolIssue(eb.ID, e.Error()))
 					continue
 				}
+
 				// WS serves the entry, not a REALITY client listener on each exit.
 				palette.plan.ViaEntry = true
 				ss, _ := wsStream(inb)
@@ -870,6 +871,19 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 					row["port"] = front.Port
 					row["external"] = block.Type == "external_ingress"
 					row["cloudflare"] = block.Data["cloudflare"] == true
+				}
+				if wp := palette.plan.WebPools; wp != nil {
+					origin := wp.Origins[id]
+					row["local"] = origin == ""
+					if origin == "" {
+						inb["listen"] = "127.0.0.1"
+					} else {
+						inb["listen"] = "0.0.0.0"
+						ss["wsSettings"] = map[string]any{"host": origin, "path": ws.Path}
+						row["cdn_host"] = origin
+					}
+					row["filtered"] = slices.Contains(wp.Filtered, id)
+					row["block_id"], _, _ = strings.Cut(eb.ID, "/pool/")
 				}
 				wsEntries = append(wsEntries, row)
 			}
@@ -1231,6 +1245,13 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	entryRules := make([]map[string]any, 0, len(entryEdges))
 	for _, e := range entryEdges {
 		inTag := entryBlockTag[e.SourceBlockID]
+		if w, ok := palette.webWarps[e.SourceBlockID]; ok {
+			outs, rules, req := webWarpPolicy(in.Bundle.ID, entryInboundNodeIDs[inTag][0], inTag, w)
+			entryOutbounds = append(entryOutbounds, outs...)
+			entryRules = append(entryRules, rules...)
+			warpRequiredOnNodes = append(warpRequiredOnNodes, req)
+			continue
+		}
 		rule := map[string]any{
 			"type":       "field",
 			"inboundTag": []string{inTag},
@@ -1351,6 +1372,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	deliveryMode := in.Configurator.Mode
 	if palette.plan.ViaEntry {
 		preview = injectTopology{Relays: preview.Relays}
+		if wp := palette.plan.WebPools; wp != nil {
+			preview = injectTopology{Relays: make([]injectRelayTarget, len(wp.Main)), AIRelays: make([]injectRelayTarget, len(wp.Filtered)), AIDomains: wp.Domains}
+		}
 		if deliveryMode == ConfiguratorModeInjectHosts {
 			deliveryMode = ConfiguratorModeInjectHostsRelays
 			issues = append(issues, map[string]any{"code": "flow.entry_routing", "severity": "info", "message": "Чтобы соблюсти правила схемы, клиент подключится через входы Flow без обхода напрямую к выходам."})
