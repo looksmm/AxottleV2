@@ -34,16 +34,17 @@ type result struct {
 	Happ         string       `json:"happ,omitempty"`
 }
 type change struct {
-	Profile   *clientProfile `json:"profile"`
-	KeepFlows bool           `json:"keep_flows"`
-	Delivery  *clientOptions `json:"delivery,omitempty"`
-	AllFlows  bool           `json:"all_flows"`
-	SaveOnly  bool           `json:"save_only"`
-	Version   int64          `json:"version"`
-	Policy    Policy         `json:"policy"`
-	Flows     []string       `json:"flows"`
-	SiteHash  string         `json:"site_hash"`
-	IPHash    string         `json:"ip_hash"`
+	Settings  *routingSettings `json:"settings,omitempty"`
+	Profile   *clientProfile   `json:"profile"`
+	KeepFlows bool             `json:"keep_flows"`
+	Delivery  *clientOptions   `json:"delivery,omitempty"`
+	AllFlows  bool             `json:"all_flows"`
+	SaveOnly  bool             `json:"save_only"`
+	Version   int64            `json:"version"`
+	Policy    Policy           `json:"policy"`
+	Flows     []string         `json:"flows"`
+	SiteHash  string           `json:"site_hash"`
+	IPHash    string           `json:"ip_hash"`
 }
 
 func send(w http.ResponseWriter, code int, v any) {
@@ -151,6 +152,8 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		unavailable(w)
 		return
 	}
+	split := saved.Settings != nil
+	saved.editor()
 	res := result{state: saved, Manage: manage, Assign: assign, Available: []flowOption{}, Recommended: Recommended(), RussianZones: RussianZones}
 	if can("connection_units.view") || can("connection_units.edit") {
 		res.Available, err = options(ctx, db, project)
@@ -229,6 +232,24 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		}
 		res.Profile = *input.Profile
 	}
+	if input.Settings != nil {
+		if !canDefault {
+			problem(w, 403, "Нужны права изменения Flow и публикации подписок.")
+			return
+		}
+		catalog, e := input.derive(saved, res.Profile)
+		if e != nil {
+			problem(w, 400, e.Error())
+			return
+		}
+		res.Settings, res.Catalog = input.Settings, catalog
+	} else {
+		if split || input.Policy.RoutesOff || input.Policy.Layered {
+			problem(w, 409, "В проекте раздельная маршрутизация. Обновите интерфейс.")
+			return
+		}
+		res.Settings, res.Catalog = nil, nil
+	}
 	if saved.Policy.Default && !input.Policy.Default {
 		problem(w, 409, "В проекте используется Default. Обновите страницу для редактирования.")
 		return
@@ -242,7 +263,9 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			problem(w, 400, "Default применяется ко всем Flow проекта.")
 			return
 		}
-		input.Policy.Strategy = res.Profile.Strategy
+		if !input.Policy.RoutesOff {
+			input.Policy.Strategy = res.Profile.Strategy
+		}
 	}
 	if input.KeepFlows {
 		if input.AllFlows || input.Flows != nil {
@@ -293,13 +316,15 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		if input.Delivery != nil {
 			input.Delivery.Updates = false
 		}
+	} else if input.Settings != nil {
+		rel = res.Catalog
 	} else if saved.Policy.Inline() {
 		problem(w, 409, "В проекте уже отключены геобазы. Обновите страницу.")
 		return
 	} else if rel == nil || rel.Tag != input.Policy.Tag || !rel.matches(input) {
 		rel = cached(input.Policy.Tag)
 	}
-	if rel == nil || !rel.matches(input) {
+	if rel == nil || (!input.Policy.Inline() || input.Settings == nil) && !rel.matches(input) {
 		problem(w, 409, "Проверьте оба файла выбранной версии ещё раз.")
 		return
 	}
@@ -336,6 +361,25 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			}
 		}
 	}
+	if input.Settings != nil {
+		// Fail before updating any Xray template if the existing automatic
+		// publication cannot compile the new Direct providers.
+		pub, e := getPublication(ctx, db, project)
+		if e != nil {
+			unavailable(w)
+			return
+		}
+		if pub != nil && !pub.current(res.state) && pub.Options.Auto {
+			if pub.Pending {
+				problem(w, 409, "Сначала завершите откат публикации.")
+				return
+			}
+			if _, e = pub.Options.compile(ctx, res.state); e != nil {
+				problem(w, 409, e.Error())
+				return
+			}
+		}
+	}
 	if action == "preview" {
 		send(w, 200, res)
 		return
@@ -347,7 +391,11 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 	}
 	defer tx.Rollback()
 	raw, _ := json.Marshal(rel)
-	rules, _ := json.Marshal(directDocument{Policy: input.Policy, Profile: res.Profile})
+	doc := directDocument{Policy: input.Policy, Profile: res.Profile, Settings: input.Settings}
+	if res.Policy.Inline() {
+		doc.Standby = res.Catalog
+	}
+	rules, _ := json.Marshal(doc)
 	ids, _ := json.Marshal(input.Flows)
 	if input.AllFlows {
 		ids, _ = json.Marshal(append(slices.Clone(input.Flows), "*"))

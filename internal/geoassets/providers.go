@@ -270,6 +270,10 @@ func compileProviders(ctx context.Context, s state) (providers, error) {
 			yaml.WriteString("  - " + strconv.Quote(typ+","+v) + "\n")
 		}
 	}
+	if out.Count == 0 && s.Policy.Default && len(s.Policy.Domains)+len(s.Policy.IPs) == 0 {
+		// Clear a previously published Direct list without retaining stale matches.
+		return providers{Sing: []byte(`{"version":2,"rules":[]}`), Clash: []byte("payload: []\n")}, nil
+	}
 	if out.Count == 0 {
 		return out, errors.New("Добавьте хотя бы один домен или IP в Direct.")
 	}

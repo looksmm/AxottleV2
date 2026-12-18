@@ -17,6 +17,8 @@ import (
 // Policy is the small immutable snapshot embedded in a reviewed Flow plan.
 // The catalog and transport metadata never become arbitrary Xray fields.
 type Policy struct {
+	RoutesOff    bool     `json:"routes_off,omitempty"`
+	Layered      bool     `json:"layered,omitempty"`
 	Default      bool     `json:"default,omitempty"`
 	Strategy     string   `json:"strategy,omitempty"`
 	DirectDNS    string   `json:"direct_dns,omitempty"`
@@ -36,7 +38,7 @@ func (p *Policy) Equal(q *Policy) bool {
 	if p == nil || q == nil {
 		return p == q
 	}
-	return p.Default == q.Default && p.Strategy == q.Strategy && p.DirectDNS == q.DirectDNS &&
+	return p.RoutesOff == q.RoutesOff && p.Layered == q.Layered && p.Default == q.Default && p.Strategy == q.Strategy && p.DirectDNS == q.DirectDNS &&
 		p.ProxyDNS == q.ProxyDNS && p.FallbackDNS == q.FallbackDNS &&
 		slices.Equal(p.ProxyDomains, q.ProxyDomains) && slices.Equal(p.ProxyIPs, q.ProxyIPs) &&
 		slices.Equal(p.BlockDomains, q.BlockDomains) && slices.Equal(p.BlockIPs, q.BlockIPs) &&
@@ -53,7 +55,7 @@ var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 func normalize(v string, domains bool, rel *Release) (string, error) {
 	v = strings.ToLower(strings.TrimSpace(v))
-	if domains && rel.Tag == InlineTag && v == RussianZones {
+	if domains && v == RussianZones {
 		return v, nil
 	}
 	prefix := "geoip:"
@@ -107,7 +109,18 @@ func (p *Policy) Normalize(rel *Release) error {
 			return err
 		}
 	}
-	if p.Default {
+	if p.RoutesOff {
+		if !p.Default || p.Torrent || p.Strategy != "" || p.DirectDNS != "" || p.ProxyDNS != "" || p.FallbackDNS != "" {
+			return errors.New("Проверьте отключённые маршруты.")
+		}
+		for _, list := range p.lists() {
+			for _, v := range *list {
+				if !fileSelector(v) {
+					return errors.New("Условия без геобаз задаются во вкладке Маршруты.")
+				}
+			}
+		}
+	} else if p.Default {
 		if err := p.validateDNS(); err != nil {
 			return err
 		}
@@ -117,7 +130,7 @@ func (p *Policy) Normalize(rel *Release) error {
 	if len(p.Domains)+len(p.IPs)+len(p.ProxyDomains)+len(p.ProxyIPs)+len(p.BlockDomains)+len(p.BlockIPs) > 192 {
 		return errors.New("максимум 192 условия")
 	}
-	for i, list := range []*[]string{&p.Domains, &p.IPs, &p.ProxyDomains, &p.ProxyIPs, &p.BlockDomains, &p.BlockIPs} {
+	for i, list := range p.lists() {
 		out := []string{}
 		for _, v := range *list {
 			if strings.TrimSpace(v) == "" {
@@ -182,11 +195,15 @@ func (p Policy) subscriptionHeader(rel *Release, profile clientProfile, updated 
 		if updated > 0 {
 			data["LastUpdated"] = fmt.Sprint(updated)
 		}
-		for prefix, name := range map[string]string{"Domestic": p.DirectDNS, "Remote": p.ProxyDNS} {
-			server := resolvers[name]
-			data[prefix+"DNSType"] = "DoH"
-			data[prefix+"DNSDomain"] = server.url()
-			data[prefix+"DNSIP"] = server.ip
+		if p.RoutesOff {
+			delete(data, "DomainStrategy")
+		} else {
+			for prefix, name := range map[string]string{"Domestic": p.DirectDNS, "Remote": p.ProxyDNS} {
+				server := resolvers[name]
+				data[prefix+"DNSType"] = "DoH"
+				data[prefix+"DNSDomain"] = server.url()
+				data[prefix+"DNSIP"] = server.ip
+			}
 		}
 	}
 	payload, _ := json.Marshal(data)
@@ -199,14 +216,16 @@ const schema = `CREATE TABLE IF NOT EXISTS core_geo_direct (
  flows jsonb NOT NULL, edited_by text NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`
 
 type state struct {
-	Profile  clientProfile `json:"profile"`
-	AllFlows bool          `json:"all_flows"`
-	Project  string        `json:"project_id"`
-	Version  int64         `json:"version"`
-	Release  *Release      `json:"release"`
-	Policy   Policy        `json:"policy"`
-	Flows    []string      `json:"flows"`
-	Updated  *time.Time    `json:"updated"`
+	Settings *routingSettings `json:"settings,omitempty"`
+	Catalog  *Release         `json:"catalog,omitempty"`
+	Profile  clientProfile    `json:"profile"`
+	AllFlows bool             `json:"all_flows"`
+	Project  string           `json:"project_id"`
+	Version  int64            `json:"version"`
+	Release  *Release         `json:"release"`
+	Policy   Policy           `json:"policy"`
+	Flows    []string         `json:"flows"`
+	Updated  *time.Time       `json:"updated"`
 }
 
 func read(ctx context.Context, db interface {
@@ -226,6 +245,7 @@ func read(ctx context.Context, db interface {
 		return out, errors.New("invalid policy")
 	}
 	out.Profile, out.Policy = doc.Profile, doc.Policy
+	out.Settings, out.Catalog = doc.Settings, doc.Standby
 	out.AllFlows = slices.Contains(out.Flows, "*")
 	if out.AllFlows {
 		out.Flows = slices.DeleteFunc(out.Flows, func(f string) bool { return f == "*" })

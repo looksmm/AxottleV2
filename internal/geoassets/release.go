@@ -171,13 +171,44 @@ func cached(tag string) *Release {
 
 var checking = make(chan struct{}, 1)
 
+// Release metadata can become visible before GitHub attaches the files.
+// A pinned request is strict. Automatic selection considers complete public
+// releases only, without retrying a failed checksum against a different tag.
+func selectRelease(in []manifest, tag string) (*Release, error) {
+	var best *Release
+	for _, m := range in {
+		if m.Draft || m.Prerelease || m.Published.IsZero() || !versionPattern.MatchString(m.Tag) || tag != "" && m.Tag != tag || best != nil && m.Tag <= best.Tag {
+			continue
+		}
+		site, e := m.file("geosite.dat")
+		if e != nil {
+			if tag != "" {
+				return nil, e
+			}
+			continue
+		}
+		ip, e := m.file("geoip.dat")
+		if e != nil {
+			if tag != "" {
+				return nil, e
+			}
+			continue
+		}
+		best = &Release{Tag: m.Tag, Published: m.Published, Site: site, IP: ip}
+	}
+	if best == nil {
+		return nil, errors.New("У выбранных релизов нет полной пары geosite.dat и geoip.dat с контрольными суммами. Укажите версию вручную.")
+	}
+	return best, nil
+}
+
 func Check(ctx context.Context, tag string) (*Release, error) {
-	suffix := "latest"
+	suffix := "?per_page=6"
 	if tag != "" {
 		if !versionPattern.MatchString(tag) {
 			return nil, errors.New("укажите 12 цифр версии Runet Freedom")
 		}
-		suffix = "tags/" + tag
+		suffix = "/tags/" + tag
 	}
 	select {
 	case checking <- struct{}{}:
@@ -187,22 +218,24 @@ func Check(ctx context.Context, tag string) (*Release, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	raw, err := fetch(ctx, "https://api.github.com/repos/"+repo+"/releases/"+suffix)
+	raw, err := fetch(ctx, "https://api.github.com/repos/"+repo+"/releases"+suffix)
 	if err != nil {
 		return nil, err
 	}
-	var m manifest
-	err = json.NewDecoder(io.LimitReader(raw, 2<<20)).Decode(&m)
+	var candidates []manifest
+	dec := json.NewDecoder(io.LimitReader(raw, 2<<20))
+	if tag != "" {
+		var pin manifest
+		err = dec.Decode(&pin)
+		candidates = []manifest{pin}
+	} else {
+		err = dec.Decode(&candidates)
+	}
 	raw.Close()
-	if err != nil || m.Draft || m.Prerelease || m.Published.IsZero() || !versionPattern.MatchString(m.Tag) || tag != "" && tag != m.Tag {
+	if err != nil {
 		return nil, errors.New("GitHub вернул некорректные данные релиза")
 	}
-	rel := &Release{Tag: m.Tag, Published: m.Published}
-	rel.Site, err = m.file("geosite.dat")
-	if err != nil {
-		return nil, err
-	}
-	rel.IP, err = m.file("geoip.dat")
+	rel, err := selectRelease(candidates, tag)
 	if err != nil {
 		return nil, err
 	}

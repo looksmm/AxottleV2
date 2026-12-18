@@ -188,6 +188,25 @@ async function test() {
     await details.getByText('Нет замера').waitFor();
     await button('Проверить с панели').waitFor();
     console.log('Proxy group, disabled state, reload and re-enable OK');
+await visit('geo-assets');
+    const manual = a.getByRole('switch', { name: 'Применять маршруты', exact: true });
+    const geodata = a.getByRole('switch', { name: 'Применять GeoAssets', exact: true });
+    const wasOn = await manual.isChecked();
+    await manual.click();
+    await button('GeoAssets').click();
+    const beforeGeo = await geodata.isChecked();
+    await geodata.click();
+    await button('Маршруты').click();
+    assert.equal(await manual.isChecked(), !wasOn);
+    await button('GeoAssets').click();
+    assert.equal(await geodata.isChecked(), !beforeGeo);
+    await button('Отменить правки').click();
+    assert.equal(await geodata.isChecked(), beforeGeo);
+    await button('Маршруты').click();
+    assert.equal(await manual.isChecked(), wasOn);
+    assert.equal(await a.locator('axottle-geo-assets').count(), 0);
+    console.log('Independent routing tabs and discard OK');
+
     await a.setViewportSize({ width: 390, height: 844 });
     for (const path of [
       flow,

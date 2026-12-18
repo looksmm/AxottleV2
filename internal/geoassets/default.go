@@ -112,11 +112,19 @@ func (p Policy) ConfigureXray(doc object, inject bool) {
 	routing := doc["routing"].(object)
 	old := routing["rules"].([]any)
 	var service, custom, ai []any
+	var groups Policy
+	if p.Layered {
+		p, groups = p.partition()
+	}
+	managedDNS := false
 	forced := slices.Clone(p.ProxyDomains)
 	for _, raw := range old[:len(old)-1] {
 		r := raw.(object)
 		switch {
 		case managedRule(r):
+			if r["ruleTag"] == "AXO-GEO-DNS-OUT" {
+				managedDNS = true
+			}
 		case r["ruleTag"] == "AXO-CLIENT-AI":
 			ai = append(ai, r)
 			switch values := r["domain"].(type) {
@@ -135,6 +143,29 @@ func (p Policy) ConfigureXray(doc object, inject bool) {
 		default:
 			custom = append(custom, r)
 		}
+	}
+	if p.RoutesOff {
+		// Leave the Flow service rules, custom selectors, AI and final route
+		// intact. Only undo the DNS override if it belonged to this editor.
+		if managedDNS {
+			restoreFlowDNS(doc, inject)
+		}
+		outs := slices.DeleteFunc(doc["outbounds"].([]any), func(v any) bool {
+			tag := v.(object)["tag"]
+			return tag == "axo-geo-fallback" || managedDNS && !inject && tag == "axo-dns-out"
+		})
+		doc["outbounds"] = outs
+		if inject {
+			service = append(service, field("inboundTag", []any{"axo-dns"}, dest, via))
+		}
+		rules := append(service, custom...)
+		rules = append(rules, ai...)
+		if inject {
+			rules = append(rules, object{"type": "field", "network": "tcp,udp", "port": "53", "outboundTag": "axo-dns-out"})
+		}
+		rules = append(rules, groups.groupRules(dest, via, block)...)
+		routing["rules"] = append(rules, field("network", "tcp,udp", dest, via))
+		return
 	}
 	if p.dns(doc, forced) {
 		service = append(service, field("inboundTag", []any{"local-dns"}, "outboundTag", "direct"))
@@ -167,6 +198,47 @@ func (p Policy) ConfigureXray(doc object, inject bool) {
 	rules = append(rules, ai...)
 	rules = append(rules, p.selectors("PROXY", dest, via, p.ProxyDomains, p.ProxyIPs)...)
 	rules = append(rules, p.Rules()...)
+	rules = append(rules, groups.groupRules(dest, via, block)...)
 	routing["rules"] = append(rules, last)
 	routing["domainStrategy"] = p.Strategy
+}
+
+// Keep a separate group layer so that an explicit Direct exception wins
+// over a geographic block, and explicit Proxy wins over geographic Direct.
+func (p Policy) groupRules(dest, via, block string) []any {
+	rules := p.selectors("FILE-BLOCK", "outboundTag", block, p.BlockDomains, p.BlockIPs)
+	rules = append(rules, p.selectors("FILE-PROXY", dest, via, p.ProxyDomains, p.ProxyIPs)...)
+	return append(rules, p.selectors("FILE-DIRECT", "outboundTag", "direct", p.Domains, p.IPs)...)
+}
+
+// These are the native Flow resolver defaults. A later update of a managed
+// template must have the same behavior as compiling it from scratch.
+func restoreFlowDNS(doc object, inject bool) {
+	rt := doc["routing"].(object)
+	dns := doc["dns"].(object)
+	delete(dns, "disableFallbackIfMatch")
+	hosts, _ := dns["hosts"].(object)
+	for _, r := range resolvers {
+		delete(hosts, r.host)
+	}
+	if !inject {
+		delete(dns, "tag")
+		if len(hosts) == 0 {
+			delete(dns, "hosts")
+		}
+		dns["servers"] = []any{"1.1.1.1", "1.0.0.1"}
+		rt["domainStrategy"] = "IPIfNonMatch"
+		return
+	}
+	if hosts == nil {
+		hosts = object{}
+	}
+	hosts["cloudflare-dns.com"] = []any{"1.1.1.1", "1.0.0.1"}
+	hosts["dns.google"] = []any{"8.8.8.8", "8.8.4.4"}
+	dns["hosts"] = hosts
+	dns["servers"] = []any{
+		object{"tag": "cloudflare-dns", "address": resolvers["cloudflare"].url(), "timeoutMs": 1000},
+		object{"tag": "google-dns", "address": resolvers["google"].url(), "timeoutMs": 1000},
+	}
+	rt["domainStrategy"] = "AsIs"
 }

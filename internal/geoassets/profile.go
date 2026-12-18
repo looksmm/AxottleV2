@@ -15,6 +15,8 @@ type clientProfile struct {
 }
 
 type directDocument struct {
+	Settings *routingSettings `json:"settings,omitempty"`
+	Standby  *Release         `json:"standby,omitempty"`
 	Policy
 	Profile clientProfile `json:"profile"`
 }
