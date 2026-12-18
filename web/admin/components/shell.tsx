@@ -138,13 +138,13 @@ export function Shell({ children }: { children: React.ReactNode }) {
   }
   if (!session.ready)
     return (
-      <div data-axo-new className="p-10">
+      <div data-axo-new className="min-h-dvh p-10">
         <InlineLoader />
       </div>
     );
   if (session.error)
     return (
-      <div data-axo-new className="p-10">
+      <div data-axo-new className="min-h-dvh p-10">
         <ErrorState
           message={session.error}
           onRetry={() => window.location.reload()}

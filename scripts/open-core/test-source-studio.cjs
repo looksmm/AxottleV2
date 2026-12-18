@@ -59,6 +59,31 @@ async function test() {
         await d.waitFor({ state: 'hidden' });
       }
     }
+    // The theme token root is shared by the shell, menus, dialogs and toasts.
+    // Place the trigger near the lower edge so the menu has to open upward.
+    for (const [width, height] of [[1280, 720], [390, 844]]) {
+      await a.setViewportSize({ width, height });
+      await visit('settings?tab=health');
+      const interval = a.getByRole('button', { name: 'Связь с агентами', exact: true });
+      const selected = (await interval.innerText()).trim();
+      const next = selected === '30 сек.' ? '1 мин.' : '30 сек.';
+      await interval.evaluate((b) => b.scrollIntoView({ block: 'end', behavior: 'instant' }));
+      await interval.click();
+      const menu = a.getByRole('listbox');
+      await menu.waitFor();
+      await a.waitForTimeout(300);
+      const rect = await menu.boundingBox();
+      assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= height, 'interval options outside the viewport');
+      await a.getByRole('option', { name: next, exact: true }).click();
+      const saved = a.waitForResponse((r) =>
+        r.request().method() !== 'GET' && r.url().endsWith('/api/v1/health/settings'));
+      await button('Сохранить').click();
+      assert.ok((await saved).ok(), 'health save failed');
+      await visit('settings?tab=health');
+      assert.equal((await interval.innerText()).trim(), next);
+      console.log('Health interval and menu bounds OK', width);
+    }
+    await a.setViewportSize({ width: 1440, height: 940 });
     await visit(flow);
     await tabs(['Настройки', 'Версии', 'Выдача', 'IPv6']);
     await block('tcp_relay_nginx').click();
