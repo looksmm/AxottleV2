@@ -187,3 +187,23 @@ func TestRetiredVPSDeleteOption(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyIndexCopiesRedirectToCurrentTabs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "new"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for f, s := range map[string]string{"index.html": "unused", "new/security.html": "unused", "new/agent-updates.html": "unused", "new/profile.html": "real"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := newStaticUIHandler(dir)
+	for path, want := range map[string]string{"/new/security/": "/new/abuse", "/new/agent-updates.html": "/new/settings?tab=updates", "/new/profile": ""} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", path+"?next=ignored", nil))
+		if w.Header().Get("Location") != want || (want == "" && w.Code != 200) {
+			t.Fatal(path, w.Code, w.Header())
+		}
+	}
+}

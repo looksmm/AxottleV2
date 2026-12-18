@@ -26,6 +26,7 @@ var (
 )
 
 type staticUIHandler struct {
+	aliases   map[string]string
 	root      string
 	geoDirect bool
 
@@ -45,7 +46,20 @@ func newStaticUIHandler(dir string) *staticUIHandler {
 	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
 		return nil
 	}
+	// A historical export saved the SPA index at these three bookmarks.
+	// Keep any genuine routes supplied by other UI distributions.
+	aliases := make(map[string]string)
+	if index, e := os.ReadFile(filepath.Join(abs, "index.html")); e == nil && len(index) > 0 {
+		for name, to := range map[string]string{"security": "/new/abuse", "profile": "/new/settings?tab=accounts", "agent-updates": "/new/settings?tab=updates"} {
+			original, err := os.ReadFile(filepath.Join(abs, "new", name+".html"))
+			if err == nil && bytes.Equal(original, index) {
+				aliases["/new/"+name] = to
+				aliases["/new/"+name+".html"] = to
+			}
+		}
+	}
 	return &staticUIHandler{
+		aliases:  aliases,
 		root:     abs,
 		rscCache: make(map[string][]byte),
 	}
@@ -75,6 +89,10 @@ func (h *staticUIHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reqPath := path.Clean("/" + r.URL.Path)
+	if target := h.aliases[reqPath]; target != "" {
+		http.Redirect(w, r, target, http.StatusFound)
+		return
+	}
 	if staticui.RetiredRoute(reqPath) {
 		http.NotFound(w, r)
 		return

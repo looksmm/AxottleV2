@@ -11,7 +11,7 @@ const digest = (data) => crypto.createHash('sha256').update(data).digest('hex');
 function prepareExport(
   root,
   dest,
-  { required, removed, inputs, transform, forbidden, clientModule = false },
+  { required, removed, inputs, transform, forbidden, clientModule = false, studio = false },
 ) {
   const excluded = (p) => removed.some((root) => p === root || p.startsWith(root + '/'));
   root = fs.realpathSync(root);
@@ -44,6 +44,8 @@ function prepareExport(
     for (const [a, b] of rename) html = html.replaceAll(a, b);
     if (clientModule && !html.includes('name="axottle-client"'))
       html = html.replace('</head>', '<meta name="axottle-client" content="module"></head>');
+    if (studio && !html.includes('name="axottle-studio"'))
+      html = html.replace('</head>', '<meta name="axottle-studio" content="2"></head>');
     for (const name of removed) assert(!html.includes('/' + name), 'shared dependency: ' + name);
     edited.set(p, [p, html]);
     pages++;

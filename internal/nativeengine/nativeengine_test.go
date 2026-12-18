@@ -215,6 +215,11 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		{http.MethodGet, "/api/v1/auth/telegram", true},
 		{http.MethodGet, "/api/v1/auth/accounts", false},
 		{http.MethodGet, "/api/v1/search", true},
+		{http.MethodPost, "/api/v1/search/hit", true},
+		{http.MethodGet, "/api/v1/engine/backups", true},
+		{http.MethodGet, "/api/v1/engine/capabilities", true},
+		{http.MethodPost, "/api/v1/auth/telegram-channel-invite/claim", true},
+		{http.MethodGet, "/api/v1/onboarding", true},
 		{http.MethodGet, "/api/v1/panel/version", false},
 		{http.MethodGet, "/api/v1/panel/check", false},
 		{http.MethodPost, "/api/v1/node-groups/pool1/members", true},
@@ -285,6 +290,7 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		{http.MethodGet, "/api/v1/connection-units/flow1/compile-plan", true},
 		{http.MethodPost, "/api/v1/connection-units/flow1/apply", true},
 		{http.MethodGet, "/api/v1/connection-units/flow1/resources", true},
+		{http.MethodGet, "/api/v1/connection-units/flow1/delivery", true},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		rec := httptest.NewRecorder()

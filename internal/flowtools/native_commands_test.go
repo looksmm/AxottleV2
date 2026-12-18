@@ -105,7 +105,7 @@ func TestNativeCommandBoundary(t *testing.T) {
 }
 
 func TestNativeReadsAndSiteInspection(t *testing.T) {
-	db := engineFixture(t, "nodes node_existing_selfsteal agents agent_tasks node_groups connection_bundles")
+	db := engineFixture(t, "nodes node_existing_selfsteal agents agent_tasks node_groups connection_bundles search_hits")
 	api := nativeengine.NewAPIPlane(db, nil)
 	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip) VALUES('n','project','Node','192.0.2.1');
  INSERT INTO connection_bundles(id,project_id,name) VALUES('f','project','Flow');`)
@@ -167,7 +167,7 @@ func TestNativeReadsAndSiteInspection(t *testing.T) {
 	expect(call("PUT", url, data), 403)
 	w = call("GET", "search", "")
 	expect(w, 200)
-	if strings.Contains(w.Body.String(), "192.0.2.1") || !strings.Contains(w.Body.String(), "Flow") {
+	if strings.Contains(w.Body.String(), "192.0.2.1") || !strings.Contains(w.Body.String(), "Flow") || !strings.Contains(w.Body.String(), `"url":"/new/connection-units/f"`) {
 		t.Fatal(w.Body.String())
 	}
 	fixtureSQL(t, db, `ALTER TABLE node_groups RENAME TO unavailable`)

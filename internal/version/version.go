@@ -51,7 +51,7 @@ var Dist = "dev"
 // source even after tags move.
 var Commit = "unknown"
 
-// EngineRequired is set only on the core binary in a paired distribution.
+// EngineRequired selects the embedded release, the recovery runtime (source) or a legacy paired build (true).
 // A standalone source build can run independently; an installed pair must not
 // report a successful restart if its engine executable has disappeared.
 var EngineRequired string

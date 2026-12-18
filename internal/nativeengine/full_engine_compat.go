@@ -18,7 +18,7 @@ func (a *APIPlane) engineOnly(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if _, ok := a.requireOperator(w, r); ok {
 		w.Header().Set("X-Axottle-Engine", "native-go")
-		writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "operation requires the paired Engine"})
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"ok": false, "error": "Эта операция недоступна во встроенном Engine. Изменения не внесены.", "code": "engine.unsupported_operation"})
 	}
 	return true
 }
@@ -70,7 +70,11 @@ func (a *APIPlane) handleFullEngineCompat(w http.ResponseWriter, r *http.Request
 		a.handleGlobalSearch(w, r)
 		return true
 	case r.Method == http.MethodPost && p == "/api/v1/search/hit":
-		return a.engineOnly(w, r)
+		if a.HasEngine {
+			return false
+		}
+		a.searchHit(w, r)
+		return true
 	}
 
 	// --- Pool Members CRUD (/api/v1/node-groups/{id}/members...) ---
@@ -301,15 +305,20 @@ func (a *APIPlane) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	like := "%" + strings.ToLower(q) + "%"
+	w.Header().Set("Cache-Control", "private, no-store")
 	results := make([]map[string]any, 0)
+	appendHit := func(id, kind, legacy, name, subtitle, icon, path string) {
+		results = append(results, map[string]any{"id": id, "kind": kind, "type": legacy, "title": name, "subtitle": subtitle, "icon": icon, "url": path, "href": path})
+	}
 	ctx := r.Context()
 
 	if op.Can("nodes.view") {
 		if nRows, err := a.db.QueryContext(ctx, `
 		SELECT id, name, coalesce(ip,''), coalesce(domain,'')
-		FROM nodes WHERE status <> 'removed' AND ($1 = '' OR project_id = $1)
+		FROM nodes WHERE status <> 'removed' AND project_id = $1
 		  AND ($2 = '' OR lower(name) LIKE $3 OR lower(coalesce(ip,'')) LIKE $3 OR lower(coalesce(domain,'')) LIKE $3)
-		ORDER BY name ASC LIMIT 10`, pid, q, like); err != nil {
+		ORDER BY (SELECT hits FROM search_hits h WHERE h.admin_id=$4 AND h.kind='node'
+           AND h.entity_id=nodes.id AND h.prefix='') DESC NULLS LAST, name ASC, id ASC LIMIT 10`, pid, q, like, op.ID); err != nil {
 			storageFailure(w)
 			return
 		} else {
@@ -320,9 +329,7 @@ func (a *APIPlane) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 					storageFailure(w)
 					return
 				}
-				results = append(results, map[string]any{
-					"id": id, "type": "node", "title": name, "subtitle": ip + " " + dom, "href": "/new/nodes/" + id,
-				})
+				appendHit(id, "node", "node", name, strings.TrimSpace(ip+" "+dom), "Server", "/new/nodes/"+id)
 			}
 			if err := nRows.Err(); err != nil {
 				storageFailure(w)
@@ -336,9 +343,10 @@ func (a *APIPlane) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 	if op.Can("connection_units.view") {
 		if fRows, err := a.db.QueryContext(ctx, `
 		SELECT id, name, coalesce(mode,'standalone')
-		FROM connection_bundles WHERE ($1 = '' OR project_id = $1)
+		FROM connection_bundles WHERE project_id = $1
 		  AND ($2 = '' OR lower(name) LIKE $3)
-		ORDER BY name ASC LIMIT 10`, pid, q, like); err != nil {
+		ORDER BY (SELECT hits FROM search_hits h WHERE h.admin_id=$4 AND h.kind='unit'
+           AND h.entity_id=connection_bundles.id AND h.prefix='') DESC NULLS LAST, name ASC, id ASC LIMIT 10`, pid, q, like, op.ID); err != nil {
 			storageFailure(w)
 			return
 		} else {
@@ -349,9 +357,7 @@ func (a *APIPlane) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 					storageFailure(w)
 					return
 				}
-				results = append(results, map[string]any{
-					"id": id, "type": "connection_unit", "title": name, "subtitle": mode, "href": "/new/connection-units/" + id,
-				})
+				appendHit(id, "unit", "connection_unit", name, mode, "Workflow", "/new/connection-units/"+id)
 			}
 			if err := fRows.Err(); err != nil {
 				storageFailure(w)
@@ -364,9 +370,10 @@ func (a *APIPlane) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 
 	if op.Can("connection_units.view") {
 		if gRows, err := a.db.QueryContext(ctx, `
-		SELECT id, name FROM node_groups WHERE ($1 = '' OR project_id = $1 OR project_id IS NULL)
+		SELECT id, name FROM node_groups WHERE project_id = $1
 		  AND ($2 = '' OR lower(name) LIKE $3)
-		ORDER BY name ASC LIMIT 10`, pid, q, like); err != nil {
+		ORDER BY (SELECT hits FROM search_hits h WHERE h.admin_id=$4 AND h.kind='node_group'
+           AND h.entity_id=node_groups.id AND h.prefix='') DESC NULLS LAST, name ASC, id ASC LIMIT 10`, pid, q, like, op.ID); err != nil {
 			storageFailure(w)
 			return
 		} else {
@@ -377,9 +384,7 @@ func (a *APIPlane) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 					storageFailure(w)
 					return
 				}
-				results = append(results, map[string]any{
-					"id": id, "type": "node_group", "title": name, "subtitle": "Транзитный пул", "href": "/new/connection-units/" + id + "?kind=transit_pool",
-				})
+				appendHit(id, "node_group", "node_group", name, "Транзитный пул", "Layers", "/new/connection-units/"+id+"?kind=transit_pool")
 			}
 			if err := gRows.Err(); err != nil {
 				storageFailure(w)

@@ -17,10 +17,23 @@ var schema string
 //go:embed security.sql
 var securitySchema string
 
+//go:embed native.sql
+var nativeSchema string
+
 // Migrate installs only common tables. Legacy installations must first finish
 // their existing migrations in the matching engine, which preserves all module
 // data and performs historical account conversions before this baseline opens.
 func Migrate(ctx context.Context, database *sql.DB) error {
+	return migrate(ctx, database, false)
+}
+
+// MigrateNative initializes the embedded API in a new workspace. The legacy
+// migration ledger and the recovery engine are never populated by this path.
+func MigrateNative(ctx context.Context, database *sql.DB) error {
+	return migrate(ctx, database, true)
+}
+
+func migrate(ctx context.Context, database *sql.DB, native bool) error {
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -78,6 +91,21 @@ func Migrate(ctx context.Context, database *sql.DB) error {
 	}
 	if _, err := tx.ExecContext(ctx, tcprelay.Schema); err != nil {
 		return err
+	}
+	if native && !legacy {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM core_schema_migrations WHERE version='003_native_workspace')`).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			// Never adopt or overwrite a partial restoration. All native tables,
+			// indexes, ownership triggers and the receipt commit together.
+			if _, err := tx.ExecContext(ctx, nativeSchema); err != nil {
+				return fmt.Errorf("install native workspace: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO core_schema_migrations(version) VALUES('003_native_workspace')`); err != nil {
+				return err
+			}
+		}
 	}
 	return tx.Commit()
 }

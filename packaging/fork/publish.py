@@ -37,7 +37,7 @@ package="github.com/looksmm/axottle/internal/"
 for arch in ("amd64","arm64"):
     name="axottle-core-linux-"+arch
     binary=args.output/name
-    flags=f"-s -w -X {package}version.Version={version} -X {package}version.Release=axottle@{version} -X {package}version.EngineBase={base} -X {package}version.EngineRequired=true -X {package}version.Commit={rev} -X {package}flowtools.Build={args.sequence}"
+    flags=f"-s -w -X {package}version.Version={version} -X {package}version.Release=axottle@{version} -X {package}version.EngineBase={base} -X {package}version.EngineRequired=embedded -X {package}version.Commit={rev} -X {package}flowtools.Build={args.sequence}"
     if args.agent_from is not None:
         flags += f" -X {package}flowtools.agentBuild={args.agent_from} -X {package}flowtools.agentCommit={commit}"
     if args.sequence == 1:

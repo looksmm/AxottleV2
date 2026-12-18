@@ -1,7 +1,8 @@
 // Per-Flow Remnawave configurator mode selector — backed natively by
 // GET/PUT /api/v1/connection-units/{id}/configurator and styled with native --axo-* tokens.
-async function cfgApi(flow, body) {
-  const opt = {headers: {'X-Axottle-Project': project()}, cache: 'no-store'};
+async function cfgApi(flow, body, workspace = project(), signal) {
+  if (!workspace || workspace !== project()) throw Error('Проект изменился.');
+  const opt = {headers: {'X-Axottle-Project': workspace}, cache: 'no-store', signal};
   if (body) {
     opt.method = 'PUT';
     opt.headers['Content-Type'] = 'application/json';

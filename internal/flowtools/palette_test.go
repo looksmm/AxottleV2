@@ -87,11 +87,17 @@ func TestPaletteIngress(t *testing.T) {
 	if in.Blocks[1].Type != "transit_node" || p.Palette.Fronts["node-ru5"][0].Port != 8443 || p.Palette.Fronts["node-ru5"][0].TargetPort != 443 {
 		t.Fatal("front or draft changed")
 	}
+	in.Edges[0].Condition = map[string]any{"route_mode": "select"}
+	readPalette(t, in, "failed")
+	in.Edges[0].Condition = nil
 	in.Blocks[3].Type = "l4_relay"
 	in.Blocks[3].Data = map[string]any{"haproxy_resource_id": "ha", "haproxy_listener_id": "port"}
 	readPalette(t, in, "failed")
 	in.Park.HA = map[string]flowconfig.HAResource{"ha": {ID: "ha", Kind: "instance", Spec: json.RawMessage(`{"instance":{"node_id":"node-ne1","address":"ha.example.org","listeners":[{"id":"port","port":8443}]}}`)}}
 	p = readPalette(t, in, "compiled")
+	in.Edges[len(in.Edges)-1].EdgeType = "fallback"
+	readPalette(t, in, "failed")
+	in.Edges[len(in.Edges)-1].EdgeType = ""
 	c := p.Palette.HA["node-ne1"][0]
 	if c.Port != 8443 || c.Backends[0].Port != 443 || c.Backends[0].Address != in.Nodes["node-ru5"].IP {
 		t.Fatal("incorrect HAProxy backend")

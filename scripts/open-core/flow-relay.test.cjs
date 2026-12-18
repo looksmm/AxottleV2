@@ -129,6 +129,23 @@ test('Manual relay connections have one gateway and one entry, in either edit or
   assert(!relayLinkAllowed(nodes, [], make.edge('new-id', 'z')));
   assert(!relayLinkAllowed(nodes, [], make.edge('e', 'new-id')));
 });
+test('All front blocks reject parallel paths, mixed chains and cycles before saving', () => {
+  const nodes = [...sample.nodes, node('tr','transit_node'), node('x','external_ingress'),
+    node('r','tcp_relay'), node('a','l4_relay'), node('b','l4_relay'), node('c','l4_relay')];
+  const check = (s,t,...edges) => relayLinkAllowed(nodes,edges,make.edge(s,t));
+  for (const id of ['r','x','a']) {
+    assert(check('root',id));
+    assert(check(id,'e'));
+    assert(!check(id,'e',make.edge('root','e')));
+    assert(!check('root','e',make.edge(id,'e')));
+    assert(!check(id,'tr',make.edge(id,'e')));
+    assert.equal(check(id,'tr'), id !== 'r');
+    assert(!check(id,'r'));
+    assert(!check(id,'x'));
+  }
+  assert(check('a','b'));
+  assert(!check('c','a',make.edge('a','b'),make.edge('b','c')));
+});
 const fixture = process.env.AXOTTLE_UI_BASE || process.env.AXOTTLE_UI_185_FIXTURE;
 const adapter = process.env.AXOTTLE_CLIENT_MODULE;
 test(
@@ -236,6 +253,10 @@ test(
     const writes = [],
       errors = [],
       otherWrites = [];
+    const settings = { mode: 'inject_hosts_relays', can_edit: true, fingerprints: ['chrome','firefox'],
+      disable_xhttp_ping: false, fingerprint:'chrome', presets:[], xhttp:{mode:'auto'}, recommended:{mode:'inject_hosts'},
+      modes:[{id:'inject_hosts', title:'Хосты'}, {id:'inject_hosts_relays', title:'Хосты с мостами'}]};
+    const changes = [];
     let conflict = false;
     const site = {
       target_id: 'ru',
@@ -264,6 +285,19 @@ test(
             contentType: 'text/javascript',
             body: adapter ? fs.readFileSync(adapter) : 'export const panelFetch = window.fetch.bind(window);',
           });
+        if (k === '/api/v1/connection-units/one/subscription') throw Error('obsolete subscription endpoint');
+        if (k === '/api/v1/connection-units/one/delivery') {
+          assert.equal(r.request().headers()['x-axottle-project'],'p');
+          return r.fulfill({json:{active:true,version:4,hosts:[{name:'Entry',address:'2001:db8::1',port:'443'}]}});
+        }
+        if (k === '/api/v1/connection-units/one/configurator') {
+          if (r.request().method()==='PUT') {
+            assert.equal(r.request().headers()['x-axottle-project'],'p');
+            changes.push(r.request().postDataJSON());
+            Object.assign(settings, changes.at(-1));
+          }
+          return r.fulfill({ json:settings });
+        }
         if (k.startsWith('/api/')) {
           if (r.request().method() !== 'GET' && k.startsWith('/api/v1/connection-units/')) {
             if (!k.endsWith('/graph')) otherWrites.push(k);
@@ -309,7 +343,8 @@ test(
               can_edit: true,
               block_types: ['transit_node', 'warp', 'external_proxy', 'external_transit_node', 'blackhole', 'route_rule'],
             },
-            '/api/v1/connection-units/one/configurator': { mode: 'inject_hosts_relays' },
+            '/api/v1/node-groups/p1/rollout': {pool_id:'p1',can_apply:false,flows:[]},
+            '/api/v1/node-groups/p1/geo': {members:[]},
             '/api/v1/connection-units': { units: [unit] },
             '/api/v1/auth/me': { ...op, user: op, admin: op, authenticated: true },
             '/api/v1/projects': { projects, items: projects, current_project_id: 'p' },
@@ -491,11 +526,41 @@ test(
       assert.equal(await palette.count(), 0);
       assert.equal(await button('HAProxy').count(), 0);
       assert.equal(await button('Nginx Stream').count(), 0);
+      const sourceSettings = adapter && await page.locator('meta[name="axottle-studio"]').count();
+      if (sourceSettings) {
+        await page.setViewportSize({width:1250,height:910});
+        await page.goto('https://test.invalid/new/connection-units/one?tab=settings');
+        const panel = page.locator('[data-flow-panel="configurator"]');
+        await panel.locator('[data-mode="inject_hosts"]').click();
+        await panel.locator('[data-mode="inject_hosts"][aria-pressed=true]').waitFor();
+        assert.deepEqual(changes,[{mode:'inject_hosts'}]);
+        assert.equal(await page.locator('[data-ops-kind=configurator]').count(),0);
+        await page.locator('[data-flow-panel=xrayjson]').waitFor();
+        await page.getByRole('tab',{name:'Выдача подписки',exact:true}).click();
+        const delivery = page.locator('[data-flow-panel=delivery]');
+        await delivery.getByText('[2001:db8::1]:443',{exact:true}).waitFor();
+        assert.equal(await panel.isVisible(),false);
+        await page.getByRole('tab',{name:'Конфигурация',exact:true}).click();
+        await panel.waitFor();
+        assert.equal(await delivery.count(),0);
+        await page.reload();
+        await panel.locator('[data-mode="inject_hosts"][aria-pressed=true]').waitFor();
+      }
       await page.goto('https://test.invalid/new/connection-units/p1?kind=transit_pool');
       await page.locator('[data-onboarding^="canvas.palette."]').first().waitFor();
       assert.equal(await button('systemd').count(), 0);
       assert.equal(await palette.locator('button[data-onboarding]').count(), 6);
       assert.equal(await palette.locator('[data-onboarding="canvas.palette.route_rule"]').count(), 1);
+      if (sourceSettings) {
+        await page.locator('[data-pool-rollout="p/p1"]').click();
+        await page.locator('dialog[data-pool-review="p1"]').waitFor();
+        await page.keyboard.press('Escape');
+        await page.getByRole('tab',{name:'Гео',exact:true}).click();
+        await page.locator('[data-axo-pool-geo-panel=p1]').waitFor();
+        await page.getByRole('tab',{name:'Холст',exact:true}).click();
+        await palette.waitFor();
+        assert.equal(await page.locator('[data-axo-pool-geo-panel]').count(),0);
+      }
       assert.deepEqual(errors, []);
       assert.deepEqual(otherWrites, []);
     } finally {

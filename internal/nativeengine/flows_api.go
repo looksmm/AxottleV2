@@ -49,7 +49,7 @@ func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if len(parts) == 2 {
 		switch parts[1] {
-		case "compile", "compile-plan", "apply", "resources":
+		case "compile", "compile-plan", "apply", "resources", "delivery":
 			if a.HasEngine {
 				return false
 			}

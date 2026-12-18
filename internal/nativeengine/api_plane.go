@@ -178,6 +178,9 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if a.workspaceRead(w, r) {
+		return true
+	}
 	if tail, ok := strings.CutPrefix(p, "/api/v1/flow-tools/xray-json/"); ok && !a.HasEngine {
 		a.flowPoint(w, r, strings.Split(tail, "/"))
 		return true

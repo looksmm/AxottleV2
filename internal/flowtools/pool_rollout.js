@@ -41,6 +41,7 @@ const poolReview={key:'',seq:0,timer:null,manual:''};
 // The native editor also autosaves while blocks are dragged. Refresh the
 // counter silently for those writes, and open the list on explicit Save.
 if(typeof document!=='undefined')document.addEventListener('click',event=>{
+  if (document.querySelector?.('meta[name="axottle-studio"]')) return;
   const save=event.target.closest?.('main button');
   if(!save||save.closest('dialog,[role=dialog]')||!isTransitPoolView()||!/^Сохранить(?: пул| изменения)?$|^Save(?: pool| changes)?$/i.test(save.textContent.trim()))return;
   poolReview.manual=poolReview.key;
@@ -123,7 +124,7 @@ function poolSaveNotification(input,init){
     if(!result.ok||poolReview.key!==key)return;
     clearTimeout(poolReview.timer);
     poolReview.timer=setTimeout(()=>{
-      const btn=document.querySelector('[data-pool-rollout]');
+      const btn=poolReview.button || document.querySelector('[data-pool-rollout]');
       if(!btn||btn.dataset.poolRollout!==key||document.querySelector('dialog[open]'))return;
       poolReview.manual='';
       void loadPoolReview(id,btn,manual);

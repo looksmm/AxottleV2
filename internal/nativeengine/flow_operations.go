@@ -52,6 +52,17 @@ func (a *APIPlane) flowOperation(w http.ResponseWriter, r *http.Request, id, act
 		writeJSON(w, 403, map[string]string{"error": "project access denied"})
 		return
 	}
+	if action == "delivery" {
+		state, err := publishedDelivery(r.Context(), a.db, project, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "flow not found"})
+		} else if err != nil {
+			storageFailure(w)
+		} else {
+			writeJSON(w, http.StatusOK, state)
+		}
+		return
+	}
 	if action == "resources" {
 		result := map[string]any{"flow_id": id, "project_id": project, "can_edit": edit, "block_types": flowconfig.BlockTypes(false), "pool_types": flowconfig.BlockTypes(true)}
 		if edit {

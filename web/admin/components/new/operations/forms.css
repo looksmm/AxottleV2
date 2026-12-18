@@ -372,3 +372,20 @@
     padding-inline: 8px;
   }
 }
+
+/* Flow Studio settings use the panel's own Field, Input, Select and Button. */
+.axo-studio-fields {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  margin-block: 1rem;
+}
+.axo-studio-bar {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: .75rem;
+  margin-block: .75rem;
+}
+.axo-studio-bar > [data-flow-panel="rollout"] { margin-inline-start: auto; }
+[data-flow-panel="configurator"] [role="alert"] { color: var(--axo-danger, var(--axo-text)); }

@@ -57,6 +57,7 @@ function adapt(name, s, renamed) {
     if (b <= a) throw Error('Unexpected Flow editor layout');
     s = s.slice(0, a) + value + s.slice(b);
   };
+  if (['settings','backups','auth','mcp'].includes(name)) return require('./flow-settings.cjs')(s, name);
   if (name === 'services')
     return require('./node-services.cjs').bind(require('./panel.cjs').componentSource(name, s));
   if (name !== 'canvas' && name !== 'runtime') return require('./panel.cjs').transform(name, s);
@@ -171,6 +172,7 @@ function adapt(name, s, renamed) {
   return s;
 }
 function migrate(root, dest) {
+  const sourcePanels = fs.existsSync(path.join(root, '_next/static/chunks/8944.ddbfb5d90fadaea7.js'));
   const withResources = fs.existsSync(path.join(root, '_next/static/chunks/8944.f4924ae656aa7f94.js'));
   const previous = fs.existsSync(path.join(root, '_next/static/chunks/8944.6ac175d55657efe4.js'));
   const studioAssets = withResources
@@ -202,7 +204,29 @@ function migrate(root, dest) {
   prepareExport(root, dest, {
     required: 'new/connection-units/_.html',
     removed: [],
-    inputs: withResources || previous ? studioAssets : withDomain
+    studio: sourcePanels || withResources,
+    inputs: sourcePanels || withResources ? {
+      auth: [
+        '_next/static/chunks/app/new/settings/page-856ef6261297586c.js',
+        '856ef6261297586c2e16a20f9b422757dd8c466b752e713804aa64393dd2cdee',
+      ],
+      mcp: [
+        '_next/static/chunks/app/new/mcp/page-f7a90d806197fcab.js',
+        '7d628754f55247da07e7bc2b5d031b5a7a6133dd59c425049eab4eab197d5311',
+      ],
+      backups: [
+        '_next/static/chunks/app/new/backups/page-465f8e167ba447a5.js',
+        '2352cc45d0a36eb3f43503adfe781408596cdd68ae1396c220393c8bd6a03765',
+      ],
+      settings: [
+        '_next/static/chunks/app/new/connection-units/%5Bid%5D/page-eef532285a023bd4.js',
+        'eef532285a023bd4808567b750227977740ebecee0c6f1c0d065dab4c1623147',
+      ],
+      ...(sourcePanels ? {
+        canvas: ['_next/static/chunks/8944.ddbfb5d90fadaea7.js','ddbfb5d90fadaea7d6c41554b2e5f083c2d690c37c4c6680837255584a0371a4'],
+        runtime: ['_next/static/chunks/webpack-b376731f3a07205f.js','b376731f3a07205f3222d41b62de5d84d2ef54302b586a1adc1ba5dadd8e8523'],
+      } : studioAssets),
+    } : previous ? studioAssets : withDomain
       ? {
           ...require('./panel.cjs').panelInputs(),
           canvas: [
@@ -275,7 +299,7 @@ function migrate(root, dest) {
     transform: adapt,
     // A capability marker in the export tells Core the application owns
     // the client. It does not depend on a filename or display language.
-    clientModule: withResources || previous || withDomain,
+    clientModule: sourcePanels || withResources || previous || withDomain,
 
     forbidden:
       /0b3546ae896706da|7595a305afed2c65|5e0934e2e769e0c6|629e08ba7241e8e5|1be4f2f873b54a4e|c69c09c24f2079d6|894fc6c4e7235221|5acbe86a1729114d|relayStudio\.palette/,

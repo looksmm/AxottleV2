@@ -1,0 +1,66 @@
+package coredata
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+)
+
+func nativeFixture(t *testing.T) (*sql.DB, context.Context) {
+	t.Helper()
+	url := os.Getenv("TEST_ENGINE_DATABASE_URL")
+	if url == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	cfg, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := stdlib.OpenDB(*cfg)
+	ns := fmt.Sprintf("native_%d", time.Now().UnixNano())
+	if _, err = admin.Exec("CREATE SCHEMA " + ns); err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = ns
+	db := stdlib.OpenDB(*cfg)
+	t.Cleanup(func() { db.Close(); admin.Exec("DROP SCHEMA " + ns + " CASCADE"); admin.Close() })
+	return db, t.Context()
+}
+func TestNativeWorkspace(t *testing.T) {
+	db, ctx := nativeFixture(t)
+	for i := 0; i < 2; i++ {
+		if err := MigrateNative(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ok bool
+	if err := db.QueryRow(`SELECT count(*)=3 AND to_regclass('flow_blocks') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL AND to_regclass('proxy_park_items') IS NOT NULL AND to_regclass('schema_migrations') IS NULL AND to_regclass('support_tickets') IS NULL FROM core_schema_migrations`).Scan(&ok); err != nil || !ok {
+		t.Fatal(err, ok)
+	}
+	if _, err := db.Exec(`INSERT INTO projects(id,name) VALUES ('a','A'),('b','B');
+ INSERT INTO nodes(id,project_id,name,ip) VALUES ('n','a','node','192.0.2.1'); INSERT INTO connection_bundles(id,project_id,name) VALUES('flow','b','B')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE nodes SET project_id='b' WHERE id='n'`); err == nil {
+		t.Fatal("cross-project reassignment")
+	}
+}
+func TestNativeNoPartialAdoption(t *testing.T) {
+	db, ctx := nativeFixture(t)
+	if _, err := db.Exec(`CREATE TABLE nodes (old_data text); INSERT INTO nodes VALUES('preserve')`); err != nil {
+		t.Fatal(err)
+	}
+	if MigrateNative(ctx, db) == nil {
+		t.Fatal("accepted conflicting database")
+	}
+	var ok bool
+	if err := db.QueryRow(`SELECT to_regclass('flow_blocks') IS NULL AND to_regclass('admins') IS NULL AND old_data='preserve' FROM nodes`).Scan(&ok); err != nil || !ok {
+		t.Fatal(err, ok)
+	}
+}

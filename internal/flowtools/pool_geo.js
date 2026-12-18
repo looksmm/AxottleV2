@@ -230,7 +230,9 @@ function openPoolGeo(poolID, topBar) {
   else container.append(box);
 
   const workspace = project();
-  const live = () => box.isConnected && poolGeoState.active && poolGeoState.poolID === poolID && project() === workspace;
+  return renderPoolGeo(box,poolID,() => box.isConnected && poolGeoState.active && poolGeoState.poolID === poolID && project() === workspace);
+}
+function renderPoolGeo(box,poolID,live) {
 
   const head = element('div', '', 'xj-head');
   const titleBox = element('div', '', 'xj-title');
@@ -405,4 +407,5 @@ function openPoolGeo(poolID, topBar) {
   checkAllBtn.onclick = () => void triggerCheck('');
   refreshBtn.onclick = () => void loadPool(false);
   void loadPool(false);
+  return () => clearTimeout(pollTimer);
 }

@@ -63,6 +63,10 @@ func (a *paletteCompiler) fronts(in *dcCompileInput) {
 			a.fail(b.ID, "Соедините точку выдачи с блоком и выберите один следующий блок.")
 			continue
 		}
+		if !flowconfig.PlainFrontEdge(to[b.ID][0]) || !flowconfig.PlainFrontEdge(from[b.ID][0]) {
+			a.fail(b.ID, "На связях до входной ноды нельзя задавать условия маршрутизации.")
+			continue
+		}
 		if nodes[to[b.ID][0].SourceBlockID].Type != "gateway_root" {
 			continue
 		}

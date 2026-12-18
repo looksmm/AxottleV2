@@ -77,6 +77,12 @@ func run() error {
 		return delegate(ctx, engine, os.Args[1:])
 	}
 	socket := os.Getenv("AXOTTLE_ENGINE_SOCKET")
+	if version.EngineRequired == "embedded" {
+		socket = ""
+		if strings.TrimSpace(os.Getenv("AXOTTLE_DB_URL")) == "" {
+			return fmt.Errorf("AXOTTLE_DB_URL is required for embedded Core")
+		}
+	}
 	if version.EngineRequired == "source" {
 		socket = "" // The source distribution supervises its own sibling process.
 	}
@@ -157,7 +163,7 @@ func run() error {
 		if os.Getenv("AXOTTLE_ALLOW_LEGACY_DEV_KEY") == "1" {
 			legacy = []string{legacyDevelopmentKey}
 		}
-		app, err := coreapi.Open(ctx, coreapi.Config{DatabaseURL: databaseURL, SecretKey: key, LegacySecretKeys: legacy, PublicURL: os.Getenv("AXOTTLE_PUBLIC_URL"), DataDir: standaloneDataDir(), UI: coreui.Handler()})
+		app, err := coreapi.Open(ctx, coreapi.Config{NativeWorkspace: socket == "" && coreConfig.DatabaseURL != "", DatabaseURL: databaseURL, SecretKey: key, LegacySecretKeys: legacy, PublicURL: os.Getenv("AXOTTLE_PUBLIC_URL"), DataDir: standaloneDataDir(), UI: coreui.Handler()})
 		if err != nil {
 			return err
 		}
@@ -220,6 +226,9 @@ func run() error {
 }
 
 func enginePath() (string, error) {
+	if version.EngineRequired == "embedded" {
+		return "", nil
+	}
 	if version.EngineRequired == "source" {
 		executable, err := os.Executable()
 		if err != nil {

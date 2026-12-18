@@ -510,18 +510,24 @@ function opsControls(){
   if(/^\/new\/nodes\/?$/.test(url))connectFleetUpdate();
   const flow=url.match(flowPath)?.[1];
   if(flow)mountRealityDefaults();
-  if(typeof mountPoolRollout==='function')mountPoolRollout(flow&&isTransitPoolView()?flow:'');
-  if(flow){
-    const main=document.querySelector('main');if(main&&!isTransitPoolView())void showPendingApply(flow,main);
-    mountPoolGeoTab(flow);
-    if(isTransitPoolView()){
-      document.querySelector('[data-ops-kind=configurator]')?.remove();
-      document.querySelector('[data-ops-kind=xrayjson]')?.remove();
+  if(flow && !isTransitPoolView()){
+    const main=document.querySelector('main');
+    if(main) void showPendingApply(flow,main);
+  }
+  // Old exports do not contain the source editor slots.
+  if (!document.querySelector('meta[name="axottle-studio"]')) {
+    if(typeof mountPoolRollout==='function')mountPoolRollout(flow&&isTransitPoolView()?flow:'');
+    if(flow){
+      mountPoolGeoTab(flow);
+      if(isTransitPoolView()){
+        document.querySelector('[data-ops-kind=configurator]')?.remove();
+        document.querySelector('[data-ops-kind=xrayjson]')?.remove();
+      }else{
+        mountConfiguratorMode(flow);mountPointJSON(flow);
+      }
     }else{
-      mountConfiguratorMode(flow);mountPointJSON(flow);
+      mountPoolGeoTab('');
     }
-  }else{
-    mountPoolGeoTab('');
   }
   const bell=document.querySelector('[role=dialog] button[title="Обновить уведомления"]')?.closest('[role=dialog]');
   if(bell){
@@ -557,6 +563,10 @@ function opsControls(){
     }
   }
   const node=url.match(/^\/new\/nodes\/([\w-]+)\/?$/)?.[1];
+  if (!node) {
+    document.querySelector('[data-ops-kind=agent]')?.remove();
+    return;
+  }
   const tab=document.querySelector('main [role=tab][aria-selected=true]');
   const container=tab?.closest('[role=tablist]')?.parentElement?.nextElementSibling;
   const tabName=tab?.textContent.trim();

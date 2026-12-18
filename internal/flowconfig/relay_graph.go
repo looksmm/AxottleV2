@@ -128,7 +128,7 @@ func RelayTopology(blocks []GraphBlock, edges []GraphEdge) (RelayPaths, string, 
 			return nil, b.ID, "Соедините шлюз с ретранслятором, а ретранслятор с одним входом."
 		}
 		for _, e := range []GraphEdge{in[0], out[0]} {
-			if !plainRelayEdge(e) {
+			if !PlainFrontEdge(e) {
 				return nil, b.ID, "На связях TCP-ретранслятора нельзя задавать условия маршрутизации."
 			}
 		}
@@ -362,7 +362,9 @@ func ValidateRelayDraft(data map[string]any) error {
 	}
 	return nil
 }
-func plainRelayEdge(e GraphEdge) bool {
+// PlainFrontEdge accepts only unconditional transport links. Routing rules
+// require a protocol-aware block beyond the listener.
+func PlainFrontEdge(e GraphEdge) bool {
 	if e.EdgeType != "" && e.EdgeType != "flow" {
 		return false
 	}

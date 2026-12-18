@@ -23,6 +23,7 @@ import (
 )
 
 type Config struct {
+	NativeWorkspace                   bool
 	SourceEngine                      bool
 	DatabaseURL, SecretKey, PublicURL string
 	DataDir                           string
@@ -72,7 +73,11 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 			}
 		}
 	}
-	if err := coredata.Migrate(ctx, database.DB); err != nil {
+	migrate := coredata.Migrate
+	if cfg.NativeWorkspace && !cfg.SourceEngine {
+		migrate = coredata.MigrateNative
+	}
+	if err := migrate(ctx, database.DB); err != nil {
 		database.Close()
 		return nil, err
 	}

@@ -292,10 +292,22 @@ export function relayLinkAllowed(
   edges: Edge[],
   { source, target }: Pick<Edge, 'source' | 'target'>,
 ) {
-  const type = (id: string) => nodes.find((n) => n.id === id)?.data.blockType;
-  const from = type(source),
-    to = type(target);
-  if (to === 'tcp_relay') return from === 'gateway_root' && !edges.some((e) => e.target === target);
-  if (from === 'tcp_relay') return to === 'entry_node' && !edges.some((e) => e.source === source);
+  const types = new Map(nodes.map(n => [n.id, n.data.blockType]));
+  const front = (id: string) => ['tcp_relay', 'external_ingress', 'l4_relay'].includes(types.get(id) || '');
+  const from = types.get(source), to = types.get(target);
+  const input = front(target), output = front(source);
+  if (!input && !output) return !edges.some(e => e.target === target && front(e.source));
+  if (source === target || edges.some(e => (output && e.source === source) ||
+      (e.target === target && !(from === 'tcp_relay' && to === 'entry_node' && types.get(e.source) === 'tcp_relay')))) return false;
+  if (input && !output) return from === 'gateway_root';
+  if (!input) return to === 'entry_node' || (from !== 'tcp_relay' && to === 'transit_node');
+  if (from !== 'l4_relay' || to !== 'l4_relay') return false;
+  // Only HAProxy can form a chain. The candidate must not close a path.
+  const next = new Map(edges.map(e => [e.source, e.target]));
+  const seen = new Set([source]);
+  for (let id: string | undefined = target; id && front(id); id = next.get(id)) {
+    if (seen.has(id)) return false;
+    seen.add(id);
+  }
   return true;
 }

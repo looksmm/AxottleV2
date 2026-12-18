@@ -319,6 +319,8 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 		if r.URL.Path == "/api/v1/panel/version" {
 			// The running binary carries its build number independently of the updater.
 			response(w, http.StatusOK, versionInfo(channelState{}))
+		} else if r.URL.Path == "/api/v1/panel/upgrade/status" && os.IsNotExist(err) {
+			response(w, http.StatusOK, map[string]any{"status": "unavailable", "phase": "", "can_trigger": false, "blocked_reason": "Служба обновлений ещё не подключена."})
 		} else {
 			response(w, http.StatusServiceUnavailable, map[string]string{"code": "channel_state_unavailable", "error": "Не удалось прочитать состояние канала обновлений."})
 		}

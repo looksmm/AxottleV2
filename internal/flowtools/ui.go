@@ -27,6 +27,9 @@ var diagnosticsScript []byte
 //go:embed ipv6.js
 var ipv6Script []byte
 
+//go:embed studio.js
+var studioScript []byte
+
 //go:embed operations.js
 var operationsScript []byte
 
@@ -66,12 +69,12 @@ var ChannelOnly string
 func buildClient(footer string) adminui.Asset {
 	body := bytes.Join([][]byte{
 		[]byte("const flowLinksEnabled = " + strconv.FormatBool(ChannelOnly != "true") + ";\n"),
-		[]byte("const nativeButtonTheme = "), buttontheme.JSON, []byte(";\n"), script, diagnosticsScript, ipv6Script, warpScript, regionScript, poolGeoScript, poolRolloutScript, directoryScript, pollingScript, realityDefaultsScript, configuratorScript, pointJSONScript, operationsScript, []byte(footer),
+		[]byte("const nativeButtonTheme = "), buttontheme.JSON, []byte(";\n"), script, diagnosticsScript, ipv6Script, warpScript, regionScript, poolGeoScript, poolRolloutScript, directoryScript, pollingScript, realityDefaultsScript, configuratorScript, pointJSONScript, operationsScript, studioScript, []byte(footer),
 	}, nil)
 	return adminui.Encode(body)
 }
 
-var moduleAsset = sync.OnceValue(func() adminui.Asset { return buildClient("\nexport { panelFetch };\n") })
+var moduleAsset = sync.OnceValue(func() adminui.Asset { return buildClient("\nexport { panelFetch };\nexport { studioPanels };\n") })
 
 // Pre-192 static exports have no adapter in the panel API module.
 var scriptAsset = sync.OnceValue(func() adminui.Asset { return buildClient("\nwindow.fetch=panelFetch;\n") })
