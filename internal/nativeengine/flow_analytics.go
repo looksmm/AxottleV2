@@ -31,7 +31,7 @@ func cell(status, code string, at sql.NullTime, have, want int) flowCell {
 }
 
 func (a *APIPlane) handleHealthUnitAnalytics(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage")
 	if !ok {
 		return
 	}

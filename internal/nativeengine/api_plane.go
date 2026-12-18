@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/pointjson"
 	"github.com/looksmm/axottle/internal/secretstore"
 	"log"
 	"net/http"
@@ -71,6 +72,8 @@ func (o *Operator) CanAccessProject(projectID string) bool {
 // Postgres (auth/me, projects, node agent, task queue async/sync, metrics, services)
 // so core requests no longer depend on the closed Axottle Engine.
 type APIPlane struct {
+	PointJSON     *pointjson.Service
+	Commands      FlowCommands
 	FlowRemoval   func(http.ResponseWriter, *http.Request, string, string, string, bool)
 	StatusPages   *statuspage.Store
 	pageWrites    pageWriteLocks
@@ -175,6 +178,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
+	if tail, ok := strings.CutPrefix(p, "/api/v1/flow-tools/xray-json/"); ok && !a.HasEngine {
+		a.flowPoint(w, r, strings.Split(tail, "/"))
+		return true
+	}
 	if !a.HasEngine && strings.HasPrefix(p, "/api/v1/nodes/install/") {
 		a.handleInstall(w, r, strings.TrimPrefix(p, "/api/v1/nodes/install/"))
 		return true
@@ -284,6 +291,16 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
+	if !a.HasEngine && strings.HasPrefix(p, "/api/v1/node-groups/") && strings.HasSuffix(p, "/resources") {
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/node-groups/"), "/resources")
+		if agentIDPattern.MatchString(id) {
+			a.poolBlockTypes(w, r, id)
+			return true
+		}
+	}
+	if !a.HasEngine && a.Commands != nil && strings.HasPrefix(p, "/api/v1/node-groups/") && strings.HasSuffix(p, "/rollout") && a.Commands.Rollout(w, r) {
+		return true
+	}
 	if a.handleNodeOperations(w, r) {
 		return true
 	}
@@ -402,13 +419,21 @@ func (a *APIPlane) AuthenticateOperator(r *http.Request) (*Operator, bool, bool)
 
 	op.ProjectIDs = []string{}
 	rows, err := a.db.QueryContext(ctx, `SELECT project_id FROM admin_projects WHERE admin_id = $1 ORDER BY project_id`, op.ID)
-	if err == nil {
+	if err != nil {
+		return nil, viaCookie, false
+	} else {
 		for rows.Next() {
 			var pid string
-			if rows.Scan(&pid) == nil {
-				op.ProjectIDs = append(op.ProjectIDs, pid)
+			if err := rows.Scan(&pid); err != nil {
+				rows.Close()
+				return nil, viaCookie, false
 			}
+			op.ProjectIDs = append(op.ProjectIDs, pid)
 		}
+		if err := rows.Err(); err != nil {
+			return nil, viaCookie, false
+		}
+
 		_ = rows.Close()
 	}
 
@@ -426,6 +451,22 @@ func (a *APIPlane) requireOperator(w http.ResponseWriter, r *http.Request) (*Ope
 		return nil, false
 	}
 	return op, true
+}
+
+// requireAny applies the same role policy to HTTP and in-process reads.
+// The handler must also check the project and object being accessed.
+func (a *APIPlane) requireAny(w http.ResponseWriter, r *http.Request, grants ...string) (*Operator, bool) {
+	op, ok := a.requireOperator(w, r)
+	if !ok {
+		return nil, false
+	}
+	for _, grant := range grants {
+		if op.Can(grant) {
+			return op, true
+		}
+	}
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
+	return nil, false
 }
 
 func (a *APIPlane) handleAuthMe(w http.ResponseWriter, r *http.Request) {
@@ -482,15 +523,23 @@ func (a *APIPlane) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		count = "(SELECT count(*) FROM nodes n WHERE n.project_id = p.id AND n.status <> 'removed')"
 	}
 	connByProject := map[string]map[string]any{}
-	if hasConnections {
+	if hasConnections && (op.Can("remnawave.view") || op.Can("remnawave.manage")) {
 		if cRows, cErr := a.db.QueryContext(r.Context(), `
 			SELECT DISTINCT ON (project_id) project_id, id, coalesce(name,''), coalesce(api_url,''), coalesce(status,'unknown')
 			FROM remnawave_connections
 			WHERE coalesce(project_id,'') <> ''
-			ORDER BY project_id, created_at ASC`); cErr == nil {
+			ORDER BY project_id, created_at ASC`); cErr != nil {
+			storageFailure(w)
+			return
+		} else {
 			for cRows.Next() {
 				var cProj, cID, cName, cURL, cStatus string
-				if cRows.Scan(&cProj, &cID, &cName, &cURL, &cStatus) == nil && cID != "" {
+				if err := cRows.Scan(&cProj, &cID, &cName, &cURL, &cStatus); err != nil {
+					cRows.Close()
+					storageFailure(w)
+					return
+				}
+				if cID != "" {
 					connByProject[cProj] = map[string]any{
 						"id":      cID,
 						"name":    cName,
@@ -499,6 +548,11 @@ func (a *APIPlane) handleListProjects(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			if err := cRows.Err(); err != nil {
+				storageFailure(w)
+				return
+			}
+
 			_ = cRows.Close()
 		}
 	}
@@ -519,22 +573,30 @@ func (a *APIPlane) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		var id, name, desc string
 		var createdAt, updatedAt time.Time
 		var nodeCount int
-		if rows.Scan(&id, &name, &desc, &createdAt, &updatedAt, &nodeCount) == nil {
-			item := map[string]any{
-				"id":          id,
-				"name":        name,
-				"description": desc,
-				"node_count":  nodeCount,
-				"created_at":  createdAt,
-				"updated_at":  updatedAt,
-			}
-			if conn, ok := connByProject[id]; ok {
-				item["connection"] = conn
-				item["connection_id"] = conn["id"]
-			}
-			list = append(list, item)
+		if err := rows.Scan(&id, &name, &desc, &createdAt, &updatedAt, &nodeCount); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		item := map[string]any{
+			"id":          id,
+			"name":        name,
+			"description": desc,
+			"node_count":  nodeCount,
+			"created_at":  createdAt,
+			"updated_at":  updatedAt,
+		}
+		if conn, ok := connByProject[id]; ok {
+			item["connection"] = conn
+			item["connection_id"] = conn["id"]
+		}
+		list = append(list, item)
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"projects": list})
 }
@@ -590,7 +652,7 @@ func (a *APIPlane) handleGetProject(w http.ResponseWriter, r *http.Request, id s
 }
 
 func (o *Operator) allowsResource(r *http.Request, projectID string) bool {
-	for _, selected := range []string{r.Header.Get("X-Axottle-Project"), r.URL.Query().Get("project_id")} {
+	for _, selected := range append(r.Header.Values("X-Axottle-Project"), r.URL.Query()["project_id"]...) {
 		if selected != "" && selected != projectID {
 			return false
 		}
@@ -725,10 +787,20 @@ func (a *APIPlane) handleListNodeTasks(w http.ResponseWriter, r *http.Request, n
 	tasks := make([]map[string]any, 0)
 	for rows.Next() {
 		item, err := scanTaskRow(rows, nodeID)
-		if err == nil && (canSeeSecurity(op) || !securityTask(item)) {
+		if err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
+		}
+		if canSeeSecurity(op) || !securityTask(item) {
 			tasks = append(tasks, item)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
@@ -938,16 +1010,24 @@ func (a *APIPlane) handleGetNodeServices(w http.ResponseWriter, r *http.Request,
 	for rows.Next() {
 		var name, state, sub, detail string
 		var ts time.Time
-		if rows.Scan(&name, &state, &sub, &detail, &ts) == nil {
-			list = append(list, map[string]any{
-				"name":      name,
-				"state":     state,
-				"sub_state": sub,
-				"detail":    detail,
-				"ts":        ts,
-			})
+		if err := rows.Scan(&name, &state, &sub, &detail, &ts); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		list = append(list, map[string]any{
+			"name":      name,
+			"state":     state,
+			"sub_state": sub,
+			"detail":    detail,
+			"ts":        ts,
+		})
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"services": list})
 }
@@ -1005,28 +1085,36 @@ func (a *APIPlane) handleGetNodeMetrics(w http.ResponseWriter, r *http.Request, 
 		var ts time.Time
 		var cpu, l1, l5, l15, rxBps, txBps float64
 		var memT, memU, swT, swU, dT, dU, rxB, txB, up int64
-		if rows.Scan(&ts, &cpu, &l1, &l5, &l15, &memT, &memU, &swT, &swU, &dT, &dU, &rxB, &txB, &rxBps, &txBps, &up) == nil {
-			list = append(list, map[string]any{
-				"ts":               ts,
-				"timestamp":        ts,
-				"cpu_percent":      cpu,
-				"load_avg_1":       l1,
-				"load_avg_5":       l5,
-				"load_avg_15":      l15,
-				"mem_total_bytes":  memT,
-				"mem_used_bytes":   memU,
-				"swap_total_bytes": swT,
-				"swap_used_bytes":  swU,
-				"disk_total_bytes": dT,
-				"disk_used_bytes":  dU,
-				"net_rx_bytes":     rxB,
-				"net_tx_bytes":     txB,
-				"net_rx_bps":       rxBps,
-				"net_tx_bps":       txBps,
-				"uptime_seconds":   up,
-			})
+		if err := rows.Scan(&ts, &cpu, &l1, &l5, &l15, &memT, &memU, &swT, &swU, &dT, &dU, &rxB, &txB, &rxBps, &txBps, &up); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		list = append(list, map[string]any{
+			"ts":               ts,
+			"timestamp":        ts,
+			"cpu_percent":      cpu,
+			"load_avg_1":       l1,
+			"load_avg_5":       l5,
+			"load_avg_15":      l15,
+			"mem_total_bytes":  memT,
+			"mem_used_bytes":   memU,
+			"swap_total_bytes": swT,
+			"swap_used_bytes":  swU,
+			"disk_total_bytes": dT,
+			"disk_used_bytes":  dU,
+			"net_rx_bytes":     rxB,
+			"net_tx_bytes":     txB,
+			"net_rx_bps":       rxBps,
+			"net_tx_bps":       txBps,
+			"uptime_seconds":   up,
+		})
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"metrics": list})
 }

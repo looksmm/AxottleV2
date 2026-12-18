@@ -132,8 +132,23 @@ func fetchRemnawaveJSON(ctx context.Context, apiURL, token, endpoint string) (ma
 	return doc, resp.StatusCode, nil
 }
 
+// Only a successfully decoded array represents a (possibly empty) inventory.
+func remnaItems(w http.ResponseWriter, doc map[string]any, status int, err error, key string) ([]any, bool) {
+	raw := doc["response"]
+	if key != "" {
+		obj, _ := raw.(map[string]any)
+		raw = obj[key]
+	}
+	list, ok := raw.([]any)
+	if err != nil || status != http.StatusOK || !ok {
+		writeJSON(w, 502, map[string]string{"error": "Не удалось получить данные Remnawave. Проверьте подключение и повторите запрос."})
+		return nil, false
+	}
+	return list, true
+}
+
 func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "remnawave.view", "remnawave.manage", "connection_units.edit")
 	if !ok {
 		return
 	}
@@ -144,7 +159,19 @@ func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.
 	}
 	connParam := strings.TrimSpace(r.URL.Query().Get("connection_id"))
 	connID, apiURL, token, err := a.resolveRemnawaveConn(r.Context(), pid, connParam)
-	if err != nil || apiURL == "" {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		storageFailure(w)
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(r.URL.Query().Get("connection_id")) != "" {
+		writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
+		return
+	}
+	if err == nil && (apiURL == "" || token == "") {
+		writeJSON(w, 503, map[string]string{"error": "connection incomplete"})
+		return
+	}
+	if err != nil {
 		w.Header().Set("X-Axottle-Engine", "native-go")
 		writeJSON(w, http.StatusOK, map[string]any{"internal_squads": []any{}, "squads": []any{}, "items": []any{}})
 		return
@@ -162,65 +189,61 @@ func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.
 
 	squads := make([]map[string]any, 0)
 	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/internal-squads")
-	if err == nil && code == http.StatusOK {
-		if respObj, ok := doc["response"].(map[string]any); ok {
-			if rawList, ok := respObj["internalSquads"].([]any); ok {
-				for _, item := range rawList {
-					m, _ := item.(map[string]any)
-					if m == nil {
-						continue
-					}
-					uuid := strField(m, "uuid")
-					name := strField(m, "name")
-					if flowconfig.ReservedSquad(name) {
-						continue
-					}
-					inboundsCount := 0
-					if inbs, ok := m["inbounds"].([]any); ok {
-						inboundsCount = len(inbs)
-					}
-					usersCount := 0
-					if info, ok := m["info"].(map[string]any); ok {
-						if mc, ok := info["membersCount"].(float64); ok {
-							usersCount = int(mc)
-						}
-					}
-					sqObj := map[string]any{
-						"id":             uuid,
-						"uuid":           uuid,
-						"name":           name,
-						"connection_id":  connID,
-						"inbounds_count": inboundsCount,
-						"members_count":  usersCount,
-						"inbounds":       m["inbounds"],
-					}
-					if info, ok := m["info"].(map[string]any); ok {
-						sqObj["info"] = info
-					}
-					squads = append(squads, sqObj)
-				}
+	rawList, ok := remnaItems(w, doc, code, err, "internalSquads")
+	if !ok {
+		return
+	}
+	for _, item := range rawList {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			writeJSON(w, 502, map[string]string{"error": "invalid squad"})
+			return
+		}
+		uuid := strField(m, "uuid")
+		name := strField(m, "name")
+		if flowconfig.ReservedSquad(name) {
+			continue
+		}
+		inboundsCount := 0
+		if inbs, ok := m["inbounds"].([]any); ok {
+			inboundsCount = len(inbs)
+		}
+		usersCount := 0
+		if info, ok := m["info"].(map[string]any); ok {
+			if mc, ok := info["membersCount"].(float64); ok {
+				usersCount = int(mc)
 			}
 		}
+		sqObj := map[string]any{
+			"id":             uuid,
+			"uuid":           uuid,
+			"name":           name,
+			"connection_id":  connID,
+			"inbounds_count": inboundsCount,
+			"members_count":  usersCount,
+			"inbounds":       m["inbounds"],
+		}
+		if info, ok := m["info"].(map[string]any); ok {
+			sqObj["info"] = info
+		}
+		squads = append(squads, sqObj)
 	}
-
 	out := map[string]any{
 		"connection_id":   connID,
 		"internal_squads": squads,
 		"squads":          squads,
 		"items":           squads,
 	}
-	if err == nil && code == http.StatusOK {
-		rwCacheMu.Lock()
-		rwCache[cacheKey] = rwCacheEntry{data: out, expiresAt: time.Now().Add(30 * time.Second)}
-		rwCacheMu.Unlock()
-	}
+	rwCacheMu.Lock()
+	rwCache[cacheKey] = rwCacheEntry{data: out, expiresAt: time.Now().Add(30 * time.Second)}
+	rwCacheMu.Unlock()
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *APIPlane) handleRemnawaveNodes(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "remnawave.view", "remnawave.manage")
 	if !ok {
 		return
 	}
@@ -230,25 +253,35 @@ func (a *APIPlane) handleRemnawaveNodes(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	connID, apiURL, token, err := a.resolveRemnawaveConn(r.Context(), pid, strings.TrimSpace(r.URL.Query().Get("connection_id")))
-	if err != nil || apiURL == "" {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		storageFailure(w)
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(r.URL.Query().Get("connection_id")) != "" {
+		writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
+		return
+	}
+	if err == nil && (apiURL == "" || token == "") {
+		writeJSON(w, 503, map[string]string{"error": "connection incomplete"})
+		return
+	}
+	if err != nil {
 		w.Header().Set("X-Axottle-Engine", "native-go")
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "items": []any{}})
 		return
 	}
 
-	nodes := make([]any, 0)
 	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/nodes")
-	if err == nil && code == http.StatusOK {
-		if rawList, ok := doc["response"].([]any); ok {
-			nodes = rawList
-		}
+	nodes, ok := remnaItems(w, doc, code, err, "")
+	if !ok {
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"connection_id": connID, "nodes": nodes, "items": nodes})
 }
 
 func (a *APIPlane) handleRemnawaveConfigProfiles(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "remnawave.view", "remnawave.manage")
 	if !ok {
 		return
 	}
@@ -258,20 +291,28 @@ func (a *APIPlane) handleRemnawaveConfigProfiles(w http.ResponseWriter, r *http.
 		return
 	}
 	connID, apiURL, token, err := a.resolveRemnawaveConn(r.Context(), pid, strings.TrimSpace(r.URL.Query().Get("connection_id")))
-	if err != nil || apiURL == "" {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		storageFailure(w)
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(r.URL.Query().Get("connection_id")) != "" {
+		writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
+		return
+	}
+	if err == nil && (apiURL == "" || token == "") {
+		writeJSON(w, 503, map[string]string{"error": "connection incomplete"})
+		return
+	}
+	if err != nil {
 		w.Header().Set("X-Axottle-Engine", "native-go")
 		writeJSON(w, http.StatusOK, map[string]any{"config_profiles": []any{}, "profiles": []any{}, "items": []any{}})
 		return
 	}
 
-	profiles := make([]any, 0)
 	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/config-profiles")
-	if err == nil && code == http.StatusOK {
-		if respObj, ok := doc["response"].(map[string]any); ok {
-			if rawList, ok := respObj["configProfiles"].([]any); ok {
-				profiles = rawList
-			}
-		}
+	profiles, ok := remnaItems(w, doc, code, err, "configProfiles")
+	if !ok {
+		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"connection_id": connID, "config_profiles": profiles, "profiles": profiles, "items": profiles})

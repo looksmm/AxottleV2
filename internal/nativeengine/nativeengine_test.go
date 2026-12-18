@@ -280,10 +280,11 @@ func TestAPIPlaneHandlesTargetRoutesOnly(t *testing.T) {
 		{http.MethodPost, "/api/v1/connection-units/flow1/discard-draft", true},
 		{http.MethodPost, "/api/v1/connection-units/flow1/rollback", true},
 		{http.MethodPost, "/api/v1/remnawave/connections/rw1/sync", true},
-		// Compile & apply remain delegated to DirectCompile & SharedTransitApply.
-		{http.MethodPost, "/api/v1/connection-units/flow1/compile", false},
-		{http.MethodGet, "/api/v1/connection-units/flow1/compile-plan", false},
-		{http.MethodPost, "/api/v1/connection-units/flow1/apply", false},
+		// The native engine owns the command endpoints.
+		{http.MethodPost, "/api/v1/connection-units/flow1/compile", true},
+		{http.MethodGet, "/api/v1/connection-units/flow1/compile-plan", true},
+		{http.MethodPost, "/api/v1/connection-units/flow1/apply", true},
+		{http.MethodGet, "/api/v1/connection-units/flow1/resources", true},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		rec := httptest.NewRecorder()

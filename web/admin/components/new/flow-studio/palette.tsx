@@ -13,7 +13,7 @@ type Props = {
 };
 
 export function Palette({ scope, graph, icons, t, label, select, children, compact = false }: Props) {
-  if (scope.readOnly) return null;
+  if (scope.readOnly) return <>{children}</>;
   return (
     <div className="space-y-2" data-flow-palette="axottle">
       {!compact && (

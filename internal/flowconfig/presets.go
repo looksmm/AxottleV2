@@ -139,7 +139,7 @@ func changePreset(ctx context.Context, db *sql.DB, project, flow string, req pre
 		if err != nil {
 			return err
 		}
-		if _, _, err = saveLocked(ctx, tx, flow, nil, nil, nil, nil, bal, nil); err != nil {
+		if _, _, err = saveLocked(ctx, tx, flow, nil, nil, nil, nil, bal); err != nil {
 			return err
 		}
 	case "apply", "recommend":
@@ -156,7 +156,7 @@ func changePreset(ctx context.Context, db *sql.DB, project, flow string, req pre
 		if !slices.Contains(validConfiguratorModes, p.Mode) || (p.Fingerprint != "" && !slices.Contains(fingerprints, p.Fingerprint)) {
 			return errInvalid
 		}
-		if _, _, err = saveLocked(ctx, tx, flow, &p.Mode, &p.Fingerprint, &p.DisableXHTTPPing, &p.XHTTP, p.Balancer, nil); err != nil {
+		if _, _, err = saveLocked(ctx, tx, flow, &p.Mode, &p.Fingerprint, &p.DisableXHTTPPing, &p.XHTTP, p.Balancer); err != nil {
 			return err
 		}
 	default:

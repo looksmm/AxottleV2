@@ -205,21 +205,29 @@ func (a *APIPlane) handleGetNodeEvents(w http.ResponseWriter, r *http.Request, n
 		var id int64
 		var agentID, kind, sev, msg, detRaw string
 		var created time.Time
-		if rows.Scan(&id, &agentID, &kind, &sev, &msg, &detRaw, &created) == nil {
-			det := map[string]any{}
-			_ = json.Unmarshal([]byte(detRaw), &det)
-			list = append(list, map[string]any{
-				"id":         id,
-				"node_id":    nodeID,
-				"agent_id":   agentID,
-				"kind":       kind,
-				"severity":   sev,
-				"message":    msg,
-				"details":    det,
-				"created_at": created,
-			})
+		if err := rows.Scan(&id, &agentID, &kind, &sev, &msg, &detRaw, &created); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		det := map[string]any{}
+		_ = json.Unmarshal([]byte(detRaw), &det)
+		list = append(list, map[string]any{
+			"id":         id,
+			"node_id":    nodeID,
+			"agent_id":   agentID,
+			"kind":       kind,
+			"severity":   sev,
+			"message":    msg,
+			"details":    det,
+			"created_at": created,
+		})
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"events": list})
 }
@@ -302,22 +310,28 @@ func (a *APIPlane) handleGetNodeAgentHost(w http.ResponseWriter, r *http.Request
 
 	var hostname, osFam, osDistro, osVer, kernel, arch, agentVer, status string
 	var lastHB sql.NullTime
-	_ = a.db.QueryRowContext(r.Context(), `
+	if err := a.db.QueryRowContext(r.Context(), `
 		SELECT coalesce(hostname,''), coalesce(os_family,''), coalesce(os_distro,''),
 		       coalesce(os_version,''), coalesce(kernel_version,''), coalesce(arch,''),
 		       coalesce(agent_version,''), coalesce(status,'offline'), last_heartbeat_at
 		FROM agents WHERE node_id = $1`, nodeID,
-	).Scan(&hostname, &osFam, &osDistro, &osVer, &kernel, &arch, &agentVer, &status, &lastHB)
+	).Scan(&hostname, &osFam, &osDistro, &osVer, &kernel, &arch, &agentVer, &status, &lastHB); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		storageFailure(w)
+		return
+	}
 
 	var cpu, l1, l5, l15, rxBps, txBps float64
 	var memT, memU, swT, swU, dT, dU, up int64
 	var metTS sql.NullTime
-	_ = a.db.QueryRowContext(r.Context(), `
+	if err := a.db.QueryRowContext(r.Context(), `
 		SELECT ts, cpu_percent, load_avg_1, load_avg_5, load_avg_15,
 		       mem_total_bytes, mem_used_bytes, swap_total_bytes, swap_used_bytes,
 		       disk_total_bytes, disk_used_bytes, net_rx_bps, net_tx_bps, uptime_seconds
 		FROM node_metrics WHERE node_id = $1 ORDER BY ts DESC LIMIT 1`, nodeID,
-	).Scan(&metTS, &cpu, &l1, &l5, &l15, &memT, &memU, &swT, &swU, &dT, &dU, &rxBps, &txBps, &up)
+	).Scan(&metTS, &cpu, &l1, &l5, &l15, &memT, &memU, &swT, &swU, &dT, &dU, &rxBps, &txBps, &up); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		storageFailure(w)
+		return
+	}
 
 	host := map[string]any{
 		"node_id":          nodeID,

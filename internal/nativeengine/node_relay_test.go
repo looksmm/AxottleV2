@@ -97,19 +97,19 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	const add = `{"relay_edit":{"target_id":"bridge","expected_id":"","relay_id":"n","backend":"systemd"}}`
 	const remove = `{"relay_edit":{"target_id":"bridge","expected_id":"n","remove":true}}`
 	update(add, false, 403)
-	update(strings.Replace(add, "systemd", "nginx", 1), true, 409)
-	update(`{"relay_edit":{"target_id":"bridge","relay_id":"n"}}`, true, 400)
-	update(add, true, 200)
-	update(add, true, 409)
-	update(`{"relay_edit":{"target_id":"bridge","expected_id":"n"}}`, true, 400)
-	update(remove, false, 403)
-	update(strings.Replace(remove, `"remove":true`, `"remove":true,"relay_id":"n"`, 1), true, 400)
-	update(remove, true, 200)
-	update(remove, true, 409)
-	update(valid, true, 200)
+	for _, payload := range []string{add, remove, valid, `{"tcp_relays":{}}`, `{"tcp_relays":null,"fingerprint":"ios"}`} {
+		update(payload, true, 409)
+	}
+	if err := flowconfig.Ensure(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO axottle_flow_configurator(bundle_id,mode,tcp_relays) VALUES('flow','inject_hosts','{"bridge":"n"}')`)
 	d := update(`{"fingerprint":"firefox"}`, true, 200)
-	if d["tcp_relays"].(map[string]any)["bridge"] != "n" {
-		t.Fatal("unrelated edit lost relay")
+	if d["tcp_relays"] != nil || d["relay_options"] != nil {
+		t.Fatal("relay options leaked into settings")
+	}
+	if cfg, _, e := flowconfig.Load(ctx, db, "flow"); e != nil || cfg.Relays != `{"bridge":"n"}` {
+		t.Fatal("unrelated edit lost legacy binding", e)
 	}
 	var dirty bool
 	if err = db.QueryRow(`SELECT work_state='dirty' FROM connection_bundles WHERE id='flow'`).Scan(&dirty); err != nil || !dirty {
@@ -171,11 +171,11 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	exec("UPDATE nodes SET ip='5.6.7.9' WHERE id='bridge'")
 	update(valid, true, 409)
 	exec(`UPDATE axottle_flow_configurator SET tcp_relays='{"bridge":"n","other":"offline"}' WHERE bundle_id='flow'`)
-	d = update(remove, true, 200)
-	if pairs := d["tcp_relays"].(map[string]any); len(pairs) != 1 || pairs["other"] != "offline" || d["fingerprint"] != "firefox" {
-		t.Fatal("unrelated bindings or settings changed")
+	update(remove, true, 409)
+	loaded, _, err := flowconfig.Load(ctx, db, "flow")
+	if err != nil || loaded.Relays != `{"bridge":"n","other":"offline"}` || loaded.Fingerprint != "firefox" {
+		t.Fatal("legacy request changed settings", err)
 	}
-	update(`{"tcp_relays":{}}`, true, 200)
 }
 
 func TestRelaySitePostgres(t *testing.T) {

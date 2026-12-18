@@ -4,22 +4,19 @@ const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const test=require('node:test');
 
-test('configurator script exposes 3 modes and calls native configurator API on GET/PUT',async()=>{
+test('configurator script reads modes from the Engine and calls native configurator API on GET/PUT',async()=>{
   const calls=[];
   const ui=vm.createContext({
     project:()=>'proj-1',
     fetch:async(url,opt)=>{
       calls.push({url,opt});
-      return {ok:true,status:200,json:async()=>({flow_id:'flow-1',mode:'server_balancer'})};
+      return {ok:true,status:200,json:async()=>({flow_id:'flow-1',mode:'server_balancer',modes:[{id:'server_balancer'}]})};
     }
   });
   vm.runInContext(readFileSync(join(__dirname,'configurator.js'),'utf8'),ui);
-  const defs=vm.runInContext('cfgDefaults',ui);
-  assert.equal(defs.length,3);
-  assert.deepEqual(Array.from(defs,m=>m.id),['inject_hosts','inject_hosts_relays','server_balancer']);
-
   const got=await ui.cfgApi('flow-1');
   assert.equal(got.mode,'server_balancer');
+  assert.equal(got.modes.length,1);
   assert.equal(calls[0].url,'/api/v1/connection-units/flow-1/configurator');
   assert.equal(calls[0].opt.method,undefined);
 
@@ -31,7 +28,7 @@ test('configurator script exposes 3 modes and calls native configurator API on G
 
 test('fingerprint saves independently, restores on failure and can be reset',async()=>{
   const writes=[];
-  const data={mode:'inject_hosts',tcp_relays:{bridge:'r'},fingerprint:'chrome',fingerprints:['chrome','firefox','ios'],
+  const data={can_edit:true,modes:[{id:'inject_hosts',title:'A'}],mode:'inject_hosts',tcp_relays:{bridge:'r'},fingerprint:'chrome',fingerprints:['chrome','firefox','ios'],
     transit_service:{squad:'System',username:'axottle-cu-11111111-transit',inbounds:2,checked_at:'2026-01-01T10:00:00Z'}};
   function element(tag,text='',classes=''){
     return {tag,textContent:text,classes,children:[],dataset:{},
@@ -57,8 +54,7 @@ test('fingerprint saves independently, restores on failure and can be reset',asy
   const box=element('section');
   await ui.configuratorEditor(box,'flow');
   const shown=()=>box.children.some(e=>!e.hidden&&e.children.some(x=>x.textContent==='TCP-ретрансляторы'));
-  assert.ok(shown(),'old exports retain their settings until the palette is installed');
-  ui.axottleRelayPalette=true;
+  assert.ok(!shown(),'legacy server payload cannot restore the obsolete form');
   const select=box.children.find(el=>el.tag==='label').children.find(el=>el.tag==='select');
   const feedback=box.children.at(-1);
   assert.ok(box.children.some(e=>!e.hidden&&e.children.some(x=>x.textContent===data.transit_service.username)));
@@ -84,7 +80,7 @@ test('fingerprint saves independently, restores on failure and can be reset',asy
 test('one click applies a whole preset, saving and deleting do not publish or reload',async()=>{
   const requests=[];
   let reloads=0;
-  const data={mode:'server_balancer',fingerprint:'',presets:[],recommended:{
+  const data={can_edit:true,modes:[{id:'server_balancer',title:'Server'},{id:'inject_hosts',title:'Direct'}],mode:'server_balancer',fingerprint:'',presets:[],recommended:{
     mode:'inject_hosts',fingerprint:'firefox',
     balancer_settings:{strategy:{type:'leastPing'},
       pingConfig:{httpMethod:'HEAD',sampling:3,timeout:'5s',interval:'15s',destination:'https://test.example/path'}}
@@ -141,7 +137,7 @@ test('one click applies a whole preset, saving and deleting do not publish or re
 });
 
 test('XHTTP PING defaults on and restores the previous selection when a save fails',async()=>{
-  const data={mode:'inject_hosts',fingerprint:'firefox',disable_xhttp_ping:false};
+  const data={can_edit:true,modes:[{id:'inject_hosts',title:'A'}],mode:'inject_hosts',fingerprint:'firefox',disable_xhttp_ping:false};
   const writes=[];
   function element(tag,text='',classes=''){
     return {tag,textContent:text,classes,children:[],dataset:{},

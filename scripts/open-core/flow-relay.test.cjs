@@ -213,8 +213,10 @@ test(
     const cfg = {
       flow_id: 'one',
       mode: 'inject_hosts_relays',
-      tcp_relays: {},
-      relay_options: [
+      project_id: 'p',
+      can_edit: true,
+      block_types: ['gateway_root', 'entry_node', 'transit_node', 'internet', 'warp', 'tcp_relay'],
+      listeners: [
         {
           id: 'wl',
           target_id: 'ru',
@@ -283,7 +285,7 @@ test(
               Object.assign(graph, doc);
             }
           }
-          if (k.endsWith('/configurator')) assert.equal(u.searchParams.get('relay_scope'), 'project');
+          if (k.endsWith('/one/resources')) assert.equal(r.request().headers()['x-axottle-project'], 'p');
           if (k.endsWith('/install/relay-status')) return r.fulfill({ json: site });
           if (k.endsWith('/install/relay-site')) {
             const body = r.request().postDataJSON();
@@ -307,7 +309,14 @@ test(
             '/api/v1/node-groups': { groups: [] },
             '/api/v1/connection-units/one': unit,
             '/api/v1/connection-units/one/graph': graph,
-            '/api/v1/connection-units/one/configurator': cfg,
+            '/api/v1/connection-units/one/resources': cfg,
+            '/api/v1/node-groups/p1/resources': {
+              flow_id: 'p1',
+              project_id: 'p',
+              can_edit: true,
+              block_types: ['transit_node', 'warp'],
+            },
+            '/api/v1/connection-units/one/configurator': { mode: 'inject_hosts_relays' },
             '/api/v1/connection-units': { units: [unit] },
             '/api/v1/auth/me': { ...op, user: op, admin: op, authenticated: true },
             '/api/v1/projects': { projects, items: projects, current_project_id: 'p' },
@@ -361,9 +370,10 @@ test(
       };
       await page.goto(url);
       await card.filter({ hasText: 'WL-2 → RU-5' }).waitFor();
-      assert.equal(await page.evaluate(() => window.axottleRelayPalette), true);
+      assert.equal(await page.evaluate(() => window.axottleRelayPalette), undefined);
       assert.equal(await palette.count(), 1);
-      assert.equal(await palette.locator('button[data-onboarding]').count(), 11);
+      assert.equal(await palette.locator('button[data-onboarding]').count(), 5);
+      assert.equal(await button('HAProxy', palette).count(), 0);
       assert.equal(await palette.locator('[data-onboarding="canvas.palette.entry_node"]').isDisabled(), true);
       assert.equal(await node('r').locator('.react-flow__handle').count(), 2);
       await card.dblclick();
@@ -439,12 +449,15 @@ test(
       await saved(() => button('systemd', palette).click());
       assert.equal(JSON.stringify(graph), beforeConflict);
       conflict = false;
-      cfg.relay_options = [];
+      cfg.listeners = [];
       await page.reload();
       await node(id).getByText('Ретранслятор недоступен').waitFor();
       await node(id).dblclick();
       await modal.getByText(/Нет проверенных серверов/).waitFor();
       await button('Отмена', modal).click();
+      // The same canvas on an engine that supports HAProxy retains its native editor.
+      cfg.block_types.push('l4_relay', 'blackhole');
+      await page.reload();
       await saved(() => button('HAProxy', palette).dragTo(canvas, { targetPosition: { x: 225, y: 230 } }));
       const ha = graph.blocks.find((n) => n.type === 'l4_relay');
       assert.equal(ha.data.haproxy_resource_id, '');
@@ -457,10 +470,12 @@ test(
       await page.reload();
       await button('systemd', palette).waitFor();
       await page.setViewportSize({ width: 1440, height: 960 });
-      delete cfg.tcp_relays;
+      cfg.can_edit = false;
       await page.reload();
-      await button('HAProxy').waitFor();
-      await button('Nginx Stream').waitFor({ state: 'detached' });
+      await node(id).getByText('TCP-ретранслятор').waitFor();
+      assert.equal(await palette.count(), 0);
+      assert.equal(await button('HAProxy').count(), 0);
+      assert.equal(await button('Nginx Stream').count(), 0);
       await page.goto('https://test.invalid/new/connection-units/p1?kind=transit_pool');
       await page.locator('[data-onboarding^="canvas.palette."]').first().waitFor();
       assert.equal(await button('systemd').count(), 0);

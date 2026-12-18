@@ -155,7 +155,7 @@ const healthActionInProject = `EXISTS (
 )`
 
 func (a *APIPlane) handleListHealthActions(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage")
 	if !ok {
 		return
 	}
@@ -180,12 +180,24 @@ func (a *APIPlane) handleListHealthActions(w http.ResponseWriter, r *http.Reques
 		  AND ($4 = '' OR $4 = 'all' OR status = $4)
 		ORDER BY created_at DESC LIMIT 100`, pid, tType, tID, st)
 	list := make([]map[string]any, 0)
-	if err == nil {
+	if err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
-			if item, err := scanHealthAction(rows); err == nil {
+			if item, err := scanHealthAction(rows); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
+			} else {
 				list = append(list, item)
 			}
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -412,7 +424,7 @@ func refreshAgentFreshness(ctx context.Context, db healthExecutor, pid string) e
 }
 
 func (a *APIPlane) handleHealthRecheck(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.manage")
 	if !ok {
 		return
 	}
@@ -445,7 +457,7 @@ func parseSinceDuration(raw string, def time.Duration) time.Duration {
 }
 
 func (a *APIPlane) handleRealDestinationFailures(w http.ResponseWriter, r *http.Request, unitFilter string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage", "connection_units.view")
 	if !ok {
 		return
 	}
@@ -613,23 +625,34 @@ func (a *APIPlane) handleUnitDiagnostics(w http.ResponseWriter, r *http.Request,
 		SELECT node_id, coalesce(block_id,''), coalesce(host,''), port, coalesce(protocol,''),
 		       coalesce(sni,''), coalesce(status,'unknown'), coalesce(failure_cause,''),
 		       coalesce(latency_ms,0), coalesce(error_message,''), last_checked_at
-		FROM health_endpoint_status WHERE connection_unit_id = $1 ORDER BY host ASC, port ASC`, unitID); err == nil {
+		FROM health_endpoint_status WHERE connection_unit_id = $1 ORDER BY host ASC, port ASC`, unitID); err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var nid, bid, host, proto, sni, st, fc, em string
 			var port, lat int
 			var ts sql.NullTime
-			if rows.Scan(&nid, &bid, &host, &port, &proto, &sni, &st, &fc, &lat, &em, &ts) == nil {
-				ep := map[string]any{
-					"node_id": nid, "block_id": bid, "host": host, "port": port,
-					"protocol": proto, "sni": sni, "status": st, "failure_cause": fc,
-					"latency_ms": lat, "error_message": em,
-				}
-				if ts.Valid {
-					ep["last_checked_at"] = ts.Time
-				}
-				endpoints = append(endpoints, ep)
+			if err := rows.Scan(&nid, &bid, &host, &port, &proto, &sni, &st, &fc, &lat, &em, &ts); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			ep := map[string]any{
+				"node_id": nid, "block_id": bid, "host": host, "port": port,
+				"protocol": proto, "sni": sni, "status": st, "failure_cause": fc,
+				"latency_ms": lat, "error_message": em,
+			}
+			if ts.Valid {
+				ep["last_checked_at"] = ts.Time
+			}
+			endpoints = append(endpoints, ep)
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 
@@ -637,26 +660,41 @@ func (a *APIPlane) handleUnitDiagnostics(w http.ResponseWriter, r *http.Request,
 	if rows, err := a.db.QueryContext(ctx, `
 		SELECT node_id, coalesce(egress_ip,''), coalesce(observed_country_code,''),
 		       coalesce(declared_country_code,''), coalesce(verdict,''), warp_egress, checked_at
-		FROM health_node_egress WHERE connection_unit_id = $1 ORDER BY checked_at DESC LIMIT 20`, unitID); err == nil {
+		FROM health_node_egress WHERE connection_unit_id = $1 ORDER BY checked_at DESC LIMIT 20`, unitID); err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var nid, ip, obsCC, decCC, verdict string
 			var warp bool
 			var ts sql.NullTime
-			if rows.Scan(&nid, &ip, &obsCC, &decCC, &verdict, &warp, &ts) == nil {
-				eg := map[string]any{
-					"node_id": nid, "egress_ip": ip, "observed_country_code": obsCC,
-					"declared_country_code": decCC, "verdict": verdict, "warp_egress": warp,
-				}
-				if ts.Valid {
-					eg["checked_at"] = ts.Time
-				}
-				egress = append(egress, eg)
+			if err := rows.Scan(&nid, &ip, &obsCC, &decCC, &verdict, &warp, &ts); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			eg := map[string]any{
+				"node_id": nid, "egress_ip": ip, "observed_country_code": obsCC,
+				"declared_country_code": decCC, "verdict": verdict, "warp_egress": warp,
+			}
+			if ts.Valid {
+				eg["checked_at"] = ts.Time
+			}
+			egress = append(egress, eg)
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 
-	probes := a.loadRecentProbes(ctx, unitID, 40)
+	probes, err := a.loadRecentProbes(ctx, unitID, 40)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
 
 	out := map[string]any{
 		"connection_unit_id":   unitID,
@@ -678,7 +716,7 @@ func (a *APIPlane) handleUnitDiagnostics(w http.ResponseWriter, r *http.Request,
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (a *APIPlane) loadRecentProbes(ctx context.Context, unitID string, limit int) []map[string]any {
+func (a *APIPlane) loadRecentProbes(ctx context.Context, unitID string, limit int) ([]map[string]any, error) {
 	list := make([]map[string]any, 0)
 	rows, err := a.db.QueryContext(ctx, `
 		SELECT id, coalesce(node_id,''), coalesce(route_rule_block_id,''), coalesce(probe_level,''),
@@ -687,31 +725,39 @@ func (a *APIPlane) loadRecentProbes(ctx context.Context, unitID string, limit in
 		FROM synthetic_probes
 		WHERE connection_unit_id = $1
 		ORDER BY checked_at DESC LIMIT $2`, unitID, limit)
-	if err == nil {
+	if err != nil {
+		return nil, err
+	} else {
 		for rows.Next() {
 			var id int64
 			var nid, rbid, plevel, ptype, target, st, ecode, emsg string
 			var lat int
 			var ts time.Time
-			if rows.Scan(&id, &nid, &rbid, &plevel, &ptype, &target, &st, &lat, &ecode, &emsg, &ts) == nil {
-				list = append(list, map[string]any{
-					"id":                  id,
-					"node_id":             nid,
-					"route_rule_block_id": rbid,
-					"probe_level":         plevel,
-					"probe_type":          ptype,
-					"target":              target,
-					"status":              st,
-					"latency_ms":          lat,
-					"error_code":          ecode,
-					"error_message":       emsg,
-					"checked_at":          ts,
-				})
+			if err := rows.Scan(&id, &nid, &rbid, &plevel, &ptype, &target, &st, &lat, &ecode, &emsg, &ts); err != nil {
+				rows.Close()
+				return nil, err
 			}
+			list = append(list, map[string]any{
+				"id":                  id,
+				"node_id":             nid,
+				"route_rule_block_id": rbid,
+				"probe_level":         plevel,
+				"probe_type":          ptype,
+				"target":              target,
+				"status":              st,
+				"latency_ms":          lat,
+				"error_code":          ecode,
+				"error_message":       emsg,
+				"checked_at":          ts,
+			})
 		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+
 		_ = rows.Close()
 	}
-	return list
+	return list, nil
 }
 
 func (a *APIPlane) handleUnitTimeline(w http.ResponseWriter, r *http.Request, unitID string) {
@@ -733,28 +779,39 @@ func (a *APIPlane) handleUnitTimeline(w http.ResponseWriter, r *http.Request, un
 		SELECT id, version_number, coalesce(status,''), coalesce(created_by,''), coalesce(message,''), coalesce(applied_at, created_at)
 		FROM connection_bundle_versions
 		WHERE bundle_id = $1 AND coalesce(applied_at, created_at) >= $2
-		ORDER BY version_number DESC LIMIT 40`, unitID, sinceTime); err == nil {
+		ORDER BY version_number DESC LIMIT 40`, unitID, sinceTime); err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, st, by, msg string
 			var verNum int
 			var ts time.Time
-			if rows.Scan(&id, &verNum, &st, &by, &msg, &ts) == nil {
-				if msg == "" {
-					msg = fmt.Sprintf("Версия v%d (%s)", verNum, st)
-				}
-				events = append(events, map[string]any{
-					"id":          "ver_" + id,
-					"kind":        "version." + st,
-					"type":        "version",
-					"severity":    "info",
-					"title":       fmt.Sprintf("v%d · %s", verNum, st),
-					"message":     msg,
-					"actor":       by,
-					"occurred_at": ts,
-					"created_at":  ts,
-				})
+			if err := rows.Scan(&id, &verNum, &st, &by, &msg, &ts); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			if msg == "" {
+				msg = fmt.Sprintf("Версия v%d (%s)", verNum, st)
+			}
+			events = append(events, map[string]any{
+				"id":          "ver_" + id,
+				"kind":        "version." + st,
+				"type":        "version",
+				"severity":    "info",
+				"title":       fmt.Sprintf("v%d · %s", verNum, st),
+				"message":     msg,
+				"actor":       by,
+				"occurred_at": ts,
+				"created_at":  ts,
+			})
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 
@@ -764,36 +821,47 @@ func (a *APIPlane) handleUnitTimeline(w http.ResponseWriter, r *http.Request, un
 		       coalesce(status,''), coalesce(latency_ms,0), coalesce(error_message,''), checked_at
 		FROM synthetic_probes
 		WHERE connection_unit_id = $1 AND checked_at >= $2
-		ORDER BY checked_at DESC LIMIT $3`, unitID, sinceTime, limit); err == nil {
+		ORDER BY checked_at DESC LIMIT $3`, unitID, sinceTime, limit); err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id int64
 			var nid, ptype, target, st, emsg string
 			var lat int
 			var ts time.Time
-			if rows.Scan(&id, &nid, &ptype, &target, &st, &lat, &emsg, &ts) == nil {
-				sev := "info"
-				if st != "ok" && st != "healthy" && st != "pass" {
-					sev = "warning"
-				}
-				msg := emsg
-				if msg == "" {
-					msg = fmt.Sprintf("%s → %s (%dms)", ptype, st, lat)
-				}
-				events = append(events, map[string]any{
-					"id":          fmt.Sprintf("probe_%d", id),
-					"kind":        "probe." + ptype,
-					"type":        "probe",
-					"node_id":     nid,
-					"severity":    sev,
-					"status":      st,
-					"title":       target,
-					"message":     msg,
-					"latency_ms":  lat,
-					"occurred_at": ts,
-					"created_at":  ts,
-				})
+			if err := rows.Scan(&id, &nid, &ptype, &target, &st, &lat, &emsg, &ts); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			sev := "info"
+			if st != "ok" && st != "healthy" && st != "pass" {
+				sev = "warning"
+			}
+			msg := emsg
+			if msg == "" {
+				msg = fmt.Sprintf("%s → %s (%dms)", ptype, st, lat)
+			}
+			events = append(events, map[string]any{
+				"id":          fmt.Sprintf("probe_%d", id),
+				"kind":        "probe." + ptype,
+				"type":        "probe",
+				"node_id":     nid,
+				"severity":    sev,
+				"status":      st,
+				"title":       target,
+				"message":     msg,
+				"latency_ms":  lat,
+				"occurred_at": ts,
+				"created_at":  ts,
+			})
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 
@@ -859,24 +927,35 @@ func (a *APIPlane) handleGetUnitComponents(w http.ResponseWriter, r *http.Reques
 		SELECT id, coalesce(version_id,''), resource_type, resource_id, external_system,
 		       coalesce(ownership,''), last_synced_at, coalesce(metadata_json::text,'{}'), created_at
 		FROM flow_generated_resources
-		WHERE bundle_id = $1 ORDER BY created_at DESC LIMIT 200`, unitID); err == nil {
+		WHERE bundle_id = $1 ORDER BY created_at DESC LIMIT 200`, unitID); err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, verID, rtype, rid, extsys, own, metaRaw string
 			var synced sql.NullTime
 			var cr time.Time
-			if rows.Scan(&id, &verID, &rtype, &rid, &extsys, &own, &synced, &metaRaw, &cr) == nil {
-				meta := map[string]any{}
-				_ = json.Unmarshal([]byte(metaRaw), &meta)
-				item := map[string]any{
-					"id": id, "version_id": verID, "resource_type": rtype, "resource_id": rid,
-					"external_system": extsys, "ownership": own, "metadata": meta, "created_at": cr,
-				}
-				if synced.Valid {
-					item["last_synced_at"] = synced.Time
-				}
-				resources = append(resources, item)
+			if err := rows.Scan(&id, &verID, &rtype, &rid, &extsys, &own, &synced, &metaRaw, &cr); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			meta := map[string]any{}
+			_ = json.Unmarshal([]byte(metaRaw), &meta)
+			item := map[string]any{
+				"id": id, "version_id": verID, "resource_type": rtype, "resource_id": rid,
+				"external_system": extsys, "ownership": own, "metadata": meta, "created_at": cr,
+			}
+			if synced.Valid {
+				item["last_synced_at"] = synced.Time
+			}
+			resources = append(resources, item)
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 
@@ -886,19 +965,30 @@ func (a *APIPlane) handleGetUnitComponents(w http.ResponseWriter, r *http.Reques
 		       coalesce(ownership,''), coalesce(status,''), coalesce(remnawave_subscription_template_id,''),
 		       created_at, updated_at
 		FROM flow_generated_config_profiles
-		WHERE bundle_id = $1 ORDER BY config_role ASC`, unitID); err == nil {
+		WHERE bundle_id = $1 ORDER BY config_role ASC`, unitID); err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, role, rwID, name, own, st, subID string
 			var ver int
 			var cr, up time.Time
-			if rows.Scan(&id, &role, &rwID, &name, &ver, &own, &st, &subID, &cr, &up) == nil {
-				profiles = append(profiles, map[string]any{
-					"id": id, "config_role": role, "remnawave_config_profile_id": rwID,
-					"name": name, "version": ver, "ownership": own, "status": st,
-					"remnawave_subscription_template_id": subID, "created_at": cr, "updated_at": up,
-				})
+			if err := rows.Scan(&id, &role, &rwID, &name, &ver, &own, &st, &subID, &cr, &up); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			profiles = append(profiles, map[string]any{
+				"id": id, "config_role": role, "remnawave_config_profile_id": rwID,
+				"name": name, "version": ver, "ownership": own, "status": st,
+				"remnawave_subscription_template_id": subID, "created_at": cr, "updated_at": up,
+			})
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 
@@ -909,27 +999,38 @@ func (a *APIPlane) handleGetUnitComponents(w http.ResponseWriter, r *http.Reques
 		       coalesce(c.status,''), c.applied_at, c.updated_at
 		FROM node_config_contributions c
 		LEFT JOIN nodes n ON n.id = c.node_id
-		WHERE c.bundle_id = $1 ORDER BY n.name ASC`, unitID); err == nil {
+		WHERE c.bundle_id = $1 ORDER BY n.name ASC`, unitID); err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, nid, nname, verID, role, inbRaw, outRaw, st string
 			var appAt sql.NullTime
 			var up time.Time
-			if rows.Scan(&id, &nid, &nname, &verID, &role, &inbRaw, &outRaw, &st, &appAt, &up) == nil {
-				inbs := []any{}
-				outs := []any{}
-				_ = json.Unmarshal([]byte(inbRaw), &inbs)
-				_ = json.Unmarshal([]byte(outRaw), &outs)
-				item := map[string]any{
-					"id": id, "node_id": nid, "node_name": nname, "version_id": verID,
-					"profile_role": role, "inbound_tags": inbs, "outbound_tags": outs,
-					"status": st, "updated_at": up,
-				}
-				if appAt.Valid {
-					item["applied_at"] = appAt.Time
-				}
-				contribs = append(contribs, item)
+			if err := rows.Scan(&id, &nid, &nname, &verID, &role, &inbRaw, &outRaw, &st, &appAt, &up); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			inbs := []any{}
+			outs := []any{}
+			_ = json.Unmarshal([]byte(inbRaw), &inbs)
+			_ = json.Unmarshal([]byte(outRaw), &outs)
+			item := map[string]any{
+				"id": id, "node_id": nid, "node_name": nname, "version_id": verID,
+				"profile_role": role, "inbound_tags": inbs, "outbound_tags": outs,
+				"status": st, "updated_at": up,
+			}
+			if appAt.Valid {
+				item["applied_at"] = appAt.Time
+			}
+			contribs = append(contribs, item)
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 
@@ -991,12 +1092,9 @@ func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, ve
 	if err := flowconfig.RestoreRelays(ctx, tx, unitID, sourcePlan, snap.Blocks); err != nil {
 		return err
 	}
-	for _, b := range snap.Blocks {
-		if e := lockFlowPoint(ctx, tx, projectID, b.Data); e != nil {
-			return fmt.Errorf("snapshot references unavailable point: %w", e)
-		}
+	if err := normalizeGraph(snap.Blocks, snap.Edges); err != nil {
+		return err
 	}
-
 	var graphID string
 	if err := tx.QueryRowContext(ctx, `
 		SELECT id FROM flow_graphs WHERE bundle_id = $1 AND version_id=$2 ORDER BY updated_at DESC LIMIT 1 FOR UPDATE`, unitID, draft,
@@ -1004,58 +1102,31 @@ func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, ve
 		return errors.New("draft graph not found")
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM flow_edges WHERE graph_id = $1`, graphID); err != nil {
+	if err := replaceDraft(ctx, tx, projectID, unitID, graphID, snap.Blocks, snap.Edges); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM flow_blocks WHERE graph_id = $1`, graphID); err != nil {
-		return err
-	}
-
-	for _, b := range snap.Blocks {
-		if b.ID == "" {
-			continue
-		}
-		st := b.Status
-		if st == "" {
-			st = "ok"
-		}
-		dataBytes, _ := json.Marshal(b.Data)
-		if len(dataBytes) == 0 || string(dataBytes) == "null" {
-			dataBytes = []byte("{}")
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO flow_blocks (id, bundle_id, graph_id, type, position_x, position_y, data_json, status, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, now(), now())`,
-			b.ID, unitID, graphID, b.Type, b.PositionX, b.PositionY, string(dataBytes), st,
-		); err != nil {
-			return err
-		}
-	}
-
-	for _, e := range snap.Edges {
-		if e.ID == "" {
-			continue
-		}
-		et := e.EdgeType
-		if et == "" {
-			et = "flow"
-		}
-		condBytes, _ := json.Marshal(e.Condition)
-		if len(condBytes) == 0 || string(condBytes) == "null" {
-			condBytes = []byte("{}")
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO flow_edges (id, bundle_id, graph_id, source_block_id, target_block_id, edge_type, condition_json, priority, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, now(), now())`,
-			e.ID, unitID, graphID, e.SourceBlockID, e.TargetBlockID, et, string(condBytes), e.Priority,
-		); err != nil {
-			return err
-		}
-	}
-
 	if len(snap.Layout) == 0 || string(snap.Layout) == "null" {
 		snap.Layout = json.RawMessage("{}")
 	}
+	// Keep any version metadata while recording the normalized graph.
+	var snapshot map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(snapRaw), &snapshot); err != nil {
+		return err
+	}
+	snapshot["layout"] = snap.Layout
+	snapshot["blocks"], err = json.Marshal(snap.Blocks)
+	if err != nil {
+		return err
+	}
+	snapshot["edges"], err = json.Marshal(snap.Edges)
+	if err != nil {
+		return err
+	}
+	updatedSnapshot, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	snapRaw = string(updatedSnapshot)
 	// A restored snapshot starts a distinct draft. Cached plans and apply receipts
 	// keep their historical version IDs and cannot be selected for this graph.
 	restored := "ver_" + randomHex(12)

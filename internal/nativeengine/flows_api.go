@@ -39,9 +39,19 @@ func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	flowID := parts[0]
-	// Leave /compile, /compile-plan, /apply to DirectCompile & SharedTransitApply.
-	if len(parts) == 2 && (parts[1] == "compile" || parts[1] == "compile-plan" || parts[1] == "apply") {
-		return false
+	if len(parts) >= 2 && parts[1] == "xray-json" && !a.HasEngine {
+		a.flowPoint(w, r, append([]string{flowID}, parts[2:]...))
+		return true
+	}
+	if len(parts) == 2 {
+		switch parts[1] {
+		case "compile", "compile-plan", "apply", "resources":
+			if a.HasEngine {
+				return false
+			}
+			a.flowOperation(w, r, flowID, parts[1])
+			return true
+		}
 	}
 	switch {
 	case len(parts) == 1 && r.Method == http.MethodGet:
@@ -285,7 +295,10 @@ func (a *APIPlane) handleCreateFlow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create draft version"})
 		return
 	}
-	_, _ = tx.ExecContext(ctx, `UPDATE connection_bundles SET draft_version_id = $2 WHERE id = $1`, flowID, verID)
+	if _, err = tx.ExecContext(ctx, `UPDATE connection_bundles SET draft_version_id = $2 WHERE id = $1`, flowID, verID); err != nil {
+		storageFailure(w)
+		return
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO flow_graphs (id, bundle_id, version_id, status, layout_json, created_at, updated_at)
 		VALUES ($1, $2, $3, 'draft', '{}'::jsonb, now(), now())`, graphID, flowID, verID)
@@ -302,12 +315,15 @@ func (a *APIPlane) handleCreateFlow(w http.ResponseWriter, r *http.Request) {
 		gwVis = "visible"
 	}
 	gwData, _ := json.Marshal(map[string]any{"name": gwLabel, "mode": mode, "role": "gateway_root", "visibility": gwVis, "protocol_template": "vless_reality_vision"})
-	_, _ = tx.ExecContext(ctx, `
+	if _, err = tx.ExecContext(ctx, `
 		INSERT INTO flow_blocks (id, bundle_id, graph_id, type, position_x, position_y, data_json, status, created_at, updated_at)
 		VALUES ($1, $2, $3, 'gateway_root', 80, 260, $4::jsonb, 'ok', now(), now()),
 		       ($5, $2, $3, 'internet', 860, 260, '{"name":"Интернет","domainStrategy":"ForceIPv4"}'::jsonb, 'ok', now(), now())`,
 		gwID, flowID, graphID, string(gwData), inetID,
-	)
+	); err != nil {
+		storageFailure(w)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to commit flow"})
 		return
@@ -413,16 +429,19 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	doc, projID, err := a.loadFlowDoc(r.Context(), flowID)
+	_, projID, err := a.loadFlowDoc(r.Context(), flowID)
+	if err == sql.ErrNoRows {
+		writeJSON(w, 404, map[string]string{"error": "flow not found"})
+		return
+	}
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "flow not found"})
+		storageFailure(w)
 		return
 	}
 	if !op.allowsResource(r, projID) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
+		writeJSON(w, 403, map[string]string{"error": "project access denied"})
 		return
 	}
-	draftVer, _ := doc["draft_version_id"].(string)
 	ctx := r.Context()
 
 	if err := a.ensureConfiguratorTable(ctx); err != nil {
@@ -438,79 +457,22 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 	var graphID, verID, status, layoutRaw string
 	var updated time.Time
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, coalesce(version_id,''), coalesce(status,'draft'), coalesce(layout_json::text,'{}'), updated_at
-		FROM flow_graphs
-		WHERE bundle_id = $1 AND ($2 = '' OR version_id = $2)
-		ORDER BY updated_at DESC LIMIT 1`, flowID, draftVer,
-	).Scan(&graphID, &verID, &status, &layoutRaw, &updated)
-	if err != nil {
-		err = tx.QueryRowContext(ctx, `
-			SELECT id, coalesce(version_id,''), coalesce(status,'draft'), coalesce(layout_json::text,'{}'), updated_at
-			FROM flow_graphs WHERE bundle_id = $1 ORDER BY updated_at DESC LIMIT 1`, flowID,
-		).Scan(&graphID, &verID, &status, &layoutRaw, &updated)
-		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "graph not found"})
-			return
-		}
-	}
-
-	blocks := make([]flowconfig.GraphBlock, 0)
-	bRows, err := tx.QueryContext(ctx, `
-		SELECT id, type, position_x, position_y, coalesce(status,'ok'), coalesce(data_json::text,'{}')
-		FROM flow_blocks WHERE graph_id = $1 ORDER BY id ASC`, graphID)
-	if err != nil {
-		writeJSON(w, 503, map[string]string{"error": "graph unavailable"})
+		SELECT g.id,g.version_id,coalesce(g.status,'draft'),coalesce(g.layout_json::text,'{}'),g.updated_at
+ FROM flow_graphs g JOIN connection_bundles b ON b.id=g.bundle_id AND b.draft_version_id=g.version_id
+ WHERE b.id=$1 AND b.project_id=$2 ORDER BY g.updated_at DESC LIMIT 1`, flowID, projID).Scan(&graphID, &verID, &status, &layoutRaw, &updated)
+	if err == sql.ErrNoRows {
+		writeJSON(w, 404, map[string]string{"error": "draft graph not found"})
 		return
 	}
-	{
-		for bRows.Next() {
-			var bid, btype, bst, dataRaw string
-			var px, py float64
-			if err := bRows.Scan(&bid, &btype, &px, &py, &bst, &dataRaw); err != nil {
-				writeJSON(w, 500, map[string]string{"error": "invalid graph block"})
-				return
-			} else {
-				data := map[string]any{}
-				_ = json.Unmarshal([]byte(dataRaw), &data)
-				blocks = append(blocks, flowconfig.GraphBlock{ID: bid, BundleID: flowID, GraphID: graphID, Type: btype, PositionX: px, PositionY: py, Status: bst, Data: data})
-			}
-		}
-		if err := bRows.Err(); err != nil {
-			writeJSON(w, 503, map[string]string{"error": "graph unavailable"})
-			return
-		}
-		_ = bRows.Close()
-	}
-
-	edges := make([]flowconfig.GraphEdge, 0)
-	eRows, err := tx.QueryContext(ctx, `
-		SELECT id, source_block_id, target_block_id, coalesce(edge_type,'flow'),
-		       coalesce((condition_json->>'priority')::int, 100), coalesce(condition_json::text,'{}')
-		FROM flow_edges WHERE graph_id = $1 ORDER BY id ASC`, graphID)
 	if err != nil {
-		writeJSON(w, 503, map[string]string{"error": "graph unavailable"})
+		storageFailure(w)
 		return
 	}
-	{
-		for eRows.Next() {
-			var eid, src, tgt, etype, condRaw string
-			var prio int
-			if err := eRows.Scan(&eid, &src, &tgt, &etype, &prio, &condRaw); err != nil {
-				writeJSON(w, 500, map[string]string{"error": "invalid graph edge"})
-				return
-			} else {
-				cond := map[string]any{}
-				_ = json.Unmarshal([]byte(condRaw), &cond)
-				edges = append(edges, flowconfig.GraphEdge{ID: eid, BundleID: flowID, GraphID: graphID, SourceBlockID: src, TargetBlockID: tgt, EdgeType: etype, Priority: prio, Condition: cond})
-			}
-		}
-		if err := eRows.Err(); err != nil {
-			writeJSON(w, 503, map[string]string{"error": "graph unavailable"})
-			return
-		}
-		_ = eRows.Close()
+	blocks, edges, err := flowconfig.ReadGraph(ctx, tx, flowID, graphID)
+	if err != nil {
+		storageFailure(w)
+		return
 	}
-
 	legacy, err := flowconfig.DraftLegacy(ctx, tx, flowID)
 	if err != nil {
 		storageFailure(w)
@@ -529,7 +491,10 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		}
 	}
 	layout := map[string]any{}
-	_ = json.Unmarshal([]byte(layoutRaw), &layout)
+	if json.Unmarshal([]byte(layoutRaw), &layout) != nil {
+		storageFailure(w)
+		return
+	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	w.Header().Set("X-Axottle-Graph-Stamp", graphID+"@"+updated.Format(time.RFC3339Nano))
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -594,7 +559,7 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 	var updated time.Time
 	err = tx.QueryRowContext(ctx, `SELECT g.id, coalesce(b.draft_version_id,''), g.updated_at
 		FROM connection_bundles b JOIN flow_graphs g ON g.bundle_id=b.id
-		WHERE b.id=$1 AND b.project_id=$2 AND (b.draft_version_id IS NULL OR g.version_id=b.draft_version_id)
+		WHERE b.id=$1 AND b.project_id=$2 AND g.version_id=b.draft_version_id AND g.version_id IS DISTINCT FROM b.active_version_id
 		ORDER BY g.updated_at DESC LIMIT 1 FOR UPDATE OF b,g`, flowID, projID).Scan(&graphID, &draftVer, &updated)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "draft unavailable, reload the graph"})
@@ -629,26 +594,12 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 			return
 		}
 	}
-	for i := range req.Blocks {
-		b := &req.Blocks[i]
-		b.BundleID, b.GraphID = "", ""
-		if b.Type == flowconfig.RelayBlock {
-			if strings.TrimSpace(b.ID) == "" {
-				writeJSON(w, 400, map[string]string{"error": "Не указан ID блока ретранслятора."})
-				return
-			}
-			// Never accept transport parameters, credentials or arbitrary node assignments.
-			for key, value := range b.Data {
-				_, isString := value.(string)
-				if !isString || (key != "relay_id" && key != "target_id" && key != "backend" && key != "name") {
-					writeJSON(w, 400, map[string]string{"error": "Недопустимый параметр ретранслятора."})
-					return
-				}
-			}
-		}
+	if err = normalizeGraph(req.Blocks, req.Edges); err != nil {
+		writeJSON(w, 400, map[string]string{"code": "flow.invalid_graph", "error": err.Error()})
+		return
 	}
-	for i := range req.Edges {
-		req.Edges[i].GraphID, req.Edges[i].BundleID = "", ""
+	if req.Layout == nil {
+		req.Layout = map[string]any{}
 	}
 	layoutBytes, _ := json.Marshal(req.Layout)
 	if len(layoutBytes) == 0 || string(layoutBytes) == "null" {
@@ -658,77 +609,29 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update graph"})
 		return
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM flow_edges WHERE graph_id = $1`, graphID); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to replace edges"})
+	if err = replaceDraft(ctx, tx, projID, flowID, graphID, req.Blocks, req.Edges); err != nil {
+		if errors.Is(err, errFlowPointMissing) {
+			writeJSON(w, 409, map[string]string{"error": err.Error(), "code": "pool.missing"})
+		} else {
+			storageFailure(w)
+		}
 		return
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM flow_blocks WHERE graph_id = $1`, graphID); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to replace blocks"})
-		return
-	}
-	for _, b := range req.Blocks {
-		if e := lockFlowPoint(ctx, tx, projID, b.Data); e != nil {
-			if errors.Is(e, sql.ErrNoRows) {
-				writeJSON(w, 409, map[string]string{"error": "Внутренняя точка недоступна. Обновите холст.", "code": "pool.missing"})
-			} else {
-				storageFailure(w)
-			}
-			return
-		}
-		bid := strings.TrimSpace(b.ID)
-		if bid == "" {
-			bid = randomHex(16)
-		}
-		st := strings.TrimSpace(b.Status)
-		if st == "" {
-			st = "ok"
-		}
-		db, _ := json.Marshal(b.Data)
-		if len(db) == 0 || string(db) == "null" {
-			db = []byte("{}")
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO flow_blocks (id, bundle_id, graph_id, type, position_x, position_y, data_json, status, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, now(), now())`,
-			bid, flowID, graphID, b.Type, b.PositionX, b.PositionY, string(db), st,
-		); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to save block"})
-			return
-		}
-	}
-	for _, e := range req.Edges {
-		eid := strings.TrimSpace(e.ID)
-		if eid == "" {
-			eid = randomHex(16)
-		}
-		et := strings.TrimSpace(e.EdgeType)
-		if et == "" {
-			et = "flow"
-		}
-		prio := 100
-		if v, ok := e.Condition["priority"].(float64); ok && v > 0 {
-			prio = int(v)
-		}
-		cb, _ := json.Marshal(e.Condition)
-		if len(cb) == 0 || string(cb) == "null" {
-			cb = []byte("{}")
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO flow_edges (id, bundle_id, graph_id, source_block_id, target_block_id, edge_type, priority, condition_json, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, now(), now())`,
-			eid, flowID, graphID, e.SourceBlockID, e.TargetBlockID, et, prio, string(cb),
-		); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to save edge"})
-			return
-		}
 	}
 	if draftVer != "" {
 		snapBytes, _ := json.Marshal(req)
-		_, _ = tx.ExecContext(ctx, `UPDATE connection_bundle_versions SET graph_snapshot_json = $2::jsonb WHERE id = $1`, draftVer, string(snapBytes))
+		res, e := tx.ExecContext(ctx, `UPDATE connection_bundle_versions SET graph_snapshot_json = $2::jsonb WHERE id = $1 AND bundle_id=$3`, draftVer, string(snapBytes), flowID)
+		if e != nil {
+			storageFailure(w)
+			return
+		}
+		if count, e := res.RowsAffected(); e != nil || count != 1 {
+			storageFailure(w)
+			return
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE connection_bundles SET
  status = CASE WHEN status='applied' OR ($2 AND coalesce(active_version_id,'')<>'') THEN 'ready_to_apply' ELSE 'draft' END,
- work_state=CASE WHEN $2 THEN 'dirty' ELSE work_state END, updated_at=now() WHERE id=$1`, flowID, hadRelay || legacy != "" || flowconfig.HasRelay(req.Blocks)); err != nil {
+ work_state=CASE WHEN $2 OR work_state='applied' THEN 'dirty' ELSE work_state END, updated_at=now() WHERE id=$1`, flowID, hadRelay || legacy != "" || flowconfig.HasRelay(req.Blocks)); err != nil {
 		storageFailure(w)
 		return
 	}
@@ -740,12 +643,16 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 }
 
 func (a *APIPlane) handleListFlowVersions(w http.ResponseWriter, r *http.Request, flowID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "connection_units.view", "connection_units.edit")
 	if !ok {
 		return
 	}
 	_, projID, err := a.loadFlowDoc(r.Context(), flowID)
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			storageFailure(w)
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "flow not found"})
 		return
 	}
@@ -759,23 +666,34 @@ func (a *APIPlane) handleListFlowVersions(w http.ResponseWriter, r *http.Request
 		       coalesce(message,''), created_at
 		FROM connection_bundle_versions WHERE bundle_id = $1 ORDER BY version_number DESC LIMIT 50`, flowID)
 	list := make([]map[string]any, 0)
-	if err == nil {
+	if err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, vtype, st, planID, createdBy, msg string
 			var vnum int
 			var appliedAt sql.NullTime
 			var created time.Time
-			if rows.Scan(&id, &vnum, &vtype, &st, &planID, &appliedAt, &createdBy, &msg, &created) == nil {
-				item := map[string]any{
-					"id": id, "bundle_id": flowID, "version_number": vnum, "version_type": vtype,
-					"status": st, "compile_plan_id": planID, "created_by": createdBy, "message": msg, "created_at": created,
-				}
-				if appliedAt.Valid {
-					item["applied_at"] = appliedAt.Time
-				}
-				list = append(list, item)
+			if err := rows.Scan(&id, &vnum, &vtype, &st, &planID, &appliedAt, &createdBy, &msg, &created); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			item := map[string]any{
+				"id": id, "bundle_id": flowID, "version_number": vnum, "version_type": vtype,
+				"status": st, "compile_plan_id": planID, "created_by": createdBy, "message": msg, "created_at": created,
+			}
+			if appliedAt.Valid {
+				item["applied_at"] = appliedAt.Time
+			}
+			list = append(list, item)
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -783,12 +701,16 @@ func (a *APIPlane) handleListFlowVersions(w http.ResponseWriter, r *http.Request
 }
 
 func (a *APIPlane) handleGetFlowVersion(w http.ResponseWriter, r *http.Request, flowID, verID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "connection_units.view", "connection_units.edit")
 	if !ok {
 		return
 	}
 	_, projID, err := a.loadFlowDoc(r.Context(), flowID)
 	if err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			storageFailure(w)
+			return
+		}
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "flow not found"})
 		return
 	}
@@ -840,7 +762,7 @@ func (a *APIPlane) handleGetFlowVersion(w http.ResponseWriter, r *http.Request, 
 }
 
 func (a *APIPlane) handleNodeOccupancies(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "connection_units.view", "connection_units.edit")
 	if !ok {
 		return
 	}

@@ -14,7 +14,7 @@ test('Relay panel and Flow share only an explicit project-scoped binding',
   const pair={id:'relay',target_id:'ru',bridge:'RU-test',name:'Relay-1',
     listen_ip:'192.0.2.1',port:8443,target_ip:'192.0.2.2',server_name:'test.example.org',
     backend:'systemd',state:'verified',connection_id:'c',limit:256,updated_at:'2026-01-01T10:00:00Z'};
-  const data={mode:'inject_hosts',tcp_relays:{},relay_options:[pair]};
+  const data={can_edit:false,modes:[{id:'inject_hosts',title:'Выбранный режим'}],mode:'inject_hosts',tcp_relays:{},relay_options:[pair]};
   await page.route('**/*',async r=>{
     const req=r.request(),url=new URL(req.url()),path=url.pathname;
     if(url.hostname!=='test.invalid')return r.abort();
@@ -42,13 +42,9 @@ test('Relay panel and Flow share only an explicit project-scoped binding',
 
   });
   await render();
-  await page.getByLabel('RU-test').selectOption('relay');
-  await page.getByText('Настройки сохранены.',{exact:false}).waitFor();
-  assert.deepEqual(writes,[{tcp_relays:{ru:'relay'}}]);
-  data.relay_options=[];
-  await render();
-  await page.getByLabel('Вход ru').selectOption('');
-  await page.getByText('Настройки сохранены.',{exact:false}).waitFor();
-  assert.deepEqual(writes.at(-1),{tcp_relays:{}});
+  assert.equal(await page.getByLabel('RU-test').count(),0);
+  assert.equal(await page.getByText('TCP-ретрансляторы').count(),0);
+  assert.equal(await page.getByRole('button',{name:'Выбранный режим'}).isDisabled(),true);
+  assert.deepEqual(writes,[]);
   assert.deepEqual(errors,[]);
 });

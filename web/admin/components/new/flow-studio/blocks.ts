@@ -25,6 +25,7 @@ export type PaletteScope = {
   pool: boolean;
   poolTypes: ReadonlySet<string>;
   canSelectRelay: boolean;
+  supported?: ReadonlySet<string>;
   readOnly: boolean;
   standalone: boolean;
 };
@@ -209,16 +210,20 @@ export function canvasTypes<T>(icons: Record<Icon, T>) {
 
 export function visibleBlocks(scope: PaletteScope) {
   if (scope.readOnly) return [];
-  return blocks.filter((item) =>
-    scope.pool
-      ? !item.backend && scope.poolTypes.has(item.key)
-      : !item.poolOnly && (!item.backend || scope.canSelectRelay),
-  );
+  return blocks
+    .filter((item) => !scope.supported || scope.supported.has(item.type || item.key))
+    .filter((item) =>
+      scope.pool
+        ? !item.backend && scope.poolTypes.has(item.key)
+        : !item.poolOnly && (!item.backend || scope.canSelectRelay),
+    );
 }
 
 export function disabled(item: Definition, scope: PaletteScope, graph: Graph) {
   return (
-    item.key === 'entry_node' && scope.standalone && graph.nodes.some((n) => n.data.blockType === 'entry_node')
+    item.key === 'entry_node' &&
+    scope.standalone &&
+    graph.nodes.some((n) => n.data.blockType === 'entry_node')
   );
 }
 

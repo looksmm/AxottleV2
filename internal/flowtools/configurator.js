@@ -1,24 +1,5 @@
 // Per-Flow Remnawave configurator mode selector — backed natively by
 // GET/PUT /api/v1/connection-units/{id}/configurator and styled with native --axo-* tokens.
-const cfgDefaults = [
-  {
-    id: 'inject_hosts',
-    title: 'injectHosts · Прямые выходы + RU-мосты',
-    recommended: true,
-    description: 'Открытый мульти-серверный конфиг: прямые EU-выходы (в протоколе входа Flow, например XHTTP+REALITY) + RU-мосты в резерве, клиентский балансер, DoH DNS и прямой РФ-трафик.'
-  },
-  {
-    id: 'inject_hosts_relays',
-    title: 'injectHosts · Только RU-мосты',
-    description: 'Открытый мульти-серверный конфиг каскадов через РФ: каждый EU- и AI-выход получает свой vlessRouteId через входные RU-ноды (без прямых EU-подключений), клиент сам выбирает лучший каскад и направляет нейросети в AI-пул.'
-  },
-  {
-    id: 'server_balancer',
-    title: 'Серверный балансер (RU-5 / burstObservatory)',
-    description: 'Лёгкий клиентский конфиг с 1 точкой входа (proxy); всю балансировку по vlessRoute и burstObservatory выполняет Xray на входной ноде.'
-  }
-];
-
 async function cfgApi(flow, body) {
   const opt = {headers: {'X-Axottle-Project': project()}, cache: 'no-store'};
   if (body) {
@@ -55,10 +36,10 @@ function mountConfiguratorMode(flow) {
   }, !tablist);
 }
 
-function cfgPresetSummary(preset) {
+function cfgPresetSummary(preset, modes) {
   const b=preset.balancer_settings||{}, st=b.strategy||{}, settings=st.type==='leastLoad'?(st.settings||{}):{}, ping=b.pingConfig||{};
   return [
-    cfgDefaults.find(m=>m.id===preset.mode)?.title||preset.mode,
+    modes.find(m=>m.id===preset.mode)?.title||preset.mode,
     preset.fingerprint||'отпечаток блоков',st.type||'стратегия пула',
     preset.xhttp?.managed && ('XHTTP '+(preset.xhttp.mode||'из блока')+' · XMUX '+(preset.xhttp.maxConnections||preset.xhttp.maxConcurrency||'штатный')),
     typeof preset.disable_xhttp_ping==='boolean' && (preset.disable_xhttp_ping?'XHTTP PING выключен':'XHTTP PING 60/30 с'),
@@ -101,7 +82,7 @@ function cfgPresetEditor(root,save) {
   const label=element('label','','xj-field'),select=element('select','','xj-select');
   label.append(element('span','Шаблоны проекта'),select);
   const preview=element('p','','xj-muted');
-  let list=[],busy=false;
+  let list=[],modes=[],busy=false;
   const actions=[];
   row.append(label);
   for(const [action,title] of [['apply','Использовать'],['update','Обновить'],['delete','Удалить']]){
@@ -119,7 +100,7 @@ function cfgPresetEditor(root,save) {
   }
   function refresh(){
     const preset=list.find(p=>p.name===select.value);
-    preview.textContent=preset?cfgPresetSummary(preset):'';
+    preview.textContent=preset?cfgPresetSummary(preset,modes):'';
     recommend.disabled=pingOnly.disabled=name.disabled=busy;
     create.disabled=busy||!name.value.trim();
     select.disabled=busy||!list.length;
@@ -135,9 +116,10 @@ function cfgPresetEditor(root,save) {
       const selected=request?.action==='create'?request.name:select.value;
       if(request?.action==='create')name.value='';
       list=d.presets||[];
+      modes=d.modes||[];
       pingOnly.hidden=d.balancer_settings?.strategy?.type==='leastPing';
-      suggested.textContent=cfgPresetSummary(d.recommended);
-      current.textContent='Сохранено в Flow · '+cfgPresetSummary(d);
+      suggested.textContent=cfgPresetSummary(d.recommended,modes);
+      current.textContent='Сохранено в Flow · '+cfgPresetSummary(d,modes);
       select.replaceChildren();
       for(const p of list){
         const option=element('option',p.name);
@@ -224,7 +206,6 @@ async function configuratorEditor(box, flow) {
   advanced.hidden=true;
   let transportUI;
   function readPing(data) {
-    relayData=data;
     if(data.xhttp&&data.recommended){
       transportUI??=transportEditor(advanced,save,say);
       transportUI.fill(data.xhttp);
@@ -244,45 +225,10 @@ async function configuratorEditor(box, flow) {
   let presetUI;
   const service = element('section', '', 'axo-cfg-presets');
   service.hidden = true;
-  const relayBox=element('section','','axo-cfg-presets');
-  let relayData={};
-  function renderRelays(data) {
-    relayData=data;
-    relayBox.replaceChildren();
-    // Older static exports still need the settings fallback until their canvas is upgraded.
-    if(globalThis.axottleRelayPalette){relayBox.hidden=true;return;}
-    const pairs=data.tcp_relays||{};
-    const options=data.relay_options||[];
-    const targets=new Set([...Object.keys(pairs),...options.map(b=>b.target_id)]);
-    relayBox.hidden=!targets.size&&!data.relay_options_unavailable;
-    if(relayBox.hidden)return;
-    relayBox.append(element('strong','TCP-ретрансляторы'),
-      element('p','Меняется адрес подключения клиента. Ключи и SNI остаются на выбранном мосту. Сначала сохраните входы в редакторе.','xj-muted'));
-    if(data.relay_options_unavailable)relayBox.append(element('p','Не удалось получить список мостов. Обновите страницу.','xj-muted'));
-    for(const id of targets) {
-      const choices=options.filter(b=>b.target_id===id);
-      const label=element('label','','xj-field');
-      const select=element('select','','xj-select');
-      const add=(value,text)=>{const opt=element('option',text);opt.value=value;select.append(opt);};
-      add('','Напрямую к мосту');
-      for(const b of choices)add(b.id,b.name+' · '+(b.backend==='nginx'?'Nginx Stream':'systemd')+' · '+b.listen_ip+':'+b.port+' → '+b.server_name+':443');
-      if(pairs[id]&&!choices.some(b=>b.id===pairs[id]))add(pairs[id],'Недоступен · '+pairs[id]);
-      select.value=pairs[id]||'';
-      select.disabled=busy;
-      select.addEventListener('change',()=>{
-        if(busy)return;
-        const next={...pairs};
-        if(select.value)next[id]=select.value;else delete next[id];
-        void save({tcp_relays:next});
-      });
-      label.append(element('span',choices[0]?.bridge||'Вход '+id),select);
-      relayBox.append(label);
-    }
-  }
-  relayBox.hidden=true;
-  box.append(top, grid, field, hint, pingField, pingHint, relayBox, advanced, service, presets, feedback);
+  box.append(top, grid, field, hint, pingField, pingHint, advanced, service, presets, feedback);
 
-  let currentMode = 'inject_hosts', fingerprint = '', modes = cfgDefaults, busy = false;
+  let canEdit = false;
+  let currentMode = '', fingerprint = '', modes = [], busy = false;
   const labels = {chrome: 'Chrome', firefox: 'Firefox', safari: 'Safari', ios: 'iOS', edge: 'Edge', android: 'Android'};
   fp.addEventListener('change', () => {
     if (!busy && fp.value !== fingerprint) void save({fingerprint: fp.value});
@@ -294,20 +240,19 @@ async function configuratorEditor(box, flow) {
 
   function draw() {
     fp.value = fingerprint;
-    fp.disabled = busy;
-    renderRelays(relayData);
+    fp.disabled = busy || !canEdit;
     ping.value = pingDisabled ? 'off' : 'on';
-    ping.disabled = busy;
-    transportUI?.lock(busy);
-    presetUI?.lock(busy);
+    ping.disabled = busy || !canEdit;
+    transportUI?.lock(busy || !canEdit);
+    presetUI?.lock(busy || !canEdit);
     grid.replaceChildren();
-    const active = modes.find(m => m.id === currentMode) || modes[0];
+    const active = modes.find(m => m.id === currentMode);
     badge.textContent = active ? active.title : currentMode;
     summary.textContent = 'Определяет, как движок собирает клиентский Xray JSON и серверные профили при применении Flow.';
     for (const opt of modes) {
       const card = element('button', '', 'axo-cfg-opt axo-focus-ring');
       card.type = 'button';
-      card.disabled = busy;
+      card.disabled = busy || !canEdit;
       card.setAttribute('aria-pressed', String(opt.id === currentMode));
       card.dataset.mode = opt.id;
       const head = element('span', '', 'axo-cfg-opt-head');
@@ -322,7 +267,7 @@ async function configuratorEditor(box, flow) {
   }
 
   async function save(change) {
-    if (busy) return;
+    if (busy || !canEdit) return;
     busy = true;
     draw();
     say('Сохраняем настройки…');
@@ -334,8 +279,6 @@ async function configuratorEditor(box, flow) {
           ('mode' in change && d.mode !== change.mode)) {
         throw Error('Панель не подтвердила изменение. Обновите страницу.');
       }
-      if (change.tcp_relays && (!d.tcp_relays || Object.keys(change.tcp_relays).length!==Object.keys(d.tcp_relays).length ||
-          Object.entries(change.tcp_relays).some(([k,v])=>d.tcp_relays[k]!==v)))throw Error('Панель не подтвердила выбор ретранслятора.');
       readPing(d);
       currentMode = d.mode;
       fingerprint = d.fingerprint || '';
@@ -359,6 +302,7 @@ async function configuratorEditor(box, flow) {
 
   try {
     const d = await cfgApi(flow);
+    canEdit = d.can_edit === true;
     if (!live()) return;
     readPing(d);
     const account = d.transit_service;
@@ -372,7 +316,7 @@ async function configuratorEditor(box, flow) {
       );
       service.hidden = false;
     }
-    currentMode = d.mode || 'inject_hosts';
+    currentMode = d.mode || '';
     if(d.recommended && Array.isArray(d.presets)){
       presetUI=cfgPresetEditor(presets,save);
       presetUI.render(d);
@@ -388,7 +332,12 @@ async function configuratorEditor(box, flow) {
       field.hidden = false;
       hint.hidden = false;
     }
-    if (Array.isArray(d.modes) && d.modes.length) modes = d.modes;
+    if (!Array.isArray(d.modes) || !d.modes.some(item => item.id === currentMode)) {
+      canEdit = false;
+      draw();
+      throw Error('Не удалось подтвердить режим сборки. Обновите редактор.');
+    }
+    modes = d.modes;
     draw();
   } catch (e) {
     if (live()) {

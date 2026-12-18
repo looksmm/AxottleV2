@@ -218,11 +218,20 @@ func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	list := make([]map[string]any, 0)
 	for rows.Next() {
-		if item, err := a.scanNodeSummaryRow(rows); err == nil {
+		if item, err := a.scanNodeSummaryRow(rows); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
+		} else {
 			redactSecurity(op, item)
 			list = append(list, item)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": list, "items": list})
 }
@@ -876,7 +885,7 @@ func (a *APIPlane) handleRefreshNodeNetwork(w http.ResponseWriter, r *http.Reque
 }
 
 func (a *APIPlane) handleGetNodeDomains(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "nodes.view", "nodes.operate")
 	if !ok {
 		return
 	}
@@ -900,42 +909,50 @@ func (a *APIPlane) handleGetNodeDomains(w http.ResponseWriter, r *http.Request, 
 		var managed, dnsReady bool
 		var certAfter, certChecked, dnsChecked sql.NullTime
 		var created, updated time.Time
-		if rows.Scan(&id, &dom, &managed, &dnsMode, &certMode, &issuer, &certAfter, &certChecked, &certErr, &dnsReady, &dnsAddrsRaw, &dnsErr, &dnsChecked, &created, &updated) == nil {
-			addrs := []any{}
-			_ = json.Unmarshal([]byte(dnsAddrsRaw), &addrs)
-			item := map[string]any{
-				"id":              id,
-				"node_id":         nodeID,
-				"domain":          dom,
-				"managed":         managed,
-				"dns_mode":        dnsMode,
-				"cert_mode":       certMode,
-				"cert_issuer":     issuer,
-				"cert_last_error": certErr,
-				"dns_ready":       dnsReady,
-				"dns_addresses":   addrs,
-				"dns_last_error":  dnsErr,
-				"created_at":      created,
-				"updated_at":      updated,
-			}
-			if certAfter.Valid {
-				item["cert_not_after"] = certAfter.Time
-			}
-			if certChecked.Valid {
-				item["cert_checked_at"] = certChecked.Time
-			}
-			if dnsChecked.Valid {
-				item["dns_checked_at"] = dnsChecked.Time
-			}
-			list = append(list, item)
+		if err := rows.Scan(&id, &dom, &managed, &dnsMode, &certMode, &issuer, &certAfter, &certChecked, &certErr, &dnsReady, &dnsAddrsRaw, &dnsErr, &dnsChecked, &created, &updated); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		addrs := []any{}
+		_ = json.Unmarshal([]byte(dnsAddrsRaw), &addrs)
+		item := map[string]any{
+			"id":              id,
+			"node_id":         nodeID,
+			"domain":          dom,
+			"managed":         managed,
+			"dns_mode":        dnsMode,
+			"cert_mode":       certMode,
+			"cert_issuer":     issuer,
+			"cert_last_error": certErr,
+			"dns_ready":       dnsReady,
+			"dns_addresses":   addrs,
+			"dns_last_error":  dnsErr,
+			"created_at":      created,
+			"updated_at":      updated,
+		}
+		if certAfter.Valid {
+			item["cert_not_after"] = certAfter.Time
+		}
+		if certChecked.Valid {
+			item["cert_checked_at"] = certChecked.Time
+		}
+		if dnsChecked.Valid {
+			item["dns_checked_at"] = dnsChecked.Time
+		}
+		list = append(list, item)
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"domains": list, "items": list})
 }
 
 func (a *APIPlane) handleGetNodeLatestRecipe(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "nodes.view", "nodes.operate")
 	if !ok {
 		return
 	}
@@ -964,35 +981,46 @@ func (a *APIPlane) handleGetNodeLatestRecipe(w http.ResponseWriter, r *http.Requ
 		SELECT id, step_order, coalesce(type,''), coalesce(title,''), coalesce(description,''),
 		       status, coalesce(result::text,'{}'), coalesce(error,''), started_at, finished_at
 		FROM node_install_steps WHERE recipe_id = $1 ORDER BY step_order ASC`, id)
-	if err == nil {
+	if err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for sRows.Next() {
 			var sid, stype, title, desc, sst, resRaw, serr string
 			var sorder int
 			var stAt, finAt sql.NullTime
-			if sRows.Scan(&sid, &sorder, &stype, &title, &desc, &sst, &resRaw, &serr, &stAt, &finAt) == nil {
-				resObj := map[string]any{}
-				_ = json.Unmarshal([]byte(resRaw), &resObj)
-				st := map[string]any{
-					"id":          sid,
-					"step_order":  sorder,
-					"step_number": sorder,
-					"type":        stype,
-					"title":       title,
-					"name":        title,
-					"description": desc,
-					"status":      sst,
-					"result":      resObj,
-					"error":       serr,
-				}
-				if stAt.Valid {
-					st["started_at"] = stAt.Time
-				}
-				if finAt.Valid {
-					st["finished_at"] = finAt.Time
-				}
-				steps = append(steps, st)
+			if err := sRows.Scan(&sid, &sorder, &stype, &title, &desc, &sst, &resRaw, &serr, &stAt, &finAt); err != nil {
+				sRows.Close()
+				storageFailure(w)
+				return
 			}
+			resObj := map[string]any{}
+			_ = json.Unmarshal([]byte(resRaw), &resObj)
+			st := map[string]any{
+				"id":          sid,
+				"step_order":  sorder,
+				"step_number": sorder,
+				"type":        stype,
+				"title":       title,
+				"name":        title,
+				"description": desc,
+				"status":      sst,
+				"result":      resObj,
+				"error":       serr,
+			}
+			if stAt.Valid {
+				st["started_at"] = stAt.Time
+			}
+			if finAt.Valid {
+				st["finished_at"] = finAt.Time
+			}
+			steps = append(steps, st)
 		}
+		if err := sRows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = sRows.Close()
 	}
 	rec := map[string]any{
@@ -1013,7 +1041,7 @@ func (a *APIPlane) handleGetNodeLatestRecipe(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *APIPlane) handleGetNodeExistingSelfsteal(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "selfsteal.view", "selfsteal.manage")
 	if !ok {
 		return
 	}
@@ -1139,7 +1167,7 @@ func (a *APIPlane) handleDeleteNodeSuppression(w http.ResponseWriter, r *http.Re
 }
 
 func (a *APIPlane) handleListDecoyDeployments(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "selfsteal.view", "selfsteal.manage")
 	if !ok {
 		return
 	}
@@ -1158,7 +1186,7 @@ func (a *APIPlane) handleListDecoyDeployments(w http.ResponseWriter, r *http.Req
 }
 
 func (a *APIPlane) handleListDecoyTemplates(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireOperator(w, r); !ok {
+	if _, ok := a.requireAny(w, r, "selfsteal.view", "selfsteal.manage"); !ok {
 		return
 	}
 	rows, err := a.db.QueryContext(r.Context(), `
@@ -1166,23 +1194,34 @@ func (a *APIPlane) handleListDecoyTemplates(w http.ResponseWriter, r *http.Reque
 		       coalesce(tags_json::text,'[]'), coalesce(status,'active'), sort_order
 		FROM decoy_site_templates ORDER BY sort_order ASC, name ASC`)
 	list := make([]map[string]any, 0)
-	if err == nil {
+	if err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, slug, name, desc, cat, img, tagsRaw, st string
 			var order int
-			if rows.Scan(&id, &slug, &name, &desc, &cat, &img, &tagsRaw, &st, &order) == nil {
-				tags := []any{}
-				_ = json.Unmarshal([]byte(tagsRaw), &tags)
-				if selfsteal.Files(slug) == nil {
-					st = "disabled"
-					desc = "В этой версии нет файлов шаблона. " + desc
-				}
-				list = append(list, map[string]any{
-					"id": id, "slug": slug, "name": name, "description": desc, "category": cat,
-					"preview_image": img, "tags": tags, "status": st, "sort_order": order,
-				})
+			if err := rows.Scan(&id, &slug, &name, &desc, &cat, &img, &tagsRaw, &st, &order); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			tags := []any{}
+			_ = json.Unmarshal([]byte(tagsRaw), &tags)
+			if selfsteal.Files(slug) == nil {
+				st = "disabled"
+				desc = "В этой версии нет файлов шаблона. " + desc
+			}
+			list = append(list, map[string]any{
+				"id": id, "slug": slug, "name": name, "description": desc, "category": cat,
+				"preview_image": img, "tags": tags, "status": st, "sort_order": order,
+			})
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -1269,7 +1308,7 @@ func scanPool(row taskScanner) (map[string]any, string, error) {
 }
 
 func (a *APIPlane) handleListNodeGroups(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "connection_units.view", "connection_units.edit")
 	if !ok {
 		return
 	}
@@ -1302,7 +1341,7 @@ func (a *APIPlane) handleListNodeGroups(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *APIPlane) handleGetNodeGroup(w http.ResponseWriter, r *http.Request, gid string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "connection_units.view", "connection_units.edit")
 	if !ok {
 		return
 	}

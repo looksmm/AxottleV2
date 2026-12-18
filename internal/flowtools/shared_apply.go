@@ -52,12 +52,8 @@ func (s *LocalReality) SharedTransitApply(w http.ResponseWriter, r *http.Request
 	}
 	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
-	var reqInput struct {
-		PoolUpdate *poolUpdate `json:"pool_update"`
-		Plan       string      `json:"expected_compile_plan_id"`
-		Revision   string      `json:"expected_compile_revision"`
-	}
-	if json.Unmarshal(bodyBytes, &reqInput) != nil || !identifier.MatchString(reqInput.Plan) || !identifier.MatchString(reqInput.Revision) {
+	var reqInput applyInput
+	if json.Unmarshal(bodyBytes, &reqInput) != nil || !reqInput.valid() {
 		next.ServeHTTP(w, r)
 		return
 	}
@@ -91,17 +87,29 @@ func (s *LocalReality) SharedTransitApply(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err != nil {
-		log.Printf("shared-transit apply failed: flow=%s plan=%s err=%v", flow, reqInput.Plan, err)
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "private, no-store")
-		w.WriteHeader(http.StatusBadRequest)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"code":    "flow.apply_failed",
-			"message": err.Error(),
-		})
+		writeApplyError(w, flow, reqInput.Plan, err)
 	}
 }
 
+type applyInput struct {
+	PoolUpdate *poolUpdate `json:"pool_update"`
+	Plan       string      `json:"expected_compile_plan_id"`
+	Revision   string      `json:"expected_compile_revision"`
+}
+
+func (i applyInput) valid() bool {
+	return identifier.MatchString(i.Plan) && identifier.MatchString(i.Revision)
+}
+func writeApplyError(w http.ResponseWriter, flow, plan string, err error) {
+	log.Printf("shared-transit apply failed: flow=%s plan=%s err=%v", flow, plan, err)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"code":    "flow.apply_failed",
+		"message": err.Error(),
+	})
+}
 func flowAccess(r *http.Request, read Reader, flow, project string) int {
 	var doc struct {
 		ID      string

@@ -33,7 +33,8 @@ func FlowConfigurator(w http.ResponseWriter, r *http.Request, read Reader, db *s
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	if c := authorize(r, read, "remnawave.manage"); c != http.StatusOK {
+	canEdit := authorize(r, read, "connection_units.edit") == http.StatusOK
+	if c := authorize(r, read, "remnawave.manage"); c != http.StatusOK && !canEdit && authorize(r, read, "connection_units.view") != 200 {
 		if c2 := authorize(r, read, "connection_units.apply"); c2 != http.StatusOK {
 			w.WriteHeader(c)
 			return
@@ -52,5 +53,5 @@ func FlowConfigurator(w http.ResponseWriter, r *http.Request, read Reader, db *s
 		return
 	}
 
-	flowconfig.Serve(w, r, db, project, flow, authorize(r, read, "connection_units.edit") == http.StatusOK)
+	flowconfig.Serve(w, r, db, project, flow, canEdit)
 }

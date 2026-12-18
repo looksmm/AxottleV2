@@ -371,7 +371,10 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 
 	if role == "remnawave" && connID.Valid && connID.String != "" {
 		// Replace any previous agent bound to this Remnawave connection.
-		_, _ = tx.ExecContext(ctx, `DELETE FROM agents WHERE role='remnawave' AND remnawave_connection_id=$1`, connID.String)
+		if _, err = tx.ExecContext(ctx, `DELETE FROM agents WHERE role='remnawave' AND remnawave_connection_id=$1`, connID.String); err != nil {
+			storageFailure(w)
+			return
+		}
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO agents (
 				id, node_id, auth_token_hash, auth_token_prefix, hostname, agent_version,
@@ -430,19 +433,30 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, _ = tx.ExecContext(ctx, `
+	tokenResult, err := tx.ExecContext(ctx, `
 		UPDATE agent_enrollment_tokens
 		SET used_at = now(), used_by_agent = $1
-		WHERE id = $2`, agentID, tokenID)
+		WHERE id = $2 AND (coalesce(token_kind,'single') <> 'single' OR used_at IS NULL)`, agentID, tokenID)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if n, e := tokenResult.RowsAffected(); e != nil || n != 1 {
+		writeJSON(w, 409, map[string]string{"error": "enrollment already used"})
+		return
+	}
 
 	if nodeID.Valid && nodeID.String != "" {
-		_, _ = tx.ExecContext(ctx, `
+		if _, err = tx.ExecContext(ctx, `
 			INSERT INTO node_current_status (node_id, health_status, agent_status, last_heartbeat_at, updated_at)
 			VALUES ($1, 'ok', 'online', now(), now())
 			ON CONFLICT (node_id) DO UPDATE SET
 				agent_status = 'online',
 				last_heartbeat_at = now(),
-				updated_at = now()`, nodeID.String)
+				updated_at = now()`, nodeID.String); err != nil {
+			storageFailure(w)
+			return
+		}
 	}
 
 	// SSH setup promotes "managed" to "axottle_managed" after the first
@@ -536,7 +550,13 @@ func (p *AgentPlane) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	_, err := p.db.ExecContext(ctx, `
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
 		UPDATE agents
 		SET status = 'online',
 		    last_heartbeat_at = now(),
@@ -559,20 +579,28 @@ func (p *AgentPlane) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if n, e := res.RowsAffected(); e != nil || n != 1 {
+		storageFailure(w)
+		return
+	}
 	if ident.NodeID != "" {
-		if healthHint == "" {
-			healthHint = "ok"
-		}
-		_, _ = p.db.ExecContext(ctx, `
+		if _, err = tx.ExecContext(ctx, `
 			INSERT INTO node_current_status (node_id, health_status, agent_status, last_heartbeat_at, updated_at)
-			VALUES ($1, $2, 'online', now(), now())
+			VALUES ($1, coalesce(nullif($2,''),'ok'), 'online', now(), now())
 			ON CONFLICT (node_id) DO UPDATE SET
 				agent_status = 'online',
 				health_status = CASE WHEN $2 <> '' THEN $2 ELSE node_current_status.health_status END,
 				last_heartbeat_at = now(),
 				updated_at = now()`,
 			ident.NodeID, healthHint,
-		)
+		); err != nil {
+			storageFailure(w)
+			return
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		storageFailure(w)
+		return
 	}
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -1080,8 +1108,23 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
-	_, err := p.db.ExecContext(ctx, `
-		INSERT INTO node_metrics (
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE agents SET last_metrics_at = now(), updated_at = now() WHERE id = $1`, ident.ID)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if n, e := res.RowsAffected(); e != nil || n != 1 {
+		storageFailure(w)
+		return
+	}
+	_, err = tx.ExecContext(ctx, `
+ INSERT INTO node_metrics (
 			node_id, agent_id, ts, cpu_percent, load_avg_1, load_avg_5, load_avg_15,
 			mem_total_bytes, mem_used_bytes, swap_total_bytes, swap_used_bytes,
 			disk_total_bytes, disk_used_bytes, net_rx_bytes, net_tx_bytes,
@@ -1110,8 +1153,7 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if m.DiskTotalBytes > 0 {
 		diskPct = 100.0 * float64(m.DiskUsedBytes) / float64(m.DiskTotalBytes)
 	}
-	_, _ = p.db.ExecContext(ctx, `UPDATE agents SET last_metrics_at = now(), updated_at = now() WHERE id = $1`, ident.ID)
-	_, _ = p.db.ExecContext(ctx, `
+	if _, err = tx.ExecContext(ctx, `
 		INSERT INTO node_current_status (
 			node_id, health_status, agent_status, cpu_percent, mem_percent, disk_percent,
 			load_avg_1, uptime_seconds, updated_at
@@ -1125,7 +1167,14 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			uptime_seconds = EXCLUDED.uptime_seconds,
 			updated_at = now()`,
 		ident.NodeID, m.CPUPercent, memPct, diskPct, m.LoadAvg1, m.UptimeSeconds,
-	)
+	); err != nil {
+		storageFailure(w)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		storageFailure(w)
+		return
+	}
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

@@ -29,7 +29,7 @@ func (a *APIPlane) HandleFlowConfigurator(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	if r.Method == http.MethodPut && !op.Can("remnawave.manage") && !op.Can("connection_units.apply") && !op.Can("connection_units.edit") {
+	if r.Method == http.MethodPut && !op.Can("connection_units.edit") {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}

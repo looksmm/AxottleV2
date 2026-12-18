@@ -63,7 +63,7 @@ function adapt(name, s, renamed) {
   if (name === 'runtime') {
     const [a, b] = [...renamed].find(([file]) => file.startsWith('8944.'));
     replace(a.split('.')[1], b.split('.')[1]);
-    if (!s.includes('window.axottleRelayPalette=true;')) s += '\nwindow.axottleRelayPalette=true;\n';
+    s = s.replace('window.axottleRelayPalette=true;', '');
   } else {
     if (s.includes('studioAppearance||') && s.includes('flowStudio.Editor,{')) {
       range(
@@ -167,6 +167,7 @@ function adapt(name, s, renamed) {
   return s;
 }
 function migrate(root, dest) {
+  const current = fs.existsSync(path.join(root, '_next/static/chunks/8944.6ac175d55657efe4.js'));
   const withDomain = fs.existsSync(path.join(root, '_next/static/chunks/8944.2c1e6018f8f28151.js'));
   const withSite = fs.existsSync(path.join(root, '_next/static/chunks/8944.c506fbb02272094e.js'));
   const nativeInspector = fs.existsSync(path.join(root, '_next/static/chunks/8944.894fc6c4e7235221.js'));
@@ -175,7 +176,10 @@ function migrate(root, dest) {
   prepareExport(root, dest, {
     required: 'new/connection-units/_.html',
     removed: [],
-    inputs: withDomain
+    inputs: current ? {
+      canvas: ['_next/static/chunks/8944.6ac175d55657efe4.js','6ac175d55657efe46070bbd662bd38db02446f63a68735c804c138b1c14ed0b7'],
+      runtime: ['_next/static/chunks/webpack-44eb741af3072b18.js','44eb741af3072b18ac485c785d7323a0a376363be864653e2f06d6e632e2a838']
+    } : withDomain
       ? {
           ...require('./panel.cjs').panelInputs(),
           canvas: [
@@ -248,7 +252,7 @@ function migrate(root, dest) {
     transform: adapt,
     // A capability marker in the export tells Core the application owns
     // the client. It does not depend on a filename or display language.
-    clientModule: withDomain,
+    clientModule: current || withDomain,
 
     forbidden:
       /0b3546ae896706da|7595a305afed2c65|5e0934e2e769e0c6|629e08ba7241e8e5|1be4f2f873b54a4e|c69c09c24f2079d6|894fc6c4e7235221|5acbe86a1729114d|relayStudio\.palette/,

@@ -254,6 +254,15 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	}
 	config(native, "PUT", `{"xhttp":{}}`, 200)
 	read := func(r *http.Request, path string, out any) int { code, _ := api.TryReadJSON(r, path, out); return code }
+	api.Commands = NativeCommands{Service: &service, Read: read}
+	countPlans := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT count(*) FROM flow_compile_plans").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 	for _, tc := range []struct {
 		path, body string
 		port       int
@@ -271,7 +280,12 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			t.Fatalf("restored graph %d/%d: %v", x, layout, err)
 		}
 		w = httptest.NewRecorder()
-		if !service.DirectCompile(w, fixtureRequest("GET", root+"compile-plan", ""), read) || w.Code != 200 {
+		beforePlans := countPlans()
+		if !api.Handle(w, fixtureRequest("GET", root+"compile-plan", "")) || w.Code != 200 || !strings.Contains(w.Body.String(), "requires_compile") || countPlans() != beforePlans {
+			t.Fatal("reading a missing plan changed draft", w.Code, w.Body)
+		}
+		w = httptest.NewRecorder()
+		if !api.Handle(w, fixtureRequest("POST", root+"compile", "{}")) || w.Code != 200 || countPlans() != beforePlans+1 {
 			t.Fatal("compile-plan", w.Code, w.Body.String())
 		}
 		var plan struct{ ID, Revision, Status string }
@@ -289,7 +303,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			}
 			oldRevision := plan.Revision
 			w = httptest.NewRecorder()
-			if !service.DirectCompile(w, fixtureRequest("GET", root+"compile-plan", ""), read) || w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Revision == oldRevision {
+			if !api.Handle(w, fixtureRequest("POST", root+"compile", "{}")) || w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Revision == oldRevision {
 				t.Fatal("cached plan retained after fingerprint change")
 			}
 			payload, _ = json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
@@ -371,13 +385,16 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	var plan compiledPlanDoc
-	if !service.DirectCompile(w, fixtureRequest("GET", base+"compile-plan", ""), read) || w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Status != "compiled" || len(plan.RelayPaths) != 1 {
+	service.lookupRelay = func(context.Context, string) ([]string, error) { return []string{"1.1.1.1"}, nil }
+	if !api.Handle(w, fixtureRequest("POST", base+"compile", "{}")) || w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Status != "compiled" || len(plan.RelayPaths) != 1 {
 		t.Fatal("relay plan", w.Code, w.Body)
 	}
 	body, _ := json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
 	apply := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		service.SharedTransitApply(w, fixtureRequest("POST", base+"apply", string(body)), read, http.NotFoundHandler())
+		if !api.Handle(w, fixtureRequest("POST", base+"apply", string(body))) {
+			t.Fatal("native Apply not handled")
+		}
 		return w
 	}
 	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='systemd'`)

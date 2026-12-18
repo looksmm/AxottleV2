@@ -342,6 +342,10 @@ func TestDeliveryCacheRequiresCurrentBalancer(t *testing.T) {
 		t.Fatal("reused a plan requiring the client's GOOGLE-GEMINI section")
 	}
 	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}',to_jsonb($1::int)) WHERE id='id'`, directDeliveryVersion)
+	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
+		t.Fatal("accepted missing draft graph")
+	}
+	fixtureSQL(t, db, `INSERT INTO flow_graphs(id,bundle_id,version_id,updated_at) VALUES('g','flow','draft',now()-interval '1 hour')`)
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); !ok {
 		t.Fatal("valid plan not returned")
 	}

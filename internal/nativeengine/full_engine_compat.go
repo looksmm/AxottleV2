@@ -130,10 +130,17 @@ func (a *APIPlane) handleFullEngineCompat(w http.ResponseWriter, r *http.Request
 				a.handleDeleteNodeDomain(w, r, nodeID, parts[2])
 				return true
 			case len(parts) == 3 && parts[1] == "selfsteal" && parts[2] == "existing" && r.Method == http.MethodPut:
-				a.handlePutExistingSelfsteal(w, r, nodeID)
+				if a.HasEngine {
+					return false
+				}
+				a.handleExistingSite(w, r, nodeID)
 				return true
 			case len(parts) == 4 && parts[1] == "selfsteal" && parts[2] == "existing" && parts[3] == "inspect" && r.Method == http.MethodPost:
-				return a.engineOnly(w, r)
+				if a.HasEngine {
+					return false
+				}
+				a.handleExistingSite(w, r, nodeID)
+				return true
 			case parts[1] == "censor-check" || parts[1] == "runtime-probe" || parts[1] == "verify" || parts[1] == "scanner-guard" || parts[1] == "selfsteal" || parts[1] == "enroll":
 				return a.engineOnly(w, r)
 			}
@@ -297,50 +304,92 @@ func (a *APIPlane) handleGlobalSearch(w http.ResponseWriter, r *http.Request) {
 	results := make([]map[string]any, 0)
 	ctx := r.Context()
 
-	if nRows, err := a.db.QueryContext(ctx, `
+	if op.Can("nodes.view") {
+		if nRows, err := a.db.QueryContext(ctx, `
 		SELECT id, name, coalesce(ip,''), coalesce(domain,'')
 		FROM nodes WHERE status <> 'removed' AND ($1 = '' OR project_id = $1)
 		  AND ($2 = '' OR lower(name) LIKE $3 OR lower(coalesce(ip,'')) LIKE $3 OR lower(coalesce(domain,'')) LIKE $3)
-		ORDER BY name ASC LIMIT 10`, pid, q, like); err == nil {
-		for nRows.Next() {
-			var id, name, ip, dom string
-			if nRows.Scan(&id, &name, &ip, &dom) == nil {
+		ORDER BY name ASC LIMIT 10`, pid, q, like); err != nil {
+			storageFailure(w)
+			return
+		} else {
+			for nRows.Next() {
+				var id, name, ip, dom string
+				if err := nRows.Scan(&id, &name, &ip, &dom); err != nil {
+					nRows.Close()
+					storageFailure(w)
+					return
+				}
 				results = append(results, map[string]any{
 					"id": id, "type": "node", "title": name, "subtitle": ip + " " + dom, "href": "/new/nodes/" + id,
 				})
 			}
+			if err := nRows.Err(); err != nil {
+				storageFailure(w)
+				return
+			}
+
+			_ = nRows.Close()
 		}
-		_ = nRows.Close()
 	}
-	if fRows, err := a.db.QueryContext(ctx, `
+
+	if op.Can("connection_units.view") {
+		if fRows, err := a.db.QueryContext(ctx, `
 		SELECT id, name, coalesce(mode,'standalone')
 		FROM connection_bundles WHERE ($1 = '' OR project_id = $1)
 		  AND ($2 = '' OR lower(name) LIKE $3)
-		ORDER BY name ASC LIMIT 10`, pid, q, like); err == nil {
-		for fRows.Next() {
-			var id, name, mode string
-			if fRows.Scan(&id, &name, &mode) == nil {
+		ORDER BY name ASC LIMIT 10`, pid, q, like); err != nil {
+			storageFailure(w)
+			return
+		} else {
+			for fRows.Next() {
+				var id, name, mode string
+				if err := fRows.Scan(&id, &name, &mode); err != nil {
+					fRows.Close()
+					storageFailure(w)
+					return
+				}
 				results = append(results, map[string]any{
 					"id": id, "type": "connection_unit", "title": name, "subtitle": mode, "href": "/new/connection-units/" + id,
 				})
 			}
+			if err := fRows.Err(); err != nil {
+				storageFailure(w)
+				return
+			}
+
+			_ = fRows.Close()
 		}
-		_ = fRows.Close()
 	}
-	if gRows, err := a.db.QueryContext(ctx, `
+
+	if op.Can("connection_units.view") {
+		if gRows, err := a.db.QueryContext(ctx, `
 		SELECT id, name FROM node_groups WHERE ($1 = '' OR project_id = $1 OR project_id IS NULL)
 		  AND ($2 = '' OR lower(name) LIKE $3)
-		ORDER BY name ASC LIMIT 10`, pid, q, like); err == nil {
-		for gRows.Next() {
-			var id, name string
-			if gRows.Scan(&id, &name) == nil {
+		ORDER BY name ASC LIMIT 10`, pid, q, like); err != nil {
+			storageFailure(w)
+			return
+		} else {
+			for gRows.Next() {
+				var id, name string
+				if err := gRows.Scan(&id, &name); err != nil {
+					gRows.Close()
+					storageFailure(w)
+					return
+				}
 				results = append(results, map[string]any{
 					"id": id, "type": "node_group", "title": name, "subtitle": "Транзитный пул", "href": "/new/connection-units/" + id + "?kind=transit_pool",
 				})
 			}
+			if err := gRows.Err(); err != nil {
+				storageFailure(w)
+				return
+			}
+
+			_ = gRows.Close()
 		}
-		_ = gRows.Close()
 	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"results": results, "items": results})
 }
@@ -502,44 +551,8 @@ func (a *APIPlane) handleDeleteNodeDomain(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": domID})
 }
 
-func (a *APIPlane) handlePutExistingSelfsteal(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if !op.Can("nodes.operate") {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
-		return
-	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
-		writeJSON(w, code, map[string]string{"error": "node unavailable"})
-		return
-	}
-	var req struct {
-		Service string `json:"service"`
-		Path    string `json:"path"`
-		Label   string `json:"label"`
-	}
-	if err := decodeJSONLimit(r, &req, 16<<10); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
-		return
-	}
-	rev := randomHex(8)
-	_, err := a.db.ExecContext(r.Context(), `
-		INSERT INTO node_existing_selfsteal (node_id, service, path, label, revision, valid, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, true, now(), now())
-		ON CONFLICT (node_id) DO UPDATE SET service = EXCLUDED.service, path = EXCLUDED.path, label = EXCLUDED.label, revision = EXCLUDED.revision, updated_at = now()`,
-		nodeID, req.Service, req.Path, req.Label, rev,
-	)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "save failed"})
-		return
-	}
-	a.handleGetNodeExistingSelfsteal(w, r, nodeID)
-}
-
 func (a *APIPlane) handleMuteIncident(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.manage")
 	if !ok {
 		return
 	}

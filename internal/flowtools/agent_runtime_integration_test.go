@@ -12,7 +12,7 @@ import (
 
 // Exercise the actual agent protocol. No trigger supplies the task result.
 func TestNativeAgentReports(t *testing.T) {
-	db := engineFixture(t, "nodes agents node_current_status node_network_state node_ips agent_tasks abuse_qos_overrides")
+	db := engineFixture(t, "nodes agents node_current_status node_metrics node_network_state node_ips agent_tasks abuse_qos_overrides")
 	const token = "test-node-registered-agent"
 	hash, err := bcrypt.GenerateFromPassword([]byte(token), bcrypt.MinCost)
 	if err != nil {
@@ -40,6 +40,17 @@ func TestNativeAgentReports(t *testing.T) {
 	}
 	call("POST", "heartbeat", `{"can_collect_logs":true,"has_docker":true,"has_systemd":false,"decoy_verify_multi_endpoint":false,"capabilities":{"decoy_shared_subscription_route":true,"decoy_shared_statuspage_route":false}}`, 200)
 	check("select (capabilities_json->>'has_systemd')||'/'||(capabilities_json->>'decoy_shared_subscription_route')||'/'||(capabilities_json->>'decoy_verify_multi_endpoint') from agents", "false/true/false")
+	fixtureSQL(t, db, `UPDATE node_current_status SET health_status='degraded'`)
+	call("POST", "heartbeat", `{}`, 200)
+	check("SELECT health_status FROM node_current_status", "degraded")
+	call("POST", "metrics", `{"cpu_percent":5,"mem_total_bytes":100,"mem_used_bytes":25}`, 200)
+	check("SELECT mem_percent::int::text FROM node_current_status", "25")
+	fixtureSQL(t, db, `ALTER TABLE node_current_status RENAME TO status_unavailable`)
+	call("POST", "heartbeat", `{"hostname":"rolledback"}`, 503)
+	call("POST", "metrics", `{"cpu_percent":20}`, 503)
+	check("SELECT count(*)::text FROM agents WHERE hostname='rolledback'", "0")
+	check("SELECT count(*)::text FROM node_metrics", "1")
+	fixtureSQL(t, db, `ALTER TABLE status_unavailable RENAME TO node_current_status`)
 	fixtureSQL(t, db, `INSERT INTO abuse_qos_overrides(id,user_uuid,node_id,rate_kbps,expires_at) VALUES
  ('mine','user1','node',1000,now()+interval '1 hour'),('other','user2','node2',2000,NULL),('expired','user3','node',500,now()-interval '1 hour')`)
 	overrides := call("GET", "qos-overrides", "", 200)

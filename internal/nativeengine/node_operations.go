@@ -240,7 +240,7 @@ func (a *APIPlane) handleListProjectNodes(w http.ResponseWriter, r *http.Request
 }
 
 func (a *APIPlane) handleCreateNodeEvent(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "nodes.operate")
 	if !ok {
 		return
 	}
@@ -287,7 +287,7 @@ func (a *APIPlane) handleCreateNodeEvent(w http.ResponseWriter, r *http.Request,
 }
 
 func (a *APIPlane) handleGetNodeGeoAssetState(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "geo_assets.view", "geo_assets.manage", "nodes.view")
 	if !ok {
 		return
 	}
@@ -414,7 +414,7 @@ func matchDomainAddresses(addresses []string, expected map[string]bool) (string,
 }
 
 func (a *APIPlane) handleCheckNodeDomainDNS(w http.ResponseWriter, r *http.Request, nodeID, domID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "nodes.operate")
 	if !ok {
 		return
 	}
@@ -507,7 +507,7 @@ func (a *APIPlane) handleCheckNodeDomainDNS(w http.ResponseWriter, r *http.Reque
 }
 
 func (a *APIPlane) handleInspectNodeDomainCert(w http.ResponseWriter, r *http.Request, nodeID, domID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "nodes.operate")
 	if !ok {
 		return
 	}
@@ -755,7 +755,7 @@ func (a *APIPlane) handleDeleteNodeAddress(w http.ResponseWriter, r *http.Reques
 }
 
 func (a *APIPlane) handleListNodeEnrollmentTokens(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "nodes.operate")
 	if !ok {
 		return
 	}
@@ -767,22 +767,33 @@ func (a *APIPlane) handleListNodeEnrollmentTokens(w http.ResponseWriter, r *http
 		SELECT id, coalesce(token_prefix,''), expires_at, used_at, coalesce(created_by,''), coalesce(role,'node'), created_at
 		FROM agent_enrollment_tokens WHERE node_id = $1 ORDER BY created_at DESC LIMIT 20`, nodeID)
 	list := make([]map[string]any, 0)
-	if err == nil {
+	if err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, prefix, createdBy, role string
 			var exp, cr time.Time
 			var used sql.NullTime
-			if rows.Scan(&id, &prefix, &exp, &used, &createdBy, &role, &cr) == nil {
-				item := map[string]any{
-					"id": id, "node_id": nodeID, "token_prefix": prefix, "expires_at": exp,
-					"created_by": createdBy, "role": role, "created_at": cr, "used": used.Valid,
-				}
-				if used.Valid {
-					item["used_at"] = used.Time
-				}
-				list = append(list, item)
+			if err := rows.Scan(&id, &prefix, &exp, &used, &createdBy, &role, &cr); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			item := map[string]any{
+				"id": id, "node_id": nodeID, "token_prefix": prefix, "expires_at": exp,
+				"created_by": createdBy, "role": role, "created_at": cr, "used": used.Valid,
+			}
+			if used.Valid {
+				item["used_at"] = used.Time
+			}
+			list = append(list, item)
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -810,12 +821,24 @@ func (a *APIPlane) handleListNodeAgentQueue(w http.ResponseWriter, r *http.Reque
 		WHERE node_id = $1 AND status IN ('pending','leased','running')
 		ORDER BY created_at ASC LIMIT 50`, nodeID)
 	list := make([]map[string]any, 0)
-	if err == nil {
+	if err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
-			if item, err := scanTaskRow(rows, nodeID); err == nil && (canSeeSecurity(op) || !securityTask(item)) {
+			if item, err := scanTaskRow(rows, nodeID); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
+			} else if canSeeSecurity(op) || !securityTask(item) {
 				list = append(list, item)
 			}
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -917,7 +940,7 @@ func (a *APIPlane) handleNodeScannerGuardAction(w http.ResponseWriter, r *http.R
 }
 
 func (a *APIPlane) handleVerifyDecoyDeployment(w http.ResponseWriter, r *http.Request, depID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "selfsteal.manage")
 	if !ok {
 		return
 	}

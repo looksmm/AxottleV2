@@ -82,13 +82,30 @@ func RelayTopology(blocks []GraphBlock, edges []GraphEdge) (RelayPaths, string, 
 	byID := map[string]GraphBlock{}
 	incoming, outgoing := map[string][]GraphEdge{}, map[string][]GraphEdge{}
 	assignments := map[string]int{}
+	roots := 0
+	first := ""
 	for _, b := range blocks {
+		if b.Type == RelayBlock {
+			first = b.ID
+			break
+		}
+	}
+	for _, b := range blocks {
+		if b.ID == "" || byID[b.ID].ID != "" {
+			return nil, first, "Проверьте идентификаторы блоков."
+		}
+		if b.Type == "gateway_root" {
+			roots++
+		}
 		byID[b.ID] = b
 		if b.Type == "entry_node" {
 			for _, id := range assigned(b) {
 				assignments[id]++
 			}
 		}
+	}
+	if roots != 1 {
+		return nil, first, "Для ретранслятора нужна одна точка выдачи."
 	}
 	for _, e := range edges {
 		incoming[e.TargetBlockID] = append(incoming[e.TargetBlockID], e)
@@ -100,6 +117,9 @@ func RelayTopology(blocks []GraphBlock, edges []GraphEdge) (RelayPaths, string, 
 		if b.Type != RelayBlock {
 			continue
 		}
+		if err := ValidateRelayDraft(b.Data); err != nil {
+			return nil, b.ID, err.Error()
+		}
 		if b.Data["relay_id"] == nil || b.Data["relay_id"] == "" {
 			return nil, b.ID, "Откройте свойства ретранслятора и выберите сервер и порт."
 		}
@@ -108,7 +128,7 @@ func RelayTopology(blocks []GraphBlock, edges []GraphEdge) (RelayPaths, string, 
 			return nil, b.ID, "Соедините шлюз с ретранслятором, а ретранслятор с одним входом."
 		}
 		for _, e := range []GraphEdge{in[0], out[0]} {
-			if e.Condition["route_mode"] == "conditions" {
+			if !plainRelayEdge(e) {
 				return nil, b.ID, "На связях TCP-ретранслятора нельзя задавать условия маршрутизации."
 			}
 		}
@@ -134,6 +154,18 @@ func RelayTopology(blocks []GraphBlock, edges []GraphEdge) (RelayPaths, string, 
 		seen[target] = true
 		paths = append(paths, p)
 	}
+	for _, p := range paths {
+		entry := byID[p.Entry]
+		ids := assigned(entry)
+		if raw, ok := entry.Data["assigned_node_ids"].([]any); ok && len(raw) != len(ids) {
+			return nil, p.Block, "Проверьте список нод входа."
+		}
+		for _, id := range ids {
+			if !seen[id] {
+				return nil, p.Block, "У части нод входа нет ретранслятора. Выделите прямой вход отдельным блоком."
+			}
+		}
+	}
 	return paths, "", ""
 }
 
@@ -143,12 +175,15 @@ func (paths RelayPaths) Match(options []tcprelay.Binding) (map[string]tcprelay.B
 	}
 	byID := map[string]tcprelay.Binding{}
 	for _, o := range options {
+		if _, exists := byID[o.ID]; exists {
+			return nil, paths[0].Block
+		}
 		byID[o.ID] = o
 	}
 	result := map[string]tcprelay.Binding{}
 	for _, p := range paths {
 		o, ok := byID[p.Relay]
-		if !ok || o.Target != p.Target || o.Backend != p.Backend || !o.Valid() {
+		if !ok || result[p.Target].ID != "" || o.Target != p.Target || o.Backend != p.Backend || !o.Valid() {
 			return nil, p.Block
 		}
 		result[p.Target] = o
@@ -201,6 +236,8 @@ func ProjectRelays(flow string, blocks []GraphBlock, edges []GraphEdge, legacy R
 	if err != nil {
 		return nil, nil, err
 	}
+	blocks = slices.Clone(blocks)
+	edges = slices.Clone(edges)
 	var targets []string
 	for k := range pairs {
 		targets = append(targets, k)
@@ -299,4 +336,50 @@ func RestoreRelays(ctx context.Context, tx *sql.Tx, flow, plan string, blocks []
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE axottle_flow_configurator SET tcp_relays='',updated_at=now() WHERE bundle_id=$1 AND tcp_relays<>''`, flow)
 	return err
+}
+
+// A new block can be placed before its listener is chosen. Once bound, the
+// target is part of the reference: a reconfigured relay must not silently
+// redirect a published Flow. Credentials and network parameters live on nodes.
+func ValidateRelayDraft(data map[string]any) error {
+	for key, value := range data {
+		s, ok := value.(string)
+		if !ok || key != "relay_id" && key != "target_id" && key != "backend" && key != "name" || key == "name" && len([]rune(s)) > 120 {
+			return fmt.Errorf("Недопустимый параметр ретранслятора.")
+		}
+	}
+	id, _ := data["relay_id"].(string)
+	target, _ := data["target_id"].(string)
+	backend, _ := data["backend"].(string)
+	if backend != "" && !tcprelay.Backend(backend).Valid() {
+		return fmt.Errorf("Неизвестная служба ретранслятора.")
+	}
+	if id == "" && target == "" && backend != "" {
+		return nil
+	}
+	if !relayID.MatchString(id) || !relayID.MatchString(target) || id == target {
+		return fmt.Errorf("Проверьте привязку ретранслятора к мосту.")
+	}
+	return nil
+}
+func plainRelayEdge(e GraphEdge) bool {
+	if e.EdgeType != "" && e.EdgeType != "flow" {
+		return false
+	}
+	for k, v := range e.Condition {
+		switch k {
+		case "route_mode":
+			if v != "" && v != "all" {
+				return false
+			}
+		case "priority":
+		case "conditions":
+			if val, ok := v.([]any); !ok || len(val) > 0 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }

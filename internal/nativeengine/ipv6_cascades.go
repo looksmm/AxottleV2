@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // IPv6SourceNode describes one upstream source node feeding a cascade bridge.
@@ -157,15 +159,20 @@ func blockPort(data, parent map[string]any) int {
 }
 
 type flowIPv6State struct {
-	flowID   string
-	flowName string
-	projID   string
-	graphID  string
-	blocks   []flowBlockRow
-	edges    []flowEdgeRow
-	groups   map[string]*poolGraphRow
-	nodes    map[string]*nodeNetInfo
-	bridges  []IPv6Bridge
+	flowID       string
+	flowName     string
+	projID       string
+	graphID      string
+	draftID      string
+	graphUpdated time.Time
+	layout       json.RawMessage
+	graphBlocks  []flowconfig.GraphBlock
+	graphEdges   []flowconfig.GraphEdge
+	blocks       []flowBlockRow
+	edges        []flowEdgeRow
+	groups       map[string]*poolGraphRow
+	nodes        map[string]*nodeNetInfo
+	bridges      []IPv6Bridge
 }
 
 type flowBlockRow struct {
@@ -185,67 +192,57 @@ type poolGraphRow struct {
 	name       string
 	graph      map[string]any
 	enabledIDs map[string]bool
+	updated    time.Time
 }
 
-func (a *APIPlane) loadNodeNetInfoMap(ctx context.Context, ids []string) map[string]*nodeNetInfo {
+func (a *APIPlane) loadNodeNetInfoMap(ctx context.Context, project string, ids []string) (map[string]*nodeNetInfo, error) {
 	out := map[string]*nodeNetInfo{}
-	for _, id := range ids {
-		if id == "" || out[id] != nil {
-			continue
-		}
-		info := &nodeNetInfo{}
-		var name, ip, cc, locRaw string
-		if err := a.db.QueryRowContext(ctx, `
-			SELECT coalesce(name,''), coalesce(ip,''), coalesce(country_code,''), coalesce(location_json::text,'{}')
-			FROM nodes WHERE id = $1`, id,
-		).Scan(&name, &ip, &cc, &locRaw); err == nil {
-			info.name = name
-			info.primaryIP = ip
-			cc = strings.ToUpper(strings.TrimSpace(cc))
-			if cc == "" {
-				loc := map[string]any{}
-				_ = json.Unmarshal([]byte(locRaw), &loc)
-				if v := strings.ToUpper(strings.TrimSpace(strField(loc, "country_code"))); len(v) == 2 {
-					cc = v
-				} else if inferred := inferCountryFromName(name); inferred != "" {
-					cc = inferred
-				}
-			}
-			info.countryCode = cc
-		}
-		if info.name == "" {
-			info.name = id
-		}
-		rows, err := a.db.QueryContext(ctx, `
-			SELECT ip, family, present, standby
-			FROM node_ips WHERE node_id = $1
-			ORDER BY is_primary DESC, ip ASC`, id)
-		if err == nil {
-			for rows.Next() {
-				var rawIP, fam string
-				var present, standby bool
-				if rows.Scan(&rawIP, &fam, &present, &standby) == nil && present && !standby {
-					if fam == "v6" && isPublicGlobalV6(rawIP) {
-						norm := normalizeIPStr(rawIP)
-						if !slices.Contains(info.v6, norm) {
-							info.v6 = append(info.v6, norm)
-						}
-					} else if fam == "v4" && isPublicGlobalV4(rawIP) {
-						norm := normalizeIPStr(rawIP)
-						if !slices.Contains(info.v4, norm) {
-							info.v4 = append(info.v4, norm)
-						}
-					}
-				}
-			}
-			_ = rows.Close()
-		}
-		if len(info.v4) == 0 && isPublicGlobalV4(info.primaryIP) {
-			info.v4 = append(info.v4, normalizeIPStr(info.primaryIP))
-		}
-		out[id] = info
+	if len(ids) == 0 {
+		return out, nil
 	}
-	return out
+	rows, err := a.db.QueryContext(ctx, `SELECT n.id,coalesce(n.name,''),coalesce(n.ip,''),coalesce(nullif(n.country_code,''),n.location_json->>'country_code',''),coalesce(i.ip::text,''),coalesce(i.family,'')
+ FROM nodes n LEFT JOIN node_ips i ON i.node_id=n.id AND i.present AND NOT i.standby
+ WHERE n.project_id=$1 AND n.id=ANY($2::text[])
+ ORDER BY n.id,i.is_primary DESC,i.ip`, project, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, primary, cc, ip, fam string
+		if err = rows.Scan(&id, &name, &primary, &cc, &ip, &fam); err != nil {
+			return nil, err
+		}
+		info := out[id]
+		if info == nil {
+			cc = strings.ToUpper(strings.TrimSpace(cc))
+			if len(cc) != 2 {
+				cc = inferCountryFromName(name)
+			}
+			if name == "" {
+				name = id
+			}
+			info = &nodeNetInfo{name: name, primaryIP: primary, countryCode: cc}
+			out[id] = info
+		}
+		ip, _, _ = strings.Cut(ip, "/")
+		ip = normalizeIPStr(ip)
+		if fam == "v6" && isPublicGlobalV6(ip) && !slices.Contains(info.v6, ip) {
+			info.v6 = append(info.v6, ip)
+		}
+		if fam == "v4" && isPublicGlobalV4(ip) && !slices.Contains(info.v4, ip) {
+			info.v4 = append(info.v4, ip)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, info := range out {
+		if len(info.v4) == 0 && isPublicGlobalV4(info.primaryIP) {
+			info.v4 = []string{normalizeIPStr(info.primaryIP)}
+		}
+	}
+	return out, nil
 }
 
 func (a *APIPlane) loadFlowIPv6State(ctx context.Context, flowID, edgeFilter string) (*flowIPv6State, error) {
@@ -254,87 +251,41 @@ func (a *APIPlane) loadFlowIPv6State(ctx context.Context, flowID, edgeFilter str
 		return nil, err
 	}
 	draftVer := strField(doc, "draft_version_id")
-	var graphID string
-	err = a.db.QueryRowContext(ctx, `
-		SELECT id FROM flow_graphs
-		WHERE bundle_id = $1 AND ($2 = '' OR version_id = $2)
-		ORDER BY updated_at DESC LIMIT 1`, flowID, draftVer,
-	).Scan(&graphID)
+	st := &flowIPv6State{flowID: flowID, flowName: strField(doc, "name"), projID: projID, draftID: draftVer, groups: map[string]*poolGraphRow{}}
+	err = a.db.QueryRowContext(ctx, `SELECT id,updated_at,coalesce(layout_json,'{}') FROM flow_graphs WHERE bundle_id=$1 AND version_id=$2 ORDER BY updated_at DESC LIMIT 1`, flowID, draftVer).Scan(&st.graphID, &st.graphUpdated, &st.layout)
 	if err != nil {
-		err = a.db.QueryRowContext(ctx, `
-			SELECT id FROM flow_graphs WHERE bundle_id = $1 ORDER BY updated_at DESC LIMIT 1`, flowID,
-		).Scan(&graphID)
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
-
-	st := &flowIPv6State{
-		flowID:   flowID,
-		flowName: strField(doc, "name"),
-		projID:   projID,
-		graphID:  graphID,
-		groups:   map[string]*poolGraphRow{},
-	}
-
-	bRows, err := a.db.QueryContext(ctx, `
-		SELECT id, type, coalesce(data_json::text,'{}')
-		FROM flow_blocks WHERE graph_id = $1 ORDER BY id ASC`, graphID)
+	st.graphBlocks, st.graphEdges, err = flowconfig.ReadGraph(ctx, a.db, flowID, st.graphID)
 	if err != nil {
 		return nil, err
 	}
 	byID := map[string]flowBlockRow{}
-	poolIDs := map[string]bool{}
-	for bRows.Next() {
-		var bid, btyp, raw string
-		if bRows.Scan(&bid, &btyp, &raw) == nil {
-			data := map[string]any{}
-			_ = json.Unmarshal([]byte(raw), &data)
-			row := flowBlockRow{id: bid, typ: btyp, data: data}
-			st.blocks = append(st.blocks, row)
-			byID[bid] = row
-			if gid := strField(data, "node_group_id"); gid != "" {
-				poolIDs[gid] = true
-			}
-		}
-	}
-	_ = bRows.Close()
-
-	eRows, err := a.db.QueryContext(ctx, `
-		SELECT id, source_block_id, target_block_id
-		FROM flow_edges WHERE graph_id = $1 ORDER BY id ASC`, graphID)
-	if err != nil {
-		return nil, err
-	}
-	for eRows.Next() {
-		var eid, src, dst string
-		if eRows.Scan(&eid, &src, &dst) == nil {
-			st.edges = append(st.edges, flowEdgeRow{id: eid, src: src, dst: dst})
-		}
-	}
-	_ = eRows.Close()
-
-	for gid := range poolIDs {
-		var name, gRaw string
-		if err := a.db.QueryRowContext(ctx, `SELECT name, coalesce(graph_json::text,'{}') FROM node_groups WHERE id = $1`, gid).Scan(&name, &gRaw); err != nil {
+	for _, b := range st.graphBlocks {
+		row := flowBlockRow{id: b.ID, typ: b.Type, data: b.Data}
+		byID[b.ID] = row
+		st.blocks = append(st.blocks, row)
+		gid := strField(b.Data, "node_group_id")
+		if gid == "" || st.groups[gid] != nil {
 			continue
 		}
-		g := map[string]any{"blocks": []any{}, "edges": []any{}, "layout": map[string]any{}}
-		_ = json.Unmarshal([]byte(gRaw), &g)
-		enabled := map[string]bool{}
-		mRows, err := a.db.QueryContext(ctx, `SELECT node_id FROM node_group_members WHERE group_id = $1 AND enabled = true AND drained = false`, gid)
-		if err == nil {
-			for mRows.Next() {
-				var nid string
-				if mRows.Scan(&nid) == nil && nid != "" {
-					enabled[nid] = true
-				}
-			}
-			_ = mRows.Close()
+		pg := &poolGraphRow{id: gid, enabledIDs: map[string]bool{}}
+		var raw, members []byte
+		if err = a.db.QueryRowContext(ctx, `SELECT g.name,g.updated_at,coalesce(g.graph_json,'{}'),coalesce((SELECT jsonb_object_agg(m.node_id,true) FROM node_group_members m WHERE m.group_id=g.id AND m.enabled AND NOT m.drained),'{}')
+ FROM node_groups g WHERE g.id=$1 AND g.project_id=$2`, gid, projID).Scan(&pg.name, &pg.updated, &raw, &members); err != nil {
+			return nil, err
 		}
-		st.groups[gid] = &poolGraphRow{id: gid, name: name, graph: g, enabledIDs: enabled}
+		if err = json.Unmarshal(raw, &pg.graph); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(members, &pg.enabledIDs); err != nil {
+			return nil, err
+		}
+		st.groups[gid] = pg
 	}
-
+	for _, e := range st.graphEdges {
+		st.edges = append(st.edges, flowEdgeRow{id: e.ID, src: e.SourceBlockID, dst: e.TargetBlockID})
+	}
 	// Collect all referenced node IDs for network lookup.
 	allNodeIDs := map[string]bool{}
 	collectBlockNodes := func(b flowBlockRow) []struct {
@@ -443,7 +394,10 @@ func (a *APIPlane) loadFlowIPv6State(ctx context.Context, flowID, edgeFilter str
 	for id := range allNodeIDs {
 		nodeIDSlice = append(nodeIDSlice, id)
 	}
-	st.nodes = a.loadNodeNetInfoMap(ctx, nodeIDSlice)
+	st.nodes, err = a.loadNodeNetInfoMap(ctx, projID, nodeIDSlice)
+	if err != nil {
+		return nil, err
+	}
 
 	seenKeys := map[string]bool{}
 	for _, lk := range links {
@@ -776,7 +730,7 @@ func (a *APIPlane) handleGetFlowIPv6Cascades(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to inspect IPv6 cascades"})
 		return
 	}
-	if st.projID != "" && !op.CanAccessProject(st.projID) {
+	if st.projID == "" || !op.allowsResource(r, st.projID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
@@ -826,7 +780,7 @@ func (a *APIPlane) handleUpdateFlowIPv6Cascades(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to load flow cascades"})
 		return
 	}
-	if st.projID != "" && !op.CanAccessProject(st.projID) {
+	if st.projID == "" || !op.allowsResource(r, st.projID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
@@ -943,35 +897,14 @@ func (a *APIPlane) handleUpdateFlowIPv6Cascades(w http.ResponseWriter, r *http.R
 		}
 		defer tx.Rollback()
 
-		for bid, data := range flowBlockUpdates {
-			raw, _ := json.Marshal(data)
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE flow_blocks SET data_json = $2::jsonb WHERE id = $1 AND graph_id = $3`,
-				bid, string(raw), st.graphID,
-			); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update flow block"})
-				return
+		if err = saveIPv6Draft(ctx, tx, st, flowBlockUpdates, dirtyGroups); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				writeJSON(w, 409, map[string]string{"error": "Схема или пул изменились. Обновите редактор."})
+			} else {
+				storageFailure(w)
 			}
+			return
 		}
-		for gid := range dirtyGroups {
-			pg := st.groups[gid]
-			raw, _ := json.Marshal(pg.graph)
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE node_groups SET graph_json = $2::jsonb, updated_at = now() WHERE id = $1`,
-				gid, string(raw),
-			); err != nil {
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update transit pool"})
-				return
-			}
-		}
-		_, _ = tx.ExecContext(ctx, `UPDATE flow_graphs SET updated_at = now() WHERE id = $1`, st.graphID)
-		_, _ = tx.ExecContext(ctx, `
-			UPDATE connection_bundles
-			SET status = CASE WHEN status = 'applied' THEN 'ready_to_apply' ELSE status END,
-			    work_state = 'draft_saved',
-			    updated_at = now()
-			WHERE id = $1`, flowID)
-
 		if err := tx.Commit(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to commit IPv6 changes"})
 			return
@@ -996,4 +929,54 @@ func (a *APIPlane) handleUpdateFlowIPv6Cascades(w http.ResponseWriter, r *http.R
 		"summary":   summarizeIPv6Bridges(refreshed.bridges),
 		"bridges":   refreshed.bridges,
 	})
+}
+
+// Apply bulk edits to the exact draft that was inspected. Keep the version
+// snapshot identical to the graph so discard and rollback use the same data.
+func saveIPv6Draft(ctx context.Context, tx *sql.Tx, st *flowIPv6State, changes map[string]map[string]any, groups map[string]bool) error {
+	var locked string
+	if err := tx.QueryRowContext(ctx, `SELECT g.id FROM connection_bundles b JOIN flow_graphs g ON g.bundle_id=b.id AND g.version_id=b.draft_version_id
+ WHERE b.id=$1 AND b.project_id=$2 AND g.id=$3 AND g.version_id=$4 AND g.updated_at=$5 AND g.version_id IS DISTINCT FROM b.active_version_id FOR UPDATE OF b,g`, st.flowID, st.projID, st.graphID, st.draftID, st.graphUpdated).Scan(&locked); err != nil {
+		return err
+	}
+	gids := make([]string, 0, len(groups))
+	for id := range groups {
+		gids = append(gids, id)
+	}
+	slices.Sort(gids)
+	for _, id := range gids {
+		pg := st.groups[id]
+		raw, err := json.Marshal(pg.graph)
+		if err != nil {
+			return err
+		}
+		if err = tx.QueryRowContext(ctx, `UPDATE node_groups SET graph_json=$1,updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id=$2 AND project_id=$3 AND updated_at=$4 RETURNING id`, raw, id, st.projID, pg.updated).Scan(&locked); err != nil {
+			return err
+		}
+	}
+	if len(changes) > 0 {
+		for i, b := range st.graphBlocks {
+			if data, ok := changes[b.ID]; ok {
+				st.graphBlocks[i].Data = data
+			}
+		}
+		if err := normalizeGraph(st.graphBlocks, st.graphEdges); err != nil {
+			return err
+		}
+		if err := replaceDraft(ctx, tx, st.projID, st.flowID, st.graphID, st.graphBlocks, st.graphEdges); err != nil {
+			return err
+		}
+		snap, err := json.Marshal(map[string]any{"layout": st.layout, "blocks": st.graphBlocks, "edges": st.graphEdges, "relay_graph_version": 1})
+		if err != nil {
+			return err
+		}
+		if err = tx.QueryRowContext(ctx, `UPDATE connection_bundle_versions SET graph_snapshot_json=$1 WHERE id=$2 AND bundle_id=$3 RETURNING id`, snap, st.draftID, st.flowID).Scan(&locked); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE flow_graphs SET updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id=$1`, st.graphID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE connection_bundles SET status=CASE WHEN status='applied' THEN 'ready_to_apply' ELSE status END,work_state='dirty',updated_at=clock_timestamp() WHERE id=$1`, st.flowID)
+	return err
 }

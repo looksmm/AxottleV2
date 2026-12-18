@@ -134,6 +134,8 @@ func New(cfg Config) (*Server, error) {
 		s.apiPlane.FlowRemoval = s.localReality.RemoveFlow
 		s.apiPlane.HasEngine = s.engine != nil
 		if s.engine == nil {
+			s.apiPlane.PointJSON = s.pointJSON
+			s.apiPlane.Commands = flowtools.NativeCommands{Service: &s.localReality, Read: s.readJSON}
 			build, revision := flowtools.AgentBuild()
 			s.apiPlane.StartNodeInstalls(mCtx, os.Getenv("AXOTTLE_PUBLIC_URL"), build, revision)
 			s.apiPlane.StartFranchises(mCtx)
@@ -476,9 +478,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/tasks/sync") {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
 		}
-		if s.engine == nil && s.localReality.PoolRollout(w, request, s.readJSON) {
-			return
-		}
 		if s.apiPlane.Handle(w, request) {
 			return
 		}
@@ -510,7 +509,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.agentPolicies.Serve(w, request, s.readJSON)
 		return
 	}
-	if hasBackend && strings.HasPrefix(r.URL.Path, "/api/v1/connection-units/") {
+	if s.engine != nil && strings.HasPrefix(r.URL.Path, "/api/v1/connection-units/") {
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/connection-units/"); ok {
 			parts := strings.Split(rest, "/")
 			if len(parts) >= 2 && len(parts) <= 3 && parts[1] == "xray-json" {
@@ -542,7 +541,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			flowtools.ApplyOutcome(w, request, s.readJSON, receipt)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/v1/flow-tools/xray-json/") {
+		if s.engine != nil && strings.HasPrefix(r.URL.Path, "/api/v1/flow-tools/xray-json/") {
 			flowtools.PointJSON(w, request, s.readJSON, s.pointJSON)
 			return
 		}
@@ -600,16 +599,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine == nil {
-		if flowtools.CompileResource(request) != "" && s.localReality.DirectCompile(w, request, s.readJSON) {
-			return
-		}
-		if enginebridge.IsFlowApply(request) && s.database != nil {
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(9 * time.Minute))
-			s.localReality.SharedTransitApply(w, request, s.readJSON, http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
-				http.Error(rw, "Unsupported Flow topology in standalone mode", http.StatusNotImplemented)
-			}))
-			return
-		}
 		if s.staticUI != nil && !strings.HasPrefix(r.URL.Path, "/api/") && !strings.HasPrefix(r.URL.Path, "/agent/") {
 			s.staticUI.ServeHTTP(w, request)
 			return

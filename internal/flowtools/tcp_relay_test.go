@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/looksmm/axottle/internal/flowconfig"
@@ -88,12 +89,36 @@ func TestNativeRelayCompiler(t *testing.T) {
 		func(v *dcCompileInput) { v.Edges[len(v.Edges)-1].TargetBlockID = "pool-ai" },
 		func(v *dcCompileInput) { v.Edges = append(v.Edges, v.Edges[len(v.Edges)-1]) },
 		func(v *dcCompileInput) { v.RelayOptions = nil },
+		func(v *dcCompileInput) { v.Blocks = append(v.Blocks, dcBlock{ID: "gw2", Type: "gateway_root"}) },
+		func(v *dcCompileInput) { v.Edges[0].EdgeType = "branch" },
+		func(v *dcCompileInput) { v.Edges[0].Condition = map[string]any{"conditions": []any{"x"}} },
+		func(v *dcCompileInput) { v.Edges[0].Condition = map[string]any{"route_mode": "unsupported"} },
+		func(v *dcCompileInput) { v.Blocks = append(v.Blocks, v.Blocks[len(v.Blocks)-1]) },
+		func(v *dcCompileInput) { v.RelayOptions = append(v.RelayOptions, v.RelayOptions[0]) },
+		func(v *dcCompileInput) {
+			for i := range v.Blocks {
+				if v.Blocks[i].ID == "entry-1" {
+					v.Blocks[i].Data["assigned_node_ids"] = []any{target, "node-ne1"}
+				}
+			}
+		},
+		func(v *dcCompileInput) {
+			for i := range v.Blocks {
+				if v.Blocks[i].ID == "entry-1" {
+					v.Blocks[i].Data["assigned_node_ids"] = []any{target, 42}
+				}
+			}
+		},
 		func(v *dcCompileInput) { v.RelayOptions[0].Backend = "systemd" },
 		func(v *dcCompileInput) { v.RelayOptions[0].Target = "node-ne1" },
 		func(v *dcCompileInput) { v.Configurator.Relays = `{"node-ru5":"other"}` },
 		func(v *dcCompileInput) { v.Blocks = []dcBlock{v.Blocks[len(v.Blocks)-1]} },
 	} {
 		v := in
+		v.Blocks = append([]dcBlock(nil), in.Blocks...)
+		for i, b := range v.Blocks {
+			v.Blocks[i].Data = cloneMap(b.Data)
+		}
 		v.Edges = append([]dcEdge(nil), in.Edges...)
 		v.RelayOptions = []tcprelay.Binding{pair}
 		change(&v)
@@ -214,18 +239,16 @@ func TestRelayGraphRoundTripPostgres(t *testing.T) {
 			t.Fatal(b)
 		}
 	}
-	choices := func(q string) int {
-		var v struct {
-			Options []tcprelay.Binding `json:"relay_options"`
-		}
-		reply := call("GET", "configurator"+q, "", nil, 200)
-		if err := json.Unmarshal(reply.Body.Bytes(), &v); err != nil {
-			t.Fatal(err)
-		}
-		return len(v.Options)
+	var inventory struct {
+		Options []tcprelay.Binding `json:"listeners"`
+		CanEdit bool               `json:"can_edit"`
+		Project string             `json:"project_id"`
 	}
-	if a, b := choices(""), choices("?relay_scope=project"); a != 0 || b != 1 {
-		t.Fatal("inspector should offer project listeners before an entry is assigned")
+	if err := json.Unmarshal(call("GET", "resources", "", nil, 200).Body.Bytes(), &inventory); err != nil || !inventory.CanEdit || inventory.Project != "project" || len(inventory.Options) != 1 || inventory.Options[0].ID != "relay" {
+		t.Fatal("project resources", err, inventory)
+	}
+	if strings.Contains(call("GET", "configurator?relay_scope=project", "", nil, 200).Body.String(), "relay_options") {
+		t.Fatal("configurator is not a resource store")
 	}
 	fail := func(id string) {
 		t.Helper()

@@ -80,17 +80,8 @@ func (s *LocalReality) DirectCompile(w http.ResponseWriter, r *http.Request, rea
 	// version directly from Postgres without triggering live node checks.
 	raw, ok := loadLatestCompilePlanJSON(r.Context(), s.Database, project, flow)
 	if !ok {
-		// If no plan has been persisted yet, compile on demand if supported.
-		compiled, handled, err := s.compileFlowFromDB(r, read, project, flow)
-		if !handled {
-			return false
-		}
-		if err != nil {
-			log.Printf("direct-compile failed for flow=%s: %v", flow, err)
-			response(w, http.StatusServiceUnavailable, map[string]string{"error": "Не удалось собрать план Flow. Проверьте настройки конфигуратора."})
-			return true
-		}
-		raw = compiled
+		// The paired adapter delegates cache misses to its read endpoint.
+		return false
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -132,16 +123,26 @@ func directCanvasIssues(raw []byte) []byte {
 }
 
 func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow string) ([]byte, bool) {
+	raw, ok, _ := readCompilePlan(ctx, db, project, flow)
+	return raw, ok
+}
+
+// A stale plan needs a new compile. A database failure must not be presented
+// to the editor as an uncompiled draft.
+func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]byte, bool, error) {
 	var raw string
 	var matches bool
 	err := db.QueryRowContext(ctx, `SELECT p.summary_json::text,
  coalesce(p.summary_json#>'{bundle_snapshot,balancer_settings}','{}'::jsonb) = coalesce(b.balancer_settings_json,'{}'::jsonb)
  FROM connection_bundles b JOIN flow_compile_plans p ON p.bundle_id=b.id
- WHERE b.id=$1 AND b.project_id=$2 AND (coalesce(b.draft_version_id,'')='' OR p.version_id=b.draft_version_id)
+ WHERE b.id=$1 AND b.project_id=$2 AND p.version_id=b.draft_version_id AND EXISTS (SELECT FROM flow_graphs g WHERE g.bundle_id=b.id AND g.version_id=b.draft_version_id)
  AND NOT EXISTS (SELECT FROM flow_graphs g WHERE g.bundle_id=b.id AND g.version_id=b.draft_version_id AND g.updated_at>p.created_at)
  ORDER BY p.created_at DESC LIMIT 1`, flow, project).Scan(&raw, &matches)
+	if err != nil && err != sql.ErrNoRows {
+		return nil, false, err
+	}
 	if err != nil || strings.TrimSpace(raw) == "" {
-		return nil, false
+		return nil, false, nil
 	}
 	var cached struct {
 		Paths           flowconfig.RelayPaths       `json:"tcp_relay_paths"`
@@ -154,48 +155,57 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 		Roles           map[string]string           `json:"node_roles"`
 		Configurator    flowconfig.Settings         `json:"configurator"`
 	}
-	if json.Unmarshal([]byte(raw), &cached) != nil {
-		return nil, false
+	if err = json.Unmarshal([]byte(raw), &cached); err != nil {
+		return nil, false, err
 	}
 	geo, err := geoassets.Load(ctx, db, project, flow)
-	if err != nil || !geo.Equal(cached.GeoDirect) {
-		return nil, false
+	if err != nil {
+		return nil, false, err
+	}
+	if !geo.Equal(cached.GeoDirect) {
+		return nil, false, nil
 	}
 	if cached.Compiler == "direct-go" {
 		if len(cached.PoolVersions) > 0 {
 			for id, want := range cached.PoolVersions {
 				pool, err := loadCompilePool(ctx, db, project, id)
+				if err != nil && err != sql.ErrNoRows {
+					return nil, false, err
+				}
 				if err != nil || poolDigest(pool) != want {
-					return nil, false
+					return nil, false, nil
 				}
 			}
 		}
 		if len(cached.Roles) > 0 {
 			roles, e := loadNodeRoles(ctx, db, project)
 			if e != nil {
-				return nil, false
+				return nil, false, e
 			}
 			for id, role := range cached.Roles {
 				if roles[id] != role {
-					return nil, false
+					return nil, false, nil
 				}
 			}
 		}
 		if len(cached.SiteChecks) > 0 {
 			sites, err := projectSites(ctx, db, project)
 			if err != nil || sites == nil {
-				return nil, false
+				return nil, false, err
 			}
 			for id, ready := range cached.SiteChecks {
 				if sites[id] != ready {
-					return nil, false
+					return nil, false, nil
 				}
 			}
 		}
 		current, _, err := flowconfig.Load(ctx, db, flow)
+		if err != nil {
+			return nil, false, err
+		}
 		latest, e := cached.Paths.Resolve(ctx, db, project, current.Relays)
-		if e != nil || !cached.Paths.Consistent(current.Relays) || !maps.Equal(cached.Relays, latest) || err != nil || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
-			return nil, false
+		if e != nil || !cached.Paths.Consistent(current.Relays) || !maps.Equal(cached.Relays, latest) || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
+			return nil, false, nil
 		}
 	}
 	// Older direct plans have no node measurements. Never display their empty
@@ -207,7 +217,7 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 			if json.Unmarshal([]byte(raw), &doc) == nil {
 				setDirectRealityResults(doc, resultStates(targets, "node_check_required"))
 				updated, err := json.Marshal(doc)
-				return updated, err == nil
+				return updated, err == nil, err
 			}
 		}
 	}
@@ -219,11 +229,11 @@ func loadLatestCompilePlanJSON(ctx context.Context, db *sql.DB, project, flow st
 				return isPortOpenInUFW(ctx, db, nodeID, port, []string{srcIP})
 			}
 			if rewritten, changed, rErr := rewriteSharedTransitPlanJSON([]byte(raw), plan, ufwOpen); rErr == nil && changed {
-				return rewritten, true
+				return rewritten, true, nil
 			}
 		}
 	}
-	return []byte(raw), true
+	return []byte(raw), true, nil
 }
 
 type dcBundle struct {
@@ -270,6 +280,8 @@ type dcCompileInput struct {
 	Configurator     flowconfig.Settings
 	Bundle           dcBundle
 	GraphID          string
+	GraphUpdated     time.Time
+	BundleUpdated    time.Time
 	Blocks           []dcBlock
 	Edges            []dcEdge
 	Pools            map[string]dcPool
@@ -336,21 +348,28 @@ func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Network checks run outside the transaction. A concurrent graph save or
+	// version change must invalidate their result before it becomes applicable.
+	if err = lockCompileInput(ctx, tx, in); err != nil {
+		return nil, true, err
+	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO flow_compile_plans (id, bundle_id, version_id, status, summary_json, diff_json, warnings_json, errors_json, created_at)
+    INSERT INTO flow_compile_plans (id, bundle_id, version_id, status, summary_json, diff_json, warnings_json, errors_json, created_at)
 		VALUES ($1, $2, $3, $4, $5::jsonb, '{}'::jsonb, $6::jsonb, $7::jsonb, now())`,
 		planID, in.Bundle.ID, in.Bundle.DraftVersionID, status, string(raw), string(warnsJSON), string(errsJSON),
 	); err != nil {
 		return nil, true, fmt.Errorf("insert flow_compile_plans: %w", err)
 	}
 	if status == "compiled" {
-		_, _ = tx.ExecContext(ctx, `
+		if _, err = tx.ExecContext(ctx, `
 			UPDATE connection_bundles
 			SET status = CASE WHEN status = 'draft' THEN 'ready_to_apply' ELSE status END,
 			    updated_at = now()
 			WHERE id = $1 AND project_id = $2`,
 			in.Bundle.ID, project,
-		)
+		); err != nil {
+			return nil, true, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, true, fmt.Errorf("commit compile plan: %w", err)
@@ -488,16 +507,19 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 	err := db.QueryRowContext(ctx, `
 		SELECT id, name, coalesce(display_name,''), coalesce(mode,'standalone'), coalesce(status,'draft'),
 		       project_id, coalesce(draft_version_id,''), coalesce(internal_squad_id,''),
-		       coalesce(balancer_settings_json::text, '{}')
+		       coalesce(balancer_settings_json::text, '{}'),updated_at
 		FROM connection_bundles
 		WHERE id=$1 AND project_id=$2`,
 		flow, project,
 	).Scan(
 		&in.Bundle.ID, &in.Bundle.Name, &in.Bundle.DisplayName, &in.Bundle.Mode, &in.Bundle.Status,
-		&in.Bundle.ProjectID, &in.Bundle.DraftVersionID, &in.Bundle.InternalSquadID, &balRaw,
+		&in.Bundle.ProjectID, &in.Bundle.DraftVersionID, &in.Bundle.InternalSquadID, &balRaw, &in.BundleUpdated,
 	)
-	if err != nil {
+	if err == sql.ErrNoRows {
 		return in, false, nil
+	}
+	if err != nil {
+		return in, true, err
 	}
 	if in.Bundle.DraftVersionID == "" {
 		return in, false, nil
@@ -516,76 +538,26 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 		_ = json.Unmarshal([]byte(balRaw), &in.Bundle.BalancerSettings)
 	}
 
-	// Load draft graph ID.
-	err = db.QueryRowContext(ctx,
-		`SELECT id FROM flow_graphs WHERE bundle_id=$1 AND version_id=$2 ORDER BY updated_at DESC LIMIT 1`,
-		flow, in.Bundle.DraftVersionID,
-	).Scan(&in.GraphID)
-	if err != nil {
-		err = db.QueryRowContext(ctx,
-			`SELECT id FROM flow_graphs WHERE bundle_id=$1 ORDER BY updated_at DESC LIMIT 1`,
-			flow,
-		).Scan(&in.GraphID)
-		if err != nil {
-			return in, false, nil
-		}
+	// Never compile a published or historical graph in place of a missing draft.
+	err = db.QueryRowContext(ctx, `SELECT id,updated_at FROM flow_graphs WHERE bundle_id=$1 AND version_id=$2 ORDER BY updated_at DESC LIMIT 1`, flow, in.Bundle.DraftVersionID).Scan(&in.GraphID, &in.GraphUpdated)
+	if err == sql.ErrNoRows {
+		return in, false, nil
 	}
-
-	// Load blocks.
-	bRows, err := db.QueryContext(ctx, `
-		SELECT id, type, position_x, position_y, coalesce(status,'ok'), coalesce(data_json::text,'{}')
-		FROM flow_blocks WHERE graph_id=$1 ORDER BY id ASC`, in.GraphID)
 	if err != nil {
-		return in, false, err
+		return in, true, err
 	}
-	defer bRows.Close()
-	poolIDs := map[string]bool{}
-	for bRows.Next() {
-		var blk dcBlock
-		var dataRaw string
-		if err := bRows.Scan(&blk.ID, &blk.Type, &blk.PositionX, &blk.PositionY, &blk.Status, &dataRaw); err != nil {
-			return in, false, err
-		}
-		blk.BundleID = flow
-		blk.GraphID = in.GraphID
-		blk.Data = map[string]any{}
-		_ = json.Unmarshal([]byte(dataRaw), &blk.Data)
-		in.Blocks = append(in.Blocks, blk)
-		if gid := strings.TrimSpace(stringVal(blk.Data["node_group_id"])); gid != "" {
-			poolIDs[gid] = true
-		}
+	in.Blocks, in.Edges, err = flowconfig.ReadGraph(ctx, db, flow, in.GraphID)
+	if err != nil {
+		return in, true, err
 	}
 	if len(in.Blocks) == 0 {
 		return in, false, nil
 	}
-
-	// Load edges.
-	eRows, err := db.QueryContext(ctx, `
-		SELECT id, source_block_id, target_block_id, coalesce(edge_type,'flow'),
-		       coalesce((condition_json->>'priority')::int, 100), coalesce(condition_json::text,'{}')
-		FROM flow_edges WHERE graph_id=$1 ORDER BY id ASC`, in.GraphID)
-	if err != nil {
-		return in, false, err
-	}
-	defer eRows.Close()
-	for eRows.Next() {
-		var edge dcEdge
-		var condRaw string
-		if err := eRows.Scan(&edge.ID, &edge.SourceBlockID, &edge.TargetBlockID, &edge.EdgeType, &edge.Priority, &condRaw); err != nil {
-			return in, false, err
+	poolIDs := map[string]bool{}
+	for _, blk := range in.Blocks {
+		if gid := strings.TrimSpace(stringVal(blk.Data["node_group_id"])); gid != "" {
+			poolIDs[gid] = true
 		}
-		edge.BundleID = flow
-		edge.GraphID = in.GraphID
-		edge.Condition = map[string]any{}
-		_ = json.Unmarshal([]byte(condRaw), &edge.Condition)
-		in.Edges = append(in.Edges, edge)
-	}
-
-	if err := bRows.Err(); err != nil {
-		return in, true, err
-	}
-	if err := eRows.Err(); err != nil {
-		return in, true, err
 	}
 	if flowconfig.HasRelay(in.Blocks) || in.Configurator.Relays != "" {
 		in.RelayOptions, in.RelayError = tcprelay.Available(ctx, db, project)
@@ -625,12 +597,12 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 
 	nodes, err := loadProjectNodes(ctx, db, project)
 	if err != nil {
-		return in, false, err
+		return in, true, err
 	}
 	in.Nodes = nodes
 	in.Roles, err = loadNodeRoles(ctx, db, project)
 	if err != nil {
-		return in, false, err
+		return in, true, err
 	}
 	in.Sites, err = projectSites(ctx, db, project)
 	return in, true, err
@@ -701,9 +673,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	var entryBlocks []dcBlock
 	var internetBlockID string
 	for _, b := range in.Blocks {
-		switch b.Type {
-		case "gateway_root", "entry_node", "transit_node", "internet", "warp", flowconfig.RelayBlock:
-		default:
+		if !flowconfig.SupportsBlock(b.Type, false) {
 			return nil, false, nil
 		}
 		blocksByID[b.ID] = b
@@ -719,9 +689,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	for _, pool := range in.Pools {
 		for _, pb := range pool.Blocks {
-			switch pb.Type {
-			case "gateway_root", "pool_output", "transit_node", "warp", "internet":
-			default:
+			if !flowconfig.SupportsBlock(pb.Type, true) {
 				return nil, false, nil
 			}
 		}

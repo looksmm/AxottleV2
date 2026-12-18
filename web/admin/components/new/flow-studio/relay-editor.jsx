@@ -11,19 +11,21 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
     const [inventory, setInventory] = React.useState(null);
     const [loading, setLoading] = React.useState(false);
     const [error, setError] = React.useState(false);
-    const key = JSON.stringify([project, flow]);
+    const key = JSON.stringify([project, flow, pool, readOnly]);
     const request = React.useRef(null);
     const refresh = React.useCallback(async () => {
-      if (!project || !flow || pool || readOnly) return;
+      if ((!pool && !project) || !flow || readOnly) return;
       request.current?.abort();
       const ctrl = new AbortController();
       request.current = ctrl;
       setLoading(true);
       try {
         const response = await fetch(
-          '/api/v1/connection-units/' + encodeURIComponent(flow) + '/configurator?relay_scope=project',
+          (pool ? '/api/v1/node-groups/' : '/api/v1/connection-units/') +
+            encodeURIComponent(flow) +
+            '/resources',
           {
-            headers: { 'X-Axottle-Project': project },
+            headers: project ? { 'X-Axottle-Project': project } : {},
             cache: 'no-store',
             signal: ctrl.signal,
           },
@@ -31,9 +33,20 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
         if (!response.ok) throw Error();
         const data = await response.json();
         if (ctrl.signal.aborted) return;
-        if (data.flow_id !== flow) throw Error();
-        setInventory({ key, allowed: !!data.tcp_relays, options: data.relay_options || [] });
-        setError(!!data.relay_options_unavailable);
+        if (
+          data.flow_id !== flow ||
+          !data.project_id ||
+          (project && data.project_id !== project) ||
+          !Array.isArray(data.block_types)
+        )
+          throw Error();
+        setInventory({
+          key,
+          allowed: data.can_edit === true,
+          supported: new Set(data.can_edit === true ? data.block_types : []),
+          options: data.listeners || [],
+        });
+        setError(!!data.relay_unavailable);
       } catch {
         if (!ctrl.signal.aborted) {
           setInventory(null);
@@ -48,12 +61,12 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
       setInventory(null);
       setLoading(false);
       void refresh();
-      window.addEventListener('focus', refresh);
+      if (!pool) window.addEventListener('focus', refresh);
       return () => {
         request.current?.abort();
         window.removeEventListener('focus', refresh);
       };
-    }, [refresh]);
+    }, [refresh, pool]);
     const active = inventory?.key === key ? inventory : null;
     return (
       <Context.Provider
@@ -66,6 +79,8 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
           error,
           loading,
           canEdit: !readOnly && !pool && active?.allowed,
+          canChangeGraph: !readOnly && active?.allowed === true,
+          supported: active?.supported ?? new Set(),
           options: active?.options || [],
         }}
       >
@@ -88,7 +103,11 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
       entry?.data.blockType !== 'entry_node'
     )
       return t('Проверьте направление связей.', 'Check connection direction.');
-    if (target && !entry.data.payload?.assigned_node_ids?.includes(target))
+    if (
+      target &&
+      (!Array.isArray(entry.data.payload?.assigned_node_ids) ||
+        !entry.data.payload.assigned_node_ids.includes(target))
+    )
       return t('Мост не назначен этому входу.', 'This bridge is not assigned to the connected entry.');
     if (
       edges.some(
@@ -140,22 +159,25 @@ export function createRelayEditor({ Button, Modal, Field, Input, Select, useLoca
     const ui = React.useContext(Context);
     const { t, options, canEdit, loading, error, refresh } = ui;
     const saved = node.data.payload;
-    const service = relayPreset(saved.backend);
+    const service = relayPreset(
+      saved.backend ||
+        options.find((o) => o.id === saved.relay_id && o.target_id === saved.target_id)?.backend,
+    );
     const [name, setName] = React.useState(
       node.data.label === 'TCP Relay' ? service?.label || '' : node.data.label,
     );
     const [selected, setSelected] = React.useState(saved.relay_id || '');
     const [target, setTarget] = React.useState(saved.target_id || '');
 
-    const choices = options.filter((o) => service && o.backend === service.backend);
+    const choices = options.filter((o) => !service || o.backend === service.backend);
     const match = choices.find((o) => o.id === selected && o.target_id === target);
     const warning = wiring(ui, node.id, match?.target_id);
     const save = () => {
       if (!match || loading || error || !canEdit) return;
       onSave(node.id, {
-        label: name.trim() || service.label,
+        label: name.trim() || relayPreset(match.backend)?.label || 'TCP Relay',
         status: 'ok',
-        payload: { backend: service.backend, relay_id: match.id, target_id: match.target_id },
+        payload: { backend: match.backend, relay_id: match.id, target_id: match.target_id },
       });
     };
     const caption = t('Сервер и порт', 'Server and port');

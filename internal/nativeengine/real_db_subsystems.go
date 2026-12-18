@@ -382,7 +382,7 @@ func (a *APIPlane) handleDangerousPortsCatalog(w http.ResponseWriter, r *http.Re
 }
 
 func (a *APIPlane) handleListCloudflareIntegrations(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "settings.view", "settings.manage", "nodes.create", "nodes.edit")
 	if !ok {
 		return
 	}
@@ -398,25 +398,36 @@ func (a *APIPlane) handleListCloudflareIntegrations(w http.ResponseWriter, r *ht
 		WHERE type = 'cloudflare' AND ($1 = '' OR project_id IS NULL OR project_id = '' OR project_id = $1)
 		ORDER BY created_at ASC`, pid)
 	list := make([]map[string]any, 0)
-	if err == nil {
+	if err != nil {
+		storageFailure(w)
+		return
+	} else {
 		for rows.Next() {
 			var id, name, st, rdom, zid, cfgRaw, msg string
 			var tested sql.NullTime
 			var cr, up time.Time
-			if rows.Scan(&id, &name, &st, &rdom, &zid, &cfgRaw, &tested, &msg, &cr, &up) == nil {
-				cfg := map[string]any{}
-				_ = json.Unmarshal([]byte(cfgRaw), &cfg)
-				item := map[string]any{
-					"id": id, "type": "cloudflare", "name": name, "status": st,
-					"root_domain": rdom, "zone_id": zid, "config": cfg,
-					"last_test_message": msg, "created_at": cr, "updated_at": up,
-				}
-				if tested.Valid {
-					item["last_tested_at"] = tested.Time
-				}
-				list = append(list, item)
+			if err := rows.Scan(&id, &name, &st, &rdom, &zid, &cfgRaw, &tested, &msg, &cr, &up); err != nil {
+				rows.Close()
+				storageFailure(w)
+				return
 			}
+			cfg := map[string]any{}
+			_ = json.Unmarshal([]byte(cfgRaw), &cfg)
+			item := map[string]any{
+				"id": id, "type": "cloudflare", "name": name, "status": st,
+				"root_domain": rdom, "zone_id": zid, "config": cfg,
+				"last_test_message": msg, "created_at": cr, "updated_at": up,
+			}
+			if tested.Valid {
+				item["last_tested_at"] = tested.Time
+			}
+			list = append(list, item)
 		}
+		if err := rows.Err(); err != nil {
+			storageFailure(w)
+			return
+		}
+
 		_ = rows.Close()
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
@@ -598,7 +609,7 @@ func (a *APIPlane) handleListAgentRollouts(w http.ResponseWriter, r *http.Reques
 }
 
 func (a *APIPlane) handleGetAgentRollout(w http.ResponseWriter, r *http.Request, rid string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "nodes.view", "nodes.operate")
 	if !ok {
 		return
 	}

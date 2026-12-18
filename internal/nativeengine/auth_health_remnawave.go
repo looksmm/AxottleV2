@@ -112,10 +112,18 @@ func (a *APIPlane) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var k string
 		var v []byte
-		if rows.Scan(&k, &v) == nil {
-			values[k] = append([]byte(nil), v...)
+		if err := rows.Scan(&k, &v); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		values[k] = append([]byte(nil), v...)
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"settings": values})
 }
@@ -195,7 +203,7 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	isGlobal := op.IsBootstrapSuperuser || op.GlobalProjects
 
 	var total int
-	_ = a.db.QueryRowContext(r.Context(), `
+	if err := a.db.QueryRowContext(r.Context(), `
 		SELECT count(*)
 		FROM audit_log
 		WHERE ($1 OR metadata_json->>'project_id' IN (SELECT project_id FROM admin_projects WHERE admin_id = $2))
@@ -205,7 +213,10 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		  AND ($6 = '' OR coalesce(status,'ok') = $6)
 		  AND ($7 = '' OR coalesce(action,'') ILIKE $7 OR coalesce(summary,'') ILIKE $7 OR coalesce(resource_name,'') ILIKE $7 OR coalesce(actor_id,'') ILIKE $7)`,
 		isGlobal, op.ID, category, resTypeFilter, resIDFilter, statusFilter, searchLike,
-	).Scan(&total)
+	).Scan(&total); err != nil {
+		storageFailure(w)
+		return
+	}
 
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT id, coalesce(actor_type,''), coalesce(actor_id,''), coalesce(action,''),
@@ -232,7 +243,10 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		var id int64
 		var actorType, actorID, action, cat, resType, resID, resName, summary, status, method, path, ip string
 		var created time.Time
-		if rows.Scan(&id, &actorType, &actorID, &action, &cat, &resType, &resID, &resName, &summary, &status, &method, &path, &ip, &created) == nil {
+		if rows.Scan(&id, &actorType, &actorID, &action, &cat, &resType, &resID, &resName, &summary, &status, &method, &path, &ip, &created) != nil {
+			storageFailure(w)
+			return
+		} else {
 			entries = append(entries, map[string]any{
 				"id":            id,
 				"actor_type":    actorType,
@@ -251,6 +265,10 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"entries":  entries,
@@ -264,8 +282,13 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 
 func (a *APIPlane) requestProjectID(ctx context.Context, op *Operator, r *http.Request) (string, bool) {
 	pid := strings.TrimSpace(r.Header.Get("X-Axottle-Project"))
-	if pid == "" {
-		pid = strings.TrimSpace(r.URL.Query().Get("project_id"))
+	for _, value := range r.URL.Query()["project_id"] {
+		if id := strings.TrimSpace(value); id != "" {
+			if pid != "" && id != pid {
+				return "", false
+			}
+			pid = id
+		}
 	}
 	if pid != "" {
 		if !op.CanAccessProject(pid) {
@@ -323,7 +346,7 @@ const healthNodeFilter = ` AND ($2='' OR EXISTS (
 ))`
 
 func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage")
 	if !ok {
 		return
 	}
@@ -519,7 +542,7 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *APIPlane) handleHealthIncidents(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage")
 	if !ok {
 		return
 	}
@@ -580,7 +603,7 @@ func (a *APIPlane) handleHealthIncidents(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage")
 	if !ok {
 		return
 	}
@@ -614,35 +637,43 @@ func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
 		var cpu, mem, disk, l1 float64
 		var up int64
 		var lastHB sql.NullTime
-		if rows.Scan(&nid, &name, &agSt, &hSt, &cpu, &mem, &disk, &l1, &up, &reach, &svcSt, &warpSt, &cause, &lastHB) == nil {
-			item := map[string]any{
-				"node_id":             nid,
-				"name":                name,
-				"agent_status":        agSt,
-				"health_status":       hSt,
-				"status":              hSt,
-				"cpu_percent":         cpu,
-				"mem_percent":         mem,
-				"disk_percent":        disk,
-				"load_avg_1":          l1,
-				"uptime_seconds":      up,
-				"reachability_status": reach,
-				"services_status":     svcSt,
-				"warp_status":         warpSt,
-				"failure_cause":       cause,
-			}
-			if lastHB.Valid {
-				item["last_heartbeat_at"] = lastHB.Time
-			}
-			list = append(list, item)
+		if err := rows.Scan(&nid, &name, &agSt, &hSt, &cpu, &mem, &disk, &l1, &up, &reach, &svcSt, &warpSt, &cause, &lastHB); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		item := map[string]any{
+			"node_id":             nid,
+			"name":                name,
+			"agent_status":        agSt,
+			"health_status":       hSt,
+			"status":              hSt,
+			"cpu_percent":         cpu,
+			"mem_percent":         mem,
+			"disk_percent":        disk,
+			"load_avg_1":          l1,
+			"uptime_seconds":      up,
+			"reachability_status": reach,
+			"services_status":     svcSt,
+			"warp_status":         warpSt,
+			"failure_cause":       cause,
+		}
+		if lastHB.Valid {
+			item["last_heartbeat_at"] = lastHB.Time
+		}
+		list = append(list, item)
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": list, "items": list})
 }
 
 func (a *APIPlane) handleHealthNodeOne(w http.ResponseWriter, r *http.Request, nodeID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage")
 	if !ok {
 		return
 	}
@@ -704,7 +735,7 @@ func (a *APIPlane) handleHealthConnectionUnits(w http.ResponseWriter, r *http.Re
 }
 
 func (a *APIPlane) handleHealthConnectionUnitOne(w http.ResponseWriter, r *http.Request, unitID string) {
-	op, ok := a.requireOperator(w, r)
+	op, ok := a.requireAny(w, r, "health.view", "health.manage")
 	if !ok {
 		return
 	}
@@ -809,24 +840,32 @@ func (a *APIPlane) handleListRemnawaveConnections(w http.ResponseWriter, r *http
 		var id, name, apiURL, status, projID string
 		var lastTest, lastSync sql.NullTime
 		var created time.Time
-		if rows.Scan(&id, &name, &apiURL, &status, &lastTest, &lastSync, &created, &projID) == nil {
-			item := map[string]any{
-				"id":         id,
-				"name":       name,
-				"api_url":    apiURL,
-				"status":     status,
-				"project_id": projID,
-				"created_at": created,
-			}
-			if lastTest.Valid {
-				item["last_test_at"] = lastTest.Time
-			}
-			if lastSync.Valid {
-				item["last_sync_at"] = lastSync.Time
-			}
-			list = append(list, item)
+		if err := rows.Scan(&id, &name, &apiURL, &status, &lastTest, &lastSync, &created, &projID); err != nil {
+			rows.Close()
+			storageFailure(w)
+			return
 		}
+		item := map[string]any{
+			"id":         id,
+			"name":       name,
+			"api_url":    apiURL,
+			"status":     status,
+			"project_id": projID,
+			"created_at": created,
+		}
+		if lastTest.Valid {
+			item["last_test_at"] = lastTest.Time
+		}
+		if lastSync.Valid {
+			item["last_sync_at"] = lastSync.Time
+		}
+		list = append(list, item)
 	}
+	if err := rows.Err(); err != nil {
+		storageFailure(w)
+		return
+	}
+
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"connections": list, "items": list})
 }
@@ -957,7 +996,14 @@ func (a *APIPlane) handleRemnawaveUserSync(w http.ResponseWriter, r *http.Reques
 		FROM remnawave_user_sync WHERE connection_id = $1`, connID,
 	).Scan(&fullInt, &partialEn, &actInt, &totalUsers, &activeUsers, &totAt, &actAt, &listAt, &lastErr, &attAt)
 	if err != nil {
-		_ = a.db.QueryRowContext(r.Context(), `SELECT count(*) FROM remnawave_users_snapshot WHERE connection_id = $1`, connID).Scan(&totalUsers)
+		if err != sql.ErrNoRows {
+			storageFailure(w)
+			return
+		}
+		if err = a.db.QueryRowContext(r.Context(), `SELECT count(*) FROM remnawave_users_snapshot WHERE connection_id = $1`, connID).Scan(&totalUsers); err != nil {
+			storageFailure(w)
+			return
+		}
 		w.Header().Set("X-Axottle-Engine", "native-go")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"connection_id": connID,
