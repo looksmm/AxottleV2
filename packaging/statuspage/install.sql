@@ -19,6 +19,13 @@ SELECT upper(n.country_code) AS country, s.checked_at,
     OR EXISTS (SELECT FROM jsonb_array_elements(j.result_json->'targets') t
        WHERE t->>'supported' IS DISTINCT FROM 'true' OR t->>'free' IS DISTINCT FROM 'false') THEN 'unknown'
   WHEN s.health='healthy' THEN 'up'
+  -- Watch retains a confirmed path incident while a peer sample is missing.
+  -- Require independent, fully successful HTTPS and tunnel readings before
+  -- reporting this specific unknown state as reachable.
+  WHEN s.health='unknown' AND s.incidents @> '[{"key":"availability"}]'
+    AND NOT EXISTS (SELECT FROM jsonb_array_elements(s.incidents) i
+                    WHERE coalesce(i->>'key','') NOT IN ('queue','availability'))
+    AND paths.confirmed=2 THEN 'up'
   -- Read only confirmed incidents. A failed direction from a peer belongs
   -- to Watch, not to the availability of the entire destination country.
   WHEN s.health='degraded' AND jsonb_array_length(s.incidents)>0
@@ -39,6 +46,8 @@ JOIN public.nodes n ON n.id=m.id
 LEFT JOIN axottle_watch.snapshot s ON s.node_id=m.id
 LEFT JOIN LATERAL (
  SELECT count(*) FILTER (WHERE fresh AND alarm AND r->>'ok'='0') AS outages,
+        count(*) FILTER (WHERE fresh AND NOT alarm AND r->>'code'='ok'
+                         AND r->>'ok'=r->>'total' AND r->>'total' ~ '^[1-9][0-9]*$') AS confirmed,
         bool_or(fresh AND alarm) AS disrupted,
         bool_or(NOT fresh AND alarm) AS unresolved,
         bool_or(fresh AND r->>'code'='ok') AS reachable

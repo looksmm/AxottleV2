@@ -28,6 +28,25 @@ INSERT INTO system_settings VALUES ('availability.v1.n',now(),'{
 SET LOCAL ROLE axottle_status;
 SELECT pg_temp.expect('up');
 RESET ROLE;
+-- An unconfirmed recovery in Watch must not erase positive direct evidence.
+UPDATE axottle_watch.snapshot SET health='unknown';
+SELECT pg_temp.expect('up');
+UPDATE axottle_watch.snapshot SET checked_at=now()-interval '4 minutes';
+SELECT pg_temp.expect('unknown');
+UPDATE axottle_watch.snapshot SET checked_at=now(),incidents='[{"key":"availability"},{"key":"other"}]';
+SELECT pg_temp.expect('unknown');
+UPDATE axottle_watch.snapshot SET incidents='[{"key":"availability"}]';
+UPDATE system_settings SET value_json=jsonb_set(value_json,'{sources,xray,stale}','true');
+SELECT pg_temp.expect('unknown');
+UPDATE system_settings SET value_json=jsonb_set(value_json #- '{sources,xray,stale}','{sources,xray,ok}','2');
+SELECT pg_temp.expect('unknown');
+UPDATE system_settings SET value_json=jsonb_set(value_json,'{sources,xray,ok}','3') #- '{sources,core}';
+SELECT pg_temp.expect('unknown');
+UPDATE system_settings SET value_json=jsonb_set(value_json,'{sources,core}','{"alarm":true,"code":"ok","ok":1,"total":1}');
+SELECT pg_temp.expect('unknown');
+UPDATE system_settings SET value_json=value_json #- '{sources,core,alarm}';
+SELECT pg_temp.expect('up');
+UPDATE axottle_watch.snapshot SET health='degraded';
 UPDATE system_settings SET value_json=jsonb_set(value_json,'{agent}','"old"');
 SELECT pg_temp.expect('unknown');
 UPDATE system_settings SET value_json=jsonb_set(value_json,'{agent}','"a"'),updated_at=now()-interval '4 minutes';

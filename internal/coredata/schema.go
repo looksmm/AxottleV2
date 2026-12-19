@@ -156,5 +156,24 @@ func migrate(ctx context.Context, database *sql.DB, native bool) error {
 			return fmt.Errorf("install account schedule: %w", err)
 		}
 	}
+	// Both restored and native workspaces have task history. A Core-only
+	// bootstrap may run before that table exists. Leave it eligible for a
+	// later migration, including when a workspace is restored in place.
+	var pending bool
+	if err := tx.QueryRowContext(ctx, `SELECT to_regclass('agent_tasks') IS NOT NULL AND
+		NOT EXISTS (SELECT FROM core_schema_migrations WHERE version='007_task_lookup')`).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		// Watch and statuspage fetch the latest task per node and kind.
+		// A separate small index also makes empty queue checks inexpensive.
+		if _, err := tx.ExecContext(ctx, `
+			CREATE INDEX IF NOT EXISTS idx_agent_tasks_node_kind_recent ON agent_tasks (node_id, kind, created_at DESC);
+			CREATE INDEX IF NOT EXISTS idx_agent_tasks_active_node_kind ON agent_tasks (node_id, kind, created_at DESC)
+				WHERE status IN ('pending','leased','running');
+			INSERT INTO core_schema_migrations(version) VALUES('007_task_lookup');`); err != nil {
+			return fmt.Errorf("install task lookup indexes: %w", err)
+		}
+	}
 	return tx.Commit()
 }

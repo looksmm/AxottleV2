@@ -27,6 +27,7 @@ type State struct {
 	Telegram, Running  bool
 	Nodes              map[string]map[string]*problem
 	Database           *problem
+	DatabaseGood       int `json:",omitempty"`
 	RetryAt            time.Time
 	Retries            int
 	Announced          bool

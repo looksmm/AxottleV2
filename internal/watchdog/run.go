@@ -196,6 +196,12 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 				p.Sample = ""
 				p.Reached = nil
 				p.IWTSY = nil
+				if p == s.Database {
+					// Clear Since as soon as the last recovery is delivered.
+					// The next tick may already be a new failure.
+					s.Database = nil
+					s.DatabaseGood = 0
+				}
 			}
 		}
 	}
@@ -210,6 +216,33 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 	}
 	s.Retries = 0
 	s.RetryAt = time.Time{}
+	return nil
+}
+
+// databaseNotice runs on the committed scan result only. At a 30s cadence
+// three successes span one minute, so a single good tick during an outage
+// won't split it into multiple Telegram incidents.
+func (s *State) databaseNotice(now time.Time, success bool) *notice {
+	p := s.Database
+	if !success {
+		s.DatabaseGood = 0
+		if p == nil {
+			p = &problem{Incident: Incident{Since: now}}
+			s.Database = p
+		}
+		if !p.Delivered && now.Sub(p.Since) >= 2*time.Minute {
+			return &notice{p: p, text: "⚠️ Панель · нет данных мониторинга более двух минут"}
+		}
+		return nil
+	}
+	if p == nil || !p.notified() {
+		s.Database, s.DatabaseGood = nil, 0
+		return nil
+	}
+	s.DatabaseGood = min(s.DatabaseGood+1, 3)
+	if s.DatabaseGood == 3 {
+		return &notice{p: p, text: "✅ Панель · сбор данных восстановлен", recovery: true}
+	}
 	return nil
 }
 
@@ -245,7 +278,9 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 		// Discard any changes made by a partially completed transaction.
 		failure = errors.New("watchdog database check failed")
 		var dbErr *pgconn.PgError
-		if errors.As(err, &dbErr) {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(scanCtx.Err(), context.DeadlineExceeded) {
+			failure = errors.New("watchdog database check failed (scan timeout)")
+		} else if errors.As(err, &dbErr) {
 			failure = fmt.Errorf("watchdog database check failed (SQLSTATE %s)", dbErr.Code)
 		}
 		if dry || ctx.Err() != nil {
@@ -256,24 +291,16 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 			return Summary{}, err
 		}
 		notices = nil
-		if s.Database == nil {
-			s.Database = &problem{Incident: Incident{Since: now}}
-		}
-		if !s.Database.notified() && now.Sub(s.Database.Since) >= 2*time.Minute {
-			notices = append(notices, notice{p: s.Database, text: "⚠️ Панель · нет данных мониторинга более двух минут"})
-		}
 	} else {
 		if dry {
 			return summary, nil
 		}
-		if s.Database != nil && s.Database.notified() {
-			notices = append(notices, notice{p: s.Database, text: "✅ Панель · сбор данных восстановлен", recovery: true})
-		} else {
-			s.Database = nil
-		}
 		if m.Announce && !s.Announced && s.Telegram && s.Running && (!m.Managed || m.conn.Health) {
 			announcement = summary.String()
 		}
+	}
+	if event := s.databaseNotice(now, failure == nil); event != nil {
+		notices = append(notices, *event)
 	}
 	if err = s.save(m.StateFile); err != nil {
 		return summary, err

@@ -40,7 +40,7 @@ func TestNativeWorkspace(t *testing.T) {
 		}
 	}
 	var ok bool
-	if err := db.QueryRow(`SELECT count(*)=6 AND (SELECT count(*)=4 FROM decoy_site_templates WHERE slug IN ('huelab','inkdown','textbench','jsonsmith') AND status='available') AND to_regclass('flow_blocks') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL AND to_regclass('proxy_park_items') IS NOT NULL AND to_regclass('schema_migrations') IS NULL AND to_regclass('support_tickets') IS NULL FROM core_schema_migrations`).Scan(&ok); err != nil || !ok {
+	if err := db.QueryRow(`SELECT count(*)=7 AND (SELECT count(*)=4 FROM decoy_site_templates WHERE slug IN ('huelab','inkdown','textbench','jsonsmith') AND status='available') AND to_regclass('flow_blocks') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL AND to_regclass('proxy_park_items') IS NOT NULL AND to_regclass('schema_migrations') IS NULL AND to_regclass('support_tickets') IS NULL FROM core_schema_migrations`).Scan(&ok); err != nil || !ok {
 		t.Fatal(err, ok)
 	}
 	if _, err := db.Exec(`INSERT INTO projects(id,name) VALUES ('a','A'),('b','B');
@@ -72,5 +72,34 @@ func TestNativeNoPartialAdoption(t *testing.T) {
 	var ok bool
 	if err := db.QueryRow(`SELECT to_regclass('flow_blocks') IS NULL AND to_regclass('admins') IS NULL AND old_data='preserve' FROM nodes`).Scan(&ok); err != nil || !ok {
 		t.Fatal(err, ok)
+	}
+}
+
+func TestTaskLookupUpgrade(t *testing.T) {
+	db, ctx := nativeFixture(t)
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var recorded bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT FROM core_schema_migrations WHERE version='007_task_lookup')`).Scan(&recorded); err != nil || recorded {
+		t.Fatal("recorded before task table exists", err)
+	}
+	// A restored database can already have an index built concurrently.
+	if _, err := db.Exec(`CREATE TABLE agent_tasks(node_id text, kind text, created_at timestamptz, status text);
+		CREATE INDEX idx_agent_tasks_node_kind_recent ON agent_tasks(node_id, kind, created_at DESC);
+		INSERT INTO agent_tasks VALUES ('n','listener.inspect',now(),'pending'),('n','listener.inspect',now(),'succeeded')`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := Migrate(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ok bool
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM agent_tasks)=2 AND
+		EXISTS(SELECT FROM core_schema_migrations WHERE version='007_task_lookup') AND
+		(SELECT count(*) FROM pg_index WHERE indrelid='agent_tasks'::regclass AND indisvalid AND indisready)=2 AND
+		(SELECT indpred IS NOT NULL FROM pg_index WHERE indexrelid='idx_agent_tasks_active_node_kind'::regclass)`).Scan(&ok); err != nil || !ok {
+		t.Fatal("missing indexes or modified history", err)
 	}
 }
