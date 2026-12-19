@@ -193,6 +193,13 @@ func save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *strin
 	return cfg, at, rev.commit(ctx, tx, flow)
 }
 
+// SaveXHTTPLocked shares the configurator write with a Flow settings PATCH.
+// The caller has already checked the revision and locked the parent bundle.
+func SaveXHTTPLocked(ctx context.Context, tx *sql.Tx, flow string, transport XHTTP) error {
+	_, _, err := saveLocked(ctx, tx, flow, nil, nil, nil, &transport, nil)
+	return err
+}
+
 // The caller holds the bundle row lock. Mark a previously applied Flow dirty
 // only when delivery settings actually change. A preset and a field edit use
 // the same write path, with no intermediate state visible to compilation.

@@ -5,16 +5,17 @@ import { Input, FormField as Field } from '../input';
 import { Dialog } from '../dialog';
 import { Card } from '../card';
 import { cascadeFamilies } from './graph.mjs';
-import { createFlowPanels } from './settings';
+import { createFlowPanels, flowTransport, sameTransport } from './settings';
 
 const client = () => import(/* webpackIgnore: true */ '/axottle-assets/flow-tools.js');
 const option = (value) => ({ value, label: value });
-function Single({ unit, project, busy, api, run, updated, locked }) {
+function Single({ unit, project, busy, api, run, updated, locked, transport }) {
   const [squads, set] = useState([]),
     [error, fail] = useState('');
   const [squad, choose] = useState(unit.internal_squad_id || ''),
     [mode, change] = useState(unit.mode);
   const [override, balance] = useState(null);
+  const [invalid, setInvalid] = useState(null);
   const strategy = override ?? unit.balancer_settings?.strategy?.type ?? 'leastPing';
   useEffect(() => {
     if (!locked)
@@ -58,9 +59,10 @@ function Single({ unit, project, busy, api, run, updated, locked }) {
         </Field>
       </div>
       {error && <p role="alert">{error}</p>}
+      {invalid && invalid.draft === transport.draft && <p role="alert">{invalid.message}</p>}
       {!locked && (
         <Button
-          disabled={busy}
+          disabled={busy || transport.configSaving}
           onClick={() =>
             run(async () => {
               const body = {
@@ -72,7 +74,17 @@ function Single({ unit, project, busy, api, run, updated, locked }) {
                   strategy: { ...unit.balancer_settings?.strategy, type: strategy },
                 },
               };
-              await api('/connection-units/' + unit.id, body, 'PATCH');
+              if (transport.draft) {
+                try {
+                  body.xhttp = flowTransport(transport.draft);
+                } catch (e) {
+                  setInvalid({ draft: transport.draft, message: e.message });
+                  return;
+                }
+              }
+              const result = await api('/connection-units/' + unit.id, body, 'PATCH');
+              if (body.xhttp && !sameTransport(body.xhttp, result?.xhttp))
+                throw Error('Панель не подтвердила параметры XHTTP. Проверьте их перед закрытием.');
               await updated();
             })
           }
@@ -175,7 +187,7 @@ export function StudioPanels(props) {
     return (
       <>
         <Single {...props} />
-        <panels.Settings unit={unit} active onSaved={props.onConfigured} />
+        <panels.Settings unit={unit} active onSaved={props.onConfigured} transport={props.transport} />
       </>
     );
   if (tab === 'Выдача') return <panels.Delivery unit={unit} active />;

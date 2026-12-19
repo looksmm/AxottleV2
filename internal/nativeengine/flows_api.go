@@ -379,6 +379,20 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 		}
 		expected = &v
 	}
+	var transport *flowconfig.XHTTP
+	if raw, present := body["xhttp"]; present {
+		data, err := json.Marshal(raw)
+		d := json.NewDecoder(strings.NewReader(string(data)))
+		d.DisallowUnknownFields()
+		if err != nil || expected == nil || d.Decode(&transport) != nil || transport == nil || !transport.Managed || !transport.Valid() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "flow.xhttp_invalid", "error": "Проверьте параметры XHTTP и версию Flow."})
+			return
+		}
+		if err := a.ensureConfiguratorTable(r.Context()); err != nil {
+			storageFailure(w)
+			return
+		}
+	}
 	var balRaw string
 	if b, ok := body["balancer_settings"].(map[string]any); ok {
 		balRaw = string(flowconfig.BalancerJSON(b, false))
@@ -430,10 +444,19 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 		writeJSON(w, 409, map[string]string{"code": "flow.changed", "error": "flow changed"})
 		return
 	}
+	if transport != nil {
+		if err := flowconfig.SaveXHTTPLocked(ctx, tx, flowID, *transport); err != nil {
+			storageFailure(w)
+			return
+		}
+	}
 	doc, _, err := scanFlow(tx.QueryRowContext(ctx, flowSelect+"WHERE cb.id=$1", flowID))
 	if err != nil || tx.Commit() != nil {
 		storageFailure(w)
 		return
+	}
+	if transport != nil {
+		doc["xhttp"] = transport
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, 200, doc)

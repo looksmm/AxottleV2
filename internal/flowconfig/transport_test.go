@@ -18,6 +18,15 @@ func TestXHTTPClientOptions(t *testing.T) {
 	if out["path"] != "/keep" || m["custom"] != 3 || m["maxConcurrency"] != "0" || m["maxConnections"] != "2-6" || m["hKeepAlivePeriod"] != 600 {
 		t.Fatal(out)
 	}
+	toStreams := XHTTP{Managed: true, Concurrency: "16-32", KeepAlive: 600}
+	streams := toStreams.Extra(out)
+	if x := streams["xmux"].(map[string]any); x["maxConnections"] != "0" || x["maxConcurrency"] != "16-32" || x["custom"] != 3 || x["hKeepAlivePeriod"] != 600 {
+		t.Fatal(streams)
+	}
+	toConnections := XHTTP{Managed: true, Connections: "4"}
+	if x := toConnections.Extra(streams)["xmux"].(map[string]any); x["maxConnections"] != "4" || x["maxConcurrency"] != "0" {
+		t.Fatal(x)
+	}
 	if prev["xmux"].(map[string]any)["maxConcurrency"] != "8" {
 		t.Fatal("input mutation")
 	}

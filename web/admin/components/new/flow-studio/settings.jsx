@@ -1,14 +1,33 @@
 export const xhttpFields = [
-    ['xPaddingBytes','Padding, байт','100-1000'], ['maxConnections','Соединений','2-6'],
-    ['maxConcurrency','Потоков на соединение','16-32'], ['cMaxReuseTimes','Повторных использований','300-600'],
+    ['xPaddingBytes','Padding, байт','100-1000'], ['maxConnections','Соединений','Например, 2-6'],
+    ['maxConcurrency','Потоков на соединение','Например, 16-32'], ['cMaxReuseTimes','Повторных использований','300-600'],
     ['hMaxRequestTimes','Запросов','1000-2000'], ['hMaxReusableSecs','Время использования, с','1200-2400'],
     ['hKeepAlivePeriod','Keepalive, с','600']
   ];
 
+export const xmuxLimitHint = 'В Xray можно ограничить либо соединения, либо потоки. Когда вы задаёте один лимит, второй сбрасывается.';
+const bounds = {
+  xPaddingBytes: [100, 1000], maxConnections: [1, 64], maxConcurrency: [1, 1024],
+  cMaxReuseTimes: [1, 100000], hMaxRequestTimes: [1, 100000], hMaxReusableSecs: [1, 86400],
+};
+function validRange(key, value) {
+  const [min, max] = bounds[key];
+  const [lo, hi = lo] = value.split('-').map(Number);
+  return /^[1-9][0-9]*(?:-[1-9][0-9]*)?$/.test(value) && lo >= min && hi <= max && lo <= hi;
+}
+
+// Only an explicit edit can replace the other limit. Do not silently repair
+// conflicting values from an imported JSON object or a saved configuration.
+export function changeXHTTPField(values, key, value) {
+  const next = { ...values, [key]: value };
+  const peer = key === 'maxConnections' ? 'maxConcurrency' : key === 'maxConcurrency' ? 'maxConnections' : null;
+  if (peer && validRange(key, String(value).trim())) delete next[peer];
+  return next;
+}
+
 // The Flow form uses flat fields, while a graph entry and Xray use extra.xmux.
 export function clientOptions(values) {
   const x = {managed:true};
-  const bounds = {xPaddingBytes:[100,1000],maxConnections:[1,64],maxConcurrency:[1,1024],cMaxReuseTimes:[1,100000],hMaxRequestTimes:[1,100000],hMaxReusableSecs:[1,86400]};
   for (const [k,label] of xhttpFields) {
     const v=String(values[k]??'').trim();
     if (!v) continue;
@@ -19,13 +38,22 @@ export function clientOptions(values) {
     }
     if(v==='0' && k!=='xPaddingBytes') continue;
     const [min,max]=bounds[k];
-    const [lo,hi=lo]=v.split('-').map(Number);
-    if(!/^[1-9][0-9]*(?:-[1-9][0-9]*)?$/.test(v)||lo<min||hi>max||lo>hi)
+    if(!validRange(k,v))
       throw Error(label+' · введите число или диапазон от '+min+' до '+max+'.');
     x[k]=v;
   }
-  if(x.maxConnections && x.maxConcurrency) throw Error('Задайте один ненулевой лимит — соединения или потоки.');
+  if(x.maxConnections && x.maxConcurrency) throw Error('В XMUX указаны два лимита. Очистите maxConnections или maxConcurrency либо задайте одному из них 0.');
   return x;
+}
+
+export function flowTransport(values) {
+  const x = clientOptions(values);
+  if (values.mode) x.mode = values.mode;
+  return x;
+}
+
+export function sameTransport(a, b) {
+  return !!a && !!b && ['managed','mode',...xhttpFields.map(([k])=>k)].every(k=>(a[k]??'')===(b[k]??''));
 }
 
 export function checkedEntryExtra(extra) {
@@ -102,21 +130,32 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
   const modes = ['','auto','stream-one','stream-up','packet-up'];
   const options = (values, placeholder) => values.map(value => ({ value, label:value || placeholder }));
   const inputs=xhttpFields;
-  function Transport({ current, save, locked }) {
-    const [values, set] = React.useState(current);
+  function Transport({ current, save, locked, draft, setDraft }) {
+    const values = draft ?? current;
+    const set = next => {
+      // Preserve an explicit reset even when the previous Flow was unmanaged.
+      try {
+        if (sameTransport(flowTransport(next), current)) {
+          setDraft(null);
+          return;
+        }
+      } catch {
+        // Partial ranges stay editable until validation on save.
+      }
+      setDraft(next);
+    };
     const [error, warn] = React.useState('');
-    const change = (k,v) => {set(prev=>({...prev,[k]:v})); warn('');};
+    const change = (k,v) => {set(changeXHTTPField(values,k,v)); warn('');};
     const apply = () => {
       let xhttp;
       try {
-        xhttp=clientOptions(values);
-        if(values.mode) xhttp.mode=values.mode;
+        xhttp=flowTransport(values);
       } catch(e) { warn(e.message); return; }
       warn('');
       save({xhttp});
     };
     return <details className="axo-cfg-presets"><summary>XHTTP и XMUX</summary>
-      <p className="xj-muted">Задайте число или диапазон через дефис. Пустое поле при сохранении возвращает параметр Xray по умолчанию.</p>
+      <p className="xj-muted">Задайте число или диапазон через дефис. Пустое поле при сохранении возвращает параметр Xray по умолчанию. {xmuxLimitHint}</p>
       <div className="axo-studio-fields">
         <Field label="Режим нового входа"><Select options={options(modes,'Из блока')} disabled={locked} value={values.mode || ''} onChange={v=>change('mode',v)}/></Field>
         {inputs.map(([k,label,ph])=><Field key={k} label={label}>
@@ -124,14 +163,15 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
         </Field>)}
       </div>
       <div className="axo-studio-bar">
-        <Button variant="outline" disabled={locked} onClick={()=>set({mode:'auto',xPaddingBytes:'100-1000',maxConnections:'2-6',cMaxReuseTimes:'300-600',hMaxRequestTimes:'1000-2000',hMaxReusableSecs:'1200-2400',hKeepAlivePeriod:600})}>Пример · 2–6 соединений</Button>
-        <Button variant="outline" disabled={locked} onClick={()=>set({})}>Вернуть параметры Xray</Button>
+        <Button variant="outline" disabled={locked} onClick={()=>{warn('');set({mode:'auto',xPaddingBytes:'100-1000',maxConnections:'2-6',cMaxReuseTimes:'300-600',hMaxRequestTimes:'1000-2000',hMaxReusableSecs:'1200-2400',hKeepAlivePeriod:600});}}>Пример · 2–6 соединений</Button>
+        <Button variant="outline" disabled={locked} onClick={()=>{warn('');set({});}}>Вернуть параметры Xray</Button>
         <Button disabled={locked} onClick={apply}>Сохранить XHTTP</Button>
       </div>
+      {draft && <p className="xj-muted" role="status">Изменения XHTTP ещё не сохранены. Нажмите «Сохранить XHTTP» или «Сохранить параметры Flow».</p>}
       {error && <p role="alert">{error}</p>}
     </details>;
   }
-  function Configurator({ id, project, api, onSaved, revision }) {
+  function Configurator({ id, project, api, onSaved, revision, transport }) {
     const [doc, update] = React.useState(null);
     const [state, report] = React.useState({busy:true});
     const [name, rename] = React.useState('');
@@ -141,6 +181,11 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
     const operation = React.useRef(null);
     async function request(change) {
       if (operation.current || snapshot()!==project || (change && !doc?.can_edit)) return;
+      if (change?.preset && transport.draft) {
+        report({error:'Перед работой с шаблоном сохраните изменения XHTTP.'});
+        return;
+      }
+      if (change) transport.saving(true);
       const controller = operation.current = new AbortController();
       const alive = () => !controller.signal.aborted && snapshot()===project && operation.current===controller;
       report({busy:true});
@@ -149,24 +194,30 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
         if (!alive()) return;
         if (!Array.isArray(d.modes) || !d.modes.some(m=>m.id===d.mode)
           || ['mode','fingerprint','disable_xhttp_ping'].some(k=>change && k in change && d[k]!==change[k])
-          || (change?.xhttp && (!d.xhttp?.managed || ['mode',...inputs.map(([k])=>k)].some(k=>(change.xhttp[k]??'')!==(d.xhttp[k]??''))))) throw Error('Панель не подтвердила параметры Flow.');
+          || (change?.xhttp && !sameTransport(change.xhttp, d.xhttp))) throw Error('Панель не подтвердила параметры Flow.');
         const action=change?.preset?.action;
         update(d);
         if(action==='create'){select(change.preset.name);rename('');}
         if(change?.xhttp || ['apply','recommend','least_ping'].includes(action)) bump();
         if (change && (!action || ['apply','recommend','least_ping'].includes(action))) {
           if (!d.flow_updated_at || d.flow_id!==id) throw Error('Обновите схему для проверки версии Flow.');
+          if (change.xhttp) transport.setDraft(null);
           onSaved?.(d);
         }
         if (alive()) report({message: change ? ({create:'Шаблон сохранён.',update:'Шаблон обновлён.',delete:'Шаблон удалён.'}[action] || 'Сохранено. Перед применением пересоберите план.') : ''});
       } catch(e) { if (alive()) report({error:e.message || 'Ошибка загрузки параметров.'}); }
-      finally {if (operation.current===controller) operation.current=null;}
+      finally {
+        if (operation.current===controller) {
+          operation.current=null;
+          if (change) transport.saving(false);
+        }
+      }
     }
     React.useEffect(()=>{
       request();
       return ()=>{operation.current?.abort();operation.current=null;};
     },[project,id]);
-    const locked=state.busy || !doc?.can_edit;
+    const locked=state.busy || transport.busy || !doc?.can_edit;
     const list=doc?.presets || [];
     const preset=list.find(p=>p.name===chosen) || list[0];
     const act=(action,name)=>request({preset:{action,name}});
@@ -185,7 +236,8 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
           {doc.fingerprints?.length>0 && <Field label="Единый fingerprint для Flow"><Select disabled={locked} value={doc.fingerprint||''} options={options(['',...doc.fingerprints],'По настройкам блоков')} onChange={fingerprint=>request({fingerprint})}/></Field>}
           {typeof doc.disable_xhttp_ping==='boolean' && <Field label="Проверка соединений XHTTP"><Select disabled={locked} value={doc.disable_xhttp_ping?'off':'on'} options={[{value:'on',label:'Включена · 60 с / 30 с'},{value:'off',label:'Выключена'}]} onChange={v=>request({disable_xhttp_ping:v==='off'})}/></Field>}
         </div>
-        {doc.xhttp && <Transport key={version} current={doc.xhttp} save={request} locked={locked}/>}
+        {doc.xhttp && <Transport key={version} current={doc.xhttp} save={request} locked={locked}
+          draft={transport.draft} setDraft={transport.setDraft}/>}
         {service?.squad==='System' && <p className="xj-muted">Служебный доступ · System · {service.username} · Входов {service.inbounds} · {new Date(service.checked_at).toLocaleString('ru-RU')}</p>}
         {doc.recommended && <section className="axo-cfg-presets">
           <strong>Рекомендованные настройки</strong><p className="xj-muted">{api.summary(doc.recommended,doc.modes)}</p>
@@ -257,9 +309,9 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
     return active ? <Scope id={unit.id} owner={unit.project_id} render={scope =>
       <Publication {...scope} revision={unit.active_version_id}/>}/> : null;
   }
-  function Settings({ unit,onSaved,active }) {
+  function Settings({ unit,onSaved,active,transport }) {
     return <div hidden={!active}><Scope id={unit.id} owner={unit.project_id} render={scope=><>
-      <Configurator {...scope} onSaved={onSaved} revision={unit.updated_at}/>
+      <Configurator {...scope} transport={transport} onSaved={onSaved} revision={unit.updated_at}/>
       <Editor {...scope} kind="xrayjson"/>
     </>}/></div>;
   }

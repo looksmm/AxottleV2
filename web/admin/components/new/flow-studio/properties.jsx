@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
-import { checkedEntryExtra, xhttpFields } from './settings';
+import { changeXHTTPField, checkedEntryExtra, xhttpFields, xmuxLimitHint } from './settings';
 import { Dialog } from '../dialog';
 import { entryCaption, label, cdnEntry, cascadeFamilies } from './graph.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
@@ -26,10 +26,16 @@ function Choice({ title, items, value, onChange, disabled }) {
 function EntryExtra({ settings, onChange, locked }) {
   const extra = settings.extra;
   const local = extra != null;
+  const previous = React.useRef(null);
+  const switchSource = (value) => {
+    if ((value === 'local') === local) return;
+    if (local) previous.current = extra;
+    onChange(value === 'flow' ? null : previous.current || {});
+  };
   const update = (k, v) => {
     const next = { ...extra };
     if (k === 'xPaddingBytes') next[k] = v;
-    else next.xmux = { ...extra?.xmux, [k]: v };
+    else next.xmux = changeXHTTPField(extra?.xmux, k, v);
     onChange(next);
   };
   return (
@@ -38,7 +44,7 @@ function EntryExtra({ settings, onChange, locked }) {
         title="XHTTP · extra"
         value={local ? 'local' : 'flow'}
         disabled={locked}
-        onChange={(v) => onChange(v === 'flow' ? null : {})}
+        onChange={switchSource}
         items={[
           { value: 'flow', label: 'Из настроек Flow' },
           { value: 'local', label: 'Задать для этого входа' },
@@ -47,7 +53,7 @@ function EntryExtra({ settings, onChange, locked }) {
       {local && (
         <>
           <p className="text-sm text-[var(--axo-text-muted)]">
-            Параметры попадут в клиентский конфиг после применения Flow. Пустые поля оставляют значения Xray.
+            После «Готово» нажмите «Сохранить» на схеме. Клиенты получат параметры после применения Flow.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
             {xhttpFields.map(([k, label, ph], i) => (
@@ -56,11 +62,11 @@ function EntryExtra({ settings, onChange, locked }) {
                   <div className="space-y-1 sm:col-span-2">
                     <strong>XMUX</strong>
                     <p className="text-sm text-[var(--axo-text-muted)]">
-                      Укажите лимит соединений или потоков. Допустимо число или диапазон через дефис.
+                      {xmuxLimitHint} Допустимо число или диапазон через дефис.
                     </p>
                   </div>
                 )}
-                <Field label={label}>
+                <Field label={label} hint={k}>
                   <Input
                     aria-label={k}
                     disabled={locked}
@@ -69,7 +75,6 @@ function EntryExtra({ settings, onChange, locked }) {
                     value={(i === 0 ? extra?.[k] : extra?.xmux?.[k]) ?? ''}
                     onChange={(e) => update(k, e.target.value)}
                   />
-                  <small className="text-[var(--axo-text-muted)]">{k}</small>
                 </Field>
               </React.Fragment>
             ))}
@@ -89,7 +94,10 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
   const [zone, setZone] = useState('');
   const transports = React.useRef(new Map());
   const ws = type === 'entry_node' && payload.transport === 'ws';
-  const set = (fields) => update((old) => ({ ...old, ...fields }));
+  const set = (fields) => {
+    fail('');
+    update((old) => ({ ...old, ...fields }));
+  };
   const text = (key, title, kind = 'text') => (
     <Field label={title}>
       <Input
@@ -889,7 +897,10 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
               className="w-full font-mono p-3 text-xs bg-transparent border rounded-xl"
               rows={12}
               value={raw}
-              onChange={(e) => setRaw(e.target.value)}
+              onChange={(e) => {
+                fail('');
+                setRaw(e.target.value);
+              }}
             />
           </Field>
         )}

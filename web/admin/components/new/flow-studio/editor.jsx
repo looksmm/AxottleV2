@@ -157,6 +157,8 @@ function Workspace({ project, id, pool, can }) {
     [menu, popup] = useState(null),
     [tab, show] = useState(''),
     [plan, review] = useState(null);
+  const [xhttpDraft, setXHTTPDraft] = useState(null);
+  const [configSaving, setConfigSaving] = useState(false);
   const view = useRef(null),
     box = useRef(null),
     writing = useRef(false),
@@ -251,14 +253,14 @@ function Workspace({ project, id, pool, can }) {
     };
   }, [id, project]);
   useEffect(() => {
-    if (!dirty && !busy) return;
+    if (!dirty && !busy && !xhttpDraft && !configSaving) return;
     const warn = (e) => {
       e.preventDefault();
       e.returnValue = true;
     };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty, busy]);
+  }, [dirty, busy, xhttpDraft, configSaving]);
   const unit = doc?.unit;
   const supported = new Set(doc?.res.block_types || []);
   const unknown =
@@ -681,7 +683,10 @@ function Workspace({ project, id, pool, can }) {
           title={tab === 'IPv6' && cdnEntryNode ? 'Каскады IPv4/IPv6' : tab}
           size="xl"
           onClose={() => {
-            if (!busy) show('');
+            if (busy || configSaving) return;
+            if (xhttpDraft && !confirm('Закрыть настройки и сбросить несохранённые изменения XHTTP?')) return;
+            setXHTTPDraft(null);
+            show('');
           }}
         >
           <div className="space-y-4">
@@ -828,6 +833,7 @@ function Workspace({ project, id, pool, can }) {
                     : undefined
                 }
                 {...{ unit, api, tab, project, pool, can, busy, run, report, locked }}
+                transport={{ draft: xhttpDraft, setDraft: setXHTTPDraft, saving: setConfigSaving, busy, configSaving }}
                 onConfigured={(config) => {
                   review(null);
                   load((current) => ({ ...current, unit: {
@@ -837,6 +843,7 @@ function Workspace({ project, id, pool, can }) {
                   } }));
                 }}
                 updated={async () => {
+                  setXHTTPDraft(null);
                   show('');
                   await start();
                 }}

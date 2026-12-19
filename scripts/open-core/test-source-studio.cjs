@@ -172,6 +172,52 @@ async function test() {
     await save('PUT');
     await saveAfter(false);
     await visit(flow);
+    await button('Настройки').click();
+    const flowSettings = a.getByRole('dialog').last();
+    const xhttpSummary = flowSettings.getByText('XHTTP и XMUX', { exact: true });
+    const connections = flowSettings.getByLabel('Соединений', { exact: true });
+    const streams = flowSettings.getByLabel('Потоков на соединение', { exact: true });
+    await xhttpSummary.click();
+    await streams.fill('32-16');
+    await flowSettings.getByRole('button', { name: 'Сохранить параметры Flow', exact: true }).click();
+    const rangeAlert = flowSettings.getByRole('alert').filter({ hasText: 'Потоков на соединение' });
+    await rangeAlert.waitFor();
+    await streams.fill('16-32');
+    await rangeAlert.waitFor({ state: 'hidden' });
+    await connections.fill('4');
+    assert.equal(await streams.inputValue(), '');
+    await flowSettings.getByLabel('Повторных использований', { exact: true }).fill('250-400');
+    a.once('dialog', (d) => d.dismiss());
+    await a.keyboard.press('Escape');
+    assert.equal(await connections.inputValue(), '4');
+    const flowPatch = a.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(flow));
+    await flowSettings.getByRole('button', { name: 'Сохранить параметры Flow', exact: true }).click();
+    assert.equal((await flowPatch).status(), 200);
+    await flowSettings.waitFor({ state: 'hidden' });
+    const shared = { managed: true, maxConnections: '4', cMaxReuseTimes: '250-400' };
+    assert.deepEqual((await api(flow + '/configurator')).xhttp, shared);
+    await visit(flow);
+    await button('Настройки').click();
+    await xhttpSummary.click();
+    assert.equal(await connections.inputValue(), '4');
+    await streams.fill('16-32');
+    assert.equal(await connections.inputValue(), '');
+    const transportPut = a.waitForResponse(
+      (r) => r.request().method() === 'PUT' && r.url().endsWith('/configurator'),
+    );
+    await flowSettings.getByRole('button', { name: 'Сохранить XHTTP', exact: true }).click();
+    assert.equal((await transportPut).status(), 200);
+    await flowSettings.locator('[data-flow-panel="configurator"][aria-busy="false"]').waitFor();
+    await a.keyboard.press('Escape');
+    await flowSettings.waitFor({ state: 'hidden' });
+    await saveAfter(true);
+    assert.deepEqual((await api(flow + '/configurator')).xhttp, {
+      managed: true,
+      maxConcurrency: '16-32',
+      cMaxReuseTimes: '250-400',
+    });
+    console.log('Both Flow save buttons, limit switching and unrelated settings OK');
+    await visit(flow);
     await saveAfter(true);
     console.log('Flow versions after graph and configurator changes OK');
     await visit(flow);
@@ -322,6 +368,34 @@ async function test() {
     assert.deepEqual(savedDirectTest.transport_settings.extra, extra);
     await a.locator('.react-flow__node[data-id="' + entryBlock.id + '"]').dblclick();
     assert.equal(await wsDialog.getByLabel('maxConnections', { exact: true }).inputValue(), '2-5');
+    const muxField = (key) => wsDialog.getByLabel(key, { exact: true });
+    await muxField('maxConcurrency').fill('32-16');
+    await button('Готово').click();
+    await wsDialog.getByRole('alert').waitFor();
+    await muxField('maxConcurrency').fill('16-32');
+    assert.equal(await wsDialog.getByRole('alert').count(), 0);
+    for (const [field, value, other] of [
+      ['maxConcurrency', '16-32', 'maxConnections'],
+      ['maxConnections', '4', 'maxConcurrency'],
+    ]) {
+      await muxField(field).fill(value);
+      assert.equal(await muxField(other).inputValue(), '');
+      await wsDialog.getByRole('button', { name: 'XHTTP · extra', exact: true }).click();
+      await a.getByRole('option', { name: 'Из настроек Flow', exact: true }).click();
+      await wsDialog.getByRole('button', { name: 'XHTTP · extra', exact: true }).click();
+      await a.getByRole('option', { name: 'Задать для этого входа', exact: true }).click();
+      assert.equal(await muxField(field).inputValue(), value);
+      await button('Готово').click();
+      await save('PUT');
+      await visit(flow);
+      const entry = (await api(flow + '/graph')).blocks.find((v) => v.type === 'entry_node');
+      const adjusted = { ...xmux, [field]: value };
+      delete adjusted[other];
+      assert.deepEqual(entry.data.transport_settings.extra, { ...extra, xmux: adjusted });
+      await a.locator('.react-flow__node[data-id="' + entry.id + '"]').dblclick();
+      assert.equal(await muxField(field).inputValue(), value);
+      assert.equal(await muxField(other).inputValue(), '');
+    }
     console.log('Entry TLS and XHTTP extra.xmux actual edit, save and reload OK');
     await wsDialog.getByText('Lab SE', { exact: true }).click();
     await a.unroute(nodeList);

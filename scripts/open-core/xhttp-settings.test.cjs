@@ -46,3 +46,21 @@ test('XHTTP entry rejects unsupported keys, conflicting limits and invalid range
   ])
     assert.throws(() => mod.checkedEntryExtra(bad));
 });
+
+test('editing one XMUX limit resets only its peer, including after a preset', () => {
+  const initial = Object.freeze({ maxConnections: '2-6', hKeepAlivePeriod: 300, cMaxReuseTimes: '250-400' });
+  const streams = mod.changeXHTTPField(initial, 'maxConcurrency', '16-32');
+  assert.deepEqual(mod.checkedEntryExtra({ xmux: streams }), {
+    xmux: { maxConcurrency: '16-32', hKeepAlivePeriod: 300, cMaxReuseTimes: '250-400' },
+  });
+  const connections = mod.changeXHTTPField(streams, 'maxConnections', '4');
+  assert.deepEqual(mod.flowTransport(connections), { ...initial, managed: true, maxConnections: '4' });
+  assert.equal(mod.changeXHTTPField(connections, 'hMaxRequestTimes', '100').maxConnections, '4');
+  for (const neutral of [0, '0', '', ' ', '16-', '-1', '32-16', '1025']) {
+    assert.equal(mod.changeXHTTPField(initial, 'maxConcurrency', neutral).maxConnections, '2-6');
+  }
+  assert.throws(
+    () => mod.checkedEntryExtra({ xmux: { maxConcurrency: '16-32', maxConnections: '4' } }),
+    /maxConnections.*maxConcurrency/,
+  );
+});

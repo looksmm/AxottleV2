@@ -2,13 +2,13 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Всё сложное — проще." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.6.10</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.6.11</strong></a></p>
 <p align="center"><strong>Всё сложное — проще.</strong></p>
 <p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/source-runtime.md">Сборка из исходников</a></p>
 
 Официальный репозиторий форка и источник подписанных обновлений — [looksmm/axottle](https://github.com/looksmm/axottle).
 
-Подписанный релиз 1.6.10 использует встроенный Engine. [Установка точки Yandex Cloud CDN](docs/embedded-1.6.ru.md). [Настройки путей WebSocket на внешнем Nginx](docs/embedded-1.5.5.ru.md). [Проверка сайта и путей WebSocket](docs/embedded-1.5.3.ru.md). [Маршрутизация на клиенте и проверка Cloudflare](docs/embedded-1.5.2.ru.md). [WebSocket в Flow Studio и проверка туннеля](docs/embedded-1.5.ru.md). [Запуск с пустой базой, обновление интерфейса и ограничения](docs/embedded-1.4.ru.md).
+Подписанный релиз 1.6.11 использует встроенный Engine. [Установка точки Yandex Cloud CDN](docs/embedded-1.6.ru.md). [Настройки путей WebSocket на внешнем Nginx](docs/embedded-1.5.5.ru.md). [Проверка сайта и путей WebSocket](docs/embedded-1.5.3.ru.md). [Маршрутизация на клиенте и проверка Cloudflare](docs/embedded-1.5.2.ru.md). [WebSocket в Flow Studio и проверка туннеля](docs/embedded-1.5.ru.md). [Запуск с пустой базой, обновление интерфейса и ограничения](docs/embedded-1.4.ru.md).
 
 В ветке `main` Core, Engine, Agent и Xray собираются из исходников. Порядок запуска на отдельном Linux-сервере, доступные функции и статус переноса приведены в [инструкции](docs/source-runtime.md). Каталог возможностей ниже относится к действующему производственному дистрибутиву.
 

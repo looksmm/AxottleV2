@@ -761,6 +761,35 @@ func TestFlowVersionChainDB(t *testing.T) {
 		doc, _ := send("PATCH", "", fmt.Sprintf(`{"mode":"balanced","expected_updated_at":%q}`, version), "", 200)
 		version = doc["updated_at"].(string)
 	}
+	reset()
+	before = check(false)
+	for _, bad := range []string{`null`, `{}`, `{"managed":true,"maxConnections":"4","maxConcurrency":"16-32"}`, `{"managed":true,"xmux":{}}`} {
+		send("PATCH", "", fmt.Sprintf(`{"mode":"balanced","expected_updated_at":%q,"xhttp":%s}`, before, bad), "", 400)
+		if check(false) != before {
+			t.Fatal("bad transport changed flow")
+		}
+	}
+	var prior string
+	for _, limit := range []struct{ field, value, other string }{
+		{"maxConnections", "4", "maxConcurrency"},
+		{"maxConcurrency", "16-32", "maxConnections"},
+		{"maxConnections", "4", "maxConcurrency"},
+	} {
+		body := fmt.Sprintf(`{"expected_updated_at":%q,"xhttp":{"managed":true,%q:%q,"cMaxReuseTimes":"150-200"}}`, before, limit.field, limit.value)
+		result, _ := send("PATCH", "", body, "", 200)
+		if prior != "" {
+			send("PATCH", "", prior, "", 409)
+		}
+		before = check(true)
+		loaded, _ := send("GET", "/configurator", "", "", 200)
+		for _, data := range []map[string]any{loaded, result} {
+			x := data["xhttp"].(map[string]any)
+			if x[limit.field] != limit.value || x[limit.other] != nil || x["cMaxReuseTimes"] != "150-200" || result["updated_at"] != before {
+				t.Fatalf("combined save lost settings: %v", x)
+			}
+		}
+		prior = body
+	}
 }
 
 func TestGeneralSettingsConflictAndAuditDB(t *testing.T) {
