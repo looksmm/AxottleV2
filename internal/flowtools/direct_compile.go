@@ -402,7 +402,13 @@ func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, 
 	if err := tx.Commit(); err != nil {
 		return nil, true, fmt.Errorf("commit compile plan: %w", err)
 	}
-	return raw, true, nil
+	// Only the freshly compiled response receives the installer. Both API
+	// adapters use this path. Never persist executable content in a plan.
+	if files := nginxLogInstallers(doc); len(files) > 0 {
+		doc["nginx_log_installers"] = files
+		raw, err = json.Marshal(doc)
+	}
+	return raw, true, err
 }
 
 // A loopback address belongs to the node assigned to this inbound.

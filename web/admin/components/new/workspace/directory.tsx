@@ -14,6 +14,7 @@ import { Dialog } from '../dialog';
 import { ErrorState } from '../state';
 import { PageHeader } from '../feedback';
 import { createListActions } from '../flow-studio/list-actions';
+import { NginxLogs, type NginxInstaller } from '../flow-studio/nginx-logs';
 import { Installation } from '../operations/install';
 import { ConfigBoard } from './config-board';
 import { FleetPanel } from './embedded';
@@ -54,7 +55,11 @@ type Item = {
   domain?: string;
   agent_status?: string;
 };
-type Plan = { status: string; issues?: { code: string; message?: string; severity?: string }[] };
+type Plan = {
+  nginx_log_installers?: NginxInstaller[];
+  status: string;
+  issues?: { code: string; message?: string; severity?: string }[];
+};
 
 export function Directory({ kind, overview = false }: { kind: Kind; overview?: boolean }) {
   const { project, can, scope } = useSession();
@@ -307,6 +312,7 @@ function DirectoryPage({ kind, project, overview }: { kind: Kind; project: strin
             {plan.status === 'compiled' ? 'План собран' : 'План требует проверки'}. Конфигурация не
             применялась.
           </p>
+          <NginxLogs files={plan.nginx_log_installers} />
           <ul className="space-y-2">
             {plan.issues?.map((i, n) => (
               <li className="break-words" key={n}>

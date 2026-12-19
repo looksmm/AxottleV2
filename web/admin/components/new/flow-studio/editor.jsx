@@ -36,6 +36,7 @@ import { StudioPanels } from './panels';
 import { Properties } from './properties';
 import { request } from '@/lib/api';
 import { useSession } from '@/lib/state';
+import { NginxLogs } from './nginx-logs';
 import { Palette } from './palette';
 import { blocks, blockMime, addBlock, relayLinkAllowed, freePosition, appearance } from './blocks';
 import {
@@ -705,6 +706,7 @@ function Workspace({ project, id, pool, can }) {
                     )}
                   </Card>
                 )}
+                <NginxLogs files={plan.nginx_log_installers} />
                 {(plan.websocket_entries || []).map((w) => (
                   <Card key={[w.block_id, w.origin, w.path].join(':')}>
                     <div className="space-y-2 break-words">

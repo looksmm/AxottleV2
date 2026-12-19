@@ -92,6 +92,38 @@ const { randomUUID } = require('node:crypto');
           await a.getByText(name, { exact: true }).click();
           await btn('Проверить план').click();
           await a.getByText(/В черновике пока нет маршрута/).waitFor();
+          const compile = /\/api\/v1\/connection-units\/[^/]+\/compile$/;
+          const script = '# installer fixture\n';
+          await a.route(compile, (r) =>
+            r.fulfill({
+              json: {
+                status: 'compiled',
+                issues: [],
+                nginx_log_installers: [
+                  {
+                    host: 'logs.example.org',
+                    port: 443,
+                    script,
+                    sha256: 'a'.repeat(64),
+                  },
+                ],
+              },
+            }),
+          );
+          await btn('Проверить план').click();
+          const dlg = a.getByRole('dialog');
+          await dlg.getByText('Внешний Nginx · запись журнала').click();
+          await dlg.getByText('sudo /usr/bin/python3 -I nginx-log-logs.example.org.py').waitFor();
+          assert(await dlg.evaluate((d) => d.scrollWidth <= d.clientWidth + 1));
+          const pending = a.waitForEvent('download');
+          await btn('Скачать установщик').click();
+          const file = await pending;
+          assert.equal(file.suggestedFilename(), 'nginx-log-logs.example.org.py');
+          assert.equal(fs.readFileSync(await file.path(), 'utf8'), script);
+          await a.keyboard.press('Escape');
+          await dlg.waitFor({ state: 'hidden' });
+          await a.unroute(compile);
+          console.log('Nginx download', width, 'OK');
         }
         const del = btn('Удалить ' + label + ' ' + name);
         await del.click();
