@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   directory,
+  tunnelLabel,
+  siteLabel,
   filters,
   findRows,
   metric,
@@ -105,4 +107,16 @@ test('partial tunnel failure, unconfirmed apply and missing ports stay visible',
     const [row] = directory('p', [flow], [], [inventory], [health]).flows;
     assert.ok(filters['Сбои'](row));
   }
+});
+
+test('tunnel labels distinguish AI and keep the website status separate', () => {
+  assert.equal(tunnelLabel('entry'), 'Основной вход');
+  assert.equal(tunnelLabel('r_ne-1'), 'NE-1 · Вход');
+  assert.equal(tunnelLabel('ai_r_fi-1'), 'FI-1 · AI');
+  assert.equal(tunnelLabel('d_exit'), 'EXIT · Прямой выход');
+  assert.equal(siteLabel(undefined), '');
+  assert.equal(siteLabel(999), '');
+  assert.match(siteLabel(-1), /не ответила/);
+  assert.match(siteLabel(200), /HTTP 200/);
+  assert.match(siteLabel(405), /HEAD .*405/);
 });

@@ -53,7 +53,10 @@ const { randomUUID } = require('node:crypto');
         await a.getByText(name, { exact: true }).waitFor();
         assert(await a.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
         if (path === 'nodes') {
-          const item = a.getByRole('list', { name: 'Список нод' }).getByRole('button').filter({ hasText: name });
+          const item = a
+            .getByRole('list', { name: 'Список нод' })
+            .getByRole('button')
+            .filter({ hasText: name });
           await item.click();
           await a.getByRole('link', { name: 'Карточка ноды' }).waitFor();
           await item.locator('img').evaluate((img) => img.decode());
@@ -100,6 +103,62 @@ const { randomUUID } = require('node:crypto');
       console.log('directory', width, 'create, rename, plan, delete, agent picker passed');
     }
     // Keep the tab (including its storage) alive across project and account switches.
+    // Health evidence belongs to the applied revision. Keep a working website
+    // and a failed WebSocket path visible at the same time.
+    const demo = {
+      id: randomUUID(),
+      project_id: pid,
+      name: 'WS test',
+      status: 'applied',
+      work_state: 'applied',
+      active_version_id: randomUUID(),
+    };
+    const list = /\/api\/v1\/connection-units\/?(?:\?.*)?$/;
+    const health = /\/api\/v1\/health\/connection-units\/analytics\/?(?:\?.*)?$/;
+    await a.route(list, (r) => r.fulfill({ json: { items: [demo] } }));
+    await a.route(health, (r) =>
+      r.fulfill({
+        json: {
+          items: [
+            {
+              flow_id: demo.id,
+              active_version_id: demo.active_version_id,
+              tunnel: {
+                status: 'warning',
+                code: 'tunnel_partial',
+                freshness: 'fresh',
+                successful: 1,
+                failed: 1,
+                checks: [
+                  { name: 'r_alpha', status: 'ok', latency_ms: 741 },
+                  { name: 'ai_r_beta', status: 'failed', code: 'ws_response_timeout', site_http: 200 },
+                ],
+              },
+            },
+          ],
+        },
+      }),
+    );
+    for (const width of [1440, 390]) {
+      await a.setViewportSize({ width, height: 900 });
+      await a.goto('/new/connection-units');
+      if (await btn('Сбросить фильтры').isVisible()) await btn('Сбросить фильтры').click();
+      await field('Поиск').fill(demo.name);
+      const testRow = a.getByText(demo.name, { exact: true });
+      await testRow.waitFor();
+      const timings = a.getByText('Время HTTPS-запроса по маршрутам');
+      if (!(await timings.isVisible())) await testRow.click();
+      await a.getByText(/TLS установлен/).waitFor();
+      await a.getByText('Главная страница · HEAD / · HTTP 200').waitFor();
+      await timings.click();
+      await a.getByText('741 мс', { exact: true }).waitFor();
+      assert(await a.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+      await timings.click();
+      await testRow.click();
+      await field('Поиск').fill('');
+    }
+    await a.unroute(list);
+    await a.unroute(health);
     const tag = randomUUID().slice(-9);
     const post = async (path, data, status = 200) => {
       const res = await c.request.post('/api/v1/' + path, { headers, data });
@@ -148,12 +207,16 @@ const { randomUUID } = require('node:crypto');
       username: 'viewer' + tag.replaceAll('-', ''),
       password: fs.readFileSync(process.env.AXOTTLE_TEST_PASSWORD_FILE, 'utf8').trim(),
     };
-    await post('auth/accounts', {
-      ...user,
-      display_name: 'Viewer',
-      permissions: ['connection_units.view'],
-      project_ids: [project.id],
-    }, 201);
+    await post(
+      'auth/accounts',
+      {
+        ...user,
+        display_name: 'Viewer',
+        permissions: ['connection_units.view'],
+        project_ids: [project.id],
+      },
+      201,
+    );
     await c.clearCookies();
     await post('auth/login', user);
     await a.reload();

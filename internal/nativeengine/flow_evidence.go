@@ -120,10 +120,11 @@ func (e flowEvidence) certificateCell(applied int) flowCell {
 }
 
 type entryCheck struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Code    string `json:"code,omitempty"`
-	Latency int    `json:"latency_ms,omitempty"`
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Code     string `json:"code,omitempty"`
+	Latency  int    `json:"latency_ms,omitempty"`
+	SiteHTTP int    `json:"site_http,omitempty"`
 }
 
 func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending bool) flowCell {

@@ -15,11 +15,12 @@ import (
 )
 
 type result struct {
-	node    string
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Code    string `json:"code,omitempty"`
-	Latency int    `json:"latency_ms,omitempty"`
+	node     string
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Code     string `json:"code,omitempty"`
+	Latency  int    `json:"latency_ms,omitempty"`
+	SiteHTTP int    `json:"site_http,omitempty"`
 }
 
 const target = "https://www.gstatic.com/generate_204"
@@ -47,7 +48,7 @@ func xrayConfig(r route, ip string, port int, pass string) ([]byte, error) {
 	})
 }
 
-func check(ctx context.Context, binary string, r route) result {
+func check(ctx context.Context, binary string, r route, sites *siteChecks) result {
 	skip := func(reason string) result { return result{Name: r.name, Status: "unknown", Code: reason} }
 	if r.problem != "" {
 		return skip(r.problem)
@@ -119,7 +120,8 @@ func check(ctx context.Context, binary string, r route) result {
 			code = "timeout"
 		}
 		if r.ws != nil && parent.Err() == nil {
-			code = r.ws.diagnose(parent, ip.String())
+			reason, site := r.ws.diagnose(parent, ip.String(), sites)
+			return result{Name: r.name, Status: "failed", Code: reason, SiteHTTP: site}
 		}
 		return result{Name: r.name, Status: "failed", Code: code}
 	}

@@ -151,10 +151,11 @@ func run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, b
 		}
 		results := make([]result, len(p.routes))
 		var wg sync.WaitGroup
+		var sites siteChecks
 		sem := make(chan struct{}, 3)
 		for i, r := range p.routes {
 			sem <- struct{}{}
-			wg.Go(func() { defer func() { <-sem }(); results[i] = check(ctx, binary, r); results[i].node = r.node })
+			wg.Go(func() { defer func() { <-sem }(); results[i] = check(ctx, binary, r, &sites); results[i].node = r.node })
 		}
 		wg.Wait()
 		if ctx.Err() != nil {

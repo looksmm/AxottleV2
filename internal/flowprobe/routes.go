@@ -279,7 +279,8 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 	if main.UUID == "" || main.Inbound.ConfigProfileInboundUUID != f.inbound || main.Inbound.ConfigProfileUUID != f.profile || main.Address != f.address || main.Port != f.port {
 		return bad("entry_changed")
 	}
-	result := plan{routes: []route{c.dial(ctx, main, "entry")}}
+	carrier := c.dial(ctx, main, "entry")
+	result := plan{routes: []route{carrier}}
 	if result.routes[0].problem != "" || main.XrayJSONTemplateUUID == "" {
 		return result
 	}
@@ -326,7 +327,17 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 				}
 				result.routes = append(result.routes, r)
 			} else {
-				result.routes = append(result.routes, c.relay(ctx, f, main, h, name))
+				relay := c.relay(ctx, f, main, h, name)
+				// A public WebSocket carrier may be an exact copy of the
+				// first injected path. Keep the named route and its node.
+				if carrier.ws != nil && relay.ws != nil && h.Inbound == main.Inbound &&
+					h.VlessRouteID == main.VlessRouteID && relay.address == carrier.address &&
+					*relay.ws == *carrier.ws && result.routes[0].name == "entry" {
+					relay.node = f.node
+					result.routes[0] = relay
+				} else {
+					result.routes = append(result.routes, relay)
+				}
 			}
 			if len(result.routes) > 32 {
 				return bad("too_many")

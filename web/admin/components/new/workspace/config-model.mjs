@@ -174,3 +174,19 @@ export const filters = {
   'Без замера': (r) => ['Нет замера', 'Замер устарел'].includes(r.statusInfo[1]),
   Черновики: (r) => r.draft,
 };
+
+export function tunnelLabel(name) {
+  if (name === 'entry') return 'Основной вход';
+  if (name === 'template') return 'Шаблон подписки';
+  const match = /^(ai_)?([rd])_([a-z0-9_-]+)$/i.exec(name);
+  if (!match) return name || 'Маршрут';
+  const [, ai, kind, node] = match;
+  const group = kind === 'd' ? 'Прямой выход' : 'Вход';
+  return [node.toUpperCase(), ai ? 'AI' : group].join(' · ');
+}
+
+export function siteLabel(status) {
+  if (status === -1) return 'Главная страница не ответила по HTTPS';
+  if (!Number.isInteger(status) || status < 100 || status > 599) return '';
+  return 'Главная страница · HEAD / · HTTP ' + status;
+}

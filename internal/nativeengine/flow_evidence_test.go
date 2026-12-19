@@ -45,3 +45,12 @@ func TestTunnelRevisionAndFreshness(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestTunnelSiteEvidenceDoesNotOverrideFailedRequest(t *testing.T) {
+	now := sql.NullTime{Time: time.Now(), Valid: true}
+	raw := []byte(`{"source":"axottle_xray","active_revision":"v","entry_checks":[{"name":"r_node","status":"failed","code":"ws_http_504","site_http":200}]}`)
+	c := tunnelEvidence(raw, "v", now, now, false)
+	if c["status"] != "critical" || c["successful"] != 0 || c["checks"].([]entryCheck)[0].SiteHTTP != 200 {
+		t.Fatal(c)
+	}
+}

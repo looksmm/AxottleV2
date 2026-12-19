@@ -2,7 +2,15 @@ import { StatusLabel } from '../section-nav';
 import React from 'react';
 import { ArrowUpRight, ArrowRight, Server } from 'lucide-react';
 import { useSession } from '@/lib/state';
-import { checks, memberState, poolMemberState, result, visiblePools } from './config-model.mjs';
+import {
+  tunnelLabel,
+  siteLabel,
+  checks,
+  memberState,
+  poolMemberState,
+  result,
+  visiblePools,
+} from './config-model.mjs';
 import s from './configs.module.css';
 
 export function Indicator({ info: [tone, text] }) {
@@ -117,9 +125,29 @@ function Member({ m }) {
 const reasons = {
   ws_identity: 'WebSocket · проверьте адрес, Host, SNI и путь в подписке',
   ws_tls: 'WebSocket · ошибка подключения или TLS',
+  ws_tcp: 'Не удалось установить TCP-соединение с входом',
+  ws_tcp_timeout: 'Истекло время подключения к входу по TCP',
+  ws_certificate: 'Не удалось проверить сертификат входа',
+  ws_handshake: 'Ошибка согласования TLS с входом',
+  ws_tls_timeout: 'Истекло время согласования TLS с входом',
+  ws_response: 'Вход не вернул корректный ответ на запрос WebSocket',
+  ws_response_timeout: 'TLS установлен, но вход не ответил на запрос WebSocket за отведённое время',
+  ws_http_404: 'Сервер не нашёл путь WebSocket (HTTP 404)',
+  ws_http_429: 'Сервер ограничил частоту запросов (HTTP 429)',
+  ws_http_502: 'Шлюз не получил корректный ответ следующего сервера (HTTP 502)',
+  ws_http_503: 'Сервис временно недоступен (HTTP 503)',
+  ws_http_504: 'Шлюз не дождался ответа следующего сервера (HTTP 504)',
+  ws_http_522: 'Истекло время соединения CDN с сервером (HTTP 522)',
+  ws_http_524: 'CDN не дождалась ответа сервера (HTTP 524)',
+  ws_http_525: 'Ошибка согласования TLS между CDN и сервером (HTTP 525)',
+  ws_http_526: 'CDN не смогла проверить сертификат сервера (HTTP 526)',
   ws_forbidden: 'WebSocket · сервер отказал в доступе (HTTP 403)',
   ws_upgrade: 'WebSocket · сервер не подтвердил переключение протокола',
   ws_tunnel: 'WebSocket подключён, запрос через туннель не прошёл',
+  dns: 'Не удалось определить адрес входа',
+  invalid_address: 'У входа нет допустимого публичного адреса',
+  xray_start: 'На панели не запустилась проверка Xray',
+  xray_exit: 'Проверка Xray завершилась раньше времени',
   unsupported: 'Проверка этого транспорта недоступна',
   timeout: 'Истекло время ожидания',
   no_access: 'Нет доступа',
@@ -129,6 +157,7 @@ const reasons = {
   route_missing: 'Маршрут отсутствует',
 };
 function Tunnel({ tunnel }) {
+  const passed = tunnel?.checks?.filter((c) => c.status === 'ok' && c.latency_ms > 0) || [];
   return (
     <>
       {tunnel && (
@@ -146,9 +175,24 @@ function Tunnel({ tunnel }) {
             ?.filter((c) => c.status !== 'ok')
             .map((c, i) => (
               <p key={i} data-tone={c.status === 'failed' ? 'crit' : 'muted'}>
-                {c.name} · {reasons[c.code] || c.code || (c.status === 'failed' ? 'Сбой' : 'Нет замера')}
+                <strong>{tunnelLabel(c.name)}</strong> ·{' '}
+                {reasons[c.code] || c.code || (c.status === 'failed' ? 'Сбой' : 'Нет замера')}
+                {siteLabel(c.site_http) && <small className="block">{siteLabel(c.site_http)}</small>}
               </p>
             ))}
+          {passed.length > 0 && (
+            <details className={s.timings}>
+              <summary>Время HTTPS-запроса по маршрутам</summary>
+              <ul>
+                {passed.map((c, i) => (
+                  <li key={i}>
+                    <span>{tunnelLabel(c.name)}</span>
+                    <span>{c.latency_ms.toLocaleString('ru-RU')} мс</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
       )}
     </>

@@ -455,3 +455,26 @@
 .tunnel p {
   margin-top: 5px;
 }
+.timings {
+  margin-top: 8px;
+}
+.timings summary {
+  color: var(--axo-accent);
+}
+.timings ul {
+  margin-top: 8px;
+  padding: 0;
+  list-style: none;
+}
+.timings li {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 6px 0;
+  gap: 12px;
+  border-top: 1px solid var(--axo-divider);
+}
+.timings li span:last-child {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

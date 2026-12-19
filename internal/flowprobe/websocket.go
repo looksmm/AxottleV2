@@ -6,11 +6,15 @@ import (
 	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/looksmm/axottle/internal/flowconfig"
@@ -59,13 +63,79 @@ func hasHeaderToken(header, token string) bool {
 
 // Only diagnose a failed synthetic tunnel. A successful upgrade or website
 // cannot by itself turn a failed client request into a successful measurement.
-func (w wsCheck) diagnose(ctx context.Context, ip string) string {
+func (w wsCheck) diagnose(ctx context.Context, ip string, sites *siteChecks) (string, int) {
 	addr := net.JoinHostPort(ip, strconv.Itoa(w.port))
 	config := &tls.Config{ServerName: w.endpoint.Host, NextProtos: []string{"http/1.1"}, MinVersion: tls.VersionTLS12}
 	dial := &net.Dialer{Timeout: 3 * time.Second}
 	tr := &http.Transport{TLSClientConfig: config, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial.DialContext(ctx, "tcp", addr) }, MaxResponseHeaderBytes: 32768}
 	defer tr.CloseIdleConnections()
-	return w.upgrade(ctx, tr)
+	return w.inspect(ctx, addr, sites, tr)
+}
+
+func (w wsCheck) inspect(ctx context.Context, addr string, sites *siteChecks, tr http.RoundTripper) (string, int) {
+	// One HEAD per validated authority and pinned endpoint, only on
+	// failure. Do not follow redirects or send credentials to the site.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	root := url.URL{Scheme: "https", Host: net.JoinHostPort(w.endpoint.Host, strconv.Itoa(w.port)), Path: "/"}
+	key := siteKey{w.endpoint.Host, addr}
+	getSite, _ := sites.LoadOrStore(key, sync.OnceValue(func() int { return inspectSite(ctx, tr, root, w.endpoint.Host) }))
+	ch := make(chan int, 1)
+	go func() { ch <- getSite.(func() int)() }()
+	code := w.upgrade(ctx, tr)
+	return code, <-ch
+}
+
+type siteKey struct{ host, addr string }
+type siteChecks struct{ sync.Map } // siteKey -> func() int
+
+func inspectSite(ctx context.Context, tr http.RoundTripper, root url.URL, host string) int {
+	req, e := http.NewRequestWithContext(ctx, http.MethodHead, root.String(), nil)
+	if e != nil {
+		return -1
+	}
+	req.Host = host
+	resp, e := tr.RoundTrip(req)
+	if e != nil {
+		return -1
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+type wsAttempt struct{ phase atomic.Int32 }
+
+func (a *wsAttempt) trace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		TLSHandshakeStart: func() { a.phase.Store(1) },
+		GotConn:           func(httptrace.GotConnInfo) { a.phase.Store(2) },
+	}
+}
+
+func (a *wsAttempt) reason(err error) string {
+	var cert *tls.CertificateVerificationError
+	if errors.As(err, &cert) {
+		return "ws_certificate"
+	}
+	var netErr net.Error
+	timedOut := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout()
+	switch a.phase.Load() {
+	case 0:
+		if timedOut {
+			return "ws_tcp_timeout"
+		}
+		return "ws_tcp"
+	case 1:
+		if timedOut {
+			return "ws_tls_timeout"
+		}
+		return "ws_handshake"
+	default:
+		if timedOut {
+			return "ws_response_timeout"
+		}
+		return "ws_response"
+	}
 }
 
 func (w wsCheck) upgrade(ctx context.Context, tr http.RoundTripper) string {
@@ -84,13 +154,17 @@ func (w wsCheck) upgrade(ctx context.Context, tr http.RoundTripper) string {
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Key", key)
 	req.Header.Set("Sec-WebSocket-Version", "13")
-	resp, err := tr.RoundTrip(req)
+	var attempt wsAttempt
+	resp, err := tr.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, attempt.trace())))
 	if err != nil {
-		return "ws_tls"
+		return attempt.reason(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusForbidden {
+	switch resp.StatusCode {
+	case http.StatusForbidden:
 		return "ws_forbidden"
+	case 404, 429, 502, 503, 504, 522, 524, 525, 526:
+		return "ws_http_" + strconv.Itoa(resp.StatusCode)
 	}
 	// SHA-1 is the RFC 6455 handshake constant, not an authentication scheme.
 	digest := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
