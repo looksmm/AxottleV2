@@ -3,7 +3,7 @@ import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
 import { Dialog } from '../dialog';
-import { entryCaption, label, cdnEntry } from './graph.mjs';
+import { entryCaption, label, cdnEntry, cascadeFamilies } from './graph.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
 function Choice({ title, items, value, onChange, disabled }) {
   const options = items.map((i) => (typeof i === 'string' ? { label: i, value: i } : i));
@@ -294,6 +294,19 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                         <p className="text-sm">
                           HTTPS · HTTP/2 · packet-up. Подключите обычный пул к этому входу. Xray выберет
                           маршрут по правилам Flow.
+                        </p>
+                        <Choice
+                          title="От входа до выходов"
+                          items={cascadeFamilies}
+                          value={payload.cdn_family || 'pool'}
+                          onChange={(v) => set({ cdn_family: v })}
+                          disabled={locked}
+                        />
+                        <p className="text-sm">
+                          Для каждого выхода можно выбрать другой вариант в «Каскадах IPv4/IPv6» после
+                          сохранения черновика.{' '}
+                          {Object.keys(payload.cdn_routes || {}).length > 0 &&
+                            'Индивидуальные настройки сохранят приоритет.'}
                         </p>
                       </div>
                     ) : (

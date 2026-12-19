@@ -979,6 +979,13 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	entryOutboundNodeIDs := map[string][]string{}
 	entryOutboundBlockIDs := map[string]string{}
+	var cdnRoutes map[string]cdnLeg
+	cdnListeners := map[string]string{}
+	var selection flowconfig.CDNCascade
+	if len(palette.plan.Yandex) == 1 && len(entryNodeIDs) == 1 && len(entryBlocks) == 1 {
+		cdnRoutes = map[string]cdnLeg{}
+		selection, _ = flowconfig.ReadCDNCascade(entryBlocks[0].Data) // validated by configureCDN
+	}
 	if internetBlockID != "" {
 		entryOutboundBlockIDs["DIRECT"] = internetBlockID
 	}
@@ -1158,22 +1165,54 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			transitInTag := fmt.Sprintf("transit-%s-%s", dcPrefix12(blk.ID), dcShortHash(in.Bundle.ID, "inbound", ex.compositeID, ex.nodeID))
 
 			checkRole(ex.nodeID, ex.compositeID, false)
-			dial, dialErr := transitDialIPv6(ex.data, node)
-			if dialErr == nil && dial != "" {
-				for _, id := range entryNodeIDs {
-					if _, dialErr = transitSourceIPv6(in.Nodes[id], ""); dialErr != nil {
-						break
+			var dial string
+			var dialErr error
+			var leg cdnLeg
+			if cdnRoutes != nil {
+				family := selection.FamilyFor(flowconfig.CDNRouteKey(ex.compositeID, ex.nodeID))
+				leg, dialErr = cdnTransitLeg(family, ex.data, in.Nodes[entryNodeIDs[0]], node)
+				cdnRoutes[memberOutTag] = leg
+				if leg.Source != "" || family == "ipv4" {
+					dial = leg.Address
+				}
+			} else {
+				dial, dialErr = transitDialIPv6(ex.data, node)
+				if dialErr == nil && dial != "" {
+					for _, id := range entryNodeIDs {
+						if _, dialErr = transitSourceIPv6(in.Nodes[id], ""); dialErr != nil {
+							break
+						}
 					}
 				}
 			}
 			if dialErr != nil {
-				issues = append(issues, map[string]any{"code": "flow.cascade_ipv6_unavailable", "severity": "error", "block_id": ex.compositeID, "message": dialErr.Error()})
+				code := "flow.cascade_ipv6_unavailable"
+				if leg.Family == "ipv4" {
+					code = "flow.cascade_ipv4_unavailable"
+				}
+				issues = append(issues, map[string]any{"code": code, "severity": "error", "block_id": blk.ID, "message": dialErr.Error(), "params": map[string]any{"node_id": ex.nodeID, "block_ids": []string{ex.compositeID}}})
 			}
 			effective, moved := currentTransitSite(ex.data, node)
 			if moved {
 				issues = append(issues, map[string]any{"code": "flow.site_moved", "severity": "warning", "field": "reality.dest", "block_id": blk.ID, "message": fmt.Sprintf("%s · сайт перенесён с %s на %s. В плане используются новое имя сервера и цель %s:443.", node.Name, node.formerSite, node.Domain, node.Domain), "params": map[string]any{"node_id": node.ID, "block_ids": []string{ex.compositeID}}})
 			}
 			outObj, inbObj, fp := buildTransitPair(memberOutTag, transitInTag, effective, node, in.Configurator.Fingerprint, dial)
+			if cdnRoutes != nil {
+				// Never reuse another entry's source address, even for an IPv4-only pool.
+				delete(outObj, "sendThrough")
+				if dial != "" && leg.Family != "pool" {
+					cdnListeners[transitInTag] = dial
+					if !isLoopbackListen(stringVal(inbObj["listen"])) {
+						inbObj["listen"] = dial
+						if leg.Family == "ipv4" {
+							clearV6Only(inbObj)
+						}
+					}
+				}
+				if leg.Source != "" {
+					outObj["sendThrough"] = leg.Source
+				}
+			}
 			entryOutbounds = append(entryOutbounds, outObj)
 			entryOutboundNodeIDs[memberOutTag] = []string{ex.nodeID}
 			entryOutboundBlockIDs[memberOutTag] = ex.compositeID
@@ -1358,6 +1397,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		},
 	}
 
+	if len(cdnRoutes) > 0 {
+		profiles[0]["cdn_routes"] = cdnRoutes
+	}
 	if len(transitInbounds) > 0 {
 		transitRules := make([]map[string]any, 0, len(transitDispatchRules)+len(transitForwardRules))
 		transitRules = append(transitRules, transitDispatchRules...)
@@ -1383,6 +1425,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			"inbound_client_fingerprints": transitFingerprints,
 			"body":                        transitBody,
 		})
+		if len(cdnListeners) > 0 {
+			profiles[len(profiles)-1]["cdn_listeners"] = cdnListeners
+		}
 	}
 
 	// Build node_members summary.

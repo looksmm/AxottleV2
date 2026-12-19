@@ -1,7 +1,10 @@
 package flowprobe
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -27,9 +30,74 @@ func TestYandexRoute(t *testing.T) {
 	if r.problem != "" || r.address != y.Address || !strings.Contains(string(raw), routeUser(user, 61111)) || !strings.Contains(string(raw), `"security":"tls"`) {
 		t.Fatalf("invalid CDN probe %s %s", r.problem, raw)
 	}
+	h.UUID = "public"
+	h.XrayJSONTemplateUUID = pid
+	hidden := h
+	hidden.UUID, hidden.IsHidden, hidden.Remark = "hidden", true, "axo_12345678_r_exit"
+	c.hosts = []host{h, hidden}
+	c.get = func(ctx context.Context, path string, out any) error {
+		return json.Unmarshal([]byte(`{"uuid":"`+pid+`","templateType":"XRAY_JSON","templateJson":{"remnawave":{"injectHosts":[{"selector":{"type":"remarkRegex","pattern":"^axo_12345678_r_"}}]}}}`), out)
+	}
+	f := flow{id: "12345678", node: "node", host: h.UUID, profile: pid, inbound: "local", address: h.Address, port: h.Port}
+	if plan := c.selectRoutes(t.Context(), f); len(plan.routes) != 1 || plan.routes[0].name != "r_exit" || plan.routes[0].node != f.node || plan.routes[0].problem != "" {
+		t.Fatal("duplicate or missing CDN route")
+	}
+	c.hosts[1].VlessRouteID++
+	if plan := c.selectRoutes(t.Context(), f); len(plan.routes) != 2 {
+		t.Fatal("different route IDs collapsed")
+	}
 	x["downloadSettings"] = map[string]any{"address": "localhost"}
 	h.XHTTPExtra, _ = json.Marshal(x)
 	if r = c.dial(t.Context(), h, "test"); r.problem != "cdn_identity" || r.outbound != nil {
 		t.Fatal("unexpected override accepted")
+	}
+}
+
+type testCDNRT func(*http.Request) (*http.Response, error)
+
+func (f testCDNRT) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestCDNTunnelDiagnosis(t *testing.T) {
+	y := flowconfig.NewYandexOrigin("node", "origin.example.org", "edge.example.org")
+	r := route{name: "r_exit", cdnPath: y.Path, address: y.Address}
+	for _, tc := range []struct {
+		label, code string
+		count       int
+	}{
+		{"stale", "cdn_origin", 1}, {"cached", "cdn_origin", 1}, {"redirect", "cdn_origin", 1}, {"h1", "cdn_origin", 1}, {"oversize", "cdn_large_request", 2}, {"healthy_http", "cdn_tunnel", 2},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			calls := 0
+			prev := ""
+			rt := testCDNRT(func(req *http.Request) (*http.Response, error) {
+				nonce := req.URL.Query().Get("probe")
+				if nonce == "" || nonce == prev || req.URL.Path != y.Path+"/health" || req.URL.Host != y.Address || req.URL.Scheme != "https" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || len(req.Header.Get("X-Axottle-Check")) != calls*16384 {
+					t.Fatal("invalid health request")
+				}
+				prev = nonce
+				calls++
+				resp := &http.Response{StatusCode: 200, ProtoMajor: 2, Header: http.Header{"Cache-Control": {"no-store"}}}
+				switch tc.label {
+				case "stale":
+					nonce = "old"
+				case "cached":
+					resp.Header.Set("X-Cache", "HIT")
+				case "redirect":
+					resp.StatusCode = 302
+				case "h1":
+					resp.ProtoMajor = 1
+				case "oversize":
+					if calls == 2 {
+						resp.StatusCode = 431
+					}
+				}
+				resp.Body = io.NopCloser(strings.NewReader(y.Path + ":" + nonce))
+				return resp, nil
+			})
+			got := r.inspectCDN(t.Context(), rt)
+			if got.Status != "failed" || got.Code != tc.code || got.Name != r.name || calls != tc.count {
+				t.Fatalf("got %+v after %d calls", got, calls)
+			}
+		})
 	}
 }

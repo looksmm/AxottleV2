@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/looksmm/axottle/internal/flowconfig"
 	"net/http"
 	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/tcprelay"
 )
 
 // IPv6SourceNode describes one upstream source node feeding a cascade bridge.
@@ -26,6 +28,7 @@ type IPv6SourceNode struct {
 
 // IPv6Bridge describes a single entry/transit -> transit node link in a Flow.
 type IPv6Bridge struct {
+	CDN            *cdnBridge       `json:"cdn,omitempty"`
 	Key            string           `json:"key"`
 	EdgeID         string           `json:"edge_id"`
 	ParentBlockID  string           `json:"parent_block_id"`
@@ -49,6 +52,16 @@ type IPv6Bridge struct {
 	Issue          string           `json:"issue,omitempty"`
 }
 
+type cdnBridge struct {
+	Default     string `json:"default"`
+	Override    string `json:"override,omitempty"`
+	IPv4        string `json:"ipv4,omitempty"`
+	IPv4Issue   string `json:"ipv4_issue,omitempty"`
+	IPv6Issue   string `json:"ipv6_issue,omitempty"`
+	PoolIPv6    bool   `json:"pool_ipv6"`
+	PoolAddress string `json:"pool_address,omitempty"`
+}
+
 type nodeNetInfo struct {
 	name        string
 	countryCode string
@@ -57,19 +70,7 @@ type nodeNetInfo struct {
 	v4          []string
 }
 
-func isPublicGlobalV6(raw string) bool {
-	s := strings.Trim(strings.TrimSpace(raw), "[]")
-	addr, err := netip.ParseAddr(s)
-	if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" {
-		return false
-	}
-	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLoopback() {
-		return false
-	}
-	b := addr.As16()
-	// Restrict to global unicast 2000::/3 (first 3 bits == 001 -> 0x20..0x3f).
-	return b[0] >= 0x20 && b[0] <= 0x3f
-}
+func isPublicGlobalV6(raw string) bool { return flowconfig.CascadeIPv6(raw) != "" }
 
 func isPublicGlobalV4(raw string) bool {
 	s := strings.TrimSpace(raw)
@@ -99,27 +100,7 @@ func sameIPv6(a, b string) bool {
 	return err1 == nil && err2 == nil && aa.Is6() && bb.Is6() && aa == bb
 }
 
-func blockUsesIPv6(data map[string]any) bool {
-	if data == nil {
-		return false
-	}
-	if so, ok := data["sockopt"].(map[string]any); ok {
-		if v6, _ := so["v6only"].(bool); v6 {
-			return true
-		}
-	}
-	addr := normalizeIPStr(strField(data, "address"))
-	if strings.Contains(addr, ":") && addr != "::" {
-		return true
-	}
-	if adv, ok := data["advanced"].(map[string]any); ok {
-		listen := normalizeIPStr(strField(adv, "listen"))
-		if strings.Contains(listen, ":") && listen != "::" && listen != "::1" {
-			return true
-		}
-	}
-	return false
-}
+func blockUsesIPv6(data map[string]any) bool { return flowconfig.UsesIPv6(data) }
 
 func blockPort(data, parent map[string]any) int {
 	readInt := func(m map[string]any, key string) int {
@@ -201,9 +182,9 @@ func (a *APIPlane) loadNodeNetInfoMap(ctx context.Context, project string, ids [
 		return out, nil
 	}
 	rows, err := a.db.QueryContext(ctx, `SELECT n.id,coalesce(n.name,''),coalesce(n.ip,''),coalesce(nullif(n.country_code,''),n.location_json->>'country_code',''),coalesce(i.ip::text,''),coalesce(i.family,'')
- FROM nodes n LEFT JOIN node_ips i ON i.node_id=n.id AND i.present AND NOT i.standby
+ FROM nodes n LEFT JOIN node_ips i ON i.node_id=n.id AND i.present AND NOT coalesce(i.standby,false)
  WHERE n.project_id=$1 AND n.id=ANY($2::text[])
- ORDER BY n.id,i.is_primary DESC,i.ip`, project, ids)
+ ORDER BY n.id,i.is_primary DESC,i.last_seen_at DESC,i.ip`, project, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -433,6 +414,10 @@ func (a *APIPlane) loadFlowIPv6State(ctx context.Context, flowID, edgeFilter str
 			if t.group != nil {
 				key = lk.to.id + "/pool/" + t.blockID
 			}
+			cdn := lk.from.typ == "entry_node" && lk.from.data["cdn_provider"] == "yandex"
+			if cdn {
+				key = flowconfig.CDNRouteKey(key, t.nodeID)
+			}
 			if seenKeys[key] {
 				continue
 			}
@@ -489,7 +474,44 @@ func (a *APIPlane) loadFlowIPv6State(ctx context.Context, flowID, edgeFilter str
 			canEnable := issue == "" && len(ni.v6) > 0 && allSourcesHaveV6
 			canDisable := v6Enabled || t.data["axottle_transit_v1"] != nil
 
+			var route *cdnBridge
+			if cdn {
+				selection, e := flowconfig.ReadCDNCascade(lk.from.data)
+				if e != nil {
+					return nil, e
+				}
+				route = &cdnBridge{Default: selection.Family, Override: strField(selection.Routes, key), IPv6Issue: issue, PoolIPv6: v6Enabled, PoolAddress: curAddr}
+				if tcprelay.Public(ni.primaryIP) {
+					route.IPv4 = ni.primaryIP
+				} else {
+					route.IPv4Issue = "У выхода нет публичного IPv4."
+				}
+				if len(srcList) != 1 || st.nodes[srcList[0].NodeID] == nil || !tcprelay.Public(st.nodes[srcList[0].NodeID].primaryIP) {
+					route.IPv4Issue = "Для входа выберите одну ноду с публичным IPv4."
+				}
+				if v6Enabled && flowconfig.CascadeIPv6(curAddr) != "" && !sameIPv6(curAddr, selectedV6) {
+					route.IPv6Issue = "Выбранный в пуле IPv6 отсутствует на выходной ноде."
+				}
+				switch selection.FamilyFor(key) {
+				case "ipv4":
+					v6Enabled = false
+					curAddr = route.IPv4
+					issue = route.IPv4Issue
+				case "ipv6":
+					v6Enabled = true
+				case "pool":
+					if !v6Enabled {
+						issue = ""
+					}
+				}
+				if v6Enabled {
+					curAddr = selectedV6
+					issue = route.IPv6Issue
+				}
+				canEnable, canDisable = false, false
+			}
 			st.bridges = append(st.bridges, IPv6Bridge{
+				CDN:            route,
 				Key:            key,
 				EdgeID:         lk.edge.id,
 				ParentBlockID:  lk.to.id,
@@ -792,6 +814,14 @@ func (a *APIPlane) handleUpdateFlowIPv6Cascades(w http.ResponseWriter, r *http.R
 		}
 	}
 
+	// A CDN entry stores address preferences on the entry in the Flow draft.
+	// Never let the legacy bulk endpoint rewrite shared pools for a CDN Flow.
+	for _, b := range st.blocks {
+		if b.typ == "entry_node" && b.data["cdn_provider"] == "yandex" {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Настройте IPv4 или IPv6 в черновике CDN-входа. Общий пул не изменён."})
+			return
+		}
+	}
 	// Track mutations per flow_block and per node_group.
 	flowBlockUpdates := map[string]map[string]any{}
 	dirtyGroups := map[string]bool{}

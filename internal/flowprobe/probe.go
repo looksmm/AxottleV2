@@ -119,6 +119,9 @@ func check(ctx context.Context, binary string, r route, sites *siteChecks) resul
 		if e, ok := err.(net.Error); ok && e.Timeout() {
 			code = "timeout"
 		}
+		if r.cdnPath != "" && parent.Err() == nil {
+			return r.diagnoseCDN(parent, ip.String())
+		}
 		if r.ws != nil && parent.Err() == nil {
 			reason, site := r.ws.diagnose(parent, ip.String(), sites)
 			return result{Name: r.name, Status: "failed", Code: reason, SiteHTTP: site}

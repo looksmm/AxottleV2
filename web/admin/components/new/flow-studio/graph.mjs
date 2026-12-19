@@ -125,6 +125,8 @@ export function cdnEntry(id) {
     ? {
         assigned_node_ids: [id],
         cdn_provider: 'yandex',
+        cdn_family: 'pool',
+        cdn_routes: undefined,
         protocol: 'vless',
         transport: 'xhttp',
         security: 'none',
@@ -139,6 +141,8 @@ export function cdnEntry(id) {
     : {
         assigned_node_ids: [],
         cdn_provider: undefined,
+        cdn_family: undefined,
+        cdn_routes: undefined,
         protocol: 'vless',
         transport: 'xhttp',
         security: 'reality',
@@ -237,4 +241,23 @@ export function clientPoolDraft(graph, front, zone) {
     .filter((e) => e.id !== link.id)
     .map((e) => (e.source === entrance ? { ...e, source: front.id } : e));
   return { nodes, edges };
+}
+
+export const cascadeFamilies = [
+  { value: 'pool', label: 'Как в пуле' },
+  { value: 'ipv6', label: 'IPv6' },
+  { value: 'ipv4', label: 'IPv4' },
+];
+
+export function setCDNLegs(graph, entry, changes) {
+  const routes = { ...entry.data.payload.cdn_routes };
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === 'entry') delete routes[key];
+    else routes[key] = value;
+  }
+  const payload = { ...entry.data.payload, cdn_routes: Object.keys(routes).length ? routes : undefined };
+  return {
+    ...graph,
+    nodes: graph.nodes.map((n) => (n.id === entry.id ? { ...n, data: { ...n.data, payload } } : n)),
+  };
 }

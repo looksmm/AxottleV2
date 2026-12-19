@@ -52,6 +52,7 @@ import {
   entryCaption,
   linkedPools,
   clientPoolDraft,
+  setCDNLegs,
 } from './graph.mjs';
 const icons = {
   globe: Globe,
@@ -349,9 +350,9 @@ function Workspace({ project, id, pool, can }) {
     window.addEventListener('keydown', keys);
     return () => window.removeEventListener('keydown', keys);
   });
-  async function save() {
-    if (locked || !dirty) return;
-    const data = pack(graph, doc.original);
+  async function save(next = graph) {
+    if (locked || (!dirty && next === graph)) return;
+    const data = pack(next, doc.original);
     const result = pool
       ? await api('/' + path, { graph: data, revision: unit.revision }, 'PATCH')
       : await api(
@@ -441,6 +442,9 @@ function Workspace({ project, id, pool, can }) {
         .join(', ');
     return n.data.status === 'incomplete' ? 'Заполните свойства' : '';
   }
+  const cdnEntryNode = graph.nodes.find(
+    (n) => n.data.blockType === 'entry_node' && n.data.payload?.cdn_provider === 'yandex',
+  );
   const options = pool
     ? ['Балансировка', 'Связанные Flow', 'Гео']
     : ['Настройки', 'IPv6', 'Версии', 'Выдача'];
@@ -504,7 +508,7 @@ function Workspace({ project, id, pool, can }) {
               show(t);
             }}
           >
-            {t}
+            {t === 'IPv6' && cdnEntryNode ? 'Каскады IPv4/IPv6' : t}
           </Button>
         ))}
         <Button
@@ -674,7 +678,7 @@ function Workspace({ project, id, pool, can }) {
       {tab && (
         <Dialog
           open
-          title={tab}
+          title={tab === 'IPv6' && cdnEntryNode ? 'Каскады IPv4/IPv6' : tab}
           size="xl"
           onClose={() => {
             if (!busy) show('');
@@ -695,6 +699,19 @@ function Workspace({ project, id, pool, can }) {
                       <p className="text-sm">
                         Клиент получит домен CDN. Пул и правила маршрутизации применяются на источнике. Порт
                         Xray останется локальным.
+                      </p>
+                      {Object.entries(plan.profiles?.find((p) => p.role === 'entry')?.cdn_routes || {}).map(
+                        ([tag, l]) => (
+                          <p key={tag} className="text-sm">
+                            {l.node} ·{' '}
+                            {l.source ? 'IPv6' : l.family === 'ipv4' ? 'IPv4' : 'По настройкам пула'} ·{' '}
+                            {l.address || 'Нет адреса'}
+                          </p>
+                        ),
+                      )}
+                      <p className="text-sm">
+                        Проверка CDN охватывает путь до Nginx. Результат запроса через Xray появится после
+                        применения в «Конфиги → Обзор».
                       </p>
                     </div>
                   </Card>
@@ -802,6 +819,14 @@ function Workspace({ project, id, pool, can }) {
             )}
             {tab !== 'План' && (
               <StudioPanels
+                saveCDN={
+                  cdnEntryNode
+                    ? async (changes) => {
+                        await save(setCDNLegs(graph, cdnEntryNode, changes));
+                        show('');
+                      }
+                    : undefined
+                }
                 {...{ unit, api, tab, project, pool, can, busy, run, report, locked }}
                 updated={async () => {
                   show('');

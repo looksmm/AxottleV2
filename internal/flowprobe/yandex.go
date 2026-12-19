@@ -1,8 +1,12 @@
 package flowprobe
 
 import (
+	"context"
 	"encoding/json"
+	"net"
+	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/looksmm/axottle/internal/flowconfig"
 )
@@ -20,8 +24,42 @@ func yandexRoute(id, iid, name string, h host, s stream, protocol, decryption st
 	if json.Unmarshal(raw, &expected) != nil || json.Unmarshal(h.XHTTPExtra, &observed) != nil || !reflect.DeepEqual(expected, observed) {
 		return bad
 	}
-	return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
+	return route{cdnPath: x.Path, inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 		"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"port": 443, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
 		"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "fingerprint": first(h.Fingerprint, "firefox")}, "xhttpSettings": map[string]any{"host": h.Address, "path": x.Path, "mode": x.Mode, "extra": extra}},
 	}}
+}
+
+// Inspect the same CDN address that the failed Xray process used. No
+// credentials or redirects, and a fresh origin response never clears an
+// unsuccessful end-to-end check.
+func (r route) diagnoseCDN(ctx context.Context, ip string) result {
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	tr := &http.Transport{ForceAttemptHTTP2: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 32768,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(ip, "443"))
+		}}
+	defer tr.CloseIdleConnections()
+	return r.inspectCDN(ctx, tr)
+}
+
+func (r route) inspectCDN(ctx context.Context, tr http.RoundTripper) result {
+	failure := result{Name: r.name, Status: "failed", Code: "cdn_origin"}
+	for i := range 2 {
+		req, nonce, err := flowconfig.CDNProbe(ctx, r.address, r.cdnPath, i == 1)
+		if err != nil {
+			return failure
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			return failure
+		}
+		if !flowconfig.ValidCDNAnswer(resp, r.cdnPath, nonce) {
+			return failure
+		}
+		failure.Code = "cdn_large_request"
+	}
+	failure.Code = "cdn_tunnel"
+	return failure
 }

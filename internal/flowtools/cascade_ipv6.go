@@ -3,20 +3,13 @@ package flowtools
 import (
 	"fmt"
 	"maps"
-	"net/netip"
 	"slices"
 	"strings"
+
+	"github.com/looksmm/axottle/internal/flowconfig"
 )
 
-// Only globally routable node addresses can bind an inter-node leg. In
-// particular, ::1 in a REALITY/WARP listener is never a dial destination.
-func cascadeIPv6(raw string) string {
-	ip, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(raw), "[]"))
-	if err != nil || !ip.Is6() || ip.Zone() != "" || ip.As16()[0]>>5 != 1 {
-		return ""
-	}
-	return ip.String()
-}
+func cascadeIPv6(raw string) string { return flowconfig.CascadeIPv6(raw) }
 
 func (n nodeMeta) hasIPv6(ip string) bool {
 	return ip != "" && (ip == cascadeIPv6(n.IPv6) || slices.Contains(n.otherIPv6, ip))
@@ -26,15 +19,14 @@ func (n nodeMeta) hasIPv6(ip string) bool {
 // axottle_transit_v1 is a rollback snapshot, never the active selection.
 func transitDialIPv6(data map[string]any, node nodeMeta) (string, error) {
 	adv, _ := data["advanced"].(map[string]any)
-	so, _ := data["sockopt"].(map[string]any)
+	if !flowconfig.UsesIPv6(data) {
+		return "", nil
+	}
 	selected := cascadeIPv6(stringVal(data["address"]))
 	// A listener copied from a different exit is not an explicit dial target.
 	listen := cascadeIPv6(stringVal(adv["listen"]))
 	if selected == "" && node.hasIPv6(listen) {
 		selected = listen
-	}
-	if selected == "" && listen == "" && so["v6only"] != true && cascadeIPv6(stringVal(adv["sendThrough"])) == "" {
-		return "", nil
 	}
 	if selected == "" {
 		selected = cascadeIPv6(node.IPv6)
@@ -77,6 +69,12 @@ func transitBindings(entry *compiledProfile, nodes map[string]nodeMeta) (map[str
 			continue
 		}
 		peer, _ := peers[0].(map[string]any)
+		if entry.CDNRoutes != nil {
+			leg, ok := entry.CDNRoutes[tag]
+			if !ok || len(entry.NodeIDs) != 1 || !leg.valid(nodes[entry.NodeIDs[0]], nodes[targets[0]], stringVal(peer["address"]), stringVal(out["sendThrough"])) {
+				return nil, fmt.Errorf("Изменился адрес каскада CDN для %s. Пересоберите план.", nodes[targets[0]].Name)
+			}
+		}
 		dest := cascadeIPv6(stringVal(peer["address"]))
 		pin := stringVal(out["sendThrough"])
 		if dest == "" && cascadeIPv6(pin) == "" {

@@ -91,6 +91,15 @@ func TestNativeCommandBoundary(t *testing.T) {
 		t.Fatal("concurrent change passed", err)
 	}
 	tx.Rollback()
+	fixtureSQL(t, db, `UPDATE flow_blocks SET data_json=data_json || '{"cdn_provider":"yandex","cdn_family":"ipv4"}'::jsonb WHERE id='in';
+ UPDATE nodes SET ip='1.2.3.4' WHERE id='o'; UPDATE nodes SET ip='1.2.3.5' WHERE id='i'`)
+	w = call("GET", base+"ipv6-cascades", "", "project", 200)
+	for _, want := range []string{`"current_address":"1.2.3.4"`, `"ipv6_enabled":false`, `"key":"out@o"`, `"pool_ipv6":true`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatal(w.Body.String())
+		}
+	}
+	call("PUT", base+"ipv6-cascades", `{"mode":"disable"}`, "project", 409)
 	fixtureSQL(t, db, `UPDATE admins SET permissions='["connection_units.view"]'`)
 	call("GET", base+"xray-json", "", "project", 403)
 	call("GET", "flow-tools/xray-json/f", "", "project", 403)

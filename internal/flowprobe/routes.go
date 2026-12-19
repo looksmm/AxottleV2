@@ -9,13 +9,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/looksmm/axottle/internal/flowconfig"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/pointjson"
 )
 
@@ -66,6 +67,7 @@ type catalog struct {
 	profiles map[string]profile
 }
 type route struct {
+	cdnPath  string
 	ws       *wsCheck
 	inbound  string
 	node     string
@@ -331,11 +333,12 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 				result.routes = append(result.routes, r)
 			} else {
 				relay := c.relay(ctx, f, main, h, name)
-				// A public WebSocket carrier may be an exact copy of the
-				// first injected path. Keep the named route and its node.
-				if carrier.ws != nil && relay.ws != nil && h.Inbound == main.Inbound &&
+				// Do not count the public host twice when it is also injected.
+				sameWS := carrier.ws != nil && relay.ws != nil && *relay.ws == *carrier.ws
+				sameCDN := carrier.cdnPath != "" && carrier.cdnPath == relay.cdnPath && reflect.DeepEqual(carrier.outbound, relay.outbound)
+				if (sameWS || sameCDN) && h.Inbound == main.Inbound &&
 					h.VlessRouteID == main.VlessRouteID && relay.address == carrier.address &&
-					*relay.ws == *carrier.ws && result.routes[0].name == "entry" {
+					result.routes[0].name == "entry" {
 					relay.node = f.node
 					result.routes[0] = relay
 				} else {

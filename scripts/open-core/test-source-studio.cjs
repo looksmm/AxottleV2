@@ -163,13 +163,19 @@ async function test() {
     assert.equal(graph.blocks.find((v) => v.type === 'tcp_relay').data.backend, 'nginx');
     assert.equal(graph.edges.length, 1);
     if (dir) await a.screenshot({ path: dir + '/editor.png' });
+    const cdnNode = await api('nodes', {
+      name: 'Lab CDN ' + Date.now(),
+      ip: '192.0.2.19',
+      management_mode: 'axottle_managed',
+      country_code: 'DE',
+    });
     const nodeList = /\/api\/v1\/nodes(?:\?.*)?$/;
     await a.route(nodeList, (r) =>
       r.fulfill({
         json: {
           items: [
             {
-              id: 'cdnfixture',
+              id: cdnNode.id,
               name: 'Lab CDN',
               domain_config: { yandex_cdn: { address: 'edge.example.org', origin: 'origin.example.org' } },
             },
@@ -177,6 +183,35 @@ async function test() {
         },
       }),
     );
+    const cdnFlow = 'connection-units/' + (await api('connection-units', {
+      name: 'CDN ' + Date.now(), mode: 'standalone',
+    })).id;
+    const leg = 'pool/pool/block@exit';
+    const cascades = '**/' + cdnFlow + '/ipv6-cascades*';
+    await a.route(cascades, (r) => r.fulfill({ json: { bridges: [{
+      key: leg, node_name: 'Exit', group_name: 'Pool', sources: [{ name: 'Lab' }],
+      selected_ipv6: '2001:db8::1', cdn: { default: 'ipv4', ipv4: '1.2.3.4', pool_ipv6: true },
+    }] } }));
+    await visit(cdnFlow);
+    await block('entry_node').click();
+    await a.getByText('Lab CDN · Yandex CDN').click();
+    await button('От входа до выходов').click();
+    await a.getByRole('option', { name: 'IPv4', exact: true }).click();
+    await button('Готово').click();
+    await save('PUT');
+    await visit(cdnFlow);
+    await button('Каскады IPv4/IPv6').click();
+    await a.getByText('1.2.3.4', { exact: true }).waitFor();
+    await button('Lab → Exit').click();
+    await a.getByRole('option', { name: 'IPv6', exact: true }).click();
+    await a.getByText('2001:db8::1', { exact: true }).waitFor();
+    await button('Сохранить в черновик').click();
+    await a.getByRole('dialog').waitFor({ state: 'hidden' });
+    const data = (await api(cdnFlow + '/graph')).blocks.find((v) => v.type === 'entry_node').data;
+    assert.equal(data.cdn_family, 'ipv4');
+    assert.deepEqual(data.cdn_routes, { [leg]: 'ipv6' });
+    await a.unroute(cascades);
+    console.log('CDN address family and draft overrides OK');
     await visit(flow);
     await block('entry_node').click();
     const wsDialog = a.getByRole('dialog').last();
@@ -184,7 +219,14 @@ async function test() {
     await cdn.click();
     await wsDialog.getByText('edge.example.org → origin.example.org → 127.0.0.1:9003').waitFor();
     assert.equal(await wsDialog.getByRole('button', { name: 'Транспорт', exact: true }).count(), 0);
+    const family = wsDialog.getByRole('button', { name: 'От входа до выходов', exact: true });
+    for (const name of ['IPv4', 'IPv6', 'Как в пуле']) {
+      await family.click();
+      await a.getByRole('option', { name, exact: true }).click();
+      assert.match(await family.innerText(), new RegExp(name));
+    }
     await cdn.click();
+    assert.equal(await family.count(), 0);
     await a.unroute(nodeList);
     console.log('CDN entry and reset OK');
     const transport = async (name) => {

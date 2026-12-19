@@ -4,6 +4,7 @@ import { Select } from '../select';
 import { Input, FormField as Field } from '../input';
 import { Dialog } from '../dialog';
 import { Card } from '../card';
+import { cascadeFamilies } from './graph.mjs';
 import { createFlowPanels } from './settings';
 
 const client = () => import(/* webpackIgnore: true */ '/axottle-assets/flow-tools.js');
@@ -81,6 +82,58 @@ function Single({ unit, project, busy, api, run, updated, locked }) {
     </Card>
   );
 }
+function CDNCascades({ bridges, locked, run, save }) {
+  const [changes, setChanges] = useState({});
+  if (!bridges?.length) return <p>Свяжите вход с транзитным пулом и сохраните черновик.</p>;
+  if (bridges.some((b) => !b.cdn)) return <p role="alert">Проверьте привязку CDN-входа и обновите схему.</p>;
+  return (
+    <>
+      <p className="text-sm">
+        Выберите адрес для каждого перехода. Изменения попадут только в черновик этого Flow. Настройки общих
+        пулов сохранятся.
+      </p>
+      {bridges.map((b) => {
+        const c = b.cdn;
+        const value = changes[b.key] || c.override || 'entry';
+        const effective = value === 'entry' ? c.default : value;
+        const v6 = effective === 'ipv6' || (effective === 'pool' && c.pool_ipv6);
+        const issue = v6 ? c.ipv6_issue : effective === 'ipv4' ? c.ipv4_issue : '';
+        const dest = v6
+          ? b.selected_ipv6
+          : effective === 'ipv4'
+            ? c.ipv4
+            : c.pool_address || 'По домену выхода';
+        const title = (b.sources.map((s) => s.name).join(', ') || 'Вход') + ' → ' + b.node_name;
+        return (
+          <Card key={b.key} className="space-y-2">
+            <strong>{title}</strong>
+            {b.group_name && <span> · {b.group_name}</span>}
+            <Select
+              ariaLabel={title}
+              options={[
+                {
+                  value: 'entry',
+                  label: 'Как у входа · ' + cascadeFamilies.find((f) => f.value === c.default)?.label,
+                },
+                ...cascadeFamilies,
+              ]}
+              value={value}
+              disabled={locked}
+              onChange={(v) => setChanges((old) => ({ ...old, [b.key]: v }))}
+            />
+            {issue ? <p role="alert">{issue}</p> : <p className="text-sm break-words">{dest}</p>}
+          </Card>
+        );
+      })}
+      {!locked && (
+        <Button disabled={!Object.keys(changes).length} onClick={() => run(() => save(changes))}>
+          Сохранить в черновик
+        </Button>
+      )}
+    </>
+  );
+}
+
 export function StudioPanels(props) {
   const { unit, api, tab, project, pool, can, busy, run, updated, locked } = props;
   const [state, set] = useState(null),
@@ -204,6 +257,8 @@ export function StudioPanels(props) {
       </>
     );
   }
+  if (tab === 'IPv6' && props.saveCDN)
+    return <CDNCascades bridges={state.bridges} locked={locked} run={run} save={props.saveCDN} />;
   if (tab === 'IPv6')
     return (
       <>

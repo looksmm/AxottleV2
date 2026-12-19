@@ -146,6 +146,8 @@ type compiledPlanDoc struct {
 }
 
 type compiledProfile struct {
+	CDNListeners     map[string]string   `json:"cdn_listeners,omitempty"`
+	CDNRoutes        map[string]cdnLeg   `json:"cdn_routes,omitempty"`
 	Fingerprints     map[string]string   `json:"inbound_client_fingerprints"`
 	Name             string              `json:"name"`
 	Role             string              `json:"role"`
@@ -1502,7 +1504,13 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 		nm := nodes[targetNodeID]
 		// Keep a selected secondary address and use the domain only for TLS SNI.
 		addr := cascadeIPv6(stringVal(vnext["address"]))
-		if addr != "" || cascadeIPv6(stringVal(o["sendThrough"])) != "" {
+		if l, ok := entryProfile.CDNRoutes[tag]; ok && l.Family == "ipv4" {
+			if l.Address != nm.IP || !tcprelay.Public(nm.IP) || vnext["address"] != nm.IP {
+				return nil, nil, nil, nil, fmt.Errorf("Изменился IPv4 выхода %s. Пересоберите план.", nm.Name)
+			}
+			addr = nm.IP
+			delete(o, "sendThrough")
+		} else if addr != "" || cascadeIPv6(stringVal(o["sendThrough"])) != "" {
 			if addr == "" {
 				addr = cascadeIPv6(nm.IPv6)
 			}
@@ -4296,6 +4304,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		}
 	}
 	nodeSlug := sanitizeProfileSuffix(nm.Name, nodeID)
+	cdnDials := map[int][]string{}
 	for _, item := range sliceAny(transitProfile.Body["inbounds"]) {
 		m := cloneMap(item)
 		if m == nil {
@@ -4309,6 +4318,9 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		if port <= 0 {
 			port = 2053
 			m["port"] = 2053
+		}
+		if dest := transitProfile.CDNListeners[oldTag]; dest != "" {
+			cdnDials[port] = append(cdnDials[port], dest)
 		}
 		wantWarp := inboundUsesWarp(oldTag, planRules)
 		policy := policySuffix(oldTag, planRules)
@@ -4645,6 +4657,21 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 					}
 					setRealityTarget(group[0], net.JoinHostPort(innerListen, fmt.Sprintf("%d", innerPort)))
 				}
+			}
+		}
+		// Preserve the existing family on a shared exit. Only the outer
+		// managed listener of the selected port can require dual stack.
+		for _, dest := range cdnDials[extPort] {
+			for _, in := range group {
+				if intVal(in["port"]) != extPort || isLoopbackListen(stringVal(in["listen"])) {
+					continue
+				}
+				l := normalizeListen(stringVal(in["listen"]))
+				if l == dest || (l == "0.0.0.0" && tcprelay.Public(dest)) {
+					continue
+				}
+				in["listen"] = "::"
+				clearV6Only(in)
 			}
 		}
 	}

@@ -16,6 +16,7 @@ type YandexOrigin struct {
 }
 
 const YandexPort = 9003
+const YandexChunkSize = 16384
 
 func NewYandexOrigin(id, origin, address string) YandexOrigin {
 	sum := sha256.Sum256([]byte("axottle-cdn-v1/" + id + "/" + origin))
@@ -36,7 +37,7 @@ func YandexClient(path string) map[string]any {
 	}
 	return map[string]any{
 		"path": path, "noSSEHeader": true, "uplinkHTTPMethod": "GET", "uplinkDataPlacement": "header", "uplinkDataKey": "X-Data",
-		"uplinkChunkSize": 16384, "scMaxEachPostBytes": 32768, "scMinPostsIntervalMs": 10, "serverMaxHeaderBytes": 65536,
+		"uplinkChunkSize": YandexChunkSize, "scMaxEachPostBytes": 32768, "scMinPostsIntervalMs": 10, "serverMaxHeaderBytes": 65536,
 		"xPaddingBytes": "100-1000", "xPaddingKey": "_token", "xPaddingHeader": "X-Signature", "xPaddingMethod": "tokenish", "xPaddingPlacement": "query", "xPaddingObfsMode": true,
 		"xmux": map[string]any{"cMaxReuseTimes": 64, "maxConnections": 4, "hKeepAlivePeriod": 30, "hMaxRequestTimes": "200-400", "hMaxReusableSecs": "900-1800"},
 	}
