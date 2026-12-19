@@ -3,7 +3,7 @@ import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
 import { Dialog } from '../dialog';
-import { entryCaption, label } from './graph.mjs';
+import { entryCaption, label, cdnEntry } from './graph.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
 function Choice({ title, items, value, onChange, disabled }) {
   const options = items.map((i) => (typeof i === 'string' ? { label: i, value: i } : i));
@@ -46,6 +46,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
     <Choice title={title} items={items} value={payload[key]} onChange={(v) => set({ [key]: v })} />
   );
   const ids = payload.assigned_node_ids || [];
+  const cdn = type === 'entry_node' && payload.cdn_provider === 'yandex';
+  const binding = cdn && inventory.nodes.find((n) => n.id === ids[0])?.domain_config?.yandex_cdn;
   const kind = type === 'transit_node' && !pool && payload.node_group_id ? 'pool' : 'nodes';
   const listeners = (inventory.listeners || []).filter(
     (r) => r.backend === payload.backend || !payload.backend,
@@ -244,7 +246,16 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                           <input
                             type="checkbox"
                             checked={ids.includes(n.id)}
+                            disabled={
+                              !ids.includes(n.id) &&
+                              (cdn ||
+                                (!!n.domain_config?.yandex_cdn && (type !== 'entry_node' || ids.length > 0)))
+                            }
                             onChange={(e) => {
+                              if (type === 'entry_node' && (cdn || n.domain_config?.yandex_cdn)) {
+                                set(cdnEntry(e.target.checked ? n.id : null));
+                                return;
+                              }
                               const list = e.target.checked ? [...ids, n.id] : ids.filter((k) => k !== n.id);
                               const next = { assigned_node_ids: list };
                               if (
@@ -267,222 +278,244 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                             }}
                           />
                           {n.name}
+                          {n.domain_config?.yandex_cdn && ' · Yandex CDN'}
                         </label>
                       ))}
                       {!inventory.nodes.length && <p>Нет доступных серверов</p>}
                     </div>
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <Choice
-                        title="Протокол"
-                        value={payload.protocol || 'vless'}
-                        items={['vless', 'hysteria2']}
-                        onChange={(v) =>
-                          set({
-                            protocol: v,
-                            transport: v === 'vless' ? 'xhttp' : 'udp',
-                            security: v === 'vless' ? 'reality' : 'tls',
-                            flow: '',
-                            protocol_template: v === 'vless' ? 'vless_xhttp_reality' : 'hysteria2',
-                          })
-                        }
-                      />
-                      <Field label="Порт">
-                        <Input
-                          type="number"
-                          min={1}
-                          max={65535}
-                          value={payload.advanced?.port ?? 443}
-                          onChange={(e) =>
+                    {cdn ? (
+                      <div className="space-y-2 break-words">
+                        <strong>Yandex Cloud CDN · VLESS XHTTP</strong>
+                        <p className="text-sm">
+                          {binding
+                            ? binding.address + ' → ' + binding.origin + ' → 127.0.0.1:9003'
+                            : 'Привязка недоступна. Выберите установленную ноду CDN.'}
+                        </p>
+                        <p className="text-sm">
+                          HTTPS · HTTP/2 · packet-up. Подключите обычный пул к этому входу. Xray выберет
+                          маршрут по правилам Flow.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Choice
+                          title="Протокол"
+                          value={payload.protocol || 'vless'}
+                          items={['vless', 'hysteria2']}
+                          onChange={(v) =>
                             set({
-                              advanced: {
-                                ...payload.advanced,
-                                port: Number(e.target.value),
-                              },
+                              protocol: v,
+                              transport: v === 'vless' ? 'xhttp' : 'udp',
+                              security: v === 'vless' ? 'reality' : 'tls',
+                              flow: '',
+                              protocol_template: v === 'vless' ? 'vless_xhttp_reality' : 'hysteria2',
                             })
                           }
                         />
-                      </Field>
-                      {payload.protocol !== 'hysteria2' && (
-                        <>
-                          <Choice
-                            title="Транспорт"
-                            items={['tcp', 'xhttp', 'grpc', { value: 'ws', label: 'WebSocket' }]}
-                            value={payload.transport}
-                            onChange={(v) => {
-                              if (v === payload.transport) return;
-                              const { transport_settings, security, flow, tls, reality, protocol_template } =
-                                payload;
-                              transports.current.set(payload.transport, {
-                                transport_settings,
-                                security,
-                                flow,
-                                tls,
-                                reality,
-                                protocol_template,
-                              });
-                              const previous = transports.current.get(v);
-                              if (previous) return set({ transport: v, ...previous });
-                              const next = {
-                                transport: v,
-                                flow: '',
-                                protocol_template: undefined,
-                                transport_settings: {},
-                              };
-                              if (type === 'entry_node' && v === 'ws') {
-                                Object.assign(next, {
-                                  security: 'tls',
-                                  reality: undefined,
-                                  tls: undefined,
-                                  transport_settings: { path: '/' },
-                                });
-                              } else if (ws) {
-                                Object.assign(next, {
-                                  tls: undefined,
-                                  security: 'reality',
-                                });
-                              }
-                              set(next);
-                            }}
+                        <Field label="Порт">
+                          <Input
+                            type="number"
+                            min={1}
+                            max={65535}
+                            value={payload.advanced?.port ?? 443}
+                            onChange={(e) =>
+                              set({
+                                advanced: {
+                                  ...payload.advanced,
+                                  port: Number(e.target.value),
+                                },
+                              })
+                            }
                           />
-                          {ws ? (
-                            <>
-                              <Choice
-                                title="Защита"
-                                items={['tls']}
-                                value="tls"
-                                disabled
-                                onChange={() => {}}
-                              />
-                              <Field label="Путь WebSocket">
-                                <Input
-                                  aria-label="Путь WebSocket"
-                                  placeholder="/"
-                                  value={payload.transport_settings?.path ?? ''}
-                                  onChange={(e) =>
-                                    set({
-                                      transport_settings: {
-                                        ...payload.transport_settings,
-                                        path: e.target.value,
-                                      },
-                                    })
-                                  }
-                                />
-                              </Field>
-                              <Field label="Host">
-                                <Input
-                                  aria-label="Host"
-                                  placeholder="Домен входа"
-                                  value={payload.transport_settings?.host ?? ''}
-                                  onChange={(e) =>
-                                    set({
-                                      transport_settings: {
-                                        ...payload.transport_settings,
-                                        host: e.target.value,
-                                      },
-                                    })
-                                  }
-                                />
-                              </Field>
-                              <Field label="SNI">
-                                <Input
-                                  aria-label="SNI"
-                                  placeholder="Домен входа"
-                                  value={payload.tls?.serverName ?? ''}
-                                  onChange={(e) =>
-                                    set({
-                                      tls: {
-                                        ...payload.tls,
-                                        serverName: e.target.value,
-                                      },
-                                    })
-                                  }
-                                />
-                              </Field>
-                              <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
-                                Оставьте Host и SNI пустыми для автоматического выбора публичного домена. На
-                                принимающей ноде нужен действующий сертификат её домена. Xray помечает
-                                WebSocket как устаревающий транспорт.
-                              </p>
-                            </>
-                          ) : (
-                            choose('security', 'Защита', ['reality', 'tls'])
-                          )}
-                          {payload.transport === 'xhttp' && (
-                            <>
-                              <Choice
-                                title="Режим XHTTP"
-                                items={['auto', 'packet-up', 'stream-up', 'stream-one']}
-                                value={payload.transport_settings?.mode || 'auto'}
-                                onChange={(v) =>
-                                  set({
-                                    transport_settings: {
-                                      ...payload.transport_settings,
-                                      mode: v,
-                                    },
-                                  })
+                        </Field>
+                        {payload.protocol !== 'hysteria2' && (
+                          <>
+                            <Choice
+                              title="Транспорт"
+                              items={['tcp', 'xhttp', 'grpc', { value: 'ws', label: 'WebSocket' }]}
+                              value={payload.transport}
+                              onChange={(v) => {
+                                if (v === payload.transport) return;
+                                const {
+                                  transport_settings,
+                                  security,
+                                  flow,
+                                  tls,
+                                  reality,
+                                  protocol_template,
+                                } = payload;
+                                transports.current.set(payload.transport, {
+                                  transport_settings,
+                                  security,
+                                  flow,
+                                  tls,
+                                  reality,
+                                  protocol_template,
+                                });
+                                const previous = transports.current.get(v);
+                                if (previous) return set({ transport: v, ...previous });
+                                const next = {
+                                  transport: v,
+                                  flow: '',
+                                  protocol_template: undefined,
+                                  transport_settings: {},
+                                };
+                                if (type === 'entry_node' && v === 'ws') {
+                                  Object.assign(next, {
+                                    security: 'tls',
+                                    reality: undefined,
+                                    tls: undefined,
+                                    transport_settings: { path: '/' },
+                                  });
+                                } else if (ws) {
+                                  Object.assign(next, {
+                                    tls: undefined,
+                                    security: 'reality',
+                                  });
                                 }
-                              />
-                              <Field label="Путь">
-                                <Input
-                                  value={payload.transport_settings?.path || ''}
-                                  onChange={(e) =>
+                                set(next);
+                              }}
+                            />
+                            {ws ? (
+                              <>
+                                <Choice
+                                  title="Защита"
+                                  items={['tls']}
+                                  value="tls"
+                                  disabled
+                                  onChange={() => {}}
+                                />
+                                <Field label="Путь WebSocket">
+                                  <Input
+                                    aria-label="Путь WebSocket"
+                                    placeholder="/"
+                                    value={payload.transport_settings?.path ?? ''}
+                                    onChange={(e) =>
+                                      set({
+                                        transport_settings: {
+                                          ...payload.transport_settings,
+                                          path: e.target.value,
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Field>
+                                <Field label="Host">
+                                  <Input
+                                    aria-label="Host"
+                                    placeholder="Домен входа"
+                                    value={payload.transport_settings?.host ?? ''}
+                                    onChange={(e) =>
+                                      set({
+                                        transport_settings: {
+                                          ...payload.transport_settings,
+                                          host: e.target.value,
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Field>
+                                <Field label="SNI">
+                                  <Input
+                                    aria-label="SNI"
+                                    placeholder="Домен входа"
+                                    value={payload.tls?.serverName ?? ''}
+                                    onChange={(e) =>
+                                      set({
+                                        tls: {
+                                          ...payload.tls,
+                                          serverName: e.target.value,
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Field>
+                                <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
+                                  Оставьте Host и SNI пустыми для автоматического выбора публичного домена. На
+                                  принимающей ноде нужен действующий сертификат её домена. Xray помечает
+                                  WebSocket как устаревающий транспорт.
+                                </p>
+                              </>
+                            ) : (
+                              choose('security', 'Защита', ['reality', 'tls'])
+                            )}
+                            {payload.transport === 'xhttp' && (
+                              <>
+                                <Choice
+                                  title="Режим XHTTP"
+                                  items={['auto', 'packet-up', 'stream-up', 'stream-one']}
+                                  value={payload.transport_settings?.mode || 'auto'}
+                                  onChange={(v) =>
                                     set({
                                       transport_settings: {
                                         ...payload.transport_settings,
-                                        path: e.target.value,
+                                        mode: v,
                                       },
                                     })
                                   }
                                 />
-                              </Field>
-                            </>
-                          )}
-                          {!ws && payload.security === 'reality' && (
-                            <>
-                              <Field label="Цель REALITY">
-                                <Input
-                                  value={payload.reality?.dest || ''}
-                                  onChange={(e) =>
+                                <Field label="Путь">
+                                  <Input
+                                    value={payload.transport_settings?.path || ''}
+                                    onChange={(e) =>
+                                      set({
+                                        transport_settings: {
+                                          ...payload.transport_settings,
+                                          path: e.target.value,
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Field>
+                              </>
+                            )}
+                            {!ws && payload.security === 'reality' && (
+                              <>
+                                <Field label="Цель REALITY">
+                                  <Input
+                                    value={payload.reality?.dest || ''}
+                                    onChange={(e) =>
+                                      set({
+                                        reality: {
+                                          ...payload.reality,
+                                          dest: e.target.value,
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Field>
+                                <Field label="SNI">
+                                  <Input
+                                    value={payload.reality?.serverNames?.join(',') || ''}
+                                    onChange={(e) =>
+                                      set({
+                                        reality: {
+                                          ...payload.reality,
+                                          serverNames: e.target.value.split(',').map((s) => s.trim()),
+                                        },
+                                      })
+                                    }
+                                  />
+                                </Field>
+                                <Choice
+                                  title="Fingerprint"
+                                  items={['chrome', 'firefox', 'safari', 'ios', 'edge', 'android']}
+                                  value={payload.reality?.fingerprint}
+                                  onChange={(v) =>
                                     set({
                                       reality: {
                                         ...payload.reality,
-                                        dest: e.target.value,
+                                        fingerprint: v,
                                       },
                                     })
                                   }
                                 />
-                              </Field>
-                              <Field label="SNI">
-                                <Input
-                                  value={payload.reality?.serverNames?.join(',') || ''}
-                                  onChange={(e) =>
-                                    set({
-                                      reality: {
-                                        ...payload.reality,
-                                        serverNames: e.target.value.split(',').map((s) => s.trim()),
-                                      },
-                                    })
-                                  }
-                                />
-                              </Field>
-                              <Choice
-                                title="Fingerprint"
-                                items={['chrome', 'firefox', 'safari', 'ios', 'edge', 'android']}
-                                value={payload.reality?.fingerprint}
-                                onChange={(v) =>
-                                  set({
-                                    reality: {
-                                      ...payload.reality,
-                                      fingerprint: v,
-                                    },
-                                  })
-                                }
-                              />
-                            </>
-                          )}
-                        </>
-                      )}
-                    </div>
+                              </>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </>

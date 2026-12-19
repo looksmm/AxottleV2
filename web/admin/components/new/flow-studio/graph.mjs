@@ -120,8 +120,39 @@ export function issueIds(issue) {
 
 // Preserve user labels. Older WS entries may carry the name of the node that
 // was originally assigned. The inventory, not that string, determines the target.
+export function cdnEntry(id) {
+  return id
+    ? {
+        assigned_node_ids: [id],
+        cdn_provider: 'yandex',
+        protocol: 'vless',
+        transport: 'xhttp',
+        security: 'none',
+        flow: '',
+        protocol_template: undefined,
+        node_domain: undefined,
+        advanced: undefined,
+        transport_settings: undefined,
+        tls: undefined,
+        reality: undefined,
+      }
+    : {
+        assigned_node_ids: [],
+        cdn_provider: undefined,
+        protocol: 'vless',
+        transport: 'xhttp',
+        security: 'reality',
+        advanced: { port: 443 },
+        transport_settings: { mode: 'auto', path: '/' },
+        reality: { shortIds: [], fingerprint: 'chrome' },
+      };
+}
 export function entryCaption(data, nodes) {
   const d = data.payload;
+  if (data.blockType === 'entry_node' && d.cdn_provider === 'yandex' && !d.label) {
+    const node = nodes.find((n) => n.id === d.assigned_node_ids?.[0]);
+    return node ? node.name + ' · Yandex CDN' : 'Yandex Cloud CDN';
+  }
   if (data.blockType !== 'entry_node' || d.transport !== 'ws' || d.label) return data.label;
   const generated =
     !d.name || d.name === titles.entry_node || nodes.some((n) => d.name === n.name + ' · WebSocket');

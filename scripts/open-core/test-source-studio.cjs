@@ -61,7 +61,10 @@ async function test() {
     }
     // The theme token root is shared by the shell, menus, dialogs and toasts.
     // Place the trigger near the lower edge so the menu has to open upward.
-    for (const [width, height] of [[1280, 720], [390, 844]]) {
+    for (const [width, height] of [
+      [1280, 720],
+      [390, 844],
+    ]) {
       await a.setViewportSize({ width, height });
       await visit('settings');
       if (width === 390) {
@@ -71,7 +74,9 @@ async function test() {
         assert.equal(await a.locator('main').evaluate((m) => !!m.closest('[inert]')), true);
         await a.keyboard.press('Escape');
         await a.locator('#core-navigation').waitFor({ state: 'hidden' });
-        await a.waitForFunction(() => document.activeElement?.getAttribute('aria-controls') === 'core-navigation');
+        await a.waitForFunction(
+          () => document.activeElement?.getAttribute('aria-controls') === 'core-navigation',
+        );
       }
       const general = a.getByRole('tab', { name: 'Общие', exact: true });
       await general.press('ArrowRight');
@@ -95,10 +100,14 @@ async function test() {
       await menu.waitFor();
       await a.waitForTimeout(300);
       const rect = await menu.boundingBox();
-      assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= height, 'interval options outside the viewport');
+      assert.ok(
+        rect && rect.y >= 0 && rect.y + rect.height <= height,
+        'interval options outside the viewport',
+      );
       await a.getByRole('option', { name: next, exact: true }).click();
-      const saved = a.waitForResponse((r) =>
-        r.request().method() !== 'GET' && r.url().endsWith('/api/v1/health/settings'));
+      const saved = a.waitForResponse(
+        (r) => r.request().method() !== 'GET' && r.url().endsWith('/api/v1/health/settings'),
+      );
       await button('Сохранить').click();
       assert.ok((await saved).ok(), 'health save failed');
       await visit('settings?tab=health');
@@ -154,8 +163,30 @@ async function test() {
     assert.equal(graph.blocks.find((v) => v.type === 'tcp_relay').data.backend, 'nginx');
     assert.equal(graph.edges.length, 1);
     if (dir) await a.screenshot({ path: dir + '/editor.png' });
+    const nodeList = /\/api\/v1\/nodes(?:\?.*)?$/;
+    await a.route(nodeList, (r) =>
+      r.fulfill({
+        json: {
+          items: [
+            {
+              id: 'cdnfixture',
+              name: 'Lab CDN',
+              domain_config: { yandex_cdn: { address: 'edge.example.org', origin: 'origin.example.org' } },
+            },
+          ],
+        },
+      }),
+    );
+    await visit(flow);
     await block('entry_node').click();
     const wsDialog = a.getByRole('dialog').last();
+    const cdn = wsDialog.getByText('Lab CDN · Yandex CDN');
+    await cdn.click();
+    await wsDialog.getByText('edge.example.org → origin.example.org → 127.0.0.1:9003').waitFor();
+    assert.equal(await wsDialog.getByRole('button', { name: 'Транспорт', exact: true }).count(), 0);
+    await cdn.click();
+    await a.unroute(nodeList);
+    console.log('CDN entry and reset OK');
     const transport = async (name) => {
       await wsDialog.getByRole('button', { name: 'Транспорт', exact: true }).click();
       await a.getByRole('option', { name, exact: true }).click();
@@ -243,7 +274,7 @@ async function test() {
     await details.getByText('Нет замера').waitFor();
     await button('Проверить с панели').waitFor();
     console.log('Proxy group, disabled state, reload and re-enable OK');
-await visit('geo-assets');
+    await visit('geo-assets');
     const manual = a.getByRole('switch', { name: 'Применять маршруты', exact: true });
     const geodata = a.getByRole('switch', { name: 'Применять GeoAssets', exact: true });
     const wasOn = await manual.isChecked();
@@ -329,6 +360,9 @@ await visit('geo-assets');
     );
     await a.route('**/api/v1/nodes/install/**', (r) => {
       const action = new URL(r.request().url()).pathname.split('/').pop();
+      if (action === 'dns') return r.fulfill({ json: { dns_ready: true, dns_addresses: ['192.0.2.220'] } });
+      if (action === 'host-key') return r.fulfill({ json: { fingerprint: 'SHA256:fixture' } });
+      if (action === 'sources') return r.fulfill({ json: { api_sources: ['192.0.2.221'] } });
       if (!['standby', 'sources', 'unfinished', 'relay-targets', 'resume', 'incomplete'].includes(action))
         errors.push('unexpected setup request ' + action);
       return r.fulfill({ json: { items: [], nodes: [], targets: [] } });
@@ -351,6 +385,31 @@ await visit('geo-assets');
     await next();
     await a.keyboard.press('Escape');
     console.log('Node cards and SSH wizard OK');
+    await button('Установить по SSH').click();
+    await dialog.locator('input').first().fill('LabCDN');
+    await dialog.getByRole('button', { name: /Yandex Cloud CDN/ }).click();
+    await next();
+    await dialog.getByLabel('IP-адрес', { exact: true }).fill('192.0.2.220');
+    await dialog.locator('input[type=password]').fill('fixture');
+    await next();
+    assert.equal(await dialog.getByLabel('Порт Remnanode').inputValue(), '2222');
+    await next();
+    await dialog.getByLabel('Домен источника (A на IP ноды)').fill('origin.example.org');
+    const edge = dialog.getByLabel('Публичный домен CDN для клиентов');
+    await edge.fill('origin.example.org');
+    assert.ok(await dialog.getByRole('button', { name: 'Продолжить' }).isDisabled());
+    await edge.fill('edge.example.org');
+    await next();
+    await next();
+    await next();
+    await dialog.getByText('Проверить ключ SSH', { exact: true }).click();
+    await dialog.getByText('Отпечаток совпадает').click();
+    await next();
+    await dialog.getByText('edge.example.org', { exact: true }).waitFor();
+    await dialog.getByText(/packet-up · 127.0.0.1:9003/).waitFor();
+    assert.equal(await dialog.getByText(/Опубликовать Inkdown/).count(), 0);
+    await a.keyboard.press('Escape');
+    console.log('Yandex Cloud CDN wizard review OK');
     assert.deepEqual(errors, []);
     console.log('Source studio OK');
   } finally {

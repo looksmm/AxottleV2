@@ -82,7 +82,8 @@ func (c *remnawaveClient) guardBinding(ctx context.Context, db *sql.DB, project,
 		}
 		actual, cid, e := wizardEntry(ctx, db, project, n)
 		actual.Hash, actual.Site, actual.Transit = x.Hash, x.Site, x.Transit
-		if e != nil || cid != conn || x != actual || x.Hash == "" || !x.Transit && (x.Version == "" || x.Site.Revision == "") {
+		actual.CDN = !x.Transit && n.CDN.Valid(n.ID, n.Domain)
+		if e != nil || cid != conn || x != actual || x.Hash == "" || !x.Transit && !x.CDN && (x.Version == "" || x.Site.Revision == "") {
 			return nil, fmt.Errorf("%s · параметры установки изменились. Пересоберите план", n.Name)
 		}
 		if _, e = x.verify(ctx, c, remote, n); e != nil {
@@ -224,7 +225,7 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 	if err != nil || !sameBinding(current, before) {
 		return zero, drift
 	}
-	if g.starter != nil && !g.starter.Transit {
+	if g.starter != nil && !g.starter.Transit && !g.starter.CDN {
 		if err = g.beforeBind(); err != nil {
 			return zero, err
 		}

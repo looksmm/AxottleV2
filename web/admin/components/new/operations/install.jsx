@@ -100,6 +100,17 @@ function Access(props) {
 }
 function Panel(props) {
   const { form, connections, remnawaveNodes, configProfiles } = props;
+  if (form.cdn)
+    return (
+      <div className="space-y-3">
+        {connections.length === 1 && <p>{connections[0].name} · Primary config</p>}
+        {field(props, 'node_port', 'Порт Remnanode', 'number')}
+        <p className="text-sm">
+          Для входа нужен отдельный сервер. Мастер зарегистрирует ноду с Primary. При применении Flow Xray
+          получит локальный порт 9003, Nginx продолжит обслуживать HTTPS на 443.
+        </p>
+      </div>
+    );
   return (
     <div className="space-y-3">
       {pick(
@@ -135,6 +146,21 @@ function Panel(props) {
 }
 function Domain(props) {
   const { form, setForm } = props;
+  if (form.cdn)
+    return (
+      <div className="space-y-3">
+        {field(props, 'domain', 'Домен источника (A на IP ноды)')}
+        {field(props, 'cdn_domain', 'Публичный домен CDN для клиентов')}
+        <p className="text-sm">
+          Укажите два разных домена без https://. Мастер выпустит сертификат источника. В Yandex Cloud
+          создайте ресурс HTTPS с именем источника в Host и SNI, отключите кеширование и добавьте CNAME для
+          публичного домена.
+        </p>
+        <p className="text-sm">
+          После установки выберите эту ноду в блоке входа и подключите пул. При сборке плана проверим CDN.
+        </p>
+      </div>
+    );
   return (
     <div className="space-y-3">
       <label>

@@ -842,6 +842,16 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		tag := fmt.Sprintf("entry-%s-%s", dcPrefix12(eb.ID), dcShortHash(in.Bundle.ID, eb.ID))
 		var inb map[string]any
 		var fp string
+		cdn := eb.Data["cdn_provider"] != nil
+		for _, id := range activeNids {
+			if in.Nodes[id].CDN.Address != "" {
+				cdn = true
+			}
+		}
+		if cdn && (wantsHysteria(eb.Data) || len(nids) != 1 || len(entryBlocks) != 1) {
+			issues = append(issues, protocolIssue(eb.ID, "Для точки Yandex Cloud CDN используйте один выделенный вход и подключите к нему пулы."))
+			continue
+		}
 		if wantsHysteria(eb.Data) {
 			if len(activeNids) != 1 || len(nids) != 1 || !hyEntryOnly(in, len(entryBlocks), eb.ID) {
 				issues = append(issues, protocolIssue(eb.ID, "Для Hysteria2 выберите одну входную ноду с прямым выходом в интернет. Каскадная выдача с VLESS Route несовместима с этим входом."))
@@ -864,6 +874,12 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 				tag += "-ws"
 			}
 			inb, fp = buildEntryInbound(tag, eb.Data, in.Nodes[activeNids[0]], in.Configurator.Fingerprint)
+			if cdn {
+				if err := configureCDN(&palette.plan, in.Nodes[activeNids[0]], eb, inb); err != nil {
+					issues = append(issues, protocolIssue(eb.ID, err.Error()))
+					continue
+				}
+			}
 			if _, ws := wsStream(inb); ws {
 				id := activeNids[0]
 				if e := configureWebSocket(inb, eb.Data, nids, in.Nodes[id], palette.plan.Fronts[id]); e != nil {
@@ -922,7 +938,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		entryInboundBlockIDs[tag] = eb.ID
 
 		issues = append(issues, entrySiteChecks(in, activeNids, eb.ID, inb, siteChecks)...)
-		if mode := in.Configurator.XHTTP.Mode; mode != "" {
+		if mode := in.Configurator.XHTTP.Mode; !cdn && mode != "" {
 			stream, _ := inb["streamSettings"].(map[string]any)
 			if xs, ok := stream["xhttpSettings"].(map[string]any); ok {
 				xs["mode"] = mode
@@ -1130,6 +1146,10 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 				continue
 			}
 			node := in.Nodes[ex.nodeID]
+			if node.CDN.Address != "" {
+				issues = append(issues, protocolIssue(ex.compositeID, "Ноду Yandex Cloud CDN можно использовать только для входа. Выберите другую ноду для выхода."))
+				continue
+			}
 			if !transitNodeSet[ex.nodeID] {
 				transitNodeSet[ex.nodeID] = true
 				transitNodeIDs = append(transitNodeIDs, ex.nodeID)

@@ -223,7 +223,9 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 }
 
 func (j *setupJob) bootstrap(ctx context.Context) error {
-	defer j.client.Close()
+	if j.q.CDN == "" {
+		defer j.client.Close()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 	defer cancel()
 	archive, err := j.api.install.bundle(ctx, j.arch)

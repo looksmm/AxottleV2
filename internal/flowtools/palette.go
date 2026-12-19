@@ -7,6 +7,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/looksmm/axottle/internal/flowconfig"
 )
 
 type frontDoor struct {
@@ -16,12 +18,13 @@ type frontDoor struct {
 	TargetPort int    `json:"target_port"`
 }
 type palettePlan struct {
-	WebPools  *webPoolPlan                `json:"web_pools,omitempty"`
-	Resources resourceKeys                `json:"resources,omitempty"`
-	Fronts    map[string][]frontDoor      `json:"fronts,omitempty"`
-	HA        map[string][]haContribution `json:"ha,omitempty"`
-	ProxyAuth map[string]string           `json:"proxy_auth,omitempty"`
-	ViaEntry  bool                        `json:"via_entry,omitempty"`
+	Yandex    map[string]flowconfig.YandexOrigin `json:"yandex_cdn,omitempty"`
+	WebPools  *webPoolPlan                       `json:"web_pools,omitempty"`
+	Resources resourceKeys                       `json:"resources,omitempty"`
+	Fronts    map[string][]frontDoor             `json:"fronts,omitempty"`
+	HA        map[string][]haContribution        `json:"ha,omitempty"`
+	ProxyAuth map[string]string                  `json:"proxy_auth,omitempty"`
+	ViaEntry  bool                               `json:"via_entry,omitempty"`
 }
 type paletteCompiler struct {
 	webWarps        map[string]dcBlock
@@ -293,6 +296,9 @@ func (a *paletteCompiler) prepare(in *dcCompileInput) {
 	a.fronts(in)
 	nodes, from, to := indexGraph(in.Blocks, in.Edges)
 	for _, b := range in.Blocks {
+		if b.Type == "entry_node" && b.Data["cdn_provider"] == "yandex" {
+			a.plan.ViaEntry = true
+		}
 		if isExitBlock(b.Type) {
 			a.plan.ViaEntry = true
 			a.checkExit(b, "", to[b.ID], from[b.ID], nodes)

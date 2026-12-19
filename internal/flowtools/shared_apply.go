@@ -240,6 +240,7 @@ func extractEntryClientTransport(entryProfile *compiledProfile) clientTransportS
 }
 
 type nodeMeta struct {
+	CDN             flowconfig.YandexOrigin
 	ID              string
 	Name            string
 	IP              string
@@ -633,7 +634,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				continue
 			}
 			inbound, _, e := pickEntryInbound(entryProfile, id)
-			if e != nil || !ownSiteEntry(inbound, nodesByID[id]) || transitProfile != nil && slices.Contains(transitProfile.NodeIDs, id) {
+			if e != nil || x.CDN != nodesByID[id].acceptsCDN(inbound) || !x.CDN && !ownSiteEntry(inbound, nodesByID[id]) || transitProfile != nil && slices.Contains(transitProfile.NodeIDs, id) {
 				return true, errors.New("Пересоберите план первого подключения ноды.")
 			}
 		}
@@ -734,6 +735,15 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, err
 		}
 		port := intendedEntryPort(inbound, draftPorts[block])
+		nm := nodesByID[node]
+		if y, planned := plan.Palette.Yandex[node]; planned || nm.CDN.Address != "" || cdnInbound(inbound) {
+			if !planned || y != nm.CDN || !nm.acceptsCDN(inbound) || !plan.Palette.ViaEntry || len(plan.Palette.Fronts[node]) > 0 || port != flowconfig.YandexPort || plan.Palette.WebPools != nil || len(entryProfile.NodeIDs) != 1 {
+				return true, errors.New("Изменилась конфигурация CDN. Пересоберите план.")
+			}
+			if err := checkYandex(ctx, nm); err != nil {
+				return true, err
+			}
+		}
 		if b, ok := approved[node]; ok && (port != 443 || !validRelayEntry(inbound, b, nodesByID[node]) || rw.bindings[node].starter != nil) {
 			return true, tcprelay.ErrBinding
 		}
@@ -783,6 +793,16 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		inspected := s.inspectNodePorts(r, read, node, candidates)
 		inspectedByNode[node] = inspected
+		if cdnInbound(inbound) {
+			st, known := inspected[port]
+			if !known || (!st.Free && (!st.OwnedByXray || rw.bindings[node].starter != nil)) || st.OccupiedByOther {
+				return true, errors.New("Агент не подтвердил доступность локального TCP/9003.")
+			}
+			if err := checkEntryMerge(rw.bindings[node], nm, inbound, port); err != nil {
+				return true, err
+			}
+			continue
+		}
 		if x := rw.bindings[node].starter; x != nil {
 			if port != 443 {
 				return true, errors.New("Порт первого входа изменился. Пересоберите план.")
@@ -918,11 +938,15 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		rawInbound["port"] = entryPort
 		flowconfig.ConfigureXHTTPPing(rawInbound, cfg.DisableXHTTPPing)
 		inspectedPorts := inspectedByNode[entryNodeID]
-		if guard.starter != nil {
+		if guard.starter != nil && !guard.starter.CDN {
 			setRealityTarget(rawInbound, localSiteTarget)
 		} else if chosen, udp := udpPorts[entryNodeID]; udp {
 			entryPort = chosen
 			rawInbound["port"] = chosen
+		} else if cdnInbound(rawInbound) {
+			if !nm.acceptsCDN(rawInbound) {
+				return true, errors.New("Изменился локальный вход CDN.")
+			}
 		} else if safePort, reason := resolveSafeEntryPort(entryPort, existingProfCfg, nm, inspectedPorts); safePort == 0 {
 			return true, fmt.Errorf("нода %s: нет доступного входного порта", nm.Name)
 		} else if safePort != entryPort {
@@ -1027,7 +1051,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				}
 				return true, err
 			}
-		} else if plan.Palette.WebPools != nil {
+		} else if plan.Palette.WebPools != nil || cdnInbound(rawInbound) {
 			// The Remnawave binding may be committed before Xray has picked up a
 			// new listener. Never publish an unconfirmed port or open it to everyone.
 			wait, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -1037,6 +1061,11 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}, func() error { return rw.reloadBoundListener(wait, *guard, activeTag) })
 			cancel()
 			if err != nil {
+				if before.starter != nil && before.starter.CDN {
+					recovery, stop := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+					defer stop()
+					err = errors.Join(err, rw.restoreBoundProfile(recovery, before, *guard))
+				}
 				return true, fmt.Errorf("%s · %w", nm.Name, err)
 			}
 		} else if !localWeb(rawInbound) {
@@ -1095,6 +1124,13 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			pe := &pushed[len(pushed)-1]
 			pe.HostAddress, pe.HostPort = fronts[0].Address, fronts[0].Port
 		}
+		if y, ok := plan.Palette.Yandex[entryNodeID]; ok {
+			if !nm.acceptsCDN(rawInbound) {
+				return true, errors.New("Вход CDN изменился при применении. Проверьте профиль.")
+			}
+			pe := &pushed[len(pushed)-1]
+			pe.CDN, pe.HostAddress, pe.SNI, pe.HostPort = true, y.Address, y.Address, 443
+		}
 		if isWS {
 			pe := &pushed[len(pushed)-1]
 			pe.WSHost = wsSettings(ss).Host
@@ -1122,6 +1158,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			SNI:          pe.SNI,
 			Path:         pe.TransportPath,
 			WSHost:       pe.WSHost,
+			CDN:          pe.CDN,
 			ProfileUUID:  pe.ProfileUUID,
 			InboundUUID:  pe.InboundUUID,
 			VlessRouteID: routeID,
@@ -1176,6 +1213,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			SNI:                  pe.SNI,
 			Path:                 pe.TransportPath,
 			WSHost:               pe.WSHost,
+			CDN:                  pe.CDN,
 			Fingerprint:          pubFP,
 			ServerDescription:    bundle.ServerDescription,
 			ProfileUUID:          pe.ProfileUUID,
@@ -1755,6 +1793,9 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		}
 	}
 
+	if hasExitOnNewPort && cdnInbound(requested) {
+		return nil, "", errors.New("Порт CDN занят транзитным входом.")
+	}
 	var finalInbounds []map[string]any
 	var sharedInbound map[string]any
 	removedLoopbackTags := map[string]bool{}
@@ -1778,6 +1819,14 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 			continue
 		}
 		if intVal(m["port"]) == newPort {
+			if cdnInbound(requested) || cdnInbound(m) {
+				if !cdnInbound(requested) || !cdnInbound(m) || sharedInbound != nil || !sameCDNSettings(requested, m) {
+					return nil, "", errors.New("Локальный порт CDN занят или настройки XHTTP изменились.")
+				}
+				sharedInbound = m
+				finalInbounds = append(finalInbounds, m)
+				continue
+			}
 			if localWeb(requested) || localWeb(m) {
 				if !localWeb(requested) || !localWeb(m) || sharedInbound != nil {
 					return nil, "", errors.New("Локальный порт WebSocket занят другим входом.")
@@ -1827,7 +1876,7 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 					}
 					chainEntryInboundOntoPort(&finalInbounds, m, newPort, nodeDomain)
 				} else {
-					if !localWeb(m) {
+					if !localWeb(m) && !cdnInbound(m) {
 						m["listen"] = "0.0.0.0"
 					}
 					if newPort == 443 && nodeDomain != "" {
@@ -2484,6 +2533,7 @@ func draftGraphPorts(raw string) map[string]int {
 func loadProjectNodes(ctx context.Context, db *sql.DB, project string) (map[string]nodeMeta, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT n.id, coalesce(n.name,''), coalesce(n.ip,''), coalesce(n.domain,''), coalesce(n.remnawave_node_id,''),
+		       coalesce((n.domain_config_json->'yandex_cdn')::text,'{}'),
 		       coalesce((
 		         SELECT string_agg(i.ip, ',' ORDER BY i.is_primary DESC, i.last_seen_at DESC, i.ip) FROM node_ips i
 		         WHERE i.node_id = n.id AND i.family = 'v6' AND i.present = true AND coalesce(i.standby, false) = false
@@ -2497,8 +2547,11 @@ func loadProjectNodes(ctx context.Context, db *sql.DB, project string) (map[stri
 	out := map[string]nodeMeta{}
 	for rows.Next() {
 		var n nodeMeta
-		var ips string
-		if err := rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.RemnawaveNodeID, &ips); err != nil {
+		var ips, cdn string
+		if err := rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.RemnawaveNodeID, &cdn, &ips); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(cdn), &n.CDN); err != nil {
 			return nil, err
 		}
 		for raw := range strings.SplitSeq(ips, ",") {
@@ -2608,6 +2661,7 @@ func (p *pushedEntry) setRelay(b tcprelay.Binding) {
 }
 
 type pushedEntry struct {
+	CDN           bool
 	EntryBlock    string
 	SNI, RelayID  string
 	NodeID        string
@@ -3017,6 +3071,7 @@ func (c *remnawaveClient) addInboundsToSquad(ctx context.Context, squadUUID stri
 }
 
 type hostUpsertParams struct {
+	CDN                  bool
 	Hysteria             bool
 	Remark               string
 	Address              string
@@ -3096,7 +3151,11 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 			"configProfileInboundUuid": p.InboundUUID,
 		},
 	}
-	if p.WSHost != "" {
+	if p.CDN {
+		if err := cdnHost(payload, p); err != nil {
+			return "", err
+		}
+	} else if p.WSHost != "" {
 		ws, e := (flowconfig.WebSocket{Host: p.WSHost, Path: p.Path}).Resolve(p.Address, p.SNI)
 		if e != nil {
 			return "", e

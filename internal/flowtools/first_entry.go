@@ -19,6 +19,7 @@ import (
 // An operator must see the exact replacement in the persisted plan first.
 // Keep only identifiers and fingerprints. Primary may contain private settings.
 type firstEntry struct {
+	CDN     bool          `json:"yandex_cdn,omitempty"`
 	Transit bool          `json:"transit,omitempty"`
 	Node    string        `json:"node"`
 	Profile string        `json:"profile"`
@@ -185,6 +186,8 @@ func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg str
 	field := "assigned_node_ids"
 	if code == "flow.entry_port_conflict" {
 		field = "transport"
+	} else if code == "flow.cdn_origin" {
+		field = "cdn_provider"
 	} else if code == "flow.ws_origin" {
 		field = "cloudflare_origin"
 	} else if code == "flow.ws_certificate" {
@@ -246,6 +249,19 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				continue
 			}
 			issue := func(code, sev, msg string) { bindingIssue(doc, n, block, code, sev, msg) }
+			cdn := !transit && n.acceptsCDN(in)
+			if cdn {
+				if p.Palette.Yandex[id] != n.CDN {
+					issue("flow.cdn_origin", "error", "Требуется новый план с актуальным доменом CDN.")
+					continue
+				}
+				if r.Method == http.MethodPost {
+					if err := checkYandex(ctx, n); err != nil {
+						issue("flow.cdn_origin", "error", n.Name+" · "+err.Error())
+						continue
+					}
+				}
+			}
 			if !transit {
 				if err := checkWebCertificate(ctx, s.Database, n, in); err != nil {
 					issue("flow.ws_certificate", "error", n.Name+" · "+err.Error())
@@ -254,7 +270,7 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 			}
 			x, conn, wizardErr := wizardEntry(ctx, s.Database, project, n)
 			if rw == nil {
-				if wizardErr == nil && (transit || ownSiteEntry(in, n)) {
+				if wizardErr == nil && (transit || cdn || ownSiteEntry(in, n)) {
 					issue("flow.first_entry_conflict", "error", n.Name+" · пересоберите план для проверки стартового профиля.")
 				}
 				continue
@@ -275,7 +291,7 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				issue("flow.profile_conflict", "error", e.Error())
 				continue
 			}
-			if wizardErr == nil && x.matches(remote) && (transit || ownSiteEntry(in, n)) {
+			if wizardErr == nil && x.matches(remote) && (transit || cdn || ownSiteEntry(in, n)) {
 				if !firstEntryAllowed(r, read) || cid != conn {
 					issue("flow.first_entry_conflict", "error", n.Name+" · проверьте подключение и права управления нодой и SelfSteal.")
 					continue
@@ -287,7 +303,10 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				}
 				x.Transit = transit
 				msg := "Flow отключит тестовый Shadowsocks на 1234 на этой ноде и назначит профиль выхода. Профиль Primary и сайт сохранятся."
-				if !transit {
+				if cdn {
+					x.CDN = true
+					msg = "Flow заменит тестовый вход Primary локальным XHTTP на 127.0.0.1:9003. HTTPS останется в Nginx."
+				} else if !transit {
 					if x.Version == "" {
 						issue("flow.first_entry_conflict", "error", n.Name+" · установите SelfSteal с действующим сертификатом перед первым входом REALITY.")
 						continue

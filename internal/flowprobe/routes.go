@@ -48,10 +48,10 @@ type profile struct {
 	Inbounds []ref
 	Config   struct {
 		Inbounds []struct {
-			Tag, Protocol  string
-			StreamSettings stream
-			Port           int
-			Settings       struct {
+			Tag, Protocol, Listen string
+			StreamSettings        stream
+			Port                  int
+			Settings              struct {
 				Decryption string
 				Version    int
 			}
@@ -172,6 +172,9 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 				"protocol": "hysteria", "settings": map[string]any{"port": h.Port, "version": 2},
 				"streamSettings": map[string]any{"network": "hysteria", "security": "tls", "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h3"}, "minVersion": "1.3"}, "hysteriaSettings": map[string]any{"version": 2, "auth": id}},
 			}}
+		}
+		if h.SecurityLayer == "TLS" && in.Listen == "127.0.0.1" && in.Port == flowconfig.YandexPort && s.Security == "none" && s.Network == "xhttp" {
+			return yandexRoute(id, iid, name, h, s, in.Protocol, in.Settings.Decryption)
 		}
 		if id == "" || h.Port < 1 || h.Port > 65535 || in.Protocol != "vless" || in.Settings.Decryption != "none" || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress {
 			return skip("unsupported")

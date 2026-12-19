@@ -49,7 +49,10 @@ function installation(form, domain, fingerprint, active) {
                     .filter((k) => form[k]?.trim())
                     .map((k) => [k, form[k].trim().split(/[\s,]+/)]),
                 )),
-            publish_inkdown: Boolean(domain && form.cert_mode === 'auto_issue' && form.publish_inkdown),
+            ...(form.cdn ? { yandex_cdn: form.cdn_domain.trim().toLowerCase() } : {}),
+            publish_inkdown: Boolean(
+              !form.cdn && domain && form.cert_mode === 'auto_issue' && form.publish_inkdown,
+            ),
           }),
     domain,
     dns_mode: !relay && domain ? form.dns_mode : 'manual',
@@ -115,6 +118,8 @@ function Wizard({ onClose, onCreated, ui }) {
     existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
   const create = !resume && !attach && !relay;
+  const cdn = create && form.cdn;
+  const edge = (form.cdn_domain || '').trim().toLowerCase();
   const target = rows?.targets?.find((n) => n.id === form.relay_target_id);
   const relayReady =
     target &&
@@ -139,6 +144,7 @@ function Wizard({ onClose, onCreated, ui }) {
       String(profile.inbounds[0].type).toLowerCase() === 'shadowsocks');
   const siteAvailable =
     create &&
+    !cdn &&
     issue &&
     port !== 443 &&
     Number(form.node_port) !== 443 &&
@@ -357,6 +363,7 @@ function Wizard({ onClose, onCreated, ui }) {
       t('Как подключиться к серверу?', 'Server access'),
       t('Вход по SSH понадобится только для установки.', 'SSH is used for installation only.'),
       ui.ipOK(ip) &&
+        (!cdn || (!ip.includes(':') && ![80, 443, 9003, 1234].includes(port))) &&
         user &&
         ui.portOK(form.ssh_port) &&
         (form.ssh_auth_mode === 'key' ? form.ssh_key.trim() : form.ssh_password),
@@ -380,16 +387,23 @@ function Wizard({ onClose, onCreated, ui }) {
           ? relayReady
           : attach
             ? existing
-            : profile && ui.portOK(form.node_port) && Number(form.node_port) !== port),
+            : profile &&
+              ui.portOK(form.node_port) &&
+              Number(form.node_port) !== port &&
+              (!cdn || (automatic && ![80, 443, 9003, 1234].includes(Number(form.node_port))))),
     ],
     [
       'domain',
-      t('Привяжем домен к ноде?', 'Add a domain?'),
+      cdn
+        ? t('Домены Yandex Cloud CDN', 'Yandex Cloud CDN domains')
+        : t('Привяжем домен к ноде?', 'Add a domain?'),
       t(
         'Для автоматического выпуска сертификата нужен доступ к порту 80.',
         'Automatic TLS requires port 80.',
       ),
-      !form.use_domain || domainTools.Es(form.domain),
+      cdn
+        ? issue && domainTools.Es(form.domain) && domainTools.Es(edge) && edge !== domain
+        : !form.use_domain || domainTools.Es(form.domain),
     ],
     ...(form.use_domain
       ? [
@@ -431,7 +445,7 @@ function Wizard({ onClose, onCreated, ui }) {
       'review',
       t('Проверим перед запуском', 'Review installation'),
       t('Этапы установки появятся в журнале ноды.', 'Follow progress in the node log.'),
-      true,
+      !cdn || !!form.api_sources?.trim(),
     ],
   ].filter(([id]) =>
     relay ? !['domain', 'dns', 'profile'].includes(id) : !resume || id === 'profile' || id === 'review',
@@ -592,12 +606,41 @@ function Wizard({ onClose, onCreated, ui }) {
         h(Name, input),
         h(Choice, {
           title: t('Обычная нода', 'Standard node'),
-          selected: !relay,
+          selected: !relay && !cdn,
           hint: t('Remnanode и профили Remnawave', 'Remnanode and Remnawave profiles'),
           onSelect: () => {
-            if (relay)
-              setForm({ ...form, remnawave_attach_mode: 'create_new', use_domain: ui.defaults.use_domain });
+            if (relay || cdn)
+              setForm({
+                ...form,
+                cdn: false,
+                remnawave_attach_mode: 'create_new',
+                use_domain: ui.defaults.use_domain,
+                node_port: ui.defaults.node_port,
+                publish_inkdown: ui.defaults.publish_inkdown,
+              });
           },
+        }),
+        h(Choice, {
+          title: 'Yandex Cloud CDN',
+          selected: !!cdn,
+          hint: t(
+            'Nginx с HTTPS и локальный XHTTP. Выходы выберете в Flow.',
+            'HTTPS origin and local XHTTP. Choose pools in Flow.',
+          ),
+          onSelect: () =>
+            setForm({
+              ...form,
+              cdn: true,
+              use_domain: true,
+              cert_mode: 'auto_issue',
+              dns_mode: 'manual',
+              standby: false,
+              setup_ufw: true,
+              publish_inkdown: false,
+              remnawave_attach_mode: 'create_new',
+              config_profile_uuid: '@primary',
+              node_port: '2222',
+            }),
         }),
         h(Choice, {
           title: t('TCP-ретранслятор', 'TCP relay'),
@@ -610,6 +653,7 @@ function Wizard({ onClose, onCreated, ui }) {
             setForm({
               ...form,
               remnawave_attach_mode: 'relay',
+              cdn: false,
               use_domain: false,
               relay_backend: form.relay_backend || 'nginx',
               relay_port: form.relay_port || 443,
@@ -619,7 +663,17 @@ function Wizard({ onClose, onCreated, ui }) {
       );
       break;
     case 'access':
-      body = h(Access, input);
+      body = cdn
+        ? stack(
+            h(Access, input),
+            note(
+              t(
+                'Нужны чистая Ubuntu или Debian, публичный IPv4 и свободные TCP/80, 443 и 9003.',
+                'Use Debian or Ubuntu with public IPv4 and free TCP ports 80, 443 and 9003.',
+              ),
+            ),
+          )
+        : h(Access, input);
       break;
     case 'panel':
       if (relay) {
@@ -717,7 +771,7 @@ function Wizard({ onClose, onCreated, ui }) {
                 ...form,
                 connection_id: id,
                 api_sources: undefined,
-                config_profile_uuid: '',
+                config_profile_uuid: cdn ? '@primary' : '',
                 remnawave_node_id: '',
               }),
           }),
@@ -813,6 +867,7 @@ function Wizard({ onClose, onCreated, ui }) {
           ),
         automatic &&
           !resume &&
+          !cdn &&
           check(
             t('Зарегистрировать ноду в Remnawave сразу', 'Register in Remnawave now'),
             !form.standby,
@@ -900,6 +955,12 @@ function Wizard({ onClose, onCreated, ui }) {
       }
       const values = [
         [t('Имя', 'Name'), form.name],
+        ...(cdn
+          ? [
+              ['Yandex Cloud CDN', edge],
+              ['XHTTP', 'packet-up · 127.0.0.1:9003'],
+            ]
+          : []),
         ...(resume
           ? [['IP', resume.ip]]
           : [
@@ -984,6 +1045,7 @@ function Wizard({ onClose, onCreated, ui }) {
             (value) => setForm({ ...form, allow_ufw_inbounds: value }),
           ),
         create &&
+          !cdn &&
           check(
             t('Настроить UFW при установке', 'Set up UFW during installation'),
             form.setup_ufw !== false,
@@ -1000,18 +1062,23 @@ function Wizard({ onClose, onCreated, ui }) {
         create &&
           form.setup_ufw !== false &&
           note(
-            form.api_sources?.trim()
-              ? 'Remnanode API · ' + form.api_sources.trim()
-              : t(
-                  'Remnanode API будет доступен со всех адресов. Укажите IP источника ниже для ограничения доступа.',
-                  'Remnanode API will allow all sources. Enter a source IP below to restrict access.',
-                ),
+            cdn && !form.api_sources?.trim()
+              ? t(
+                  'Укажите IP Remnawave для доступа к API. Порт 9003 останется закрытым извне.',
+                  'Enter the source IP of Remnawave. TCP/9003 stays local.',
+                )
+              : form.api_sources?.trim()
+                ? 'Remnanode API · ' + form.api_sources.trim()
+                : t(
+                    'Remnanode API будет доступен со всех адресов. Укажите IP источника ниже для ограничения доступа.',
+                    'Remnanode API will allow all sources. Enter a source IP below to restrict access.',
+                  ),
           ),
         create &&
           form.setup_ufw !== false &&
           h(
             'details',
-            null,
+            cdn ? { open: true } : null,
             h('summary', null, t('Ограничить источники SSH и API', 'Limit SSH and API sources')),
             note(
               t(

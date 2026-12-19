@@ -60,6 +60,9 @@ func (g *profileGuard) canReplace(config map[string]any) bool {
 		return false
 	}
 	ins := sliceAny(config["inbounds"])
+	if g.starter.CDN {
+		return !g.starter.Transit && len(ins) == 1 && g.meta.acceptsCDN(cloneMap(ins[0]))
+	}
 	if g.starter.Transit {
 		// A transit-only node keeps its site and does not hand off TCP/443.
 		for _, raw := range ins {
@@ -102,7 +105,7 @@ func (s *LocalReality) waitFree443(r *http.Request, read Reader, n nodeMeta) err
 // release 443 until the new independent profile is ready for binding.
 func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnawaveClient, g *profileGuard, name string, config map[string]any, tag string) (remnaConfigProfile, error) {
 	ctx := r.Context()
-	if g.starter == nil {
+	if g.starter == nil || g.starter.CDN {
 		return rw.saveBoundProfile(ctx, g, name, config)
 	}
 	old, x, n := *g, *g.starter, g.meta

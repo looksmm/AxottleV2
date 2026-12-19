@@ -685,6 +685,20 @@ function Workspace({ project, id, pool, can }) {
             {tab === 'План' && plan && (
               <>
                 <strong>{plan.status === 'compiled' ? 'План собран' : 'Требуется проверка'}</strong>
+                {Object.entries(plan.palette?.yandex_cdn || {}).map(([id, y]) => (
+                  <Card key={id}>
+                    <div className="space-y-2 break-words">
+                      <strong>Yandex Cloud CDN · XHTTP packet-up</strong>
+                      <p>
+                        {y.address}:443 → {y.origin}:443 → 127.0.0.1:9003
+                      </p>
+                      <p className="text-sm">
+                        Клиент получит домен CDN. Пул и правила маршрутизации применяются на источнике. Порт
+                        Xray останется локальным.
+                      </p>
+                    </div>
+                  </Card>
+                ))}
                 {plan.websocket_delivery && (
                   <Card>
                     {plan.websocket_delivery.selection === 'client' ? (

@@ -86,6 +86,7 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
+	CDN          string           `json:"yandex_cdn,omitempty"`
 	RelayBackend tcprelay.Backend `json:"relay_backend,omitempty"`
 	RelayTarget  string           `json:"relay_target_id"`
 	RelayLimit   int              `json:"relay_limit"`
@@ -114,6 +115,7 @@ func (q *setupRequest) normalize() bool {
 	if q.Mode == "create_new" && q.Profile == "" && q.Inbounds == nil {
 		q.Primary = true
 	}
+	q.CDN = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(q.CDN), "."))
 	q.IP = strings.TrimSpace(q.IP)
 	if !setupAddress(q.IP) {
 		return false
@@ -125,6 +127,9 @@ func (q *setupRequest) normalize() bool {
 }
 
 func (q setupRequest) valid() bool {
+	if !q.validCDN() {
+		return false
+	}
 	for _, ips := range [][]netip.Addr{q.SSHFrom, q.APIFrom} {
 		if len(ips) > 16 || len(ips) > 0 && !q.UFW {
 			return false
@@ -280,11 +285,15 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		writeJSON(w, 200, map[string]string{"fingerprint": pin})
 		return
 	}
+	if !q.validCDN() {
+		fail(400, "Для Yandex Cloud CDN нужны IPv4, два разных домена, автоматический TLS, Primary, UFW и IP источника Remnawave API. Порты 80, 443 и 9003 должны быть свободны.")
+		return
+	}
 	if !q.valid() {
 		fail(400, "Проверьте имя ноды (3–30 символов), порт, профиль Remnawave и параметры TLS.")
 		return
 	}
-	if q.UFW && !canCheckSecurity(op) || q.Inkdown && !op.Can("selfsteal.manage") {
+	if q.UFW && !canCheckSecurity(op) || (q.Inkdown || q.CDN != "") && !op.Can("selfsteal.manage") {
 		fail(403, "Нужны права на управление безопасностью для UFW и на управление SelfSteal для публикации сайта. Отключите недоступные действия или обратитесь к администратору.")
 		return
 	}
@@ -409,9 +418,13 @@ func (j *setupJob) steps() []setupStep {
 	}
 	steps := []setupStep{
 		{"agent.dependencies", "Проверка и установка недостающих пакетов для агента", j.prepareTools},
-		{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
-		{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat},
 	}
+	if j.q.CDN != "" {
+		steps = append(steps, setupStep{"cdn.prepare", "Подготовка Nginx и Certbot для Yandex Cloud CDN", j.prepareCDN})
+	}
+	steps = append(steps,
+		setupStep{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
+		setupStep{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat})
 	if j.q.Mode == "relay" {
 		return append(steps, setupStep{"relay.apply", "Установка TCP-ретранслятора и проверка TLS через мост", j.installRelay})
 	}
@@ -420,6 +433,9 @@ func (j *setupJob) steps() []setupStep {
 	}
 	if j.q.Cert == "auto_issue" {
 		steps = append(steps, setupStep{"cert.auto_issue", "Выпуск сертификата через HTTP-01", j.issue})
+	}
+	if j.q.CDN != "" {
+		steps = append(steps, setupStep{"cdn.publish", "Настройка HTTPS и проверка источника CDN", j.publishCDN})
 	}
 	if j.q.Mode == "create_new" {
 		if j.deferred() {
@@ -454,7 +470,7 @@ func (j *setupJob) reserve(ctx context.Context) error {
  (ip=$1 AND domain=$2 AND name=$5 AND (node_type='relay')=$6 AND EXISTS(SELECT 1 FROM node_install_recipes r WHERE r.node_id=n.id AND mode='native_ssh' AND status='failed')),
  EXISTS(SELECT 1 FROM agents WHERE node_id=n.id), EXISTS(SELECT 1 FROM node_install_recipes WHERE node_id=n.id AND status='running')
  FROM nodes n WHERE status<>'removed' AND
- (ip=$1 OR ($2<>'' AND lower(domain)=$2) OR ($3<>'' AND remnawave_node_id=$3) OR (project_id=$4 AND lower(name)=lower($5))) FOR UPDATE`, q.IP, q.Domain, q.Node, j.project, q.Name, q.Mode == "relay")
+ (ip=$1 OR ($2<>'' AND (lower(domain)=$2 OR domain_config_json#>>'{yandex_cdn,address}'=$2)) OR ($3<>'' AND remnawave_node_id=$3) OR (project_id=$4 AND lower(name)=lower($5))) FOR UPDATE`, q.IP, q.Domain, q.Node, j.project, q.Name, q.Mode == "relay")
 	if e != nil {
 		return e
 	}
@@ -489,6 +505,21 @@ func (j *setupJob) reserve(ctx context.Context) error {
     VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,nullif($13,''),$14,'active','managed','standby','not_installed','unknown',$15,$16,$17,$18::jsonb,$20,$21,'manual',$19,now(),now())`,
 			j.node, j.project, q.Name, q.IP, q.Domain, q.DNS, q.Cert, q.User, q.Port, q.Auth, q.NodePort, q.Conn, q.Node, q.Profile, q.Location["country_code"], q.Location["country_name"], q.Location["city"], string(loc), q.Notes, nodeType, runtimeMode)
 		if e != nil {
+			return e
+		}
+	}
+	if q.CDN != "" {
+		var conflict bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM nodes WHERE status<>'removed' AND id<>$1 AND
+ (lower(domain)=$2 OR domain_config_json#>>'{yandex_cdn,address}' IN ($2,$3)))`, j.node, q.CDN, q.Domain).Scan(&conflict); err != nil {
+			return err
+		}
+		if conflict {
+			return errSetupConflict
+		}
+	}
+	if q.CDN != "" || reuse && q.Mode == "create_new" {
+		if _, e = tx.ExecContext(ctx, "UPDATE nodes SET domain_config_json=(coalesce(domain_config_json,'{}'::jsonb) - 'yandex_cdn') || $2::jsonb WHERE id=$1", j.node, j.domainConfig()); e != nil {
 			return e
 		}
 	}
@@ -695,6 +726,23 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 }
 
 func (j *setupJob) issue(ctx context.Context) error {
+	if j.q.CDN != "" {
+		// A public address routed by NAT need not be present on a local interface.
+		// Keep the agent's interface guard for regular nodes. Verify the origin
+		// again over the pinned installation session and via ACME HTTP-01.
+		if dns := j.api.install.dns(ctx, j.q); !dns.Ready {
+			return errors.New(dns.Message)
+		}
+		report := make(setupTail, 128)
+		if err := j.cdnSSH(ctx, "issue", report); err != nil {
+			return err
+		}
+		expiry, err := cdnExpiry(report)
+		if err != nil {
+			return err
+		}
+		return j.saveExpiry(ctx, expiry)
+	}
 	res, e := j.task(ctx, "cert.issue", map[string]any{"domain": j.q.Domain}, "")
 	if e != nil {
 		return errors.New("Выпуск TLS через HTTP-01 требует доступного TCP/80. " + e.Error())
@@ -703,6 +751,10 @@ func (j *setupJob) issue(ctx context.Context) error {
 	if e != nil || strField(res, "domain") != j.q.Domain || !expiry.After(time.Now()) || res["test"] == true {
 		return errors.New("Агент не подтвердил действующий сертификат домена.")
 	}
+	return j.saveExpiry(ctx, expiry)
+}
+
+func (j *setupJob) saveExpiry(ctx context.Context, expiry time.Time) error {
 	// The primary node card and the domain list read different columns.
 	tx, e := j.api.db.BeginTx(ctx, nil)
 	if e != nil {

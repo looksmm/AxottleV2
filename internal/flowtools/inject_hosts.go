@@ -28,6 +28,7 @@ type injectExitTarget struct {
 }
 
 type injectRelayTarget struct {
+	CDN          bool
 	NodeID       string
 	NodeName     string
 	Address      string
@@ -817,6 +818,7 @@ func reconcileConfiguratorClientDelivery(
 					SNI:          r.SNI,
 					Path:         r.Path,
 					WSHost:       r.WSHost,
+					CDN:          r.CDN,
 					Fingerprint:  relayFP,
 					ProfileUUID:  r.ProfileUUID,
 					InboundUUID:  r.InboundUUID,
@@ -834,6 +836,7 @@ func reconcileConfiguratorClientDelivery(
 					SNI:          r.SNI,
 					Path:         r.Path,
 					WSHost:       r.WSHost,
+					CDN:          r.CDN,
 					Fingerprint:  relayFP,
 					ProfileUUID:  r.ProfileUUID,
 					InboundUUID:  r.InboundUUID,
@@ -856,6 +859,7 @@ func reconcileConfiguratorClientDelivery(
 						SNI:          r.SNI,
 						Path:         r.Path,
 						WSHost:       r.WSHost,
+						CDN:          r.CDN,
 						Fingerprint:  relayFP,
 						ProfileUUID:  r.ProfileUUID,
 						InboundUUID:  r.InboundUUID,
@@ -873,6 +877,7 @@ func reconcileConfiguratorClientDelivery(
 						SNI:          r.SNI,
 						Path:         r.Path,
 						WSHost:       r.WSHost,
+						CDN:          r.CDN,
 						Fingerprint:  relayFP,
 						ProfileUUID:  r.ProfileUUID,
 						InboundUUID:  r.InboundUUID,
@@ -886,7 +891,7 @@ func reconcileConfiguratorClientDelivery(
 
 		for _, r := range topo.AIRelays {
 			rem := prefix + "ai_r_" + strings.ToLower(sanitizeProfileSuffix(r.NodeName, r.NodeID))
-			if err := upsertHidden(rem, hostUpsertParams{Address: r.Address, Port: r.Port, SNI: r.SNI, Path: r.Path, WSHost: r.WSHost, Fingerprint: relayFP, ProfileUUID: r.ProfileUUID, InboundUUID: r.InboundUUID, VlessRouteID: r.VlessRouteID}); err != nil {
+			if err := upsertHidden(rem, hostUpsertParams{Address: r.Address, Port: r.Port, SNI: r.SNI, Path: r.Path, WSHost: r.WSHost, CDN: r.CDN, Fingerprint: relayFP, ProfileUUID: r.ProfileUUID, InboundUUID: r.InboundUUID, VlessRouteID: r.VlessRouteID}); err != nil {
 				return "", 0, fmt.Errorf("hidden filtered host %s: %w", rem, err)
 			}
 		}
