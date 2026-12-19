@@ -9,15 +9,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/axottle/internal/cdnsite"
 	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/selfsteal"
 )
 
 //go:embed node_install_cdn.sh
-var installCDN string
+var installCDNScript string
+
+var installCDN = strings.Replace(installCDNScript, "@CDN_VHOST@\n", cdnsite.ShellTemplate(), 1)
 
 func (q setupRequest) validCDN() bool {
 	if q.CDN == "" {
-		return true
+		return q.CDNSite == ""
+	}
+	if len(selfsteal.Files(q.CDNSite)) == 0 {
+		return false
 	}
 	y := flowconfig.NewYandexOrigin("check", q.Domain, q.CDN)
 	ip, e := netip.ParseAddr(q.IP)
@@ -75,4 +82,38 @@ func (j *setupJob) domainConfig() string {
 	}
 	raw, _ := json.Marshal(map[string]any{"yandex_cdn": flowconfig.NewYandexOrigin(j.node, j.q.Domain, j.q.CDN)})
 	return string(raw)
+}
+
+func (j *setupJob) cdnTemplate(ctx context.Context) (string, error) {
+	var id string
+	if len(selfsteal.Files(j.q.CDNSite)) == 0 {
+		return "", errSiteBundle
+	}
+	err := j.api.db.QueryRowContext(ctx, `SELECT id FROM decoy_site_templates WHERE slug=$1 AND status IN ('active','available') ORDER BY id LIMIT 1`, j.q.CDNSite).Scan(&id)
+	if err != nil {
+		return "", errSiteBundle
+	}
+	return id, nil
+}
+
+func (j *setupJob) setupCDNSite(ctx context.Context) error {
+	v, err := j.api.siteReadiness(ctx, j.node)
+	if err != nil || v.agent != j.agent || v.project != j.project || v.Domain != j.q.Domain || v.CDN == nil || v.CDN.Address != j.q.CDN {
+		return errors.New("Не удалось подтвердить привязку сайта CDN к ноде.")
+	}
+	if !v.CanEnable {
+		return errors.New(v.Reasons[0]["message"])
+	}
+	template, err := j.cdnTemplate(ctx)
+	if err != nil {
+		return err
+	}
+	task, err := j.api.scheduleSite(ctx, v, template, j.op.Username)
+	if err != nil {
+		return errors.New("Не удалось запланировать установку сайта CDN. Проверьте шаблон и журнал агента.")
+	}
+	if _, _, _, err = j.api.waitAgentTask(ctx, j.node, task, 3*time.Minute); err != nil {
+		return errors.New("Агент не подтвердил сайт CDN по HTTPS. Проверьте задачу " + task + " в карточке ноды.")
+	}
+	return nil
 }

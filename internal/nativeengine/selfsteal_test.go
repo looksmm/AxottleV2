@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -254,5 +255,62 @@ func TestSiteHTTPSWizardOwnership(t *testing.T) {
  INSERT INTO agent_tasks(id,node_id,agent_id,kind,status,created_by,payload_json) VALUES('manual','n','a','ufw.delete_rule','succeeded','operator','{}')`)
 	if allowed(op, v) {
 		t.Fatal("reopening a port after a rule deletion")
+	}
+}
+
+func TestCDNSiteAgentAndReceiptPostgres(t *testing.T) {
+	db, exec := abuseTestDB(t)
+	for _, table := range strings.Fields("node_domains node_ips decoy_site_deployments decoy_site_templates") {
+		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
+	}
+	y := flowconfig.NewYandexOrigin("n", "origin.example.org", "edge.example.org")
+	raw, _ := json.Marshal(map[string]any{"yandex_cdn": y})
+	exec(fmt.Sprintf(`UPDATE nodes SET ip='5.6.7.8',domain='origin.example.org',cert_not_after=now()+interval '30 days',domain_config_json='%s';
+ UPDATE agents SET capabilities_json='{"can_site_install":true,"can_site_local_tls":true}';
+ INSERT INTO decoy_site_templates(id,slug,name)VALUES('h','huelab','HueLab')`, raw))
+	a := NewAPIPlane(db, NewAgentPlane(db, nil))
+	a.install = &nodeInstaller{lookup: func(context.Context, string) ([]string, error) { return []string{"5.6.7.8"}, nil }}
+	ctx := t.Context()
+	v, e := a.siteReadiness(ctx, "n")
+	if e != nil || v.CanEnable || v.LocalTLS || v.CDN == nil {
+		t.Fatal(v, e)
+	}
+	exec(`UPDATE agents SET capabilities_json=capabilities_json || '{"can_site_cdn":true}'::jsonb`)
+	v, e = a.siteReadiness(ctx, "n")
+	if e != nil || !v.CanEnable || v.LocalTLS || *v.CDN != y {
+		t.Fatal(v, e)
+	}
+	for _, ok := range []bool{false, true} {
+		task, e := a.scheduleSite(ctx, v, "h", "operator")
+		if e != nil {
+			t.Fatal(e)
+		}
+		var id, ver string
+		if err := db.QueryRow(`SELECT payload_json->>'deployment_id',payload_json->>'version' FROM agent_tasks WHERE id=$1 AND payload_json->>'cdn_node_id'='n' AND payload_json#>>'{yandex_cdn,address}'='edge.example.org' AND NOT payload_json ? 'local_tls'`, task).Scan(&id, &ver); err != nil {
+			t.Fatal(err)
+		}
+		res, _ := json.Marshal(map[string]any{"deployment_id": id, "slug": "huelab", "deployed_path": "/var/lib/axottle/decoy-sites/huelab/current", "active_version": ver, "cdn_site": ok})
+		tx, e := db.Begin()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer tx.Rollback()
+		if _, e = tx.Exec("UPDATE agent_tasks SET agent_id='a',status='succeeded' WHERE id=$1", task); e != nil {
+			t.Fatal(e)
+		}
+		if e = finishSite(ctx, tx, "n", task, "succeeded", string(res)); e != nil {
+			t.Fatal(e)
+		}
+		if e = tx.Commit(); e != nil {
+			t.Fatal(e)
+		}
+		var deployed bool
+		if err := db.QueryRow("SELECT deploy_status='deployed' FROM decoy_site_deployments WHERE id=$1", id).Scan(&deployed); err != nil || deployed != ok {
+			t.Fatal(deployed, err)
+		}
+	}
+	exec("UPDATE nodes SET domain_config_json='{}'")
+	if _, err := a.scheduleSite(ctx, v, "h", "operator"); !errors.Is(err, errSiteChanged) {
+		t.Fatal("stale origin", err)
 	}
 }

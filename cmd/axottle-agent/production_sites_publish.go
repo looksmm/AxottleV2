@@ -109,6 +109,9 @@ func (r siteRuntime) vhost(a siteInstall, dir string) (filename, body string, cr
 	if e = trustedSiteDir(r.conf); e != nil {
 		return
 	}
+	if a.CDN != nil {
+		return r.cdnVHost(a)
+	}
 	filename = siteConfigPath(r.conf, a.Domain)
 	current := filepath.Join(dir, "current")
 	body = fmt.Sprintf("server {\n    listen 127.0.0.1:8080;\n    server_name %s;\n    root %s;\n    index index.html;\n    location / { try_files $uri $uri/ /index.html =404; }\n}\n", a.Domain, current)
@@ -178,6 +181,7 @@ func (r siteRuntime) vhost(a siteInstall, dir string) (filename, body string, cr
 
 type siteIntent struct {
 	Task, Deployment, Version, Old, Previous, ConfigSHA string
+	CDNSite                                             bool   `json:",omitempty"`
 	OldConfig                                           string `json:",omitempty"`
 	CreatedVersion                                      bool
 }
@@ -215,7 +219,11 @@ func (r siteRuntime) undo(ctx context.Context, dir, pending, conf string, tx sit
 			} else if fmt.Sprintf("%x", sha256.Sum256(data)) != tx.ConfigSHA {
 				return errors.New("Nginx configuration changed after deployment")
 			} else if tx.OldConfig != "" {
-				if e = replaceNodeFile(conf, []byte(tx.OldConfig), 0644); e != nil {
+				mode := os.FileMode(0644)
+				if tx.CDNSite {
+					mode = 0600
+				}
+				if e = replaceNodeFile(conf, []byte(tx.OldConfig), mode); e != nil {
 					return e
 				}
 			} else if e = os.Remove(conf); e != nil {
@@ -351,14 +359,18 @@ func (r siteRuntime) publish(ctx context.Context, task string, a siteInstall, na
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return zero, statErr
 	}
-	tx := siteIntent{Task: task, Deployment: a.Deployment, Version: a.Version, Old: old, Previous: prev, CreatedVersion: errors.Is(statErr, os.ErrNotExist)}
+	tx := siteIntent{CDNSite: a.CDN != nil, Task: task, Deployment: a.Deployment, Version: a.Version, Old: old, Previous: prev, CreatedVersion: errors.Is(statErr, os.ErrNotExist)}
 	if create {
 		if previous, err := readBoundedRegularFile(conf, 256<<10); err == nil {
-			if r.previousSlug == "" {
+			if tx.CDNSite {
+				if next, checkErr := r.cdnContent(a, string(previous)); checkErr != nil || next != body {
+					return zero, errors.New("конфигурация CDN изменилась во время установки")
+				}
+			} else if r.previousSlug == "" {
 				return zero, errors.New("конфигурация Nginx изменилась во время установки")
 			}
 			tx.OldConfig = string(previous)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if tx.CDNSite || !errors.Is(err, os.ErrNotExist) {
 			return zero, err
 		}
 		tx.ConfigSHA = fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
@@ -378,7 +390,9 @@ func (r siteRuntime) publish(ctx context.Context, task string, a siteInstall, na
 			defer os.Remove(tmp.Name())
 			_, e = tmp.WriteString(body)
 			if e == nil {
-				e = tmp.Chmod(0644)
+				if !tx.CDNSite {
+					e = tmp.Chmod(0644)
+				}
 			}
 			if e == nil {
 				e = tmp.Sync()
@@ -443,7 +457,7 @@ func (r siteRuntime) publish(ctx context.Context, task string, a siteInstall, na
 	if old == a.Version {
 		previous = prev
 	}
-	result := installedSite{LocalTLS: r.tlsIP != "", Slug: a.Slug, Deployment: a.Deployment, Path: filepath.Join(dir, "current"), Active: a.Version, Previous: previous, Bytes: total, Files: names, Log: []string{"Nginx configuration validated", "Nginx served the expected index from the active release"}}
+	result := installedSite{CDNSite: tx.CDNSite, LocalTLS: r.tlsIP != "", Slug: a.Slug, Deployment: a.Deployment, Path: filepath.Join(dir, "current"), Active: a.Version, Previous: previous, Bytes: total, Files: names, Log: []string{"Nginx configuration validated", "Nginx served the expected index from the active release"}}
 	// Mark versions successfully published by this Agent. Retention must leave
 	// unrelated directories in imported deployments alone.
 	if e = ensureSiteDir(filepath.Join(records, "versions"), 0700); e != nil {

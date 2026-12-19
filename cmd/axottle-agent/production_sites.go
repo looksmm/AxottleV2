@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/packaging/siterecovery"
 )
 
@@ -94,14 +95,16 @@ type verifiedSite struct {
 	Drift      bool              `json:"drift_detected"`
 }
 type siteInstall struct {
-	LocalTLS   bool              `json:"local_tls,omitempty"`
-	Slug       string            `json:"slug"`
-	Deployment string            `json:"deployment_id"`
-	Version    string            `json:"version"`
-	Domain     string            `json:"domain"`
-	Web        string            `json:"web_server"`
-	Keep       int               `json:"keep_versions"`
-	Files      map[string]string `json:"files"`
+	CDN        *flowconfig.YandexOrigin `json:"yandex_cdn,omitempty"`
+	CDNNode    string                   `json:"cdn_node_id,omitempty"`
+	LocalTLS   bool                     `json:"local_tls,omitempty"`
+	Slug       string                   `json:"slug"`
+	Deployment string                   `json:"deployment_id"`
+	Version    string                   `json:"version"`
+	Domain     string                   `json:"domain"`
+	Web        string                   `json:"web_server"`
+	Keep       int                      `json:"keep_versions"`
+	Files      map[string]string        `json:"files"`
 	Metadata   struct {
 		ID       string `json:"deployment_id"`
 		Template string `json:"template_id"`
@@ -111,6 +114,7 @@ type siteInstall struct {
 	} `json:"metadata"`
 }
 type installedSite struct {
+	CDNSite    bool     `json:"cdn_site,omitempty"`
 	LocalTLS   bool     `json:"local_tls,omitempty"`
 	Slug       string   `json:"slug"`
 	Deployment string   `json:"deployment_id"`

@@ -49,7 +49,9 @@ function installation(form, domain, fingerprint, active) {
                     .filter((k) => form[k]?.trim())
                     .map((k) => [k, form[k].trim().split(/[\s,]+/)]),
                 )),
-            ...(form.cdn ? { yandex_cdn: form.cdn_domain.trim().toLowerCase() } : {}),
+            ...(form.cdn
+              ? { yandex_cdn: form.cdn_domain.trim().toLowerCase(), cdn_site: form.cdn_site || 'huelab' }
+              : {}),
             publish_inkdown: Boolean(
               !form.cdn && domain && form.cert_mode === 'auto_issue' && form.publish_inkdown,
             ),
@@ -119,6 +121,35 @@ function Wizard({ onClose, onCreated, ui }) {
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
   const create = !resume && !attach && !relay;
   const cdn = create && form.cdn;
+  const [sites, setSites] = useState(null);
+  const [siteAttempt, retrySites] = useState(0);
+  useEffect(() => {
+    if (!cdn) return;
+    let live = true;
+    setSites(null);
+    api
+      .get('/api/v1/decoy/templates')
+      .then(({ templates }) => {
+        if (!live) return;
+        const available = (templates || [])
+          .filter((s) => ['active', 'available'].includes(s.status))
+          .map((s) => ({ value: s.slug, label: s.name }));
+        setSites(available);
+        set((f) => ({
+          ...f,
+          cdn_site: available.some((s) => s.value === f.cdn_site)
+            ? f.cdn_site
+            : available.find((s) => s.value === 'huelab')?.value || available[0]?.value || '',
+        }));
+      })
+      .catch(() => {
+        if (live) setSites([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [cdn, siteAttempt, api]);
+  const selectedSite = sites?.find((s) => s.value === form.cdn_site);
   const edge = (form.cdn_domain || '').trim().toLowerCase();
   const target = rows?.targets?.find((n) => n.id === form.relay_target_id);
   const relayReady =
@@ -402,7 +433,11 @@ function Wizard({ onClose, onCreated, ui }) {
         'Automatic TLS requires port 80.',
       ),
       cdn
-        ? issue && domainTools.Es(form.domain) && domainTools.Es(edge) && edge !== domain
+        ? Boolean(selectedSite) &&
+          issue &&
+          domainTools.Es(form.domain) &&
+          domainTools.Es(edge) &&
+          edge !== domain
         : !form.use_domain || domainTools.Es(form.domain),
     ],
     ...(form.use_domain
@@ -803,7 +838,7 @@ function Wizard({ onClose, onCreated, ui }) {
       );
       break;
     case 'domain':
-      body = h(Domain, input);
+      body = h(Domain, { ...input, sites, retrySites: () => retrySites((i) => i + 1) });
       break;
     case 'dns':
       body = stack(
@@ -958,6 +993,7 @@ function Wizard({ onClose, onCreated, ui }) {
         ...(cdn
           ? [
               ['Yandex Cloud CDN', edge],
+              [t('Шаблон сайта', 'Website template'), selectedSite?.label],
               ['XHTTP', 'packet-up · 127.0.0.1:9003'],
             ]
           : []),

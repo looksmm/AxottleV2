@@ -140,6 +140,18 @@ func migrate(ctx context.Context, database *sql.DB, native bool) error {
 				return fmt.Errorf("scope pool names to projects: %w", err)
 			}
 		}
+		// Do not change administrator choices or the IDs of imported templates.
+		if _, err := tx.ExecContext(ctx, `
+ WITH applied AS (
+ INSERT INTO core_schema_migrations(version) VALUES('006_bundled_sites') ON CONFLICT DO NOTHING RETURNING version
+ )
+ INSERT INTO decoy_site_templates(id,slug,name)
+ SELECT 'builtin_'||s.slug,s.slug,s.name FROM applied CROSS JOIN
+ (VALUES ('huelab','HueLab'),('inkdown','Inkdown'),('jsonsmith','JSONsmith'),('textbench','TextBench')) AS s(slug,name)
+ WHERE NOT EXISTS (SELECT 1 FROM decoy_site_templates t WHERE lower(t.slug)=s.slug)
+ ON CONFLICT DO NOTHING`); err != nil {
+			return fmt.Errorf("install bundled site catalog: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, inspectorSchema); err != nil {
 			return fmt.Errorf("install account schedule: %w", err)
 		}

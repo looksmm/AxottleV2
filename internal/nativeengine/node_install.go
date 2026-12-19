@@ -86,6 +86,7 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
+	CDNSite      string           `json:"cdn_site,omitempty"`
 	CDN          string           `json:"yandex_cdn,omitempty"`
 	RelayBackend tcprelay.Backend `json:"relay_backend,omitempty"`
 	RelayTarget  string           `json:"relay_target_id"`
@@ -116,6 +117,9 @@ func (q *setupRequest) normalize() bool {
 		q.Primary = true
 	}
 	q.CDN = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(q.CDN), "."))
+	if q.CDN != "" && q.CDNSite == "" {
+		q.CDNSite = "huelab"
+	}
 	q.IP = strings.TrimSpace(q.IP)
 	if !setupAddress(q.IP) {
 		return false
@@ -311,6 +315,12 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	access := q.setupSSH
 	q.Password, q.Key = "", ""
 	job.q = q
+	if q.CDN != "" {
+		if _, err := job.cdnTemplate(ctx); err != nil {
+			fail(422, "Шаблон сайта CDN недоступен. Выберите другой шаблон.")
+			return
+		}
+	}
 	if q.Inkdown {
 		job.siteRequest = siteRequest(r, pid)
 	}
@@ -435,7 +445,7 @@ func (j *setupJob) steps() []setupStep {
 		steps = append(steps, setupStep{"cert.auto_issue", "Выпуск сертификата через HTTP-01", j.issue})
 	}
 	if j.q.CDN != "" {
-		steps = append(steps, setupStep{"cdn.publish", "Настройка HTTPS и проверка источника CDN", j.publishCDN})
+		steps = append(steps, setupStep{"cdn.publish", "Настройка HTTPS и проверка источника CDN", j.publishCDN}, setupStep{"cdn.site", "Публикация сайта CDN и проверка HTTPS", j.setupCDNSite})
 	}
 	if j.q.Mode == "create_new" {
 		if j.deferred() {
@@ -558,7 +568,7 @@ func (j *setupJob) recordSetup(ctx context.Context, tx *sql.Tx, mode string) err
 	// No form, password, private key or invitation is written to the recipe.
 	params, _ := json.Marshal(map[string]any{
 		"use_primary": q.Primary, "registration_agent_id": j.agent,
-		"setup_ufw": q.UFW, "publish_inkdown": q.Inkdown, "deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
+		"setup_ufw": q.UFW, "publish_inkdown": q.Inkdown, "cdn_site": q.CDNSite, "deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
 		"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
 	if _, e := tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,$5,'running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params), mode); e != nil {
 		return e

@@ -13,42 +13,45 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/nodediag"
 	"github.com/looksmm/axottle/internal/selfsteal"
 )
 
 type siteReadiness struct {
-	Node           string              `json:"node_id"`
-	Name           string              `json:"node_name"`
-	IP             string              `json:"node_ip"`
-	Domain         string              `json:"domain"`
-	DomainBound    bool                `json:"domain_bound"`
-	Online         bool                `json:"agent_online"`
-	Status         string              `json:"agent_status"`
-	DNS            bool                `json:"dns_resolves"`
-	TLS            bool                `json:"ssl_valid"`
-	Expires        *time.Time          `json:"cert_not_after,omitempty"`
-	Days           int                 `json:"cert_days_left"`
-	CanEnable      bool                `json:"can_enable"`
-	Reasons        []map[string]string `json:"reasons"`
-	LocalTLS       bool                `json:"local_tls"`
-	SiteFirewall   bool                `json:"site_https_ufw,omitempty"`
+	CDN            *flowconfig.YandexOrigin `json:"yandex_cdn,omitempty"`
+	Node           string                   `json:"node_id"`
+	Name           string                   `json:"node_name"`
+	IP             string                   `json:"node_ip"`
+	Domain         string                   `json:"domain"`
+	DomainBound    bool                     `json:"domain_bound"`
+	Online         bool                     `json:"agent_online"`
+	Status         string                   `json:"agent_status"`
+	DNS            bool                     `json:"dns_resolves"`
+	TLS            bool                     `json:"ssl_valid"`
+	Expires        *time.Time               `json:"cert_not_after,omitempty"`
+	Days           int                      `json:"cert_days_left"`
+	CanEnable      bool                     `json:"can_enable"`
+	Reasons        []map[string]string      `json:"reasons"`
+	LocalTLS       bool                     `json:"local_tls"`
+	SiteFirewall   bool                     `json:"site_https_ufw,omitempty"`
 	agent, project string
 }
 
 func (a *APIPlane) siteReadiness(ctx context.Context, id string) (siteReadiness, error) {
 	v := siteReadiness{Node: id, Reasons: []map[string]string{}}
-	var raw string
-	var capable bool
+	var raw, cdnRaw string
+	var capable, cdnCapable bool
 	err := a.db.QueryRowContext(ctx, `
  SELECT n.project_id,n.name,coalesce(n.ip,''),lower(coalesce(n.domain,'')),coalesce(d.cert_not_after,n.cert_not_after),
  coalesce(a.id,''),coalesce(a.status,'missing'), coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes',false),
  coalesce(a.capabilities_json->>'can_site_install',a.capabilities_json->>'can_manage_systemd','false')='true',
  coalesce(a.capabilities_json->>'can_site_local_tls','false')='true',
+ coalesce(a.capabilities_json->>'can_site_cdn','false')='true',coalesce(n.domain_config_json->'yandex_cdn','null'::jsonb)::text,
  coalesce((SELECT json_agg(ip)::text FROM node_ips WHERE node_id=n.id AND present AND NOT standby),'[]')
  FROM nodes n LEFT JOIN agents a ON a.node_id=n.id
  LEFT JOIN node_domains d ON d.node_id=n.id AND lower(d.domain)=lower(n.domain)
- WHERE n.id=$1 AND n.status<>'removed'`, id).Scan(&v.project, &v.Name, &v.IP, &v.Domain, &v.Expires, &v.agent, &v.Status, &v.Online, &capable, &v.LocalTLS, &raw)
+ WHERE n.id=$1 AND n.status<>'removed'`, id).Scan(&v.project, &v.Name, &v.IP, &v.Domain, &v.Expires, &v.agent, &v.Status, &v.Online, &capable, &v.LocalTLS, &cdnCapable, &cdnRaw, &raw)
 	if err != nil {
 		return v, err
 	}
@@ -61,6 +64,14 @@ func (a *APIPlane) siteReadiness(ctx context.Context, id string) (siteReadiness,
 		problem("agent_offline", "Нет свежего отчёта агента.")
 	case !capable:
 		problem("agent_capability_missing", "Агент не разрешает установку сайтов.")
+	}
+	if cdnRaw != "null" {
+		v.LocalTLS = false
+		if json.Unmarshal([]byte(cdnRaw), &v.CDN) != nil || v.CDN == nil || !v.CDN.Valid(id, v.Domain) {
+			problem("cdn_invalid", "Проверьте привязку домена к источнику CDN.")
+		} else if !cdnCapable {
+			problem("cdn_agent_required", "Обновите агент ноды для управления сайтом CDN.")
+		}
 	}
 	var ips []string
 	if err = json.Unmarshal([]byte(raw), &ips); err != nil {
@@ -190,9 +201,15 @@ func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, 
 		return "", err
 	}
 	defer tx.Rollback()
+	cdn, err := json.Marshal(v.CDN)
+	if err != nil {
+		return "", err
+	}
 	var locked string
 	err = tx.QueryRowContext(ctx, `SELECT n.id FROM nodes n JOIN agents a ON a.node_id=n.id WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND lower(n.domain)=$3 AND n.ip=$4
- AND a.id=$5 AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' FOR UPDATE OF n`, v.Node, v.project, v.Domain, v.IP, v.agent).Scan(&locked)
+ AND coalesce(n.domain_config_json->'yandex_cdn','null'::jsonb)=$6::jsonb
+ AND ($6::jsonb='null'::jsonb OR a.capabilities_json->>'can_site_cdn'='true')
+ AND a.id=$5 AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' FOR UPDATE OF n`, v.Node, v.project, v.Domain, v.IP, v.agent, string(cdn)).Scan(&locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errSiteChanged
 	}
@@ -230,7 +247,10 @@ func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, 
 	now := time.Now().UTC()
 	payload := map[string]any{"axottle_expected_agent_id": v.agent, "slug": slug, "domain": v.Domain, "web_server": "nginx", "deployment_id": id, "version": version, "keep_versions": 3, "files": files,
 		"metadata": map[string]any{"deployment_id": id, "template_id": template, "template_name": name, "scheduled_by": actor, "scheduled_at": now}}
-	if v.LocalTLS {
+	if v.CDN != nil {
+		payload["yandex_cdn"] = v.CDN
+		payload["cdn_node_id"] = v.Node
+	} else if v.LocalTLS {
 		payload["local_tls"] = true
 	}
 	body, err := json.Marshal(payload)
@@ -295,7 +315,7 @@ func (a *APIPlane) handleDeployNodeSelfsteal(w http.ResponseWriter, r *http.Requ
 	}
 	a.recordAudit(r.Context(), op, "selfsteal.deploy", "node", node, v.Domain, "Поставлена задача установки SelfSteal", true)
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	if !v.LocalTLS && !a.HasEngine {
+	if v.CDN == nil && !v.LocalTLS && !a.HasEngine {
 		req := siteRequest(r, pid)
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
@@ -318,12 +338,12 @@ func (a *APIPlane) handleDeployNodeSelfsteal(w http.ResponseWriter, r *http.Requ
 
 func finishSite(ctx context.Context, tx *sql.Tx, node, task, status, raw string) error {
 	var id, index, slug, version, template, agent, expected string
-	var local bool
+	var local, cdn bool
 	err := tx.QueryRowContext(ctx, `
- SELECT d.id,p#>>'{files,index.html}',p->>'slug',p->>'version',p#>>'{metadata,template_id}',t.agent_id,p->>'axottle_expected_agent_id',coalesce(p->>'local_tls','false')='true'
+ SELECT d.id,p#>>'{files,index.html}',p->>'slug',p->>'version',p#>>'{metadata,template_id}',t.agent_id,p->>'axottle_expected_agent_id',coalesce(p->>'local_tls','false')='true',p ? 'yandex_cdn'
  FROM agent_tasks t CROSS JOIN LATERAL (SELECT t.payload_json AS p) AS payload
  JOIN decoy_site_deployments d ON d.id=p->>'deployment_id' AND d.domain=p->>'domain'
- WHERE t.id=$1 AND d.node_id=$2 AND d.metadata_json->>'last_task_id'=$1 AND d.deploy_status='installing' FOR UPDATE OF d`, task, node).Scan(&id, &index, &slug, &version, &template, &agent, &expected, &local)
+ WHERE t.id=$1 AND d.node_id=$2 AND d.metadata_json->>'last_task_id'=$1 AND d.deploy_status='installing' FOR UPDATE OF d`, task, node).Scan(&id, &index, &slug, &version, &template, &agent, &expected, &local, &cdn)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -332,7 +352,7 @@ func finishSite(ctx context.Context, tx *sql.Tx, node, task, status, raw string)
 	}
 	path := "/var/lib/axottle/decoy-sites/" + slug + "/current"
 	var res map[string]any
-	if status == "succeeded" && (agent != expected || json.Unmarshal([]byte(raw), &res) != nil || strField(res, "slug") != slug || strField(res, "deployment_id") != id || strField(res, "active_version") != version || strField(res, "deployed_path") != path || local && res["local_tls"] != true) {
+	if status == "succeeded" && (agent != expected || json.Unmarshal([]byte(raw), &res) != nil || strField(res, "slug") != slug || strField(res, "deployment_id") != id || strField(res, "active_version") != version || strField(res, "deployed_path") != path || local && res["local_tls"] != true || cdn && res["cdn_site"] != true) {
 		status = "failed"
 		if _, err = tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',error_message='Агент не подтвердил версию или адрес установленного сайта.' WHERE id=$1`, task); err != nil {
 			return err
@@ -342,6 +362,7 @@ func finishSite(ctx context.Context, tx *sql.Tx, node, task, status, raw string)
 	if status == "succeeded" {
 		meta["active_version"] = version
 		meta["local_tls"] = local
+		meta["cdn_site"] = cdn
 		meta["native_index_sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(index)))
 		meta["files_written"] = res["files_written"]
 	}
@@ -384,7 +405,7 @@ func (a *APIPlane) publishNativeSite(req *http.Request, node, task string, wait 
 // HTTPS setup later. Never adopt a pre-existing firewall or infer ownership
 // from a checkbox. A missing receipt disables automation.
 func (a *APIPlane) canPublishSiteHTTPS(ctx context.Context, op *Operator, v siteReadiness) bool {
-	if !v.CanEnable || v.LocalTLS || !v.Online || v.agent == "" || !canCheckSecurity(op) || !op.Can("selfsteal.manage") {
+	if !v.CanEnable || v.CDN != nil || v.LocalTLS || !v.Online || v.agent == "" || !canCheckSecurity(op) || !op.Can("selfsteal.manage") {
 		return false
 	}
 	var owned bool

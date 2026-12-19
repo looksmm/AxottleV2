@@ -67,7 +67,11 @@ func selectSiteBinding(ctx context.Context, base string, bindings, allowed siteP
 			return "", errors.New("домен отсутствует в локальной политике сайтов")
 		}
 	}
-	if err := certDomainForNode(ctx, a.Domain, nil); err != nil {
+	if a.CDN == nil {
+		if err := certDomainForNode(ctx, a.Domain, nil); err != nil {
+			return "", err
+		}
+	} else if err := checkCDNSite(a); err != nil {
 		return "", err
 	}
 	var previous, oldID string
@@ -125,6 +129,19 @@ func nodeSiteTask(ctx context.Context, p nativePolicy, t productionTask) (any, e
 			if err != nil {
 				return nil, err
 			}
+			conf := siteConfigPath(r.conf, a.Domain)
+			if a.CDN != nil {
+				// The origin can be behind NAT. Verify the pinned local vhost and
+				// its TLS identity instead of assuming its public IP is local.
+				if _, _, _, err = r.cdnVHost(a); err != nil {
+					return nil, err
+				}
+				conf = r.cdnPath(a.Domain)
+				r.probe = func(ctx context.Context, domain, hash string) error {
+					return siteIndexProbe(ctx, domain, hash, "https://"+domain+"/", "127.0.0.1")
+				}
+				r.reload = func(ctx context.Context) error { return nginxCall(ctx, "systemctl", "reload", "--", "nginx.service") }
+			}
 			r.prepare = func(ctx context.Context) error {
 				if !nodeFileExists("/usr/sbin/nginx") {
 					if !p.manageNodePackages {
@@ -142,7 +159,7 @@ func nodeSiteTask(ctx context.Context, p nativePolicy, t productionTask) (any, e
 			}
 			// A redelivered older install may return a cached receipt. Keep the
 			// binding of the template that Nginx actually serves.
-			raw, err := readBoundedRegularFile(siteConfigPath(r.conf, a.Domain), 256<<10)
+			raw, err := readBoundedRegularFile(conf, 256<<10)
 			if err != nil {
 				return nil, err
 			}

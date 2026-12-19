@@ -151,6 +151,21 @@ function Domain(props) {
       <div className="space-y-3">
         {field(props, 'domain', 'Домен источника (A на IP ноды)')}
         {field(props, 'cdn_domain', 'Публичный домен CDN для клиентов')}
+        {props.sites === null ? (
+          <p role="status">Загружаем шаблоны сайта…</p>
+        ) : props.sites.length ? (
+          <>
+            {pick(props, 'cdn_site', 'Шаблон сайта', props.sites)}
+            <p className="text-sm">Сайт откроется на обоих доменах. Сменить шаблон можно в карточке ноды.</p>
+          </>
+        ) : (
+          <div role="alert">
+            Нет доступных шаблонов. Проверьте права на управление сайтами.{' '}
+            <Button variant="outline" onClick={props.retrySites}>
+              Повторить
+            </Button>
+          </div>
+        )}
         <p className="text-sm">
           Укажите два разных домена без https://. Мастер выпустит сертификат источника. В Yandex Cloud
           создайте ресурс HTTPS с именем источника в Host и SNI, отключите кеширование и добавьте CNAME для

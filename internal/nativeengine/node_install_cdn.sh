@@ -51,52 +51,7 @@ undo() {
 }
 trap undo EXIT
 cat >"$tmp" <<NGINX
-# Axottle Yandex Cloud CDN. TLS terminates here, Xray stays on loopback.
-server {
-    listen 80;
-    server_name $origin;
-    location / { return 301 https://$origin\$request_uri; }
-}
-server {
-    $listen
-    server_name $origin $edge;
-    ssl_certificate $cert/fullchain.pem;
-    ssl_certificate_key $cert/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_session_tickets off;
-    large_client_header_buffers 4 64k;
-    location = / {
-        default_type text/html;
-        return 200 '<!doctype html><meta charset="utf-8"><title>CDN</title><p>CDN origin is ready.</p>';
-    }
-    location = $endpoint/health {
-        default_type text/plain;
-        add_header Cache-Control "no-store, private" always;
-        add_header CDN-Cache-Control "no-store" always;
-        return 200 "$endpoint:\$arg_probe";
-    }
-    location ^~ $endpoint/ {
-        client_max_body_size 64k;
-        proxy_pass http://127.0.0.1:9003;
-        proxy_http_version 1.1;
-        proxy_set_header Host \$host;
-        proxy_set_header X-Real-IP \$remote_addr;
-        proxy_set_header X-Forwarded-For "";
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header Connection "";
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_cache off;
-        add_header Cache-Control "no-store, no-cache, must-revalidate, private" always;
-        add_header CDN-Cache-Control "no-store" always;
-        add_header Pragma "no-cache" always;
-        add_header X-Accel-Buffering no always;
-        proxy_read_timeout 3600s;
-        proxy_send_timeout 3600s;
-        send_timeout 3600s;
-    }
-    location / { return 404; }
-}
+@CDN_VHOST@
 NGINX
 ln -T "$tmp" "$conf"
 nginx -t

@@ -40,7 +40,7 @@ func TestNativeWorkspace(t *testing.T) {
 		}
 	}
 	var ok bool
-	if err := db.QueryRow(`SELECT count(*)=5 AND to_regclass('flow_blocks') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL AND to_regclass('proxy_park_items') IS NOT NULL AND to_regclass('schema_migrations') IS NULL AND to_regclass('support_tickets') IS NULL FROM core_schema_migrations`).Scan(&ok); err != nil || !ok {
+	if err := db.QueryRow(`SELECT count(*)=6 AND (SELECT count(*)=4 FROM decoy_site_templates WHERE slug IN ('huelab','inkdown','textbench','jsonsmith') AND status='available') AND to_regclass('flow_blocks') IS NOT NULL AND to_regclass('agent_tasks') IS NOT NULL AND to_regclass('proxy_park_items') IS NOT NULL AND to_regclass('schema_migrations') IS NULL AND to_regclass('support_tickets') IS NULL FROM core_schema_migrations`).Scan(&ok); err != nil || !ok {
 		t.Fatal(err, ok)
 	}
 	if _, err := db.Exec(`INSERT INTO projects(id,name) VALUES ('a','A'),('b','B');

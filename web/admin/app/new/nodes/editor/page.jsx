@@ -90,7 +90,12 @@ function NodePage({ project, id, can }) {
         show(n);
         const r = path[active] ? await api.get(base + '/' + path[active]) : {};
         if (!live) return;
-        if (active === 'site' && templates) r.templates = (await api.get('/decoy/templates')).templates;
+        if (active === 'site' && templates) {
+          const catalog = await api.get('/decoy/templates');
+          if (!live) return;
+          r.templates = (catalog.templates || []).filter((t) => ['active', 'available'].includes(t.status));
+          if (r.deployment?.deploy_status === 'installing') timer = setTimeout(read, 4000);
+        }
         if (!live) return;
         fail('');
         set(r);
@@ -122,6 +127,7 @@ function NodePage({ project, id, can }) {
     report('');
     try {
       const r = await api[method](base + '/' + action, body);
+      if (action === 'selfsteal' && r?.ok !== false) select('');
       if (r?.ok === false) throw Error(r.error || 'Проверка не пройдена');
       report(
         action.endsWith('/certificate/inspect')
@@ -212,25 +218,41 @@ function NodePage({ project, id, can }) {
               DNS · {data.validation?.dns_resolves ? 'Подтверждён' : 'Проверьте адрес'} · TLS ·{' '}
               {data.validation?.ssl_valid ? 'Действителен' : 'Не подтверждён'}
             </p>
-            <p>{data.deployment?.deploy_status || 'Сайт не установлен'}</p>
+            {data.validation?.yandex_cdn && <p>Публичный домен CDN · {data.validation.yandex_cdn.address}</p>}
+            <p>
+              {data.deployment?.template?.name && data.deployment.deploy_status !== 'installing'
+                ? data.deployment.template.name + ' · '
+                : ''}
+              {{ deployed: 'Сайт установлен', installing: 'Устанавливаем сайт…', failed: 'Ошибка установки' }[
+                data.deployment?.deploy_status
+              ] ||
+                data.deployment?.deploy_status ||
+                'Сайт не установлен'}
+            </p>
             {data.validation?.reasons?.map((r, i) => (
               <p key={i}>{r.message}</p>
             ))}
             {edit && can('selfsteal.manage') && (
               <>
                 <Select
+                  ariaLabel="Шаблон сайта"
                   value={template}
                   options={(data.templates || []).map((t) => ({ value: t.id, label: t.name }))}
                   onChange={select}
                   placeholder="Шаблон сайта"
                 />
                 <Button
-                  disabled={!template || !data.validation?.can_enable || busy}
+                  disabled={
+                    !template ||
+                    !data.validation?.can_enable ||
+                    busy ||
+                    data.deployment?.deploy_status === 'installing'
+                  }
                   onClick={() => send('selfsteal', { template_id: template }, 'Установить сайт')}
                 >
-                  Установить
+                  {data.deployment?.deploy_status === 'deployed' ? 'Сменить шаблон' : 'Установить'}
                 </Button>
-                {data.deployment && (
+                {data.deployment && !data.validation?.yandex_cdn && (
                   <Button
                     disabled={busy}
                     variant="danger"

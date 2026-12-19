@@ -458,6 +458,10 @@ async function test() {
     await next();
     await dialog.getByLabel('Домен источника (A на IP ноды)').fill('origin.example.org');
     const edge = dialog.getByLabel('Публичный домен CDN для клиентов');
+    const site = dialog.getByLabel('Шаблон сайта', { exact: true }).first();
+    await dialog.getByText('HueLab', { exact: true }).first().waitFor();
+    await site.click();
+    await a.getByRole('option', { name: 'TextBench', exact: true }).click();
     await edge.fill('origin.example.org');
     assert.ok(await dialog.getByRole('button', { name: 'Продолжить' }).isDisabled());
     await edge.fill('edge.example.org');
@@ -468,6 +472,7 @@ async function test() {
     await dialog.getByText('Отпечаток совпадает').click();
     await next();
     await dialog.getByText('edge.example.org', { exact: true }).waitFor();
+    await dialog.getByText('TextBench', { exact: true }).waitFor();
     await dialog.getByText(/packet-up · 127.0.0.1:9003/).waitFor();
     assert.equal(await dialog.getByText(/Опубликовать Inkdown/).count(), 0);
     await a.keyboard.press('Escape');
