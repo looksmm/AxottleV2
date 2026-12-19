@@ -125,6 +125,8 @@ func flowAccess(r *http.Request, read Reader, flow, project string) int {
 }
 
 type compiledPlanDoc struct {
+	WebDelivery  *wsDelivery                 `json:"websocket_delivery,omitempty"`
+	WebEntries   []json.RawMessage           `json:"websocket_entries,omitempty"`
 	Palette      palettePlan                 `json:"palette"`
 	RelayPaths   flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 	Relays       map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
@@ -595,6 +597,14 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	nodesByID, err := loadProjectNodes(ctx, s.Database, project)
 	if err != nil {
 		return true, fmt.Errorf("load nodes: %w", err)
+	}
+	if len(plan.WebEntries) > 0 && plan.WebDelivery == nil {
+		return true, errors.New("Пересоберите план WebSocket для проверки маршрутов.")
+	}
+	for _, obs := range s.inspectOrigins(ctx, project, plan.WebDelivery, nodesByID) {
+		if problems := obs.problems(nodesByID[obs.Node]); len(problems) > 0 {
+			return true, errors.New(strings.Join(problems, " "))
+		}
 	}
 	bindings, err := transitBindings(entryProfile, nodesByID)
 	if err != nil {
@@ -1068,6 +1078,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			ProfileName:   profileName,
 			InboundUUID:   inboundUUID,
 			InboundTag:    activeTag,
+			EntryBlock:    entryProfile.InboundBlockIDs[origTag],
 			HostRemark:    remark,
 			HostAddress:   hostAddr,
 			SNI:           hostAddr,
@@ -1200,6 +1211,11 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if err := ha.finish("commit"); err != nil {
 		return true, err
 	}
+	var retired []priorWebEntry
+	var retiredErr error
+	if plan.WebDelivery != nil {
+		retired, retiredErr = previousWebEntries(ctx, s.Database, project, connID, flow, pushed)
+	}
 	// 3. Commit applied state in PostgreSQL so Axottle UI shows "applied" and
 	//    Xray JSON (pointjson) sees the published host points immediately.
 	newVersionID, newVersionNum, err := commitSharedTransitApply(ctx, s.Database, commitParams{
@@ -1239,6 +1255,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		log.Printf("health entry sync failed for applied flow=%s version=%d", flow, newVersionNum)
 	}
 	cancelHealth()
+	cleanupNotes := retireWebEntries(ctx, s.Database, rw, nodesByID, retired, retiredErr)
 
 	log.Printf("shared-transit apply succeeded: flow=%s mode=%s version=%d (%s) entries=%d hidden=%d tpl=%s elapsed=%s",
 		flow, configMode, newVersionNum, newVersionID, len(pushed), hiddenCount, templateUUID, time.Since(started).Round(time.Millisecond))
@@ -1257,6 +1274,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		"configurator_mode": configMode,
 		"template_uuid":     templateUUID,
 		"hidden_hosts":      hiddenCount,
+		"cleanup_notes":     cleanupNotes,
 	})
 	return true, nil
 }
@@ -2590,6 +2608,7 @@ func (p *pushedEntry) setRelay(b tcprelay.Binding) {
 }
 
 type pushedEntry struct {
+	EntryBlock    string
 	SNI, RelayID  string
 	NodeID        string
 	NodeName      string
@@ -2718,7 +2737,7 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 			id   string
 			meta map[string]any
 		}{
-			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID, "tcp_relay_id": r.RelayID, "ha_nodes": append([]string{}, p.HANodes...), "client_address": r.HostAddress, "client_port": r.HostPort, "client_sni": r.SNI}},
+			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID, "inbound_block": r.EntryBlock, "inbound_tag": r.InboundTag, "inbound_uuid": r.InboundUUID, "tcp_relay_id": r.RelayID, "ha_nodes": append([]string{}, p.HANodes...), "client_address": r.HostAddress, "client_port": r.HostPort, "client_sni": r.SNI}},
 			{"remnawave_host", r.HostUUID, map[string]any{"name": r.HostRemark, "address": r.HostAddress, "port": r.HostPort, "role": "standard", "node_id": r.NodeID, "local_ref": r.NodeID, "inbound_tag": r.InboundTag, "inbound_uuid": r.InboundUUID, "profile_uuid": r.ProfileUUID, "connection_id": p.ConnectionID}},
 			{"remnawave_node", r.RemnaNodeID, map[string]any{"node_id": r.NodeID, "role": "entry", "configured": true, "connection_id": p.ConnectionID}},
 		} {

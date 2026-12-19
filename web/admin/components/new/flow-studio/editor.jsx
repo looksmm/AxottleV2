@@ -38,7 +38,20 @@ import { request } from '@/lib/api';
 import { useSession } from '@/lib/state';
 import { Palette } from './palette';
 import { blocks, blockMime, addBlock, relayLinkAllowed, freePosition, appearance } from './blocks';
-import { titles, fixed, make, label, pack, unpack, allowed, remove, issueIds } from './graph.mjs';
+import {
+  titles,
+  fixed,
+  make,
+  label,
+  pack,
+  unpack,
+  allowed,
+  remove,
+  issueIds,
+  entryCaption,
+  linkedPools,
+  clientPoolDraft,
+} from './graph.mjs';
 const icons = {
   globe: Globe,
   server: Server,
@@ -112,6 +125,24 @@ export function Studio({ pool = false }) {
   if (!can('connection_units.view')) return <p>Нет доступа к проекту</p>;
   return <Workspace key={project.id + id} project={project.id} id={id} pool={pool} can={can} />;
 }
+function OriginCheck({ host, node, domain, check }) {
+  const match = check?.dns === 'match';
+  const strict = check?.tls === 'strict';
+  return (
+    <div className="text-sm space-y-1 break-words">
+      <p>
+        Cloudflare · {host} → {node} ({domain})
+      </p>
+      <p className={match && strict ? 'text-emerald-500' : 'text-orange-500'}>
+        {match ? 'DNS совпадает' : check?.dns === 'mismatch' ? 'DNS расходится с планом' : 'DNS не проверен'}
+        {check?.actual && !match && ' · В DNS указана ' + check.actual}
+        {' · '}
+        {strict ? 'Строгий TLS в зоне' : 'Строгий TLS не подтверждён'}
+      </p>
+    </div>
+  );
+}
+
 function Workspace({ project, id, pool, can }) {
   const path = (pool ? 'node-groups/' : 'connection-units/') + encodeURIComponent(id);
   const [doc, load] = useState(null),
@@ -364,7 +395,7 @@ function Workspace({ project, id, pool, can }) {
       throw Error('Применение не подтверждено. Проверьте состояние Flow.');
     show('');
     await start();
-    report('Опубликована версия №' + r.version_number);
+    report(['Опубликована версия №' + r.version_number, ...(r.cleanup_notes || [])].join(' '));
   }
   const warning = error && (
     <p role="alert" className="text-orange-500 text-sm break-words">
@@ -381,6 +412,10 @@ function Workspace({ project, id, pool, can }) {
   const inventory = doc.inventory;
   function detail(n) {
     const d = n.data.payload;
+    if (n.data.blockType === 'external_ingress') {
+      const connected = linkedPools(graph, n);
+      if (connected) return connected.entry ? 'Пул выбирает сервер' : 'Пул выбирает клиент';
+    }
     if (d.haproxy_resource_id) {
       const ha = inventory.ha.find((x) => x.id === d.haproxy_resource_id);
       if (!ha) return 'HAProxy · нет данных';
@@ -517,7 +552,10 @@ function Workspace({ project, id, pool, can }) {
         >
           <ReactFlow
             nodeTypes={nodeTypes}
-            nodes={graph.nodes.map((n) => ({ ...n, data: { ...n.data, detail: detail(n) } }))}
+            nodes={graph.nodes.map((n) => ({
+              ...n,
+              data: { ...n.data, label: entryCaption(n.data, inventory.nodes), detail: detail(n) },
+            }))}
             edges={graph.edges.map((e) => ({
               ...e,
               label:
@@ -623,9 +661,11 @@ function Workspace({ project, id, pool, can }) {
           locked={locked || !!inventory.missing[item.data?.blockType]}
           inventory={inventory}
           close={() => edit(null)}
-          save={(n) => {
+          linked={!pool && linkedPools(graph, item)}
+          save={(n, conversion) => {
             const key = n.type === 'block' ? 'nodes' : 'edges';
-            change({ ...graph, [key]: graph[key].map((o) => (o.id === n.id ? n : o)) });
+            const draft = { ...graph, [key]: graph[key].map((o) => (o.id === n.id ? n : o)) };
+            change(conversion ? clientPoolDraft(draft, n, conversion.zone) : draft);
             edit(null);
           }}
         />
@@ -644,12 +684,34 @@ function Workspace({ project, id, pool, can }) {
             {tab === 'План' && plan && (
               <>
                 <strong>{plan.status === 'compiled' ? 'План собран' : 'Требуется проверка'}</strong>
+                {plan.websocket_delivery && (
+                  <Card>
+                    {plan.websocket_delivery.selection === 'client' ? (
+                      <>
+                        <strong>Выбор выхода на клиенте · Xray JSON</strong>
+                        <p className="text-sm">
+                          Основных путей — {plan.websocket_delivery.primary}. По доменным правилам —{' '}
+                          {plan.websocket_delivery.filtered}. При одном адресе подключения пути различаются по
+                          WebSocket. Отдельная ссылка содержит только основной путь.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <strong>Маршрутизация на сервере</strong>
+                        <p className="text-sm">
+                          Клиент подключается ко входу. Дальнейший маршрут выбирает Xray на принимающей ноде.
+                        </p>
+                      </>
+                    )}
+                  </Card>
+                )}
                 {(plan.websocket_entries || []).map((w) => (
                   <Card key={[w.block_id, w.origin, w.path].join(':')}>
                     <div className="space-y-2 break-words">
                       <strong>
                         WebSocket · TLS{w.external ? ' · Внешний вход' : ''}
-                        {(w.local || w.cdn_host) && (w.filtered ? ' · По доменам' : ' · По умолчанию')}
+                        {plan.websocket_delivery?.selection === 'client' &&
+                          (w.filtered ? ' · По доменам' : ' · По умолчанию')}
                       </strong>
                       <dl className="grid gap-3 sm:grid-cols-2 text-sm">
                         <div>
@@ -661,7 +723,8 @@ function Workspace({ project, id, pool, can }) {
                         <div>
                           <dt className="text-[var(--axo-text-muted)]">Принимающая нода</dt>
                           <dd>
-                            {w.node} · {w.origin}{!w.local && ':' + w.origin_port}
+                            {w.node} · {w.origin}
+                            {!w.local && ':' + w.origin_port}
                             {w.local && <div>Локально · 127.0.0.1:{w.origin_port}</div>}
                           </dd>
                         </div>
@@ -675,16 +738,14 @@ function Workspace({ project, id, pool, can }) {
                         </div>
                       </dl>
                       {w.cdn_host && (
-                        <p className="text-sm break-all">
-                          Создайте CNAME · {w.cdn_host} → {w.origin}. Включите проксирование.
-                        </p>
-                      )}
-                      {w.cloudflare && (
-                        <p className="text-sm">
-                          {w.cdn_host
-                            ? 'Перед публикацией проверьте Full (strict) в Cloudflare и доступность каждого пути. Панель проверяет параметры плана и правила UFW, режим TLS в зоне остаётся без проверки.'
-                            : 'Cloudflare · проверка параметров. Доступность туннеля проверяется отдельно после публикации.'}
-                        </p>
+                        <OriginCheck
+                          host={w.cdn_host}
+                          node={w.node}
+                          domain={w.origin}
+                          check={plan.websocket_checks?.find(
+                            (x) => x.node_id === w.node_id && x.host === w.cdn_host,
+                          )}
+                        />
                       )}
                     </div>
                   </Card>

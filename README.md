@@ -2,13 +2,13 @@
   <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Making the complex simple." />
 </p>
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.5.1</strong></a></p>
+<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.5.2</strong></a></p>
 <p align="center"><strong>Making the complex simple.</strong></p>
 <p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/source-runtime.md">Build the independent runtime</a></p>
 
 The official repository for this fork and its signed updates is [looksmm/axottle](https://github.com/looksmm/axottle).
 
-The signed 1.5.1 release uses the embedded Engine. Read about [pool transport settings](docs/embedded-1.5.1.ru.md) and [WebSocket in Flow Studio and tunnel diagnostics](docs/embedded-1.5.ru.md). See [the deployment and test guide](docs/embedded-1.4.ru.md) for clean PostgreSQL startup, UI compatibility and remaining limitations.
+The signed 1.5.2 release uses the embedded Engine. Read about [client routing and Cloudflare validation](docs/embedded-1.5.2.ru.md) and [WebSocket in Flow Studio and tunnel diagnostics](docs/embedded-1.5.ru.md). See [the deployment and test guide](docs/embedded-1.4.ru.md) for clean PostgreSQL startup, UI compatibility and remaining limitations.
 
 The `main` branch builds Core, Engine, Agent and Xray from source. For installation on a separate Linux host, supported features and migration status, see the [source runtime guide](docs/source-runtime.md). The feature catalogue below describes the existing production distribution.
 

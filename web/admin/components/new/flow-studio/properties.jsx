@@ -3,7 +3,7 @@ import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
 import { Dialog } from '../dialog';
-import { label } from './graph.mjs';
+import { entryCaption, label } from './graph.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
 function Choice({ title, items, value, onChange, disabled }) {
   const options = items.map((i) => (typeof i === 'string' ? { label: i, value: i } : i));
@@ -22,12 +22,14 @@ function Choice({ title, items, value, onChange, disabled }) {
     </Field>
   );
 }
-export function Properties({ item, inventory, save, close, locked, pool }) {
+export function Properties({ item, inventory, save, close, locked, pool, linked }) {
   const type = item.data?.blockType;
   const [payload, update] = useState(item.data?.payload || item.data?.condition || {});
   const [priority, rank] = useState(item.data?.priority ?? 100);
   const [raw, setRaw] = useState(null);
   const [problem, fail] = useState('');
+  const [convert, setConvert] = useState(false);
+  const [zone, setZone] = useState('');
   const transports = React.useRef(new Map());
   const ws = type === 'entry_node' && payload.transport === 'ws';
   const set = (fields) => update((old) => ({ ...old, ...fields }));
@@ -53,13 +55,24 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
     try {
       let next = raw === null ? payload : JSON.parse(raw);
       if (!next || Array.isArray(next) || typeof next !== 'object') throw Error('Ожидается объект JSON.');
+      if (type === 'external_ingress' && !next.cloudflare) next = { ...next, cloudflare_origin: undefined };
       if (type === 'transit_node' && next.pool_transport === 'ws_tls') {
         if (next.ws_listener === 'cloudflare' && !next.ws_zone?.trim())
           throw Error('Укажите зону Cloudflare без протокола и пути.');
-        if (!next.node_group_id || !Number.isInteger(next.ws_port) || next.ws_port < 1024 || next.ws_port > 65535)
+        if (
+          !next.node_group_id ||
+          !Number.isInteger(next.ws_port) ||
+          next.ws_port < 1024 ||
+          next.ws_port > 65535
+        )
           throw Error('Выберите пул и локальный порт от 1024 до 65535.');
-        if (!/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(next.ws_prefix || '') || next.ws_prefix.length > 200)
-          throw Error('Укажите префикс пути, например /pool. Допустимы латинские буквы, цифры, дефис и подчёркивание.');
+        if (
+          !/^\/[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*$/.test(next.ws_prefix || '') ||
+          next.ws_prefix.length > 200
+        )
+          throw Error(
+            'Укажите префикс пути, например /pool. Допустимы латинские буквы, цифры, дефис и подчёркивание.',
+          );
       }
       if (type === 'entry_node' && next.transport === 'ws' && next.protocol !== 'hysteria2' && raw === null) {
         const path = next.transport_settings?.path || '/';
@@ -86,16 +99,23 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
           transport_settings: { host, path },
         };
       }
+      if (type === 'entry_node' && next.transport === 'ws' && !next.label) {
+        const name = entryCaption({ blockType: type, label: next.name, payload: next }, inventory.nodes);
+        if (name && next.name && next.name !== name) next = { ...next, name };
+      }
       if (type) {
-        save({
-          ...item,
-          data: {
-            ...item.data,
-            payload: next,
-            status: 'ok',
-            label: next.label || next.name || item.data.label,
+        save(
+          {
+            ...item,
+            data: {
+              ...item.data,
+              payload: next,
+              status: 'ok',
+              label: next.label || next.name || label(type),
+            },
           },
-        });
+          convert && raw === null && next.cloudflare && linked?.entry ? { zone } : undefined,
+        );
       } else {
         if (!Number.isSafeInteger(priority) || priority < 1) throw Error('Проверьте приоритет.');
         save({ ...item, data: { ...item.data, priority, condition: { ...next, priority } } });
@@ -159,9 +179,17 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                         { value: 'ws_tls', label: 'WebSocket + TLS' },
                       ]}
                       onChange={(v) =>
-                        set(v === 'ws_tls'
-                          ? { pool_transport: v, ws_port: 9444, ws_prefix: '/pool' }
-                          : { pool_transport: undefined, ws_port: undefined, ws_prefix: undefined, ws_listener: undefined, ws_zone: undefined })
+                        set(
+                          v === 'ws_tls'
+                            ? { pool_transport: v, ws_port: 9444, ws_prefix: '/pool' }
+                            : {
+                                pool_transport: undefined,
+                                ws_port: undefined,
+                                ws_prefix: undefined,
+                                ws_listener: undefined,
+                                ws_zone: undefined,
+                              },
+                        )
                       }
                     />
                     {payload.pool_transport === 'ws_tls' && (
@@ -178,11 +206,13 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                             { value: 'local', label: 'Локально за Nginx' },
                             { value: 'cloudflare', label: 'От Cloudflare · TCP/2087' },
                           ]}
-                          onChange={(v) => set({
-                            ws_listener: v,
-                            ws_zone: v === 'cloudflare' ? '' : undefined,
-                            ws_port: v === 'cloudflare' ? 2087 : 9444,
-                          })}
+                          onChange={(v) =>
+                            set({
+                              ws_listener: v,
+                              ws_zone: v === 'cloudflare' ? '' : undefined,
+                              ws_port: v === 'cloudflare' ? 2087 : 9444,
+                            })
+                          }
                         />
                         {payload.ws_listener === 'cloudflare' ? (
                           <>
@@ -197,8 +227,8 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                           <>
                             {text('ws_port', 'Локальный порт Xray', 'number')}
                             <p className="text-sm text-[var(--axo-text-muted)]">
-                              Xray откроет порт только на 127.0.0.1. Настройте пересылку в Nginx для
-                              каждого пути до выдачи подписки.
+                              Xray откроет порт только на 127.0.0.1. Настройте пересылку в Nginx для каждого
+                              пути до выдачи подписки.
                             </p>
                           </>
                         )}
@@ -370,7 +400,8 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                               </Field>
                               <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
                                 Оставьте Host и SNI пустыми для автоматического выбора публичного домена. На
-                                принимающей ноде нужен действующий сертификат её домена. Xray помечает WebSocket как устаревающий транспорт.
+                                принимающей ноде нужен действующий сертификат её домена. Xray помечает
+                                WebSocket как устаревающий транспорт.
                               </p>
                             </>
                           ) : (
@@ -503,7 +534,7 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                 {text('address', 'Адрес')}
                 {text('port', 'Порт', 'number')}
                 <Choice
-                  title="Проверка совместимости"
+                  title="Проверка внешнего входа"
                   items={[
                     { value: 'external', label: 'Внешний вход' },
                     {
@@ -512,17 +543,60 @@ export function Properties({ item, inventory, save, close, locked, pool }) {
                     },
                   ]}
                   value={payload.cloudflare ? 'cloudflare' : 'external'}
-                  onChange={(v) => set({ cloudflare: v === 'cloudflare' })}
+                  onChange={(v) => {
+                    setConvert(false);
+                    set({
+                      cloudflare: v === 'cloudflare',
+                      cloudflare_origin: v === 'cloudflare' ? payload.cloudflare_origin : undefined,
+                    });
+                  }}
                 />
                 <p className="text-sm text-[var(--axo-text-muted)]">
                   В подписку попадёт этот адрес. Службой и сертификатом внешнего входа вы управляете
                   самостоятельно. Агент здесь не требуется.
                 </p>
                 {payload.cloudflare && (
-                  <p className="text-sm">
-                    Core проверит домен, порт HTTPS и совместимость транспорта. DNS и настройки Cloudflare
-                    останутся без изменений.
-                  </p>
+                  <>
+                    {linked?.entry && (
+                      <Choice
+                        title="Где выбирать выход"
+                        items={[
+                          { value: 'server', label: 'На входной ноде' },
+                          { value: 'client', label: 'На клиенте · Xray JSON' },
+                        ]}
+                        value={convert ? 'client' : 'server'}
+                        onChange={(v) => setConvert(v === 'client')}
+                      />
+                    )}
+                    {convert ? (
+                      <>
+                        <Field label="Зона Cloudflare">
+                          <Input value={zone} onChange={(e) => setZone(e.target.value)} />
+                        </Field>
+                        <p className="text-sm">
+                          Из черновика исчезнет блок входной ноды. Связи с пулами и фильтры сохранятся.
+                          Участники получат отдельные пути WebSocket на TCP/2087. Проверьте план до
+                          публикации.
+                        </p>
+                      </>
+                    ) : linked && !linked.entry ? (
+                      <p className="text-sm">
+                        Выход выбирает клиент. Домен для каждого пути рассчитывается из настроек пула.
+                      </p>
+                    ) : (
+                      <>
+                        {text('cloudflare_origin', 'Домен за внешним входом')}
+                        <p className="text-sm text-[var(--axo-text-muted)]">
+                          Если Nginx отправляет запросы дальше, укажите имя, к которому он обращается. Пустое
+                          поле означает проверку адреса из подписки.
+                        </p>
+                      </>
+                    )}
+                    <p className="text-sm">
+                      Core сверит DNS и режим TLS подключённой зоны перед применением. Настройки Cloudflare не
+                      изменятся.
+                    </p>
+                  </>
                 )}
               </>
             )}

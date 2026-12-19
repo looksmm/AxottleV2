@@ -199,6 +199,16 @@ async function test() {
     assert.equal(ref.ws_zone, 'edge.example.org');
     assert.ok(ref.node_group_id);
     console.log('Flow WebSocket pool override round trip OK');
+    await block('external_ingress').click();
+    await wsDialog.getByLabel('Адрес', { exact: true }).fill('edge.example.org');
+    await choosePoolOption('Проверка внешнего входа', 'Cloudflare · WebSocket + TLS');
+    await wsDialog.getByLabel('Домен за внешним входом', { exact: true }).fill('origin.example.org');
+    await button('Готово').click();
+    await save('PUT');
+    await visit(flow);
+    const external = (await api(flow + '/graph')).blocks.find((v) => v.type === 'external_ingress').data;
+    assert.equal(external.cloudflare_origin, 'origin.example.org');
+    console.log('WebSocket origin round trip OK');
     await visit(pool);
     await tabs(['Балансировка', 'Связанные Flow', 'Гео']);
     const old = await api(pool);

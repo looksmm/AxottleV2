@@ -117,3 +117,93 @@ export function issueIds(issue) {
   ].filter((x) => typeof x === 'string' && x);
   return ids.map((id) => id.split('/pool/')[0]);
 }
+
+// Preserve user labels. Older WS entries may carry the name of the node that
+// was originally assigned. The inventory, not that string, determines the target.
+export function entryCaption(data, nodes) {
+  const d = data.payload;
+  if (data.blockType !== 'entry_node' || d.transport !== 'ws' || d.label) return data.label;
+  const generated =
+    !d.name || d.name === titles.entry_node || nodes.some((n) => d.name === n.name + ' · WebSocket');
+  if (!generated) return data.label;
+  const id = d.assigned_node_ids?.length === 1 && d.assigned_node_ids[0];
+  const selected = id && nodes.find((n) => n.id === id);
+  return selected ? selected.name + ' · WebSocket' : 'WebSocket';
+}
+
+export function linkedPools(graph, front) {
+  const next = (id) => graph.edges.filter((e) => e.source === id);
+  const byID = (id) => graph.nodes.find((n) => n.id === id);
+  const connected = (id) => graph.edges.filter((e) => e.target === id).length === 1;
+  if (!front || front.data?.blockType !== 'external_ingress') return null;
+  const branches = next(front.id);
+  if (!branches.length || branches.length > 2) return null;
+  const first = byID(branches[0].target);
+  const entry = first?.data.blockType === 'entry_node' ? first : null;
+  if (
+    entry &&
+    (entry.data.payload.transport !== 'ws' ||
+      !connected(entry.id) ||
+      branches.length !== 1 ||
+      branches[0].data?.condition?.route_mode === 'conditions')
+  )
+    return null;
+  const paths = entry ? next(entry.id) : branches;
+  if (paths.length < 1 || paths.length > 2 || graph.nodes.length !== 3 + paths.length + Number(!!entry))
+    return null;
+  const pools = paths.map((e) => byID(e.target));
+  if (
+    !pools.every(
+      (p) =>
+        p?.data.blockType === 'transit_node' &&
+        p.data.payload.node_group_id &&
+        connected(p.id) &&
+        next(p.id).length === 1 &&
+        byID(next(p.id)[0].target)?.data.blockType === 'internet',
+    )
+  )
+    return null;
+  if (!entry && !pools.every((p) => p.data.payload.pool_transport === 'ws_tls')) return null;
+  return { entry, pools };
+}
+
+// Change only the editor draft. IDs of pools and filtered edges must survive
+// conversion so that an already reviewed WS path stays stable.
+export function clientPoolDraft(graph, front, zone) {
+  const group = linkedPools(graph, front);
+  if (!group?.entry || !front.data.payload.cloudflare || !zone?.trim())
+    throw Error('Проверьте вход WebSocket, зону Cloudflare и связи пулов.');
+  const entrance = group.entry.id;
+  const link = graph.edges.find((e) => e.source === front.id && e.target === entrance);
+  const cond = link.data?.condition || {};
+  if (
+    (link.data?.original?.edge_type || 'flow') !== 'flow' ||
+    Object.keys(cond).some((k) => !['priority', 'route_mode', 'conditions'].includes(k)) ||
+    !['', 'all', undefined].includes(cond.route_mode) ||
+    (cond.conditions !== undefined && (!Array.isArray(cond.conditions) || cond.conditions.length))
+  )
+    throw Error('На связи к входу есть дополнительные условия. Проверьте их перед переносом.');
+  const nodes = graph.nodes
+    .filter((n) => n.id !== entrance)
+    .map((n) => {
+      if (n.id === front.id) {
+        const payload = { ...front.data.payload };
+        delete payload.cloudflare_origin;
+        return { ...front, data: { ...front.data, payload } };
+      }
+      if (!group.pools.includes(n)) return n;
+      const payload = {
+        ...n.data.payload,
+        pool_transport: 'ws_tls',
+        ws_prefix: '/pool',
+        ws_port: 2087,
+        ws_listener: 'cloudflare',
+        ws_zone: zone.trim().toLowerCase(),
+      };
+      return { ...n, data: { ...n.data, payload } };
+    });
+  const edges = graph.edges
+    .filter((e) => e.id !== link.id)
+    .map((e) => (e.source === entrance ? { ...e, source: front.id } : e));
+  return { nodes, edges };
+}

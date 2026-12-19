@@ -185,6 +185,8 @@ func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg str
 	field := "assigned_node_ids"
 	if code == "flow.entry_port_conflict" {
 		field = "transport"
+	} else if code == "flow.ws_origin" {
+		field = "cloudflare_origin"
 	} else if code == "flow.ws_certificate" {
 		field = "tls"
 	} else if code == "flow.relay_path" {

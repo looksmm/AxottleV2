@@ -104,6 +104,7 @@ export const blocks: readonly Definition[] = [
   },
   {
     key: 'external_ingress',
+    openEditor: true,
     icon: 'network',
     color: 'cyan',
     connect: 'gateway',

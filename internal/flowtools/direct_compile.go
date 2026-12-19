@@ -145,6 +145,7 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 		return nil, false, nil
 	}
 	var cached struct {
+		Delivery   *wsDelivery       `json:"websocket_delivery"`
 		WebSockets []json.RawMessage `json:"websocket_entries"`
 		Snapshot   struct {
 			Blocks []dcBlock `json:"blocks"`
@@ -172,6 +173,9 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 	}
 	if cached.Compiler == "direct-go" {
 		// Plans predating WS validation lack reviewed endpoint identities.
+		if len(cached.WebSockets) > 0 && cached.Delivery == nil {
+			return nil, false, nil
+		}
 		if len(cached.WebSockets) == 0 {
 			for _, b := range cached.Snapshot.Blocks {
 				if b.Data["pool_transport"] == "ws_tls" || b.Type == "entry_node" && transportName(b.Data, "transport") == "ws" {
@@ -326,6 +330,9 @@ func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, 
 	var entries compiledPlanDoc
 	if err = json.Unmarshal(raw, &entries); err != nil {
 		return nil, true, err
+	}
+	if r.Method == http.MethodPost {
+		s.reviewWebDelivery(ctx, project, doc, entries.WebDelivery, in.Nodes)
 	}
 	s.planBindings(r, read, project, in.Nodes, doc, &entries)
 	raw, err = json.Marshal(doc)
@@ -864,13 +871,24 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 				ws := wsSettings(ss)
 				n := in.Nodes[id]
 				port := intVal(inb["port"])
-				row := map[string]any{"block_id": eb.ID, "node": n.Name, "origin": n.Domain, "origin_port": port, "address": ws.Host, "port": port, "path": ws.Path}
+				row := map[string]any{"block_id": eb.ID, "node_id": id, "node": n.Name, "origin": n.Domain, "origin_port": port, "address": ws.Host, "port": port, "path": ws.Path}
 				if fronts := palette.plan.Fronts[id]; len(fronts) > 0 {
 					front := fronts[0]
 					block := blocksByID[front.Block]
 					row["port"] = front.Port
 					row["external"] = block.Type == "external_ingress"
 					row["cloudflare"] = block.Data["cloudflare"] == true
+					row["front_id"] = front.Block
+					if block.Data["cloudflare"] == true && palette.plan.WebPools == nil {
+						host := strings.ToLower(strings.TrimSpace(stringVal(block.Data["cloudflare_origin"])))
+						if host == "" {
+							host = strings.ToLower(front.Address)
+						}
+						if !flowconfig.WebDomain(host) {
+							issues = append(issues, protocolIssue(front.Block, "Укажите домен Cloudflare без протокола и порта."))
+						}
+						row["cdn_host"] = host
+					}
 				}
 				if wp := palette.plan.WebPools; wp != nil {
 					origin := wp.Origins[id]
@@ -1388,6 +1406,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	// Include delivery in the revision even for relay-only and single-entry plans.
 
+	delivery := webDeliveryFor(wsEntries, palette.plan.WebPools)
 	poolVersions := poolDigests(in.Pools)
 	revData := map[string]any{
 		"delivery_version": directDeliveryVersion,
@@ -1409,6 +1428,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	}
 	if palette.plan.enabled() {
 		revData["palette"] = palette.plan
+	}
+	if delivery != nil {
+		revData["websocket_delivery"] = delivery
 	}
 	revBytes, _ := json.Marshal(revData)
 	revSum := sha256.Sum256(revBytes)
@@ -1475,6 +1497,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		doc["palette"] = palette.plan
 		if len(wsEntries) > 0 {
 			doc["websocket_entries"] = wsEntries
+			doc["websocket_delivery"] = delivery
 		}
 	}
 	if in.GeoDirect != nil {
