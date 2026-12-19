@@ -102,6 +102,7 @@ const { randomUUID } = require('node:crypto');
                 nginx_log_installers: [
                   {
                     host: 'logs.example.org',
+                    paths: ['/events', '/second'],
                     port: 443,
                     script,
                     sha256: 'a'.repeat(64),
@@ -112,13 +113,17 @@ const { randomUUID } = require('node:crypto');
           );
           await btn('Проверить план').click();
           const dlg = a.getByRole('dialog');
-          await dlg.getByText('Внешний Nginx · запись журнала').click();
-          await dlg.getByText('sudo /usr/bin/python3 -I nginx-log-logs.example.org.py').waitFor();
+          await dlg.getByText('Внешний Nginx · WebSocket').click();
+          assert.deepEqual(
+            await dlg.getByRole('list', { name: 'Пути WebSocket' }).getByRole('listitem').allTextContents(),
+            ['/events', '/second'],
+          );
+          await dlg.getByText('sudo /usr/bin/python3 -I nginx-ws-logs.example.org.py').waitFor();
           assert(await dlg.evaluate((d) => d.scrollWidth <= d.clientWidth + 1));
           const pending = a.waitForEvent('download');
           await btn('Скачать установщик').click();
           const file = await pending;
-          assert.equal(file.suggestedFilename(), 'nginx-log-logs.example.org.py');
+          assert.equal(file.suggestedFilename(), 'nginx-ws-logs.example.org.py');
           assert.equal(fs.readFileSync(await file.path(), 'utf8'), script);
           await a.keyboard.press('Escape');
           await dlg.waitFor({ state: 'hidden' });
