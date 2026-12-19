@@ -73,17 +73,13 @@ func (v XHTTP) Extra(prev map[string]any) map[string]any {
 	for k, x := range old {
 		mux[k] = x
 	}
+	// Remove previous overrides first, including legacy zeroes. Only the
+	// selected limit belongs in the client JSON.
 	for k, x := range map[string]string{"maxConnections": v.Connections, "maxConcurrency": v.Concurrency, "cMaxReuseTimes": v.Reuse, "hMaxRequestTimes": v.Requests, "hMaxReusableSecs": v.Lifetime} {
 		delete(mux, k)
 		if x != "" {
 			mux[k] = x
 		}
-	}
-	if v.Connections != "" {
-		mux["maxConcurrency"] = "0"
-	}
-	if v.Concurrency != "" {
-		mux["maxConnections"] = "0"
 	}
 	delete(mux, "hKeepAlivePeriod")
 	if v.KeepAlive != 0 {

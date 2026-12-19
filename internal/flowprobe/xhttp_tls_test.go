@@ -28,7 +28,7 @@ func TestDirectXHTTPTLSProbe(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, s := range []string{"ignored", "allowInsecure", "realitySettings", "certificates", "downloadSettings"} {
+	for _, s := range []string{"ignored", "allowInsecure", "realitySettings", "certificates", "downloadSettings", "maxConcurrency"} {
 		if strings.Contains(string(data), s) {
 			t.Fatalf("inherited %s", s)
 		}

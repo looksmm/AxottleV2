@@ -379,6 +379,9 @@ func TestSwedenApply(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&raw) != nil || json.Unmarshal(raw, &summary) != nil || json.Unmarshal(raw, &h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || string(h.VerifyPeerCertByName) != "null" || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != 443 || h.Path != "/sweden" || cloneMap(h.Extra["xmux"])["maxConnections"] != "3-5" || h.Extra["xPaddingBytes"] != "100-800" {
 				t.Errorf("wrong host %+v", h)
 			}
+			if _, ok := cloneMap(h.Extra["xmux"])["maxConcurrency"]; ok {
+				t.Error("inactive maxConcurrency sent to Remnawave")
+			}
 			if r.Method == "POST" {
 				summary.UUID = fmt.Sprintf("host%d", hosts.Add(1))
 				catalog = append(catalog, summary)
