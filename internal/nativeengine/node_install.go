@@ -21,6 +21,7 @@ import (
 )
 
 type nodeInstaller struct {
+	logins      installLogins
 	verifyRelay func(context.Context, tcprelay.Config) error
 	verifySite  func(context.Context, tcprelay.Config) error
 	ctx         context.Context
@@ -238,6 +239,10 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		fail(503, "Служба установки недоступна.")
 		return
 	}
+	if action == "start-status" {
+		s.logins.status(w, r, pid, op.ID)
+		return
+	}
 	if action == "resume" {
 		a.resumeInstall(w, r, op, pid)
 		return
@@ -283,7 +288,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	if action == "host-key" {
 		_, pin, err := s.connect(ctx, q.setupSSH, true)
 		if err != nil {
-			fail(422, err.Error())
+			sshFailure(err).write(w)
 			return
 		}
 		writeJSON(w, 200, map[string]string{"fingerprint": pin})
@@ -328,17 +333,37 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		fail(422, err.Error())
 		return
 	}
+	// Only the wizard opts in. Keep the synchronous contract for existing API clients.
+	if r.URL.Query().Get("background") == "1" {
+		ticket := s.logins.begin(pid, op.ID, q.IP)
+		if ticket == nil {
+			fail(409, "Проверка SSH этой ноды уже выполняется. Дождитесь результата первой установки.")
+			return
+		}
+		started = true // The worker now owns the slot, including on failure.
+		go ticket.run(job, access)
+		ticket.reply().write(w)
+		return
+	}
+	result := job.loginAndReserve(ctx, access, func(string) {})
+	started = result.status == http.StatusAccepted
+	result.write(w)
+}
+
+func (job *setupJob) loginAndReserve(ctx context.Context, access setupSSH, progress func(string)) loginReply {
+	a, op, q := job.api, job.op, job.q
+	s := a.install
 	client, _, err := s.connect(ctx, access, false)
 	access = setupSSH{}
 	if err != nil {
-		fail(422, err.Error())
-		return
+		return sshFailure(err)
 	}
+	progress("check")
 	if job.arch, err = checkSSH(ctx, client, q); err != nil {
 		client.Close()
-		fail(422, err.Error())
-		return
+		return sshFailure(err)
 	}
+	progress("register")
 	if job.q.Location == nil {
 		job.q.Location = map[string]string{}
 	}
@@ -367,22 +392,18 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	job.client = client
 	if err = job.preparePrimary(ctx); err != nil {
 		client.Close()
-		fail(422, err.Error())
-		return
+		return loginFailure(422, err.Error())
 	}
 	if err = job.reserve(ctx); err != nil {
 		client.Close()
 		if errors.Is(err, errSetupConflict) {
-			fail(409, err.Error())
-			return
+			return loginFailure(409, err.Error())
 		}
-		fail(500, "Не удалось создать журнал установки. Установка не запускалась.")
-		return
+		return loginFailure(500, "Не удалось создать журнал установки. Установка не запускалась.")
 	}
-	started = true
 	a.recordAudit(ctx, op, "node.install.start", "node", job.node, q.Name, "Запущена установка по SSH", true)
 	go func() { defer func() { <-s.slots }(); job.run() }()
-	writeJSON(w, 202, map[string]string{"id": job.node, "recipe_id": job.recipe, "status": "running"})
+	return loginReply{202, map[string]string{"id": job.node, "recipe_id": job.recipe, "status": "running"}}
 }
 
 type setupJob struct {

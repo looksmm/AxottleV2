@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +79,24 @@ type setupSSH struct {
 	Key         string `json:"ssh_key"`
 }
 
+// Connecting to the port and authenticating have separate budgets. A slow
+// TCP connect must not consume the time needed by sshd and PAM.
+const (
+	sshDialBudget  = 15 * time.Second
+	sshLoginBudget = 2 * time.Minute
+	sshCheckBudget = 90 * time.Second
+)
+
+type installSSHError struct{ code, message string }
+
+func (e *installSSHError) Error() string { return e.message }
+
+func sshTimedOut(ctx context.Context, err error) bool {
+	var netErr net.Error
+	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
+}
+
 // Before confirmation stop at the host key exchange, before user authentication.
 // On start, repeat the exchange against the exact public IP and approved key.
 func (s *nodeInstaller) connect(ctx context.Context, q setupSSH, preview bool) (*ssh.Client, string, error) {
@@ -89,10 +108,12 @@ func (s *nodeInstaller) connect(ctx context.Context, q setupSSH, preview bool) (
 		}
 		return nil
 	}}
+	var offered, partial bool
 	if !preview {
 		if !installPin.MatchString(q.Fingerprint) {
 			return nil, "", errors.New("Подтвердите отпечаток ключа SSH.")
 		}
+		method := "password"
 		switch q.Auth {
 		case "password":
 			if q.Password == "" || q.Key != "" {
@@ -100,6 +121,7 @@ func (s *nodeInstaller) connect(ctx context.Context, q setupSSH, preview bool) (
 			}
 			cfg.Auth = []ssh.AuthMethod{ssh.Password(q.Password)}
 		case "key":
+			method = "publickey"
 			signer, err := ssh.ParsePrivateKey([]byte(q.Key))
 			if err != nil || q.Password != "" {
 				return nil, "", errors.New("Нужен корректный приватный ключ SSH без парольной фразы.")
@@ -108,31 +130,66 @@ func (s *nodeInstaller) connect(ctx context.Context, q setupSSH, preview bool) (
 		default:
 			return nil, "", errors.New("Выберите способ входа по SSH.")
 		}
+		cfg.AuthCallback = func(info *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+			offered = offered || slices.Contains(info.AllowedMethods, method)
+			partial = len(info.PartialSuccessMethods) > 0
+			return nil, nil // Only use the single method selected by the operator.
+		}
 	}
 	addr := net.JoinHostPort(q.IP, strconv.Itoa(q.Port))
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	c, err := s.dial(ctx, "tcp", addr)
+	dialCtx, cancel := context.WithTimeout(ctx, sshDialBudget)
+	c, err := s.dial(dialCtx, "tcp", addr)
+	cancel()
 	if err != nil {
-		return nil, "", errors.New("Панель не смогла подключиться к SSH. Проверьте IP, порт и доступ с панели.")
+		if sshTimedOut(dialCtx, err) {
+			return nil, "", &installSSHError{"ssh.connect_timeout", "Истекло время подключения к порту SSH. Проверьте адрес, порт и доступ с сервера панели."}
+		}
+		return nil, "", &installSSHError{"ssh.connect_failed", "Панель не смогла подключиться к SSH. Проверьте IP, порт и доступ с панели."}
 	}
-	deadline, _ := ctx.Deadline()
-	c.SetDeadline(deadline)
+	budget := sshLoginBudget
+	if preview {
+		budget = 30 * time.Second
+	}
+	loginCtx, end := context.WithTimeout(ctx, budget)
+	defer end()
+	deadline, _ := loginCtx.Deadline()
+	if err := c.SetDeadline(deadline); err != nil {
+		c.Close()
+		return nil, "", &installSSHError{"ssh.transport", "Не удалось настроить соединение SSH."}
+	}
+	stop := context.AfterFunc(loginCtx, func() { c.Close() })
 	remote, ch, requests, err := ssh.NewClientConn(c, addr, cfg)
+	stopped := stop()
 	if err != nil {
 		c.Close()
 		switch {
-		case got == "":
-			return nil, "", errors.New("Сервер не предоставил ключ SSH. Проверьте порт SSH.")
-		case preview:
+		case got != "" && preview:
 			return nil, got, nil
-		case got != q.Fingerprint:
-			return nil, "", errors.New("Ключ SSH изменился. Сверьте его с консолью сервера и повторите проверку.")
-		default:
-			return nil, "", errors.New("SSH отклонил вход. Проверьте пользователя и данные доступа.")
+		case got != "" && got != q.Fingerprint:
+			return nil, "", &installSSHError{"ssh.host_key_changed", "Ключ SSH изменился. Сверьте его с консолью сервера и повторите проверку."}
+		case sshTimedOut(loginCtx, err):
+			if got == "" {
+				return nil, "", &installSSHError{"ssh.handshake_timeout", "Порт SSH доступен, но сервер не успел передать ключ. Данные входа не отправлялись."}
+			}
+			return nil, "", &installSSHError{"ssh.auth_timeout", "Ключ SSH совпал, но истекло время ожидания входа. Проверьте время авторизации и журнал SSH на сервере."}
+		case got == "":
+			return nil, "", &installSSHError{"ssh.handshake_failed", "Сервер не предоставил ключ SSH. Проверьте порт и журнал SSH."}
+		case partial:
+			return nil, "", &installSSHError{"ssh.auth_partial", "Сервер требует дополнительный способ входа. Мастер поддерживает вход одним ключом или паролем."}
+		// x/crypto/ssh has no exported client error for exhausted methods.
+		// A disconnect, EOF or protocol error is not a credential rejection.
+		case strings.HasPrefix(err.Error(), "ssh: handshake failed: ssh: unable to authenticate, attempted methods "):
+			if !offered {
+				return nil, "", &installSSHError{"ssh.auth_method", "Сервер не предложил выбранный способ входа SSH. Проверьте пользователя и доступные способы входа."}
+			}
+			return nil, "", &installSSHError{"ssh.auth_rejected", "SSH отклонил вход. Проверьте пользователя, данные доступа и разрешение на вход для этого пользователя."}
 		}
+		return nil, "", &installSSHError{"ssh.auth_interrupted", "Соединение SSH прервалось после проверки ключа. Вход не подтверждён. Проверьте журнал SSH на сервере."}
 	}
-	c.SetDeadline(time.Time{})
+	if !stopped || loginCtx.Err() != nil || c.SetDeadline(time.Time{}) != nil {
+		remote.Close()
+		return nil, "", &installSSHError{"ssh.auth_interrupted", "Соединение SSH прервалось при завершении входа. Установка не запускалась."}
+	}
 	return ssh.NewClient(remote, ch, requests), got, nil
 }
 
@@ -188,7 +245,7 @@ func (a setupTail) Write(p []byte) (int, error) {
 }
 
 func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, sshCheckBudget)
 	defer cancel()
 	command := sshReadiness
 	if q.Mode == "relay" && q.RelayBackend.Effective() == "systemd" {
@@ -205,6 +262,9 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 			return string(arch[:5]), nil
 		}
 		return "", errors.New("Не удалось определить архитектуру сервера.")
+	}
+	if sshTimedOut(ctx, err) {
+		return "", &installSSHError{"ssh.check_timeout", "Вход по SSH выполнен. Истекло время ожидания проверки сервера. Проверьте запуск команд и sudo без пароля."}
 	}
 	var e *ssh.ExitError
 	if errors.As(err, &e) {

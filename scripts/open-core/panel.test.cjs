@@ -105,3 +105,38 @@ test('standard and relay payloads do not inherit each other’s profile or firew
   assert.equal(relay.relay_backend, 'nginx');
   assert.equal(relay.node_port, 443);
 });
+
+test('slow SSH login polls only the start ticket, never resubmits credentials', async () => {
+  const { waitForLogin } = require('../../web/admin/components/new/operations/wizard.cjs');
+  const ticket = 'ticket-1';
+  const steps = [];
+  let calls = 0;
+  const api = {
+    async post(path, body) {
+      assert.equal(path, '/nodes/install/start-status');
+      assert.deepEqual(body, { ticket });
+      if (++calls === 1) throw Error('temporary network error');
+      if (calls === 2) return { status: 'connecting', stage: 'check', ticket };
+      return { status: 'running', id: 'node', recipe_id: 'recipe' };
+    },
+  };
+  const initial = { status: 'connecting', stage: 'login', ticket };
+  const res = await waitForLogin(api, '/nodes/install/', initial, (s) => steps.push(s), () => true, async () => {});
+  assert.equal(res.recipe_id, 'recipe');
+  assert.deepEqual(steps, ['login', 'login', 'check']);
+  assert.equal(await waitForLogin(api, '', res), res);
+  assert.equal(await waitForLogin(api, '', initial, () => {}, () => false), null);
+  assert.equal(calls, 3);
+});
+
+test('SSH authentication refusal is terminal even during a background check', async () => {
+  const { waitForLogin } = require('../../web/admin/components/new/operations/wizard.cjs');
+  let calls = 0;
+  const api = { post: async () => {
+    calls++;
+    throw Object.assign(Error('rejected'), { status: 422 });
+  } };
+  await assert.rejects(waitForLogin(api, '', { status: 'connecting', ticket: 'ticket' },
+    () => {}, () => true, async () => {}), /rejected/);
+  assert.equal(calls, 1);
+});

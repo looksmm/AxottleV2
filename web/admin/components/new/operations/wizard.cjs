@@ -69,6 +69,27 @@ function dnsAllowsNext(domain, form, result) {
   return Boolean(result?.dns_ready && result.domain === domain && result.ip === form.ip.trim());
 }
 
+// Poll only the opaque ticket. A lost response must never replay the login.
+async function waitForLogin(api, base, result, update, active, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  const ticket = result?.ticket;
+  if (!ticket || result.status !== 'connecting') return result;
+  const started = Date.now();
+  let errors = 0;
+  while (active()) {
+    update(result.stage, Math.floor((Date.now() - started) / 1000));
+    await pause(2000);
+    if (!active()) return null;
+    try {
+      result = await api.post(base + 'start-status', { ticket });
+      if (result?.status !== 'connecting' || result.ticket !== ticket) return result;
+      errors = 0;
+    } catch (e) {
+      if ((e.status && e.status < 500) || ++errors >= 3) throw e;
+    }
+  }
+  return null;
+}
+
 function Wizard({ onClose, onCreated, ui }) {
   const {
     React,
@@ -105,6 +126,12 @@ function Wizard({ onClose, onCreated, ui }) {
     [retryID, setRetryID] = useState(null),
     [listError, setListError] = useState(false);
   const sending = useRef(false);
+  const [progress, setProgress] = useState('');
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const conn = form.connection_id,
     attach = form.remnawave_attach_mode === 'attach_existing';
   const relay = !resume && form.remnawave_attach_mode === 'relay';
@@ -498,7 +525,7 @@ function Wizard({ onClose, onCreated, ui }) {
     lock(true);
     fail('');
     try {
-      const response = resume
+      const initial = resume
         ? await api.post(base + 'register', {
             id: resume.id,
             ...(automatic
@@ -510,7 +537,7 @@ function Wizard({ onClose, onCreated, ui }) {
                 }),
           })
         : await api.post(
-            base + 'start',
+            base + 'start?background=1',
             installation(
               { ...form, publish_inkdown: siteAvailable && form.publish_inkdown },
               domain,
@@ -518,12 +545,26 @@ function Wizard({ onClose, onCreated, ui }) {
               active,
             ),
           );
+      const response = await waitForLogin(api, base, initial, (phase, seconds) => {
+        const label = phase === 'check'
+          ? t('Вход выполнен. Проверяем сервер', 'Signed in. Checking the server')
+          : phase === 'register'
+            ? t('Создаём карточку ноды', 'Creating the node')
+            : t('Ожидаем вход по SSH', 'Waiting for SSH login');
+        setProgress(label + ' · ' + seconds + t(' с', ' s'));
+      }, () => mounted.current);
+      if (!mounted.current) return;
       if (!response?.id || !response.recipe_id)
         throw Error(t('Проверьте журнал ноды.', 'Check the installation log.'));
       onCreated(response.id);
       onClose();
     } catch (e) {
-      fail(message(e));
+      if (!mounted.current) return;
+      setProgress('');
+      fail(e.status ? message(e) : t(
+        'Ответ панели не получен. Перед повторным запуском проверьте список нод.',
+        'No response from the panel. Check the node list before starting again.',
+      ));
       lock(false);
       sending.current = false;
     }
@@ -1206,8 +1247,8 @@ function Wizard({ onClose, onCreated, ui }) {
           if (step !== 'review') move(index + 1);
         },
       },
-      h('fieldset', { disabled: busy, className: 'space-y-4' }, body, error && note(error, 'alert')),
+      h('fieldset', { disabled: busy, className: 'space-y-4' }, body, progress && note(progress), error && note(error, 'alert')),
     ),
   );
 }
-module.exports = { installation, dnsAllowsNext, Wizard };
+module.exports = { installation, dnsAllowsNext, waitForLogin, Wizard };

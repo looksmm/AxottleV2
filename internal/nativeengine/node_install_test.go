@@ -61,6 +61,10 @@ func TestManualDNS(t *testing.T) {
 
 // Real SSH transport against an ephemeral local server. No shell is executed.
 func setupTestSSH(t *testing.T, s *nodeInstaller, script chan<- string, authCalls *atomic.Int32, failTools *atomic.Bool) string {
+	return setupTestSSHWith(t, s, script, authCalls, failTools, nil)
+}
+
+func setupTestSSHWith(t *testing.T, s *nodeInstaller, script chan<- string, authCalls *atomic.Int32, failTools *atomic.Bool, configure func(*ssh.ServerConfig)) string {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -77,6 +81,9 @@ func setupTestSSH(t *testing.T, s *nodeInstaller, script chan<- string, authCall
 		return nil, errors.New("denied")
 	}}
 	cfg.AddHostKey(signer)
+	if configure != nil {
+		configure(cfg)
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -382,7 +389,19 @@ func checkNodeInstall(t *testing.T, mode string) {
 	if !revoked {
 		t.Fatal("failed download left invitation active")
 	}
-	start := call("POST", base+"start", q, 202)
+	start := call("POST", base+"start?background=1", q, 202)
+	if start["status"] == "connecting" {
+		ticket := map[string]any{"ticket": start["ticket"]}
+		call("POST", base+"start-status", map[string]string{"ticket": "unknown"}, 404)
+		deadline := time.Now().Add(5 * time.Second)
+		for start["status"] == "connecting" && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+			start = call("POST", base+"start-status", ticket, 202)
+		}
+		if start["id"] == nil || call("POST", base+"start-status", ticket, 202)["id"] != start["id"] {
+			t.Fatal("lost installation result after polling")
+		}
+	}
 	if start["id"] != failed["id"] || start["recipe_id"] == failed["recipe_id"] {
 		t.Fatal("retry failed")
 	}
