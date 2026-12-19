@@ -42,9 +42,32 @@ export function CDNCheck({ api, base, allowed, address, domain }) {
             <p data-tone={result.origin_error ? 'bad' : 'good'}>
               Nginx · {result.origin_error || 'HTTPS работает'}
             </p>
-            <p data-tone={result.edge_error ? 'bad' : 'good'}>
+            <p data-tone={result.pending ? 'warn' : result.edge_error ? 'bad' : 'good'}>
               CDN · {result.edge_error || 'Ответ источника подтверждён'}
             </p>
+            {[
+              [result.origin_page, 'Сайт у источника'],
+              [result.edge_page, 'Сайт через CDN'],
+            ].map(
+              ([page, label]) =>
+                page && (
+                  <p
+                    key={label}
+                    data-tone={
+                      page.status === 'ok'
+                        ? 'good'
+                        : ['pending', 'unknown'].includes(page.status)
+                          ? 'warn'
+                          : 'bad'
+                    }
+                  >
+                    {label} · {page.message}
+                  </p>
+                ),
+            )}
+            {result.origin_page?.status === 'ok' && result.edge_page?.status === 'mismatch' && (
+              <small>Проверьте выбранный источник и кэш главной страницы в CDN.</small>
+            )}
             {result.exit_error && <p data-tone="warn">{result.exit_error}</p>}
             {result.exits?.map((row) => (
               <p key={row.address} data-tone={row.code === 'ok' ? 'good' : 'bad'}>

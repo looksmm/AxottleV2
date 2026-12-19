@@ -169,6 +169,17 @@ func TestCDNSiteRecoveryPostgres(t *testing.T) {
 			if status != "success" || created.Load() != 1 {
 				t.Fatal(status, msg, created.Load())
 			}
+			want := api.expectedSite(ctx, "p", "n", "origin.example.org")
+			if want == "" || api.expectedSite(ctx, "other", "n", "origin.example.org") != "" {
+				t.Fatal("published page must be bound to the owning project")
+			}
+			if pageResult(want, []byte("CDN origin is ready"), nil).Status != "mismatch" {
+				t.Fatal("technical page accepted")
+			}
+			exec(`UPDATE decoy_site_deployments SET metadata_json=metadata_json-'native_index_sha256'`)
+			if api.expectedSite(ctx, "p", "n", "origin.example.org") != "" {
+				t.Fatal("missing digest silently accepted")
+			}
 			var count int
 			if err := db.QueryRow("SELECT count(*) FROM agent_tasks").Scan(&count); err != nil || count != map[bool]int{true: 3, false: 2}[reason == "failed"] {
 				t.Fatal("unexpected tasks", count, err)

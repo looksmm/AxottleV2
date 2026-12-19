@@ -140,24 +140,43 @@ func (s *AgentPolicies) RegisterNative(project, node, id, prefix, version string
 		Enabled: true, Baseline: version, Changed: time.Now().UTC()})
 }
 
-// RegisterRollout binds an existing registration to its schedule without
-// enabling automatic updates. The database, not this file, holds the order.
-func (s *AgentPolicies) RegisterRollout(project, node, id, prefix string) (string, error) {
+// rolloutPolicy is read-only. The caller holds mu and must check again
+// while registering, because a preview does not reserve the enrollment.
+func (s *AgentPolicies) rolloutPolicy(project, node, id, prefix string) (string, nodePolicy, string) {
 	if !identifier.MatchString(id) || !identifier.MatchString(node) || len(prefix) != 12 {
-		return "", errors.New("invalid agent registration")
+		return "", nodePolicy{}, "registration"
 	}
 	key := enrollmentHandle(id, node, prefix)
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	p, err := s.load(key)
 	if err != nil {
-		return "", err
+		return "", nodePolicy{}, "policy_error"
 	}
-	if p.Node != "" && (p.Node != node || p.Project != project) {
-		return "", errors.New("agent registration changed")
+	switch {
+	case p.Node != "" && (p.Node != node || p.Project != project):
+		return "", nodePolicy{}, "registration"
+	case p.Enabled:
+		return "", nodePolicy{}, "auto_update"
+	case p.SourceTarget != "":
+		return "", nodePolicy{}, "scheduled"
 	}
-	if p.Enabled || p.SourceTarget != "" {
-		return "", errors.New("agent already has an independent update policy")
+	return key, p, ""
+}
+
+func (s *AgentPolicies) CheckRollout(project, node, id, prefix string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _, reason := s.rolloutPolicy(project, node, id, prefix)
+	return reason
+}
+
+// RegisterRollout binds the registration to its schedule without enabling
+// automatic updates. The database holds the order.
+func (s *AgentPolicies) RegisterRollout(project, node, id, prefix string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key, p, reason := s.rolloutPolicy(project, node, id, prefix)
+	if reason != "" {
+		return "", errors.New("agent rollout unavailable: " + reason)
 	}
 	p.Node, p.Project, p.Proof = node, project, pollProof(id, node, prefix)
 	return key, s.store(key, p)

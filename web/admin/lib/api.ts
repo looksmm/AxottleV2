@@ -5,6 +5,9 @@ export class APIError extends Error {
     public code = "",
     public task_id?: string,
     public validation?: { reasons?: { code?: string; message?: string }[] },
+    public step?: string,
+    public action?: string,
+    public node_id?: string,
   ) {
     super(message);
   }
@@ -91,16 +94,21 @@ export async function request<T>(
         window.location.pathname.startsWith("/new")
       )
         window.location.replace("/login/");
+      const id=(v:unknown)=>typeof v==="string" && /^[A-Za-z0-9._-]{1,128}$/.test(v) ? v : undefined;
       const reasons = data?.validation?.reasons;
-      const messages = Array.isArray(reasons) ? reasons.map((r) => r?.message) : [];
+      const safeReasons = Array.isArray(reasons) ? reasons.slice(0, 30).map((r) => ({
+        code: id(r?.code), message: typeof r?.message === "string" ? r.message : undefined,
+      })) : undefined;
+      const messages = safeReasons?.map((r) => r.message) || [];
       const detail = [data?.error, data?.error_message, data?.message, ...messages]
         .filter((v): v is string => typeof v === "string" && !!v.trim());
       throw new APIError(
         Array.from(new Set(detail)).join(" ") || `HTTP ${res.status}`,
         res.status,
-        data?.code,
-        typeof data?.task_id === "string" ? data.task_id : undefined,
-        data?.validation,
+        id(data?.code),
+        id(data?.task_id),
+        safeReasons ? { reasons: safeReasons } : undefined,
+        id(data?.step),id(data?.action),id(data?.node_id),
       );
     }
     const stamp = res.headers.get("X-Axottle-Graph-Stamp");

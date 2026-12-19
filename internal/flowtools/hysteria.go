@@ -132,7 +132,7 @@ func udpInbound(in map[string]any) bool {
 	return isHysteria(in) || stringVal(in["protocol"]) == "wireguard"
 }
 
-func hyEntryOnly(in dcCompileInput, entries int, block string) bool {
+func singleEntryToInternet(in dcCompileInput, entries int, block string) bool {
 	if entries != 1 {
 		return false
 	}

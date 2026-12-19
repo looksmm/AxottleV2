@@ -70,7 +70,14 @@ function dnsAllowsNext(domain, form, result) {
 }
 
 // Poll only the opaque ticket. A lost response must never replay the login.
-async function waitForLogin(api, base, result, update, active, pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+async function waitForLogin(
+  api,
+  base,
+  result,
+  update,
+  active,
+  pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
   const ticket = result?.ticket;
   if (!ticket || result.status !== 'connecting') return result;
   const started = Date.now();
@@ -130,7 +137,9 @@ function Wizard({ onClose, onCreated, ui }) {
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+    };
   }, []);
   const conn = form.connection_id,
     attach = form.remnawave_attach_mode === 'attach_existing';
@@ -217,6 +226,15 @@ function Wizard({ onClose, onCreated, ui }) {
     let next = typeof value === 'function' ? value(form) : value;
     if (
       next.connection_id !== conn ||
+      next.setup_ufw !== form.setup_ufw ||
+      next.api_sources !== form.api_sources ||
+      next.cdn !== form.cdn ||
+      next.remnawave_attach_mode !== form.remnawave_attach_mode
+    ) {
+      next = { ...next, confirmOpenAPI: false };
+    }
+    if (
+      next.connection_id !== conn ||
       next.config_profile_uuid !== form.config_profile_uuid ||
       next.remnawave_attach_mode !== form.remnawave_attach_mode
     ) {
@@ -252,6 +270,38 @@ function Wizard({ onClose, onCreated, ui }) {
       live = false;
     };
   }, [again]);
+  const [sources, sourceState] = useState('idle'),
+    [sourceTry, retrySources] = useState(0);
+  useEffect(() => {
+    if (!conn || !create) {
+      sourceState('idle');
+      return;
+    }
+    let live = true;
+    sourceState('loading');
+    api
+      .post(base + 'sources', { connection_id: conn })
+      .then((data) => {
+        if (!live) return;
+        const ips = data?.api_sources;
+        if (!Array.isArray(ips) || !ips.length) {
+          sourceState('empty');
+          return;
+        }
+        sourceState('known');
+        set((f) =>
+          f.connection_id !== conn || f.api_sources !== undefined
+            ? f
+            : { ...f, api_sources: ips.join(', '), confirmOpenAPI: false },
+        );
+      })
+      .catch(() => {
+        if (live) sourceState('failed');
+      });
+    return () => {
+      live = false;
+    };
+  }, [conn, create, again, sourceTry]);
   useEffect(() => {
     if (!conn) return;
     let live = true;
@@ -272,18 +322,6 @@ function Wizard({ onClose, onCreated, ui }) {
         live = false;
       };
     }
-    if (!attach)
-      api
-        .post(base + 'sources', { connection_id: conn })
-        .then((data) => {
-          if (live && data?.api_sources?.length)
-            set((f) =>
-              f.connection_id !== conn || f.api_sources !== undefined
-                ? f
-                : { ...f, api_sources: data.api_sources.join(', ') },
-            );
-        })
-        .catch(() => {});
     const suffix = '?connection_id=' + encodeURIComponent(conn);
     api
       .get('/api/v1/remnawave/' + (attach ? 'nodes' : 'config-profiles') + suffix)
@@ -507,7 +545,9 @@ function Wizard({ onClose, onCreated, ui }) {
       'review',
       t('Проверим перед запуском', 'Review installation'),
       t('Этапы установки появятся в журнале ноды.', 'Follow progress in the node log.'),
-      !cdn || !!form.api_sources?.trim(),
+      !create ||
+        !!form.api_sources?.trim() ||
+        (!cdn && (form.setup_ufw === false || form.confirmOpenAPI === true)),
     ],
   ].filter(([id]) =>
     relay ? !['domain', 'dns', 'profile'].includes(id) : !resume || id === 'profile' || id === 'review',
@@ -545,14 +585,21 @@ function Wizard({ onClose, onCreated, ui }) {
               active,
             ),
           );
-      const response = await waitForLogin(api, base, initial, (phase, seconds) => {
-        const label = phase === 'check'
-          ? t('Вход выполнен. Проверяем сервер', 'Signed in. Checking the server')
-          : phase === 'register'
-            ? t('Создаём карточку ноды', 'Creating the node')
-            : t('Ожидаем вход по SSH', 'Waiting for SSH login');
-        setProgress(label + ' · ' + seconds + t(' с', ' s'));
-      }, () => mounted.current);
+      const response = await waitForLogin(
+        api,
+        base,
+        initial,
+        (phase, seconds) => {
+          const label =
+            phase === 'check'
+              ? t('Вход выполнен. Проверяем сервер', 'Signed in. Checking the server')
+              : phase === 'register'
+                ? t('Создаём карточку ноды', 'Creating the node')
+                : t('Ожидаем вход по SSH', 'Waiting for SSH login');
+          setProgress(label + ' · ' + seconds + t(' с', ' s'));
+        },
+        () => mounted.current,
+      );
       if (!mounted.current) return;
       if (!response?.id || !response.recipe_id)
         throw Error(t('Проверьте журнал ноды.', 'Check the installation log.'));
@@ -561,10 +608,14 @@ function Wizard({ onClose, onCreated, ui }) {
     } catch (e) {
       if (!mounted.current) return;
       setProgress('');
-      fail(e.status ? message(e) : t(
-        'Ответ панели не получен. Перед повторным запуском проверьте список нод.',
-        'No response from the panel. Check the node list before starting again.',
-      ));
+      fail(
+        e.status
+          ? message(e)
+          : t(
+              'Ответ панели не получен. Перед повторным запуском проверьте список нод.',
+              'No response from the panel. Check the node list before starting again.',
+            ),
+      );
       lock(false);
       sending.current = false;
     }
@@ -620,6 +671,20 @@ function Wizard({ onClose, onCreated, ui }) {
               h(
                 'div',
                 { key: n.recipe_id, className: 'space-y-2' },
+                n.failed_task_id &&
+                  n.failed_task_id !== n.recipe_id &&
+                  h(
+                    'a',
+                    {
+                      className: 'block underline',
+                      href:
+                        '/new/nodes/' +
+                        encodeURIComponent(n.id) +
+                        '?tab=tasks&task=' +
+                        encodeURIComponent(n.failed_task_id),
+                    },
+                    t('Задача', 'Task') + ' · ' + n.failed_task_id,
+                  ),
                 btn(
                   n.name + ' · ' + n.ip + (n.online ? '' : t(' · Агент не на связи', ' · Agent offline')),
                   () => setRetryID(retryID === n.failed_task_id ? null : n.failed_task_id),
@@ -629,7 +694,8 @@ function Wizard({ onClose, onCreated, ui }) {
                   stack(
                     note(
                       [
-                        n.resume_step === 'cdn.site' && t('Сайт CDN', 'CDN site') + ' · ' + n.domain + ' · ' + n.cdn_site,
+                        n.resume_step === 'cdn.site' &&
+                          t('Сайт CDN', 'CDN site') + ' · ' + n.domain + ' · ' + n.cdn_site,
                         'Remnanode ' + n.node_port,
                         n.use_primary ? 'Primary config' : t('Сохранённый профиль', 'Saved profile'),
                         n.deferred_registration
@@ -1139,6 +1205,24 @@ function Wizard({ onClose, onCreated, ui }) {
           ),
         create &&
           form.setup_ufw !== false &&
+          sources === 'loading' &&
+          note(t('Ищем подтверждённые адреса API…', 'Looking up verified API sources…')),
+        create &&
+          form.setup_ufw !== false &&
+          ['empty', 'failed'].includes(sources) &&
+          stack(
+            note(
+              sources === 'failed'
+                ? t('Не удалось получить подсказку адресов API.', 'Could not load API hints.')
+                : t(
+                    'Единого подтверждённого списка IP нет. Укажите адреса вручную.',
+                    'No unique verified IP list. Enter sources manually.',
+                  ),
+            ),
+            btn(t('Проверить адреса повторно', 'Retry address lookup'), () => retrySources((i) => i + 1)),
+          ),
+        create &&
+          form.setup_ufw !== false &&
           note(
             cdn && !form.api_sources?.trim()
               ? t(
@@ -1151,6 +1235,15 @@ function Wizard({ onClose, onCreated, ui }) {
                     'Remnanode API будет доступен со всех адресов. Укажите IP источника ниже для ограничения доступа.',
                     'Remnanode API will allow all sources. Enter a source IP below to restrict access.',
                   ),
+          ),
+        create &&
+          !cdn &&
+          form.setup_ufw !== false &&
+          !form.api_sources?.trim() &&
+          check(
+            t('Разрешить доступ к API со всех адресов', 'Allow all source IPs for the API'),
+            form.confirmOpenAPI === true,
+            (value) => setForm({ ...form, confirmOpenAPI: value }),
           ),
         create &&
           form.setup_ufw !== false &&
@@ -1248,7 +1341,13 @@ function Wizard({ onClose, onCreated, ui }) {
           if (step !== 'review') move(index + 1);
         },
       },
-      h('fieldset', { disabled: busy, className: 'space-y-4' }, body, progress && note(progress), error && note(error, 'alert')),
+      h(
+        'fieldset',
+        { disabled: busy, className: 'space-y-4' },
+        body,
+        progress && note(progress),
+        error && note(error, 'alert'),
+      ),
     ),
   );
 }

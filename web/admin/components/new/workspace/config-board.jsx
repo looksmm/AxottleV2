@@ -1,6 +1,7 @@
 'use client';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Search, Workflow } from 'lucide-react';
+import { pollVisible } from '../operations/poll.cjs';
 import { request } from '@/lib/api';
 import { useResource, useSession } from '@/lib/state';
 import { Button } from '../button';
@@ -173,6 +174,27 @@ export function ConfigBoard({ project, tab, listing, saved, create, feedback, ac
     [queue, report] = useState(''),
     [problem, fail] = useState('');
   const busy = pending || [listing, related, verify, analytics].some((x) => x.loading);
+  const [now, tick] = useState(Date.now);
+  const poll = useRef(null);
+  poll.current = () => {
+    if (!busy) reload();
+  };
+  useEffect(() => {
+    if (pool) return;
+    const stop = pollVisible(async (first) => {
+      tick(Date.now());
+      if (!first) poll.current();
+    }, 60000);
+    const timer = setInterval(() => {
+      if (!document.hidden) tick(Date.now());
+    }, 10000);
+    return () => {
+      stop();
+      clearInterval(timer);
+    };
+  }, [pool, project, tab]);
+  const stamp = analytics.data?.generated_at;
+  const stale = !pool && health && !!(analytics.error || (stamp && now - Date.parse(stamp) > 120000));
   const model = useMemo(
     () =>
       directory(
@@ -181,6 +203,8 @@ export function ConfigBoard({ project, tab, listing, saved, create, feedback, ac
         poolList.error ? [] : poolList.data?.items || [],
         verify.error ? [] : verify.data?.flows || [],
         analytics.error ? [] : analytics.data?.items || [],
+        now,
+        stale,
       ),
     [
       project,
@@ -192,6 +216,8 @@ export function ConfigBoard({ project, tab, listing, saved, create, feedback, ac
       poolList.error,
       verify.error,
       analytics.error,
+      now,
+      stale,
     ],
   );
   const [{ chip, query, selected }, change] = useView(
@@ -294,6 +320,12 @@ export function ConfigBoard({ project, tab, listing, saved, create, feedback, ac
         )}
         {!pool && verify.error && <p role="alert">Проверки портов недоступны. {verify.error}</p>}
         {!pool && analytics.error && <p role="alert">Аналитика недоступна. {analytics.error}</p>}
+        {!pool && health && (stamp || stale) && (
+          <p className="text-sm" role="status">
+            {stale ? 'Сводка устарела. ' : ''}
+            {stamp && 'Последний срез · ' + new Date(stamp).toLocaleTimeString('ru-RU')}
+          </p>
+        )}
         {overview && !health && (
           <p>
             Для расширенной диагностики нужны права на просмотр доступности. Откройте строку для проверки

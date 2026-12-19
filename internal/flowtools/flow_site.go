@@ -73,10 +73,20 @@ func (g *profileGuard) canReplace(config map[string]any) bool {
 		}
 		return len(ins) > 0
 	}
-	if g.beforeBind == nil || len(ins) != 1 {
+	return g.beforeBind != nil && g.canStage(config)
+}
+
+func unclaimed(p portInspectState) bool { return p.Free && !p.OwnedByXray && !p.OccupiedByOther }
+
+func (g *profileGuard) canStage(config map[string]any) bool {
+	ins := sliceAny(config["inbounds"])
+	if len(ins) != 1 {
 		return false
 	}
 	in := cloneMap(ins[0])
+	if x := g.starter; x.Direct.present() {
+		return !x.CDN && !x.Transit && x.Direct == directSignature(in, g.meta) && x.movesSite(in) == (x.Site.Revision != "")
+	}
 	if realityTargetOf(in) != localSiteTarget || !strings.HasPrefix(stringVal(in["tag"]), "entry-") {
 		return false
 	}
@@ -110,42 +120,72 @@ func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnaw
 	}
 	old, x, n := *g, *g.starter, g.meta
 	var zero remnaConfigProfile
-	state, e := s.siteOperation(r, read, n, x.Version, x.Site, "flow_stage")
-	if e != nil {
-		return zero, e
-	}
-	public := x.Site.Mode == "public" || x.Site.Mode == "staged"
-	if public && state.Mode != "staged" || !public && state.Mode != "local" {
-		return zero, errors.New("локальный HTTPS не подтверждён")
-	}
+	var state flowSiteState
 	released := false
-	g.beforeBind = func() error {
-		if public {
-			released = true
-			next, err := s.siteOperation(r, read, n, x.Version, state, "flow_release")
-			if err != nil {
-				return err
-			}
-			if next.Mode != "local" {
-				return errors.New("Nginx не освободил TCP/443")
-			}
-			state = next
-		}
-		if e := s.waitFree443(r, read, n); e != nil {
-			return e
-		}
+	port := 443
+	confirm := func() error {
 		current, e := rw.getNode(ctx, old.node.UUID)
 		if e != nil || !sameBinding(current, old.node) {
 			return errors.New("назначение ноды изменилось до переключения")
 		}
 		return nil
 	}
+	if !g.canStage(config) {
+		return zero, errors.New("Вход изменился после проверки плана.")
+	}
+	in := cloneMap(sliceAny(config["inbounds"])[0])
+	if x.Direct.present() && !x.movesSite(in) {
+		port = intVal(in["port"])
+		proto := "tcp"
+		if isHysteria(in) {
+			proto = "udp"
+		}
+		g.beforeBind = func() error {
+			if !unclaimed(s.inspectPorts(r, read, n.ID, []int{port}, proto)[port]) {
+				return fmt.Errorf("%s · порт %s/%d занят или не проверен", n.Name, proto, port)
+			}
+			return confirm()
+		}
+		// UDP has its own listener check, UFW transaction and rollback.
+		if isHysteria(in) {
+			return rw.saveBoundProfile(ctx, g, name, config)
+		}
+	} else {
+		var e error
+		state, e = s.siteOperation(r, read, n, x.Version, x.Site, "flow_stage")
+		if e != nil {
+			return zero, e
+		}
+		public := x.Site.Mode == "public" || x.Site.Mode == "staged"
+		if public && state.Mode != "staged" || !public && state.Mode != "local" {
+			return zero, errors.New("локальный HTTPS не подтверждён")
+		}
+
+		g.beforeBind = func() error {
+			if public {
+				released = true
+				next, err := s.siteOperation(r, read, n, x.Version, state, "flow_release")
+				if err != nil {
+					return err
+				}
+				if next.Mode != "local" {
+					return errors.New("Nginx не освободил TCP/443")
+				}
+				state = next
+			}
+			if e := s.waitFree443(r, read, n); e != nil {
+				return e
+			}
+			return confirm()
+		}
+	}
+
 	saved, err := rw.saveBoundProfile(ctx, g, name, config)
 	if err == nil {
 		wait, cancel := context.WithTimeout(ctx, 40*time.Second)
 		defer cancel()
-		err = waitForListener(wait, "TCP", 443, func() (portInspectState, bool) {
-			st, ok := s.inspectNodePorts(r.WithContext(wait), read, n.ID, []int{443})[443]
+		err = waitForListener(wait, "TCP", port, func() (portInspectState, bool) {
+			st, ok := s.inspectNodePorts(r.WithContext(wait), read, n.ID, []int{port})[port]
 			return st, ok
 		}, func() error { return rw.reloadBoundListener(wait, *g, tag) })
 		if err == nil {

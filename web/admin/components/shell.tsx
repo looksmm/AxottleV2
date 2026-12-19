@@ -53,8 +53,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [mobile, setMobile] = useState(false),
     [leaving, setLeaving] = useState(false),
     [exitError, setExitError] = useState("");
+  function leaveEditor(resume: () => void) {
+    return window.dispatchEvent(
+      new CustomEvent("axottle:leave-editor", {
+        cancelable: true,
+        detail: resume,
+      }),
+    );
+  }
   function chooseProject(id: string) {
-    if (id === session.project?.id) return;
+    if (id === session.project?.id || !leaveEditor(() => chooseProject(id)))
+      return;
     // Never open the previous project's resource in a different project.
     const detail = path.match(
       /^\/new\/(nodes|connection-units|node-groups)\/([^/]+)$/,
@@ -255,7 +264,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     (href === "/new/connection-units" &&
       /^\/new\/(connection-units|node-groups|haproxy)(\/|$)/.test(path));
   async function logout() {
-    if (leaving) return;
+    if (leaving || !leaveEditor(() => void logout())) return;
     setLeaving(true);
     setExitError("");
     try {

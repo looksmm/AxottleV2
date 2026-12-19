@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { CheckCircle, HelpCircle, XCircle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/new/button";
 import { Card } from "@/components/new/card";
 import { PageHeader } from "@/components/new/feedback";
@@ -16,6 +16,9 @@ interface Entry {
   action: string;
   resource_type: string;
   resource_id: string;
+  status?: string;
+  summary?: string;
+  resource_name?: string;
   created_at: string;
 }
 export default function Audit() {
@@ -27,24 +30,51 @@ export default function Audit() {
   const resource = useResource<{ entries: Entry[] }>(
     can("audit.view") ? "audit-log" : null,
   );
-  const entries = (resource.data?.entries || []).filter((e) =>
-    [e.actor_id, e.action, e.resource_type, e.resource_id]
+  const labels = {
+    "project.created": ["Создан проект", "Project created"],
+    "project.updated": ["Изменён проект", "Project updated"],
+    "auth.account.created": ["Создан пользователь", "User created"],
+    "auth.account.updated": ["Изменён пользователь", "User updated"],
+    "auth.account.deleted": ["Удалён пользователь", "User deleted"],
+    "settings.updated": ["Изменены настройки", "Settings changed"],
+    "auth.password.changed": ["Изменён пароль", "Password changed"],
+  } as Record<string, string[]>;
+  const actionName = (v: string) => labels[v]?.[lang === "ru" ? 0 : 1] || v;
+  const all = resource.data?.entries || [];
+  const entries = all.filter((e) =>
+    [
+      e.actor_id,
+      e.action,
+      ...(labels[e.action] || []),
+      e.resource_name,
+      e.resource_type,
+      e.resource_id,
+      e.summary,
+      e.status,
+    ]
       .join(" ")
       .toLowerCase()
-      .includes(query.toLowerCase()),
+      .includes(query.trim().toLowerCase()),
   );
-  const actionName = (v: string) =>
-    (
-      ({
-        "project.created": text("Создан проект", "Project created"),
-        "project.updated": text("Изменён проект", "Project updated"),
-        "auth.account.created": text("Создан пользователь", "User created"),
-        "auth.account.updated": text("Изменён пользователь", "User updated"),
-        "auth.account.deleted": text("Удалён пользователь", "User deleted"),
-        "settings.updated": text("Изменены настройки", "Settings changed"),
-        "auth.password.changed": text("Изменён пароль", "Password changed"),
-      }) as Record<string, string>
-    )[v] || v;
+  function outcome(status?: string) {
+    const good = status === "ok" || status === "success";
+    const bad =
+      status === "failed" || status === "error" || status === "denied";
+    const Icon = good ? CheckCircle : bad ? XCircle : HelpCircle;
+    return (
+      <span
+        className="inline-flex items-center gap-1"
+        data-tone={good ? "ok" : bad ? "crit" : "muted"}
+      >
+        <Icon size={15} aria-hidden />
+        {good
+          ? text("Успешно", "Success")
+          : bad
+            ? text("Ошибка", "Failed")
+            : text("Неизвестно", "Unknown")}
+      </span>
+    );
+  }
   return (
     <>
       <PageHeader
@@ -88,6 +118,7 @@ export default function Audit() {
               <table className="core-table">
                 <thead>
                   <tr>
+                    <th>{text("Результат", "Result")}</th>
                     <th>{text("Время", "Time")}</th>
                     <th>{text("Пользователь", "User")}</th>
                     <th>{text("Действие", "Action")}</th>
@@ -97,6 +128,7 @@ export default function Audit() {
                 <tbody>
                   {entries.map((e) => (
                     <tr key={e.id}>
+                      <td>{outcome(e.status)}</td>
                       <td className="whitespace-nowrap">
                         {new Date(e.created_at).toLocaleString(
                           lang === "ru" ? "ru-RU" : "en-US",
@@ -104,7 +136,12 @@ export default function Audit() {
                         )}
                       </td>
                       <td>{e.actor_id}</td>
-                      <td>{actionName(e.action)}</td>
+                      <td className="max-w-64 break-words">
+                        {actionName(e.action)}
+                        {e.summary && (
+                          <small className="block">{e.summary}</small>
+                        )}
+                      </td>
                       <td className="max-w-64 break-words">
                         {e.resource_type} {e.resource_id}
                       </td>
@@ -112,7 +149,14 @@ export default function Audit() {
                   ))}
                   {!entries.length && (
                     <tr>
-                      <td colSpan={4}>{text("Нет действий", "No actions")}</td>
+                      <td colSpan={5}>
+                        {all.length
+                          ? text(
+                              "Нет совпадений среди последних событий",
+                              "No matches in recent events",
+                            )
+                          : text("Нет действий", "No actions")}
+                      </td>
                     </tr>
                   )}
                 </tbody>

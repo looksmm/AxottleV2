@@ -631,10 +631,16 @@ func (j *setupJob) run() {
 			break
 		}
 		outcome := "success"
+		detail := "{}"
 		if e := step.do(ctx); e != nil {
+			var failure *siteFailure
+			if errors.As(e, &failure) {
+				raw, _ := json.Marshal(failure)
+				detail = string(raw)
+			}
 			status, outcome, msg = "failed", "failed", e.Error()
 		}
-		if _, err = j.api.db.ExecContext(ctx, `UPDATE node_install_steps SET status=$3,error=$4,finished_at=now() WHERE recipe_id=$1 AND step_order=$2`, j.recipe, order, outcome, msg); err != nil {
+		if _, err = j.api.db.ExecContext(ctx, `UPDATE node_install_steps SET status=$3,error=$4,result=CASE WHEN type='cdn.site' THEN $5::jsonb ELSE result END,finished_at=now() WHERE recipe_id=$1 AND step_order=$2`, j.recipe, order, outcome, msg, detail); err != nil {
 			status, msg = "failed", "Запись этапа в журнал не удалась."
 		}
 		if status != "success" {

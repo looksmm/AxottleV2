@@ -36,12 +36,17 @@ func (v WebSocket) Resolve(address, sni string) (WebSocket, error) {
 		v.Path = "/"
 	}
 	p := v.Path
-	u, e := url.ParseRequestURI(p)
-	if e != nil || len(p) > 1024 || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") ||
-		strings.ContainsAny(p, "?#\\") || u.Host != "" || u.RawQuery != "" || u.Path != p ||
-		strings.IndexFunc(p, func(r rune) bool { return r < 0x21 || r > 0x7e }) != -1 ||
-		path.Clean(p) != strings.TrimSuffix(p, "/") && p != "/" {
+	if !validHTTPPath(p) {
 		return WebSocket{}, errors.New("Путь WebSocket должен начинаться с / и не содержать пробелов, параметров, кодирования или переходов по каталогам.")
 	}
 	return v, nil
+}
+
+func validHTTPPath(p string) bool {
+	u, e := url.ParseRequestURI(p)
+	if e != nil || len(p) > 1024 || !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") ||
+		strings.ContainsAny(p, "?#\\") || u.Host != "" || u.RawQuery != "" || u.Path != p {
+		return false
+	}
+	return strings.IndexFunc(p, func(r rune) bool { return r < 0x21 || r > 0x7e }) == -1 && (p == "/" || path.Clean(p) == strings.TrimSuffix(p, "/"))
 }

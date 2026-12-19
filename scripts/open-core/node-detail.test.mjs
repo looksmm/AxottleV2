@@ -131,3 +131,14 @@ test('unassigned and disabled probes do not mark a verified bridge as incomplete
   health.nodes[0].sources = {};
   assert.match(diagnosis(n, checkRows(n, health, as_of)).body, /HTTPS/);
 });
+
+test('site install polls slow down, missing or old timestamps explain the delay', async () => {
+  const { siteDelay, siteWait } = await import('../../web/admin/app/new/nodes/editor/detail-model.mjs');
+  const start = Date.parse('2026-01-30T00:00:00Z');
+  const site = { metadata: { last_install_scheduled_at: new Date(start).toISOString() } };
+  assert.equal(siteDelay(site, start), 4000);
+  assert.equal(siteDelay(site, start + 120000), 12000);
+  assert.equal(siteDelay(site, start + 720000), 30000);
+  assert.match(siteWait(site, start + 721000), /задерживается.*12 мин 1 с/);
+  assert.match(siteWait({}, start), /Нет времени/);
+});

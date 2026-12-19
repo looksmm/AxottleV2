@@ -20,6 +20,7 @@ import (
 // An operator must see the exact replacement in the persisted plan first.
 // Keep only identifiers and fingerprints. Primary may contain private settings.
 type firstEntry struct {
+	Direct  firstListener `json:"direct_entry,omitzero"`
 	CDN     bool          `json:"yandex_cdn,omitempty"`
 	Transit bool          `json:"transit,omitempty"`
 	Node    string        `json:"node"`
@@ -28,6 +29,22 @@ type firstEntry struct {
 	Version string        `json:"site_version"`
 	Hash    string        `json:"profile_revision"`
 	Site    flowSiteState `json:"site"`
+}
+
+type firstListener struct {
+	Protocol string `json:"protocol"`
+	Network  string `json:"network"`
+	Security string `json:"security"`
+	Port     int    `json:"port"`
+}
+
+func (l firstListener) present() bool { return l != (firstListener{}) }
+
+func firstListenerLabel(in map[string]any) string {
+	if isHysteria(in) {
+		return fmt.Sprintf("Hysteria2 · UDP/%d", intVal(in["port"]))
+	}
+	return fmt.Sprintf("%s · TCP/%d", transportLabel(in), intVal(in["port"]))
 }
 
 const localSiteTarget = "127.0.0.1:8443"
@@ -138,6 +155,86 @@ func ownSiteEntry(in map[string]any, n nodeMeta) bool {
 	return false
 }
 
+// Only a single public listener linked straight to the Internet may replace
+// the unused wizard starter without requiring a REALITY site. The remote
+// ownership, references and revision are verified separately before every bind.
+func directStarter(p *compiledPlanDoc, n nodeMeta, in map[string]any) firstListener {
+	if len(p.Profiles) != 1 || len(p.Relays) != 0 || len(p.Palette.Fronts) != 0 || p.Palette.WebPools != nil || n.CDN.Address != "" || ownSiteEntry(in, n) {
+		return firstListener{}
+	}
+	pr := p.Profiles[0]
+	if pr.Role != "entry" || len(pr.NodeIDs) != 1 || pr.NodeIDs[0] != n.ID || len(pr.OutboundNodeIDs) != 0 || len(sliceAny(pr.Body["inbounds"])) != 1 {
+		return firstListener{}
+	}
+	routing, _ := pr.Body["routing"].(map[string]any)
+	rules := sliceAny(routing["rules"])
+	if len(rules) != 1 {
+		return firstListener{}
+	}
+	rule := cloneMap(rules[0])
+	tags := sliceStrings(rule["inboundTag"])
+	if len(tags) != 1 || tags[0] != in["tag"] || rule["outboundTag"] != "DIRECT" || rule["balancerTag"] != nil {
+		return firstListener{}
+	}
+	return directSignature(in, n)
+}
+
+func directSignature(in map[string]any, n nodeMeta) firstListener {
+	port := intVal(in["port"])
+	if !validTLSPort(port) || !strings.HasPrefix(stringVal(in["tag"]), "entry-") || in["listen"] != "0.0.0.0" {
+		return firstListener{}
+	}
+	ss, _ := wsStream(in)
+	network := transportName(ss, "network")
+	if isHysteria(in) {
+		if network != "hysteria" || ss["security"] != "tls" {
+			return firstListener{}
+		}
+	} else {
+		if in["protocol"] != "vless" {
+			return firstListener{}
+		}
+		switch network {
+		case "raw", "xhttp", "grpc", "ws", "httpupgrade":
+		default:
+			return firstListener{}
+		}
+	}
+	switch ss["security"] {
+	case "tls":
+		if !validEntryTLS(in, n.Domain) {
+			return firstListener{}
+		}
+	case "reality":
+		if realityTargetOf(in) == "" || ownSiteEntry(in, n) {
+			return firstListener{}
+		}
+	default:
+		return firstListener{}
+	}
+	return firstListener{Protocol: stringVal(in["protocol"]), Network: network, Security: stringVal(ss["security"]), Port: port}
+}
+
+func (x firstEntry) movesSite(in map[string]any) bool {
+	return !x.CDN && !x.Transit && x.Version != "" && !isHysteria(in) && intVal(in["port"]) == 443
+}
+
+func (x firstEntry) accepts(plan *compiledPlanDoc, n nodeMeta, in map[string]any) bool {
+	if x.Transit || x.CDN != n.acceptsCDN(in) || x.Direct != directStarter(plan, n, in) {
+		return false
+	}
+	if x.CDN {
+		return !x.Direct.present()
+	}
+	if !x.Direct.present() {
+		return ownSiteEntry(in, n)
+	}
+	if x.movesSite(in) {
+		return x.Site.Revision != ""
+	}
+	return x.Site == (flowSiteState{})
+}
+
 func firstEntryAllowed(r *http.Request, read Reader) bool {
 	var user struct {
 		Admin       bool     `json:"is_admin"`
@@ -191,7 +288,7 @@ func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg str
 		field = "cdn_provider"
 	} else if code == "flow.ws_origin" {
 		field = "cloudflare_origin"
-	} else if code == "flow.ws_certificate" {
+	} else if code == "flow.ws_certificate" || code == "flow.entry_certificate" {
 		field = "tls"
 	} else if code == "flow.relay_path" {
 		field = "relay_id"
@@ -267,13 +364,19 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 			}
 			if !transit {
 				if err := checkWebCertificate(ctx, s.Database, n, in); err != nil {
-					issue("flow.ws_certificate", "error", n.Name+" · "+err.Error())
+					code := "flow.entry_certificate"
+					if _, ws := wsStream(in); ws {
+						code = "flow.ws_certificate"
+					}
+					issue(code, "error", n.Name+" · "+err.Error())
 					continue
 				}
 			}
+			direct := directStarter(p, n, in)
+			eligible := transit || cdn || ownSiteEntry(in, n) || direct.present()
 			x, conn, wizardErr := wizardEntry(ctx, s.Database, project, n)
 			if rw == nil {
-				if wizardErr == nil && (transit || cdn || ownSiteEntry(in, n)) {
+				if wizardErr == nil && eligible {
 					issue("flow.first_entry_conflict", "error", n.Name+" · пересоберите план для проверки стартового профиля.")
 				}
 				continue
@@ -294,7 +397,7 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				issue("flow.profile_conflict", "error", e.Error())
 				continue
 			}
-			if wizardErr == nil && x.matches(remote) && (transit || cdn || ownSiteEntry(in, n)) {
+			if wizardErr == nil && x.matches(remote) && eligible {
 				if !firstEntryAllowed(r, read) || cid != conn {
 					issue("flow.first_entry_conflict", "error", n.Name+" · проверьте подключение и права управления нодой и SelfSteal.")
 					continue
@@ -305,10 +408,13 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 					continue
 				}
 				x.Transit = transit
+				x.Direct = direct
 				msg := "Flow отключит тестовый Shadowsocks на 1234 на этой ноде и назначит профиль выхода. Профиль Primary и сайт сохранятся."
 				if cdn {
 					x.CDN = true
 					msg = "Flow заменит тестовый вход Primary локальным XHTTP на 127.0.0.1:9003. HTTPS останется в Nginx."
+				} else if direct.present() && !x.movesSite(in) {
+					msg = "Flow заменит тестовый вход на 1234 только на этой ноде. Прямой вход " + firstListenerLabel(in) + ". Профиль Primary сохранится."
 				} else if !transit {
 					if x.Version == "" {
 						issue("flow.first_entry_conflict", "error", n.Name+" · установите SelfSteal с действующим сертификатом перед первым входом REALITY.")
@@ -319,7 +425,7 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 						issue("flow.first_entry_conflict", "error", n.Name+" · "+e.Error())
 						continue
 					}
-					msg = "Flow заменит тестовый Shadowsocks на 1234 входом VLESS на TCP/443. Профиль Primary сохранится. Для SelfSteal останутся HTTP на 80 и локальный HTTPS на 127.0.0.1:8443."
+					msg = "Flow заменит тестовый Shadowsocks на 1234 входом " + firstListenerLabel(in) + ". Профиль Primary сохранится. Для SelfSteal останутся HTTP на 80 и локальный HTTPS на 127.0.0.1:8443."
 				}
 				if p.FirstEntries == nil {
 					p.FirstEntries = map[string]firstEntry{}

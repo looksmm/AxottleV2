@@ -82,9 +82,27 @@ func TestWizardStarterSafety(t *testing.T) {
 }
 
 func TestFlowSiteApply(t *testing.T) {
-	for _, mode := range []string{"ok", "refused", "drift", "stage failed"} {
+	for _, mode := range []string{"ok", "refused", "drift", "stage failed", "tls", "tls-free", "tls-refused", "tls-occupied"} {
 		t.Run(mode, func(t *testing.T) {
 			x, meta, n, old, config := starterFixture()
+			port := 443
+			if strings.HasPrefix(mode, "tls") {
+				p := readPalette(t, swedenFixture(), "compiled")
+				in := cloneMap(sliceAny(p.Profiles[0].Body["inbounds"])[0])
+				meta.Domain = "se.example.org"
+				if mode == "tls-free" || mode == "tls-occupied" {
+					x.Site = flowSiteState{}
+					port = 9443
+					in["port"] = port
+				}
+				in["tag"] = "entry-test"
+				ensureEntryInboundCredentials(in, nil)
+				x.Direct = directSignature(in, meta)
+				if !x.Direct.present() {
+					t.Fatal("empty signature")
+				}
+				config["inbounds"] = []any{in}
+			}
 			g := &profileGuard{node: n, starter: &x, meta: meta}
 			var steps []string
 			var patched, created bool
@@ -115,7 +133,7 @@ func TestFlowSiteApply(t *testing.T) {
 					if json.NewDecoder(r.Body).Decode(&body) != nil || body.ConfigProfile.ActiveConfigProfileUUID != "fresh" || fmt.Sprint(body.ConfigProfile.ActiveInbounds) != "[new]" {
 						t.Error("wrong patch")
 					}
-					if mode == "refused" {
+					if mode == "refused" || mode == "tls-refused" {
 						w.WriteHeader(409)
 						return
 					}
@@ -145,7 +163,7 @@ func TestFlowSiteApply(t *testing.T) {
 					if patched {
 						owners = append(owners, map[string]any{"process": "xray"})
 					}
-					v = map[string]any{"targets": []any{map[string]any{"port": 443, "protocol": "tcp", "supported": true, "free": !patched, "owners": owners}}}
+					v = map[string]any{"targets": []any{map[string]any{"port": port, "protocol": "tcp", "supported": true, "free": !patched && mode != "tls-occupied", "owners": owners}}}
 				} else {
 					if kind != "webserver.config" || !agenttasks.IsFlowSite(r.Context()) {
 						t.Fatal("wrong task")
@@ -168,10 +186,12 @@ func TestFlowSiteApply(t *testing.T) {
 			}
 			req := httptest.NewRequest("POST", "/apply", nil)
 			_, e := s.saveEntryProfile(req, nil, rw, g, "axottle-entry-test", config, "entry-test")
-			if (mode == "ok") != (e == nil) || patched != (mode == "ok") {
+			success := mode == "ok" || mode == "tls" || mode == "tls-free"
+			if success != (e == nil) || patched != success {
 				t.Fatalf("err %v patched %v", e, patched)
 			}
 			want := map[string]string{"ok": "[flow_stage flow_release]", "refused": "[flow_stage flow_release flow_check flow_restore]", "drift": "[flow_stage]", "stage failed": "[flow_stage]"}
+			want["tls"], want["tls-refused"], want["tls-free"], want["tls-occupied"] = want["ok"], want["refused"], "[]", "[]"
 			if fmt.Sprint(steps) != want[mode] {
 				t.Fatalf("%v %v", steps, e)
 			}

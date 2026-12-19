@@ -13,14 +13,14 @@ import { Operations, useProjectAPI } from '@/components/new/operations/host';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { nodeRow, percent } from '@/components/new/workspace/node-model.mjs';
 import { NodeHeader, Host, sections } from './node-header';
+import { Tasks, TaskLink, InstallStatus } from './tasks';
 import { CDNCheck } from './cdn-check';
 import { Overview, Panel } from './overview';
-import { tabName } from './detail-model.mjs';
+import { tabName, siteDelay, siteWait } from './detail-model.mjs';
 import s from './detail.module.css';
 const Relay = createRelayService({ Button, Input, Field, Modal, Select, useLocale: useI18n });
 const path = {
   warp: 'agent/tasks',
-  tasks: 'agent/tasks',
   domains: 'domains',
   services: 'agent/services?view=current',
   network: 'network',
@@ -43,6 +43,8 @@ function NodePage({ project, id, can }) {
     [error, fail] = useState(''),
     [busy, lock] = useState(false),
     [note, report] = useState(''),
+    [task, linkTask] = useState(''),
+    [observed, observe] = useState(0),
     [template, select] = useState(''),
     [refresh, reload] = useState(0);
   const cdn = node?.domain_config?.yandex_cdn;
@@ -50,7 +52,9 @@ function NodePage({ project, id, can }) {
   const edit = can('nodes.operate');
   const canView = can('connection_units.view');
   const items = sections(can, node);
-  const active = items.some(([k]) => k === tab) ? tab : 'overview';
+  // A direct relay link must wait for node_type before mounting the fallback
+  // dashboard. The relay component still requires the loaded, authorized tab.
+  const active = (!node && tab === 'relay') || items.some(([k]) => k === tab) ? tab : 'overview';
   const dashboard = ['overview', 'metrics', 'events'].includes(active);
   const templates = can('selfsteal.manage');
   const current = node ? nodeRow(node, canView) : null;
@@ -58,6 +62,8 @@ function NodePage({ project, id, can }) {
     function back() {
       set(null);
       report('');
+      linkTask('');
+      reload((i) => i + 1);
       setTab(tabName(location.search));
     }
     window.addEventListener('popstate', back);
@@ -66,6 +72,8 @@ function NodePage({ project, id, can }) {
   function go(key) {
     if (key === active) return;
     const url = new URL(location.href);
+    linkTask('');
+    url.searchParams.delete('task');
     url.searchParams.set('tab', key);
     window.history.pushState(null, '', url);
     set(null);
@@ -77,7 +85,8 @@ function NodePage({ project, id, can }) {
   }
   useEffect(() => {
     let live = true,
-      timer;
+      timer,
+      failures = 0;
     fail('');
     set(null);
     async function read() {
@@ -94,18 +103,26 @@ function NodePage({ project, id, can }) {
           const catalog = await api.get('/decoy/templates');
           if (!live) return;
           r.templates = (catalog.templates || []).filter((t) => ['active', 'available'].includes(t.status));
-          if (r.deployment?.deploy_status === 'installing') timer = setTimeout(read, 4000);
+        }
+        if (active === 'site') {
+          observe(Date.now());
+          failures = 0;
+          if (r.deployment?.deploy_status === 'installing') {
+            timer = setTimeout(read, siteDelay(r.deployment));
+          }
         }
         if (!live) return;
         fail('');
         set(r);
-        if (
-          ['tasks', 'warp'].includes(active) &&
-          r.tasks?.some((t) => ['pending', 'running', 'leased'].includes(t.status))
-        )
+        if (active === 'warp' && r.tasks?.some((t) => ['pending', 'running', 'leased'].includes(t.status)))
           timer = setTimeout(read, 5000);
       } catch (e) {
         if (live) {
+          if (active === 'site' && ![401, 403, 404].includes(e.status)) {
+            fail('Не удалось обновить состояние сайта. ' + e.message);
+            if (++failures <= 5) timer = setTimeout(read, Math.min(30000, 4000 * failures));
+            return;
+          }
           if (!header) show(null);
           set(null);
           fail(e.message);
@@ -123,12 +140,14 @@ function NodePage({ project, id, can }) {
   async function send(action, body, title, method = 'post') {
     if (busy || !confirm(title + ' · ' + node.name + '?')) return;
     lock(true);
+    linkTask('');
     fail('');
     report('');
     try {
       const r = await api[method](base + '/' + action, body);
       if (action === 'selfsteal' && r?.ok !== false) select('');
       if (r?.ok === false) throw Error(r.error || 'Проверка не пройдена');
+      linkTask(r?.task_id || '');
       report(
         action.endsWith('/certificate/inspect')
           ? 'Сертификат проверен.'
@@ -138,6 +157,7 @@ function NodePage({ project, id, can }) {
       );
       reload((i) => i + 1);
     } catch (e) {
+      linkTask(e.task_id || '');
       fail(e.message);
     } finally {
       lock(false);
@@ -171,6 +191,11 @@ function NodePage({ project, id, can }) {
       />
       <div className={s.content}>
         {error && <p role="alert">{error}</p>}
+        {task && <TaskLink node={id} id={task} />}
+        {active === 'overview' && node?.management_mode === 'axottle_managed' && (
+          <InstallStatus api={api} base={base} node={id} />
+        )}
+        {active === 'tasks' && data && <Tasks key={refresh} api={api} base={base} node={id} />}
         {note && <p role="status">{note}</p>}
         {dashboard ? (
           <Overview
@@ -208,7 +233,22 @@ function NodePage({ project, id, can }) {
           ) : (
             <Card>Проверки доступны для активных управляемых нод.</Card>
           ))}
-        {data && active === 'relay' && <Relay project={project} nodeId={id} />}
+        {data &&
+          active === 'relay' &&
+          (current.relay && node.status === 'active' ? (
+            <Relay project={project} nodeId={id} />
+          ) : (
+            <Card className="space-y-2">
+              <strong>{node.status === 'active' ? 'Пара ещё не настроена' : 'Нода отключена'}</strong>
+              <p>
+                Проверьте журнал установки. Для новой пары выберите ретранслятор и целевую ноду в мастере
+                установки по SSH.
+              </p>
+              <a className="underline" href="/new/nodes">
+                К мастеру установки
+              </a>
+            </Card>
+          ))}
         {data && active === 'services' && <Services {...{ api, base, edit, busy, send }} />}
         {data && active === 'warp' && <Warp {...{ node, edit, busy, send }} tasks={data.tasks || []} />}
         {data && active === 'site' && (
@@ -223,12 +263,29 @@ function NodePage({ project, id, can }) {
               {data.deployment?.template?.name && data.deployment.deploy_status !== 'installing'
                 ? data.deployment.template.name + ' · '
                 : ''}
-              {{ deployed: 'Сайт установлен', installing: 'Устанавливаем сайт…', failed: 'Ошибка установки' }[
-                data.deployment?.deploy_status
-              ] ||
+              {{
+                deployed: 'Сайт установлен',
+                installing:
+                  data.deployment && siteDelay(data.deployment) === 30000
+                    ? 'Нет подтверждения установки'
+                    : 'Устанавливаем сайт…',
+                failed: 'Ошибка установки',
+              }[data.deployment?.deploy_status] ||
                 data.deployment?.deploy_status ||
                 'Сайт не установлен'}
             </p>
+            {data.deployment?.deploy_status === 'installing' && (
+              <>
+                <p>
+                  {siteWait(data.deployment)} · Данные обновлены{' '}
+                  {new Date(observed).toLocaleTimeString('ru-RU')}
+                </p>
+                <Button variant="outline" type="button" onClick={retry}>
+                  Проверить состояние сайта
+                </Button>
+              </>
+            )}
+            {data.deployment && <TaskLink node={id} id={data.deployment.metadata?.last_task_id} />}
             {data.validation?.reasons?.map((r, i) => (
               <p key={i}>{r.message}</p>
             ))}
@@ -280,7 +337,7 @@ function NodePage({ project, id, can }) {
             )}
           </Card>
         )}
-        {data && ['services', 'domains', 'tasks'].includes(active) && (
+        {data && ['services', 'domains'].includes(active) && (
           <>
             {!Object.keys(data[active] || {}).length && <p>Записей пока нет</p>}
             {(Array.isArray(data[active]) ? data[active] : Object.values(data[active] || {})).map((r, i) => (

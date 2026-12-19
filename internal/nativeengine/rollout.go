@@ -107,33 +107,21 @@ func (a *APIPlane) createRollout(w http.ResponseWriter, r *http.Request) {
 		Status: "canary", Parallel: input.Parallel, Canary: input.Canary, Stop: input.Stop,
 		Created: now, Updated: now, Creator: op.Username,
 	}
-	type registration struct{ ID, Prefix, Name, Version string }
-	registrations := map[string]registration{}
-	rows, err := a.db.QueryContext(ctx, `SELECT n.id,n.name,g.id,g.auth_token_prefix,g.agent_version FROM nodes n JOIN agents g ON g.node_id=n.id
- WHERE n.id=ANY($1::text[]) AND n.project_id=$2 AND n.status<>'removed' AND g.status='online' AND g.last_heartbeat_at>now()-interval '3 minutes'`, input.NodeIDs, pid)
+	registrations, err := a.rolloutCandidates(ctx, pid, input.NodeIDs, version)
 	if err != nil {
 		storageFailure(w)
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var node string
-		var g registration
-		if err := rows.Scan(&node, &g.Name, &g.ID, &g.Prefix, &g.Version); err != nil {
-			storageFailure(w)
+	for _, id := range input.NodeIDs {
+		g, ok := registrations[id]
+		if !ok || g.Reason != "" && g.Reason != "already_current" {
+			msg := "Нода недоступна в этом проекте"
+			if ok {
+				msg = g.Name + " · " + g.Message
+			}
+			writeJSON(w, 409, map[string]string{"error": msg, "node_id": id, "code": "rollout.ineligible", "action": "refresh"})
 			return
 		}
-		if forkAgentVersion.MatchString(g.Version) {
-			registrations[node] = g
-		}
-	}
-	if rows.Err() != nil {
-		storageFailure(w)
-		return
-	}
-	if len(registrations) != len(input.NodeIDs) {
-		writeJSON(w, 409, map[string]string{"error": "every selected node must have an online fork Agent in this project"})
-		return
 	}
 	for i, id := range input.NodeIDs {
 		g := registrations[id]
@@ -146,7 +134,7 @@ func (a *APIPlane) createRollout(w http.ResponseWriter, r *http.Request) {
 		} else {
 			n.Enrollment, err = a.RolloutPolicy.RegisterRollout(pid, id, g.ID, g.Prefix)
 			if err != nil {
-				writeJSON(w, 409, map[string]string{"error": "agent schedule unavailable or already managed", "node_id": id})
+				writeJSON(w, 409, map[string]string{"error": g.Name + " · Планировщик недоступен или обновление уже запланировано", "node_id": id})
 				return
 			}
 		}
@@ -357,4 +345,79 @@ func (a *APIPlane) listRollouts(ctx context.Context, project string) ([]map[stri
 		items = append(items, j.view())
 	}
 	return items, rows.Err()
+}
+
+// Both the preview and the final admission check use the database clock.
+// Credentials are only used internally for registration, never in the preview.
+type rolloutCandidate struct {
+	ID, Prefix, Name, Version, Status, Reason, Message string
+	Heartbeat                                          sql.NullTime
+}
+
+func (g *rolloutCandidate) qualify(fresh bool, target string) {
+	switch {
+	case g.ID == "":
+		g.Reason, g.Message = "missing", "Агент отсутствует"
+	case g.Status != "online":
+		g.Reason, g.Message = "offline", "Агент не в сети"
+	case !fresh:
+		g.Reason, g.Message = "stale", "Нет подтверждения связи за 3 минуты"
+	case !forkAgentVersion.MatchString(g.Version):
+		g.Reason, g.Message = "unsupported", "Неподдерживаемая версия агента"
+	case target == "":
+		g.Reason, g.Message = "unavailable", "Нет подписанной сборки"
+	case g.Version == target:
+		g.Reason, g.Message = "already_current", "Актуальная версия"
+	default:
+		g.Reason, g.Message = "", ""
+	}
+}
+func (a *APIPlane) rolloutCandidates(ctx context.Context, pid string, ids []string, target string) (map[string]rolloutCandidate, error) {
+	rows, err := a.db.QueryContext(ctx, `SELECT n.id,n.name,coalesce(g.id,''),coalesce(g.auth_token_prefix,''),coalesce(g.agent_version,''),
+    coalesce(g.status,''),g.last_heartbeat_at,coalesce(g.last_heartbeat_at>now()-interval '3 minutes',false)
+    FROM nodes n LEFT JOIN agents g ON g.node_id=n.id AND g.role='node'
+    WHERE n.project_id=$1 AND n.status<>'removed' AND ($2::text[] IS NULL OR n.id=ANY($2::text[]))`, pid, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]rolloutCandidate{}
+	for rows.Next() {
+		var id string
+		var g rolloutCandidate
+		var fresh bool
+		if err := rows.Scan(&id, &g.Name, &g.ID, &g.Prefix, &g.Version, &g.Status, &g.Heartbeat, &fresh); err != nil {
+			return nil, err
+		}
+		g.qualify(fresh, target)
+		out[id] = g
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if a.RolloutPolicy != nil {
+		for id, g := range out {
+			if g.Reason != "" {
+				continue
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			g.Reason = a.RolloutPolicy.CheckRollout(pid, id, g.ID, g.Prefix)
+			switch g.Reason {
+			case "":
+				continue
+			case "registration":
+				g.Message = "Проверьте регистрацию агента"
+			case "auto_update":
+				g.Message = "У агента включено отдельное автообновление"
+			case "scheduled":
+				g.Message = "Для агента уже назначено обновление"
+			default:
+				g.Message = "Не удалось проверить настройки обновления"
+			}
+			out[id] = g
+		}
+	}
+	return out, nil
 }

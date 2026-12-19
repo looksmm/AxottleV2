@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ type entryBinding struct {
 }
 
 type flow struct {
+	previous                                                    int
 	entries, exits                                              []entryBinding
 	id, version, node, host, profile, inbound, address          string
 	port                                                        int
@@ -38,7 +40,11 @@ const scope = ` FROM connection_bundles b
 
 func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) {
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT b.id,b.active_version_id,n.node_id,r.resource_id,r.metadata_json->>'profile_uuid',r.metadata_json->>'inbound_uuid',
- r.metadata_json->>'address',r.metadata_json->>'port',c.id,c.api_url,c.api_token_encrypted,u.squad_uuid,u.squad_name,u.user_username,u.subscription_uuid`+scope+` ORDER BY b.id,r.resource_id`, project)
+ r.metadata_json->>'address',r.metadata_json->>'port',c.id,c.api_url,c.api_token_encrypted,u.squad_uuid,u.squad_name,u.user_username,u.subscription_uuid,
+ coalesce((SELECT CASE WHEN h.components_json->>'expected_paths' ~ '^[1-9][0-9]?$' THEN (h.components_json->>'expected_paths')::int
+ WHEN jsonb_typeof(h.components_json->'entry_checks')='array' AND h.overall_status='healthy' THEN jsonb_array_length(h.components_json->'entry_checks') END
+ FROM health_unit_status h WHERE h.connection_unit_id=b.id AND h.components_json->>'source'='axottle_xray'
+ AND h.components_json->>'active_revision'=b.active_version_id),0)`+scope+` ORDER BY b.id,r.resource_id`, project)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +52,7 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 	var flows []flow
 	for rows.Next() {
 		var f flow
-		if err := rows.Scan(&f.id, &f.version, &f.node, &f.host, &f.profile, &f.inbound, &f.address, &f.port, &f.connection, &f.base, &f.stored, &f.squad, &f.squadName, &f.username, &f.short); err != nil {
+		if err := rows.Scan(&f.id, &f.version, &f.node, &f.host, &f.profile, &f.inbound, &f.address, &f.port, &f.connection, &f.base, &f.stored, &f.squad, &f.squadName, &f.username, &f.short, &f.previous); err != nil {
 			return nil, err
 		}
 		flows = append(flows, f)
@@ -114,6 +120,33 @@ func inventory(ctx context.Context, db *sql.DB, project string) ([]flow, error) 
 	return flows, entries.Err()
 }
 
+type catalogResult struct {
+	c       *catalog
+	problem string
+}
+type catalogCache map[string]catalogResult
+
+func (cache catalogCache) resolve(ctx context.Context, f flow, tokenFor func(context.Context, string, string) (string, error), open func(context.Context, flow, string) (*catalog, string)) (catalogResult, error) {
+	if ctx.Err() != nil {
+		return catalogResult{}, ctx.Err()
+	}
+	if v, ok := cache[f.connection]; ok {
+		return v, nil
+	}
+	var v catalogResult
+	token, err := tokenFor(ctx, f.connection, f.stored)
+	if err != nil || strings.TrimSpace(token) == "" {
+		v.problem = "connection_token"
+	} else {
+		v.c, v.problem = open(ctx, f, token)
+	}
+	if ctx.Err() != nil {
+		return catalogResult{}, ctx.Err()
+	}
+	cache[f.connection] = v
+	return v, nil
+}
+
 func Run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, binary string, dry bool) error {
 	return run(ctx, db, vault, project, binary, dry, 15*time.Minute, &healthpolicy.Runtime{})
 }
@@ -126,26 +159,21 @@ func run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, b
 		return errors.New("cannot read probe scope")
 	}
 	fmt.Printf("flows=%d dry_run=%t\n", len(flows), dry)
-	catalogs := map[string]*catalog{}
-	problems := map[string]string{}
+	catalogs := catalogCache{}
 	var incomplete bool
 	for index, f := range flows {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		started := time.Now()
-		c, seen := catalogs[f.connection]
-		if !seen {
-			token, err := vault.RemnawaveToken(ctx, f.connection, f.stored)
-			if err != nil {
-				return errors.New("cannot load probe connection")
-			}
-			c, problems[f.connection] = openCatalog(ctx, f, token)
-			catalogs[f.connection] = c
+		resolved, err := catalogs.resolve(ctx, f, vault.RemnawaveToken, openCatalog)
+		if err != nil {
+			return err
 		}
+		c := resolved.c
 		var p plan
 		if c == nil {
-			p.routes = []route{{name: "entry", problem: problems[f.connection]}}
+			p.routes = []route{{name: "connection", problem: resolved.problem}}
 		} else {
 			p = c.selectRoutes(ctx, f)
 		}
@@ -155,7 +183,21 @@ func run(ctx context.Context, db *sql.DB, vault *secretstore.Service, project, b
 		sem := make(chan struct{}, 3)
 		for i, r := range p.routes {
 			sem <- struct{}{}
-			wg.Go(func() { defer func() { <-sem }(); results[i] = check(ctx, binary, r, &sites); results[i].node = r.node })
+			wg.Go(func() {
+				defer func() { <-sem }()
+				results[i] = check(ctx, binary, r, &sites)
+				results[i].node = r.node
+				switch {
+				case r.name == "template" || r.name == "connection":
+					results[i].Kind = r.name
+				case r.ws != nil:
+					results[i].Kind = "websocket"
+				case r.cdnPath != "":
+					results[i].Kind = "cdn"
+				default:
+					results[i].Kind = "tunnel"
+				}
+			})
 		}
 		wg.Wait()
 		if ctx.Err() != nil {
@@ -215,6 +257,33 @@ func summarize(results []result) (string, map[string]int) {
 	}
 }
 
+func coverage(results []result, previous int) (expected int, known bool) {
+	for _, r := range results {
+		if r.Kind == "connection" || r.Kind == "template" || r.Code == "route_missing" || r.Code == "too_many" || r.Name == "entry" && r.Status == "unknown" {
+			return previous, false
+		}
+	}
+	return len(results), true
+}
+func historyDetail(f flow, res result, expected int, known bool, checked int) []byte {
+	source := "entry_fallback"
+	if res.node != "" {
+		source = "route_binding"
+	}
+	d := map[string]any{"source": "axottle_xray", "active_revision": f.version, "path": res.Name, "check_kind": res.Kind, "node_source": source, "paths_known": known, "checked_paths": checked}
+	if expected > 0 {
+		d["expected_paths"] = expected
+	}
+	if res.Timing != nil {
+		d["timing"] = res.Timing
+	}
+	if res.SiteHTTP != 0 {
+		d["site_http"] = res.SiteHTTP
+	}
+	detail, _ := json.Marshal(d)
+	return detail
+}
+
 func record(ctx context.Context, db *sql.DB, project string, f flow, started time.Time, results []result, direct int, overall string, counts map[string]int, ttl time.Duration) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -229,15 +298,16 @@ func record(ctx context.Context, db *sql.DB, project string, f flow, started tim
 	if err != nil || !valid {
 		return err
 	}
+	expected, known := coverage(results, f.previous)
 	for _, res := range results {
-		detail, _ := json.Marshal(map[string]string{"source": "axottle_xray", "active_revision": f.version, "path": res.Name})
+		detail := historyDetail(f, res, expected, known, counts["healthy"]+counts["critical"])
 		_, err = tx.ExecContext(ctx, `INSERT INTO synthetic_probes(connection_unit_id,node_id,probe_level,probe_type,target,status,latency_ms,error_code,details_json,checked_at)
  VALUES($1,$2,'level_4_route_synthetic_probe','connection_path',$3,$4,nullif($5::int,0),$6,$7,$8)`, f.id, first(res.node, f.node), target, res.Status, res.Latency, res.Code, detail, started)
 		if err != nil {
 			return err
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"source": "axottle_xray", "active_revision": f.version, "ttl_seconds": int(ttl.Seconds()), "routes": counts, "entry_checks": results, "direct_paths": direct, "direct_excluded": 0})
+	payload, _ := json.Marshal(map[string]any{"source": "axottle_xray", "active_revision": f.version, "ttl_seconds": int(ttl.Seconds()), "routes": counts, "expected_paths": expected, "paths_known": known, "entry_checks": results, "direct_paths": direct, "direct_excluded": 0})
 	cause, message := "", ""
 	if counts["critical"] > 0 {
 		cause, message = "tunnel_https", "Проверка HTTPS через Xray не прошла."

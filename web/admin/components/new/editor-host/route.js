@@ -25,7 +25,76 @@ function createEditorRoute({ React, Button, Modal, Input }) {
           setQuestion({ message, action, verify, danger });
         });
       };
+      // Project changes and Next links can unmount the element without
+      // beforeunload. Keep the form in memory until the operator agrees.
+      const current = location.href;
+      const savedState = history.state;
+      const index = window.navigation?.currentEntry?.index;
+      let leaving = false;
+      const dirty = () => !leaving && host.isConnected && !!(host.dirty || host.saving);
+      const warning = 'На странице есть несохранённые изменения. При выходе они будут потеряны.';
+      const proceed = async (resume) => {
+        if (await host.confirmAction(warning, 'Уйти без сохранения', '', true)) {
+          leaving = true;
+          resume();
+          setTimeout(() => {
+            leaving = false;
+          }, 0);
+        }
+      };
+      function click(e) {
+        if (
+          !dirty() ||
+          e.defaultPrevented ||
+          e.button !== 0 ||
+          e.ctrlKey ||
+          e.metaKey ||
+          e.shiftKey ||
+          e.altKey
+        )
+          return;
+        const link = e.target.closest?.('a[href]');
+        if (
+          !link ||
+          link.hasAttribute('download') ||
+          (link.target && link.target !== '_self') ||
+          link.origin !== location.origin ||
+          (link.pathname === location.pathname && link.search === location.search)
+        )
+          return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void proceed(() => {
+          if (link.isConnected) link.click();
+        });
+      }
+      function change(e) {
+        if (!dirty()) return;
+        e.preventDefault();
+        void proceed(e.detail);
+      }
+      function unload(e) {
+        if (!dirty()) return;
+        e.preventDefault();
+        e.returnValue = '';
+      }
+      function back(e) {
+        if (!dirty() || location.pathname === new URL(current).pathname) return;
+        if (window.confirm(warning)) return;
+        e.stopImmediatePropagation();
+        const pos = window.navigation?.currentEntry?.index;
+        if (Number.isInteger(index) && Number.isInteger(pos) && index !== pos) history.go(index - pos);
+        else history.pushState(savedState, '', current);
+      }
+      document.addEventListener('click', click, true);
+      window.addEventListener('axottle:leave-editor', change);
+      window.addEventListener('beforeunload', unload);
+      window.addEventListener('popstate', back, true);
       return () => {
+        document.removeEventListener('click', click, true);
+        window.removeEventListener('axottle:leave-editor', change);
+        window.removeEventListener('beforeunload', unload);
+        window.removeEventListener('popstate', back, true);
         delete host.confirmAction;
         pending.current?.(false);
         pending.current = null;
@@ -46,7 +115,11 @@ function createEditorRoute({ React, Button, Modal, Input }) {
             footer: h(
               React.Fragment,
               null,
-              h(Button, { variant: 'outline', onClick: () => finish(false) }, 'Отмена'),
+              h(
+                Button,
+                { variant: 'outline', onClick: () => finish(false) },
+                question.action === 'Уйти без сохранения' ? 'Остаться' : 'Отмена',
+              ),
               h(
                 Button,
                 {

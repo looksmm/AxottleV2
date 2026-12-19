@@ -26,6 +26,12 @@ type problem struct {
 func (e problem) Error() string       { return e.msg }
 func fail(code int, msg string) error { return problem{code, msg} }
 
+// TimeoutError exposes the failure class without retaining the request URL.
+type TimeoutError struct{ problem }
+
+func (e TimeoutError) Unwrap() error { return e.problem }
+func (e TimeoutError) Timeout() bool { return true }
+
 type upstreamResponseError struct {
 	status    int
 	operation string
@@ -101,6 +107,10 @@ func (a upstream) call(ctx context.Context, method, path string, payload, result
 	}
 	res, err := client.Do(req)
 	if err != nil {
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return TimeoutError{problem{502, "Превышено время ожидания Remnawave."}}
+		}
 		return fail(502, "Remnawave не ответил. Обновите состояние точки перед повтором.")
 	}
 	defer res.Body.Close()

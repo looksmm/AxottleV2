@@ -207,3 +207,24 @@ export function timeline(events, health, id) {
   }
   return items.filter((e) => Number.isFinite(e.at)).sort((a, b) => b.at - a.at);
 }
+
+function siteAge(site, now) {
+  const start = Date.parse(site.metadata?.last_install_scheduled_at || site.updated_at || site.created_at);
+  return Number.isFinite(start) ? Math.max(0, now - start) : null;
+}
+export function siteDelay(site, now = Date.now()) {
+  const age = siteAge(site, now);
+  return age === null || age >= 720000 ? 30000 : age >= 120000 ? 12000 : 4000;
+}
+export function siteWait(site, now = Date.now()) {
+  const age = siteAge(site, now);
+  if (age === null) return 'Нет времени старта. Проверьте задачу агента';
+  return (
+    (age >= 720000 ? 'Подтверждение задерживается. Откройте задачу агента' : 'Ожидаем подтверждения агента') +
+    ' · ' +
+    Math.floor(age / 60000) +
+    ' мин ' +
+    (Math.floor(age / 1000) % 60) +
+    ' с'
+  );
+}

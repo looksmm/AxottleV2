@@ -104,7 +104,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 	}
 	defer rows.Close()
 	units, flows := []map[string]any{}, []map[string]any{}
-	total, healthy := 0, 0
+	total, healthy, catalogHealthy := 0, 0, 0
 	for rows.Next() {
 		var id, name, status, work, active, draft, overall string
 		var applied, matched, measured, stages, singles, samples int
@@ -123,7 +123,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 		switch overall {
 		case "healthy", "ok":
 			state = "ok"
-			healthy++
+			catalogHealthy++
 		case "critical", "down":
 			state = "critical"
 		case "degraded", "warning":
@@ -239,6 +239,11 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 		}
 		units = append(units, item)
 		if active != "" && status != "archived" && work != "archived" {
+			// totals covers exactly the returned live flows. The catalog also
+			// includes archived rows and drafts with retained observations.
+			if state == "ok" {
+				healthy++
+			}
 			total += applied
 			metrics += measured
 			flows = append(flows, item)
@@ -252,5 +257,5 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, 200, map[string]any{"generated_at": now, "checked_at": now, "flows": flows, "units": units, "items": units, "routes": []any{}, "samples": []any{},
 		"totals":  map[string]any{"flows": len(flows), "applied_nodes": total, "fresh_metric_nodes": metrics, "healthy": healthy},
-		"summary": map[string]any{"units_total": len(units), "units_healthy": healthy, "open_incidents": incidents}})
+		"summary": map[string]any{"units_total": len(units), "units_healthy": catalogHealthy, "open_incidents": incidents}})
 }

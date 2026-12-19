@@ -1,6 +1,7 @@
 package flowconfig
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -53,4 +54,12 @@ func ConfigureXHTTPPing(inbound map[string]any, disabled bool) {
 	}
 	params["SendPingTimeout"] = int64(60 * time.Second)
 	params["PingTimeout"] = int64(30 * time.Second)
+}
+
+// DirectXHTTP binds the HTTP authority and TLS identity to the node domain.
+// CDN origins use a separate listener and a different TLS endpoint.
+func DirectXHTTP(domain, host, sni, path, mode string) bool {
+	return WebDomain(strings.ToLower(domain)) && (host == "" || strings.EqualFold(host, domain)) &&
+		(sni == "" || strings.EqualFold(sni, domain)) && validHTTPPath(path) &&
+		slices.Contains([]string{"auto", "packet-up", "stream-up", "stream-one"}, mode)
 }

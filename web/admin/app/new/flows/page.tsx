@@ -5,6 +5,7 @@ import { Card } from "@/components/new/card";
 import { PageHeader } from "@/components/new/feedback";
 import { FormField, Input } from "@/components/new/input";
 import { request } from "@/lib/api";
+import { usePresentation } from "@/lib/presentation";
 import { useSession, useText } from "@/lib/state";
 
 import { FlowPools } from "./pools";
@@ -12,7 +13,21 @@ import {BridgeConnection,BridgeCheck} from "./bridge";
 
 type Flow = { revisions:number[]; restored_active?:number; bridge_host?: string; id: string; name: string; revision: number; blocks: number; edges: number; saved_at: string };
 export default function Flows() {
-  const { project } = useSession(), t = useText();
+  const { project, can } = useSession(), t = useText();
+  const { state, flow_archives, refresh } = usePresentation();
+  const archives = flow_archives === "enabled";
+  const allowed = can("connection_units.view");
+  useEffect(() => {
+    if (state === "ready" && allowed && !archives) {
+      window.location.replace("/new/connection-units");
+    }
+  }, [state, allowed, archives]);
+  if (state === "error") return <>
+    <p role="alert">{t("Не удалось проверить доступность архива.", "Could not check archive availability.")}</p>
+    <Button onClick={() => void refresh().catch(() => {})}>{t("Повторить", "Retry")}</Button>
+  </>;
+  if (!allowed) return <p>{t("Нет доступа к Flow", "Flow access denied")}</p>;
+  if (state !== "ready" || !archives) return <p role="status">{t("Открываем Flow…", "Opening Flow…")}</p>;
   return project ? <Archive key={project.id} project={project.id} /> : <PageHeader title={t("Выберите проект", "Select a project")} />;
 }
 

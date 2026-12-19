@@ -426,7 +426,7 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	a := auth.AdminFromContext(r.Context())
-	rows, err := s.db.QueryContext(r.Context(), `SELECT id,actor_type,actor_id,action,COALESCE(resource_type,''),COALESCE(resource_id,''),created_at
+	rows, err := s.db.QueryContext(r.Context(), `SELECT id,actor_type,actor_id,action,COALESCE(resource_type,''),COALESCE(resource_id,''),coalesce(resource_name,''),coalesce(summary,''),coalesce(status,''),created_at
 	 FROM audit_log WHERE $1 OR EXISTS(SELECT 1 FROM admins WHERE id=$2 AND global_projects)
 	 OR metadata_json->>'project_id' IN (SELECT project_id FROM admin_projects WHERE admin_id=$2)
 	 ORDER BY id DESC LIMIT 100`, a.IsBootstrapSuperuser, a.ID)
@@ -438,13 +438,13 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	entries := []map[string]any{}
 	for rows.Next() {
 		var id int64
-		var actorType, actorID, action, kind, resource string
+		var actorType, actorID, action, kind, resource, name, summary, status string
 		var created time.Time
-		if err := rows.Scan(&id, &actorType, &actorID, &action, &kind, &resource, &created); err != nil {
+		if err := rows.Scan(&id, &actorType, &actorID, &action, &kind, &resource, &name, &summary, &status, &created); err != nil {
 			failure(w, 500, "audit unavailable")
 			return
 		}
-		entries = append(entries, map[string]any{"id": id, "actor_type": actorType, "actor_id": actorID, "action": action, "resource_type": kind, "resource_id": resource, "created_at": created})
+		entries = append(entries, map[string]any{"id": id, "actor_type": actorType, "actor_id": actorID, "action": action, "resource_type": kind, "resource_id": resource, "resource_name": name, "summary": summary, "status": status, "created_at": created})
 	}
 	if rows.Err() != nil {
 		failure(w, 500, "audit unavailable")

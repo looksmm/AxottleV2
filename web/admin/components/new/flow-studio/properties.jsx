@@ -46,6 +46,8 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
     <Choice title={title} items={items} value={payload[key]} onChange={(v) => set({ [key]: v })} />
   );
   const ids = payload.assigned_node_ids || [];
+  const directTLS = type === 'entry_node' && payload.transport === 'xhttp' && payload.security === 'tls';
+  const tlsDomain = ids.length === 1 && inventory.nodes.find((n) => n.id === ids[0])?.domain;
   const cdn = type === 'entry_node' && payload.cdn_provider === 'yandex';
   const binding = cdn && inventory.nodes.find((n) => n.id === ids[0])?.domain_config?.yandex_cdn;
   const kind = type === 'transit_node' && !pool && payload.node_group_id ? 'pool' : 'nodes';
@@ -76,7 +78,13 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
             'Укажите префикс пути, например /pool. Допустимы латинские буквы, цифры, дефис и подчёркивание.',
           );
       }
-      if (type === 'entry_node' && next.transport === 'ws' && next.protocol !== 'hysteria2' && raw === null) {
+      if (
+        type === 'entry_node' &&
+        !cdn &&
+        next.protocol !== 'hysteria2' &&
+        raw === null &&
+        (next.transport === 'ws' || directTLS)
+      ) {
         const path = next.transport_settings?.path || '/';
         if (
           path.length > 1024 ||
@@ -86,20 +94,42 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
           /[?#%\\\s]/.test(path) ||
           path.split('/').some((v) => v === '.' || v === '..')
         )
-          throw Error('Проверьте путь WebSocket. Укажите путь от / без пробелов и параметров.');
-        const host = next.transport_settings?.host?.trim() || '';
-        const sni = next.tls?.serverName?.trim() || '';
-        if (host && sni && sni.toLowerCase() !== host.toLowerCase())
-          throw Error('Host и SNI должны совпадать с доменом входа.');
-        next = {
-          ...next,
-          security: 'tls',
-          tls: { serverName: sni },
-          flow: '',
-          reality: undefined,
-          protocol_template: undefined,
-          transport_settings: { host, path },
-        };
+          throw Error(
+            'Проверьте путь ' +
+              (directTLS ? 'XHTTP' : 'WebSocket') +
+              '. Укажите путь от / без пробелов и параметров.',
+          );
+        if (directTLS) {
+          if (ids.length > 1) throw Error('Для XHTTP + TLS выберите одну ноду на блок.');
+          next = {
+            ...next,
+            flow: '',
+            protocol_template: undefined,
+            reality: undefined,
+            tls: undefined,
+            node_domain: undefined,
+            transport_settings: {
+              ...next.transport_settings,
+              host: undefined,
+              path,
+              mode: next.transport_settings?.mode || 'auto',
+            },
+          };
+        } else {
+          const host = next.transport_settings?.host?.trim() || '';
+          const sni = next.tls?.serverName?.trim() || '';
+          if (host && sni && sni.toLowerCase() !== host.toLowerCase())
+            throw Error('Host и SNI должны совпадать с доменом входа.');
+          next = {
+            ...next,
+            security: 'tls',
+            tls: { serverName: sni },
+            flow: '',
+            reality: undefined,
+            protocol_template: undefined,
+            transport_settings: { host, path },
+          };
+        }
       }
       if (type === 'entry_node' && next.transport === 'ws' && !next.label) {
         const name = entryCaption({ blockType: type, label: next.name, payload: next }, inventory.nodes);
@@ -260,6 +290,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                               const next = { assigned_node_ids: list };
                               if (
                                 !ws &&
+                                payload.security !== 'tls' &&
                                 e.target.checked &&
                                 list.length === 1 &&
                                 n.domain &&
@@ -451,6 +482,16 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                               </>
                             ) : (
                               choose('security', 'Защита', ['reality', 'tls'])
+                            )}
+                            {directTLS && !cdn && (
+                              <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
+                                {tlsDomain
+                                  ? 'Host и SNI берутся из домена ' +
+                                    tlsDomain +
+                                    '. Проверьте срок действия сертификата.'
+                                  : 'Выберите одну ноду с доменом и действующим сертификатом TLS.'}{' '}
+                                Для прямого выхода соедините этот блок с «Интернетом».
+                              </p>
                             )}
                             {payload.transport === 'xhttp' && (
                               <>

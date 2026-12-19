@@ -605,7 +605,28 @@ func (a *APIPlane) handleListAgentRollouts(w http.ResponseWriter, r *http.Reques
 	if len(list) > 30 {
 		list = list[:30]
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rollouts": list, "items": list})
+	out := map[string]any{"rollouts": list, "items": list, "checked_at": time.Now().UTC()}
+	if r.URL.Query().Get("candidates") == "1" && op.Can("nodes.operate") && op.Can("nodes.view") {
+		version := ""
+		if a.RolloutPolicy != nil {
+			version, _ = a.RolloutPolicy.Release()
+		}
+		candidates, err := a.rolloutCandidates(r.Context(), project, nil, version)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		preview := map[string]any{}
+		for id, g := range candidates {
+			info := map[string]any{"eligible": g.Reason == "", "agent_status": g.Status, "reason": g.Reason, "message": g.Message, "version": g.Version}
+			if g.Heartbeat.Valid {
+				info["last_heartbeat_at"] = g.Heartbeat.Time
+			}
+			preview[id] = info
+		}
+		out["candidates"], out["target_version"] = preview, version
+	}
+	writeJSON(w, 200, out)
 }
 
 func (a *APIPlane) handleGetAgentRollout(w http.ResponseWriter, r *http.Request, rid string) {

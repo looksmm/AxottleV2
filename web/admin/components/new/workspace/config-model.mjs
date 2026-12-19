@@ -46,6 +46,16 @@ export function result(cell) {
   if (!cell) return ['muted', 'Нет данных'];
   const { status, code, freshness } = cell;
   const level = { critical: 'crit', warning: 'warn', ok: 'ok' }[status] || 'muted';
+  if (code === 'capacity_critical' || code === 'capacity_warning') {
+    const name = { cpu: 'CPU', memory: 'Память', disk: 'Диск' }[cell.max_utilization_resource] || 'Ресурсы';
+    return [
+      level,
+      name +
+        (Number.isFinite(cell.max_utilization_percent)
+          ? ' · ' + Math.round(cell.max_utilization_percent) + '%'
+          : ''),
+    ];
+  }
   if (status === 'not_applicable') return ['muted', cellLabels[code] || 'Не требуется'];
   if (level === 'crit' || level === 'warn')
     return [
@@ -85,6 +95,11 @@ function state(flow, ready, cells, members) {
   const fresh = observed?.freshness === 'fresh';
   if ((fresh && observed.status === 'critical') || cells?.tunnel?.status === 'critical')
     return ['crit', 'Сбой'];
+  for (const key of ['capacity', 'certificates', 'regional_reachability', 'resilience']) {
+    const c = cells?.[key];
+    if (c?.status === 'critical' && c.freshness !== 'stale')
+      return ['warn', key === 'capacity' ? result(c)[1] : checks[key] + ' · ' + result(c)[1]];
+  }
   if (
     (fresh && observed.status === 'degraded') ||
     members.some((m) => ['warn', 'crit'].includes(memberState(m)[0])) ||
@@ -107,7 +122,15 @@ function current(byId, flow) {
   const value = byId.get(flow.id);
   return flow.active_version_id && value?.active_version_id === flow.active_version_id ? value : null;
 }
-export function directory(project, flows, pools, verification, analytics) {
+export function directory(
+  project,
+  flows,
+  pools,
+  verification,
+  analytics,
+  now = Date.now(),
+  unavailable = false,
+) {
   const assigned = new Map();
   const inventory = new Map(verification.map((r) => [r.id, r]));
   const health = new Map(analytics.map((r) => [r.flow_id, r]));
@@ -115,7 +138,14 @@ export function directory(project, flows, pools, verification, analytics) {
     .filter((f) => f.project_id === project && f.status !== 'archived' && f.work_state !== 'archived')
     .map((flow) => {
       const ready = current(inventory, flow),
-        cells = current(health, flow);
+        raw = current(health, flow);
+      const expired = Date.parse(raw?.tunnel?.expires_at) <= now;
+      const stale = { status: 'unknown', freshness: 'stale', code: 'tunnel_stale' };
+      const cells = unavailable
+        ? { tunnel: stale }
+        : expired
+          ? { ...raw, tunnel: stale, latency: stale }
+          : raw;
       const members = ready?.members || [];
       const item = {
         ...flow,
@@ -128,7 +158,12 @@ export function directory(project, flows, pools, verification, analytics) {
           !flow.active_version_id ||
           !!flow.state?.desired?.has_unapplied_changes ||
           flow.work_state === 'dirty',
-        statusInfo: state(flow, ready, cells, members),
+        statusInfo: state(
+          unavailable || expired ? { ...flow, state: { ...flow.state, observed: null } } : flow,
+          ready,
+          cells,
+          members,
+        ),
       };
       assigned.set(item.id, item);
       return item;
@@ -177,12 +212,26 @@ export const filters = {
 
 export function tunnelLabel(name) {
   if (name === 'entry') return 'Основной вход';
+  if (name === 'connection') return 'Подключение Remnawave';
   if (name === 'template') return 'Шаблон подписки';
   const match = /^(ai_)?([rd])_([a-z0-9_-]+)$/i.exec(name);
   if (!match) return name || 'Маршрут';
   const [, ai, kind, node] = match;
   const group = kind === 'd' ? 'Прямой выход' : 'Вход';
   return [node.toUpperCase(), ai ? 'AI' : group].join(' · ');
+}
+
+export function traceLabel({ timing, node_source } = {}) {
+  const parts = [];
+  if (node_source === 'entry_fallback') parts.push('Привязка по входу');
+  if (timing?.entry_family === 'ipv4') parts.push('Вход IPv4');
+  if (timing?.entry_family === 'ipv6') parts.push('Вход IPv6');
+  for (const [phase, label] of [['connect', 'Локальный Xray'], ['tls', 'TLS в туннеле'], ['response', 'Ответ']]) {
+    const ms = timing?.[phase + '_ms'];
+    if (Number.isSafeInteger(ms) && ms >= 0)
+      parts.push(label + ' ' + ms + ' мс' + (timing.phase === phase ? ' (обрыв)' : ''));
+  }
+  return parts.join(' · ');
 }
 
 export function siteLabel(status) {

@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-const directDeliveryVersion = 17
+const directDeliveryVersion = 18
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -854,7 +854,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			continue
 		}
 		if wantsHysteria(eb.Data) {
-			if len(activeNids) != 1 || len(nids) != 1 || !hyEntryOnly(in, len(entryBlocks), eb.ID) {
+			if len(activeNids) != 1 || len(nids) != 1 || !singleEntryToInternet(in, len(entryBlocks), eb.ID) {
 				issues = append(issues, protocolIssue(eb.ID, "Для Hysteria2 выберите одну входную ноду с прямым выходом в интернет. Каскадная выдача с VLESS Route несовместима с этим входом."))
 				continue
 			}
@@ -878,6 +878,13 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			if cdn {
 				if err := configureCDN(&palette.plan, in.Nodes[activeNids[0]], eb, inb); err != nil {
 					issues = append(issues, protocolIssue(eb.ID, err.Error()))
+					continue
+				}
+			}
+			if ss, ws := wsStream(inb); !ws && ss["security"] == "tls" && (isXHTTPTLS(inb) || singleEntryToInternet(in, len(entryBlocks), eb.ID)) {
+				id := activeNids[0]
+				if e := configurePublicTLS(inb, eb.Data, in.Nodes[id], len(nids), len(palette.plan.Fronts[id])); e != nil {
+					issues = append(issues, protocolIssue(eb.ID, e.Error()))
 					continue
 				}
 			}

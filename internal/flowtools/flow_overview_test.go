@@ -72,6 +72,29 @@ func TestFlowOverview(t *testing.T) {
 	if err := json.Unmarshal([]byte(call("GET", "health/connection-units/analytics", 200, `"p95_latency_ms":87`, `"code":"capacity_warning"`, `"code":"pool_ok"`, `"healthy_runtime_members":1`)), &summary); err != nil || len(summary.Flows) != 2 {
 		t.Fatal("draft in deployed table", err)
 	}
+	t.Run("catalog and active totals use the same scope as their rows", func(t *testing.T) {
+		fixtureSQL(t, db, `INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id)
+        VALUES ('arch1','project','Archived','archived','applied','old1'), ('arch2','project','Archived by work state','applied','archived','old2');
+        INSERT INTO health_unit_status(connection_unit_id,overall_status,last_checked_at,components_json)
+        VALUES ('arch1','healthy',now(),'{}'),('arch2','ok',now(),'{}'),('draft','healthy',now(),'{}'),('other','ok',now(),'{}')`)
+		defer fixtureSQL(t, db, `DELETE FROM health_unit_status WHERE connection_unit_id IN ('draft','arch1','arch2','other');
+        DELETE FROM connection_bundles WHERE id IN ('arch1','arch2')`)
+		for _, c := range []struct {
+			filter                         string
+			active, live, catalog, healthy int
+		}{
+			{"", 2, 1, 5, 4}, {"?flow_id=arch1", 0, 0, 1, 1}, {"?flow_id=first", 1, 0, 1, 0}, {"?flow_id=second", 1, 1, 1, 1},
+		} {
+			var doc struct {
+				Flows, Units    []json.RawMessage
+				Totals, Summary map[string]int
+			}
+			raw := call("GET", "health/connection-units/analytics"+c.filter, 200)
+			if err := json.Unmarshal([]byte(raw), &doc); err != nil || len(doc.Flows) != c.active || len(doc.Units) != c.catalog || doc.Totals["flows"] != c.active || doc.Totals["healthy"] != c.live || doc.Summary["units_total"] != c.catalog || doc.Summary["units_healthy"] != c.healthy {
+				t.Errorf("scope %q: totals %v summary %v, %v", c.filter, doc.Totals, doc.Summary, err)
+			}
+		}
+	})
 	fixtureSQL(t, db, `UPDATE nodes SET management_mode='axottle_managed' WHERE id='n';
  INSERT INTO system_settings(key,value_json) VALUES('availability.v1.n','{"signal":{"status":"incident"},"project":"project","ip":"192.0.2.1","host":""}')`)
 	call("GET", "health/connection-units/analytics?flow_id=first", 200, `"availability_node":"n"`)

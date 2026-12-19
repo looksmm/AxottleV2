@@ -721,8 +721,18 @@ func (a *APIPlane) loadRecentProbes(ctx context.Context, unitID string, limit in
 	rows, err := a.db.QueryContext(ctx, `
 		SELECT id, coalesce(node_id,''), coalesce(route_rule_block_id,''), coalesce(probe_level,''),
 		       coalesce(probe_type,''), coalesce(target,''), coalesce(status,''),
-		       coalesce(latency_ms,0), coalesce(error_code,''), coalesce(error_message,''), checked_at
-		FROM synthetic_probes
+		       coalesce(latency_ms,0), coalesce(error_code,''), coalesce(error_message,''), checked_at,
+        CASE WHEN details_json->>'source'='axottle_xray' THEN jsonb_strip_nulls(jsonb_build_object(
+        'path', details_json->>'path', 'check_kind',details_json->>'check_kind','site_http',details_json->'site_http',
+        'active_revision',details_json->>'active_revision','node_source',details_json->>'node_source',
+        'timing',CASE WHEN details_json->'timing'->>'phase' IN ('connect','tls','response','complete')
+           THEN jsonb_build_object('entry_family',CASE WHEN details_json#>>'{timing,entry_family}' IN ('ipv4','ipv6')
+              THEN details_json#>>'{timing,entry_family}' END,'phase',details_json#>>'{timing,phase}',
+            'connect_ms',CASE WHEN jsonb_typeof(details_json#>'{timing,connect_ms}')='number' THEN details_json#>'{timing,connect_ms}' END,
+            'tls_ms',CASE WHEN jsonb_typeof(details_json#>'{timing,tls_ms}')='number' THEN details_json#>'{timing,tls_ms}' END,
+            'response_ms',CASE WHEN jsonb_typeof(details_json#>'{timing,response_ms}')='number' THEN details_json#>'{timing,response_ms}' END) END,
+        'paths_known',details_json->'paths_known','expected_paths',details_json->'expected_paths','checked_paths',details_json->'checked_paths')) END
+        FROM synthetic_probes
 		WHERE connection_unit_id = $1
 		ORDER BY checked_at DESC LIMIT $2`, unitID, limit)
 	if err != nil {
@@ -733,7 +743,8 @@ func (a *APIPlane) loadRecentProbes(ctx context.Context, unitID string, limit in
 			var nid, rbid, plevel, ptype, target, st, ecode, emsg string
 			var lat int
 			var ts time.Time
-			if err := rows.Scan(&id, &nid, &rbid, &plevel, &ptype, &target, &st, &lat, &ecode, &emsg, &ts); err != nil {
+			var detail []byte
+			if err := rows.Scan(&id, &nid, &rbid, &plevel, &ptype, &target, &st, &lat, &ecode, &emsg, &ts, &detail); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -741,6 +752,7 @@ func (a *APIPlane) loadRecentProbes(ctx context.Context, unitID string, limit in
 				"id":                  id,
 				"node_id":             nid,
 				"route_rule_block_id": rbid,
+				"details":             json.RawMessage(detail),
 				"probe_level":         plevel,
 				"probe_type":          ptype,
 				"target":              target,

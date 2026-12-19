@@ -81,6 +81,7 @@ type APIPlane struct {
 	pageWrites    pageWriteLocks
 	RolloutPolicy interface {
 		Release() (string, string)
+		CheckRollout(project, node, agent, prefix string) string
 		RegisterRollout(project, node, agent, prefix string) (string, error)
 	}
 	// When paired, let the Engine authenticate and serve operations it owns.
@@ -798,6 +799,9 @@ func (a *APIPlane) handleListNodeTasks(w http.ResponseWriter, r *http.Request, n
 			return
 		}
 		if canSeeSecurity(op) || !securityTask(item) {
+			if r.URL.Query().Get("view") == "summary" {
+				item = taskSummary(item)
+			}
 			tasks = append(tasks, item)
 		}
 	}
@@ -835,6 +839,9 @@ func (a *APIPlane) handleGetNodeTask(w http.ResponseWriter, r *http.Request, nod
 	if securityTask(item) && !canSeeSecurity(op) {
 		writeJSON(w, 403, map[string]string{"error": "security permission required"})
 		return
+	}
+	if r.URL.Query().Get("view") == "summary" {
+		item = taskSummary(item)
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, item)
@@ -1143,6 +1150,40 @@ func (a *APIPlane) loadNodeTask(ctx context.Context, nodeID, taskID string) (map
 
 type taskScanner interface {
 	Scan(dest ...any) error
+}
+
+// Do not return the agent payload, raw stderr or file paths to the task browser.
+func taskSummary(item map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, k := range []string{"id", "node_id", "kind", "status", "leased_at", "started_at", "finished_at", "created_at", "updated_at"} {
+		if v, ok := item[k]; ok {
+			out[k] = v
+		}
+	}
+	msg, _ := item["error_message"].(string)
+	reason := strings.ToLower(msg)
+	if item["status"] == "canceled" {
+		out["error_message"] = "Задача отменена. Проверьте состояние ноды перед повтором."
+	}
+	if item["status"] == "failed" {
+		switch {
+		case strings.Contains(reason, "timeout") || strings.Contains(reason, "timed out") || strings.Contains(reason, "deadline exceeded") || strings.Contains(reason, "истёк"):
+			out["error_message"] = "Истекло время ожидания. Проверьте связь с агентом."
+		case strings.Contains(reason, "permission denied") || strings.Contains(reason, "forbidden") || strings.Contains(reason, "запрещ"):
+			out["error_message"] = "Недостаточно прав. Проверьте политику агента."
+		case item["kind"] == "decoy.install":
+			f := siteWaitFailure("", errors.New(msg))
+			out["error_message"] = f.Message
+			out["code"] = f.Code
+		case strings.Contains(reason, "no space left"):
+			out["error_message"] = "На ноде недостаточно места."
+		case strings.Contains(reason, "certificate") || strings.Contains(reason, "сертификат"):
+			out["error_message"] = "Проверьте сертификат и домен."
+		default:
+			out["error_message"] = "Агент не завершил задачу. Найдите её по ID в журнале ноды."
+		}
+	}
+	return out
 }
 
 func scanTaskRow(s taskScanner, nodeID string) (map[string]any, error) {

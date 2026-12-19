@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/looksmm/axottle/internal/healthpolicy"
 )
 
 // Only expose the node label, counters and security mode. Contributions can
@@ -120,16 +122,20 @@ func (e flowEvidence) certificateCell(applied int) flowCell {
 }
 
 type entryCheck struct {
-	Name     string `json:"name"`
-	Status   string `json:"status"`
-	Code     string `json:"code,omitempty"`
-	Latency  int    `json:"latency_ms,omitempty"`
-	SiteHTTP int    `json:"site_http,omitempty"`
+	Timing   *healthpolicy.TunnelTiming `json:"timing,omitempty"`
+	Kind     string                     `json:"check_kind,omitempty"`
+	Name     string                     `json:"name"`
+	Status   string                     `json:"status"`
+	Code     string                     `json:"code,omitempty"`
+	Latency  int                        `json:"latency_ms,omitempty"`
+	SiteHTTP int                        `json:"site_http,omitempty"`
 }
 
 func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending bool) flowCell {
 	var snapshot struct {
 		Source   string
+		Expected int          `json:"expected_paths"`
+		Known    *bool        `json:"paths_known"`
 		Version  string       `json:"active_revision"`
 		Checks   []entryCheck `json:"entry_checks"`
 		Excluded int          `json:"direct_excluded"`
@@ -161,6 +167,20 @@ func tunnelEvidence(raw []byte, active string, at, since sql.NullTime, pending b
 	}
 	c := cell(state, code, at, success+failed, len(snapshot.Checks))
 	c["direct_paths"] = snapshot.Direct
+	c["expires_at"] = at.Time.Add(tunnelTTL(raw))
+	c["checked_paths"] = success + failed
+	if snapshot.Known != nil {
+		c["paths_known"] = *snapshot.Known
+	}
+	if snapshot.Expected > 0 {
+		c["expected_paths"] = snapshot.Expected
+		c["expected_evidence"] = snapshot.Expected
+	} else if snapshot.Known != nil && !*snapshot.Known {
+		delete(c, "expected_evidence")
+	}
+	if code == "tunnel_incomplete" {
+		c["freshness"] = "partial"
+	}
 	c["checks"], c["successful"], c["failed"], c["direct_excluded"] = snapshot.Checks, success, failed, snapshot.Excluded
 	return c
 }

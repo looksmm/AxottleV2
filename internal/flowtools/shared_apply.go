@@ -630,13 +630,13 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		for id, x := range plan.FirstEntries {
 			if x.Transit {
-				if transitProfile == nil || !slices.Contains(transitProfile.NodeIDs, id) || slices.Contains(entryProfile.NodeIDs, id) {
+				if x.Direct.present() || x.CDN || transitProfile == nil || !slices.Contains(transitProfile.NodeIDs, id) || slices.Contains(entryProfile.NodeIDs, id) {
 					return true, errors.New("Пересоберите план первого подключения выхода.")
 				}
 				continue
 			}
 			inbound, _, e := pickEntryInbound(entryProfile, id)
-			if e != nil || x.CDN != nodesByID[id].acceptsCDN(inbound) || !x.CDN && !ownSiteEntry(inbound, nodesByID[id]) || transitProfile != nil && slices.Contains(transitProfile.NodeIDs, id) {
+			if e != nil || transitProfile != nil && slices.Contains(transitProfile.NodeIDs, id) || !x.accepts(&plan, nodesByID[id], inbound) {
 				return true, errors.New("Пересоберите план первого подключения ноды.")
 			}
 		}
@@ -750,10 +750,14 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, tcprelay.ErrBinding
 		}
 		candidates := append([]int{port}, alternateEntryPorts[:]...)
+		if e := checkWebCertificate(ctx, s.Database, nm, inbound); e != nil {
+			return true, e
+		}
+		starter := rw.bindings[node].starter
+		if starter != nil && starter.Direct.present() && port != intVal(inbound["port"]) {
+			return true, errors.New("Порт прямого входа изменился. Пересоберите план.")
+		}
 		if ss, ws := wsStream(inbound); ws {
-			if e := checkWebCertificate(ctx, s.Database, nodesByID[node], inbound); e != nil {
-				return true, e
-			}
 			host := nodesByID[node].Domain
 			if fronts := plan.Palette.Fronts[node]; len(fronts) > 0 {
 				host = fronts[0].Address
@@ -773,7 +777,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 			opts := wsSettings(ss)
 			_, err := opts.Resolve(host, opts.Host)
-			if err != nil || opts.Host == "" || !plan.Palette.ViaEntry || transportName(ss, "security") != "tls" || rw.bindings[node].starter != nil {
+			if err != nil || opts.Host == "" || !plan.Palette.ViaEntry || transportName(ss, "security") != "tls" || starter != nil && !starter.Direct.present() {
 				return true, errors.New("Пересоберите план WebSocket. Проверьте TLS, домен и порт входа.")
 			}
 		}
@@ -790,6 +794,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			if e != nil {
 				return true, e
 			}
+			if starter != nil && (selected != port || !unclaimed(inspected[port])) {
+				return true, errors.New("Для первого подключения выберите свободный UDP-порт.")
+			}
 			udpPorts[node] = selected
 			continue
 		}
@@ -805,7 +812,13 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 			continue
 		}
-		if x := rw.bindings[node].starter; x != nil {
+		if x := starter; x != nil {
+			if x.Direct.present() && !x.movesSite(inbound) {
+				if !unclaimed(inspected[port]) {
+					return true, fmt.Errorf("%s · агент не подтвердил свободный TCP/%d. Проверьте владельца порта.", nm.Name, port)
+				}
+				continue
+			}
 			if port != 443 {
 				return true, errors.New("Порт первого входа изменился. Пересоберите план.")
 			}
@@ -818,6 +831,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		chosen, _ := resolveSafeEntryPort(port, guard.live.Config, nodesByID[node], inspected)
 		if _, ok := approved[node]; ok && chosen != 443 {
 			return true, tcprelay.ErrBinding
+		}
+		if isXHTTPTLS(inbound) && chosen != port {
+			return true, errors.New("Порт XHTTP + TLS занят. Выберите свободный TCP-порт и пересоберите план.")
 		}
 		if _, ws := wsStream(inbound); ws && chosen != port {
 			return true, errors.New("Порт WebSocket занят. Выберите свободный TCP-порт и пересоберите план.")
@@ -941,7 +957,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		flowconfig.ConfigureXHTTPPing(rawInbound, cfg.DisableXHTTPPing)
 		inspectedPorts := inspectedByNode[entryNodeID]
 		if guard.starter != nil && !guard.starter.CDN {
-			setRealityTarget(rawInbound, localSiteTarget)
+			if !guard.starter.Direct.present() {
+				setRealityTarget(rawInbound, localSiteTarget)
+			}
 		} else if chosen, udp := udpPorts[entryNodeID]; udp {
 			entryPort = chosen
 			rawInbound["port"] = chosen
@@ -1053,7 +1071,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				}
 				return true, err
 			}
-		} else if plan.Palette.WebPools != nil || cdnInbound(rawInbound) {
+		} else if plan.Palette.WebPools != nil || cdnInbound(rawInbound) || isXHTTPTLS(rawInbound) && before.starter == nil {
 			// The Remnawave binding may be committed before Xray has picked up a
 			// new listener. Never publish an unconfirmed port or open it to everyone.
 			wait, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -1070,7 +1088,8 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				}
 				return true, fmt.Errorf("%s · %w", nm.Name, err)
 			}
-		} else if !localWeb(rawInbound) {
+		}
+		if !isHysteria(rawInbound) && plan.Palette.WebPools == nil && !cdnInbound(rawInbound) && !localWeb(rawInbound) {
 			s.ensureEntryPortUFW(r, read, entryNodeID, nm, entryPort)
 		}
 
@@ -1115,6 +1134,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			SNI:           hostAddr,
 			HostPort:      entryPort,
 			TransportPath: entryPath(rawInbound),
+			XHTTPTLS:      isXHTTPTLS(rawInbound),
 			FragmentJSON:  fragBytes,
 			InboundTags:   []string{activeTag},
 			OutboundTags:  outTags,
@@ -1161,6 +1181,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			Path:         pe.TransportPath,
 			WSHost:       pe.WSHost,
 			CDN:          pe.CDN,
+			XHTTPTLS:     pe.XHTTPTLS,
 			ProfileUUID:  pe.ProfileUUID,
 			InboundUUID:  pe.InboundUUID,
 			VlessRouteID: routeID,
@@ -1216,6 +1237,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			Path:                 pe.TransportPath,
 			WSHost:               pe.WSHost,
 			CDN:                  pe.CDN,
+			XHTTPTLS:             pe.XHTTPTLS,
 			Fingerprint:          pubFP,
 			ServerDescription:    bundle.ServerDescription,
 			ProfileUUID:          pe.ProfileUUID,
@@ -1801,6 +1823,9 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		}
 	}
 
+	if hasExitOnNewPort && isXHTTPTLS(requested) {
+		return nil, "", errors.New("Для XHTTP + TLS нужен свободный порт. На выбранном порту уже работает транзитный вход.")
+	}
 	if hasExitOnNewPort && cdnInbound(requested) {
 		return nil, "", errors.New("Порт CDN занят транзитным входом.")
 	}
@@ -1827,6 +1852,11 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 			continue
 		}
 		if intVal(m["port"]) == newPort {
+			if isXHTTPTLS(requested) || isXHTTPTLS(m) {
+				if sharedInbound != nil || normalizeListen(stringVal(m["listen"])) != "0.0.0.0" {
+					return nil, "", fmt.Errorf("На TCP/%d уже настроен отдельный вход. Выберите другой порт.", newPort)
+				}
+			}
 			if cdnInbound(requested) || cdnInbound(m) {
 				if !cdnInbound(requested) || !cdnInbound(m) || sharedInbound != nil || !sameCDNSettings(requested, m) {
 					return nil, "", errors.New("Локальный порт CDN занят или настройки XHTTP изменились.")
@@ -1872,6 +1902,9 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 			return nil, "", fmt.Errorf("На TCP/%d уже работает %s. В блоке выбран %s. Для общего входа выберите %s или укажите свободный порт.", newPort, transportLabel(sharedInbound), transportLabel(requested), transportLabel(sharedInbound))
 		}
 		if err := checkSharedWS(requested, sharedInbound); err != nil {
+			return nil, "", err
+		}
+		if err := checkSharedXHTTPTLS(requested, sharedInbound, nodeDomain); err != nil {
 			return nil, "", err
 		}
 		activeTag = stringVal(sharedInbound["tag"])
@@ -2670,6 +2703,7 @@ func (p *pushedEntry) setRelay(b tcprelay.Binding) {
 
 type pushedEntry struct {
 	CDN           bool
+	XHTTPTLS      bool
 	EntryBlock    string
 	SNI, RelayID  string
 	NodeID        string
@@ -3080,6 +3114,7 @@ func (c *remnawaveClient) addInboundsToSquad(ctx context.Context, squadUUID stri
 
 type hostUpsertParams struct {
 	CDN                  bool
+	XHTTPTLS             bool
 	Hysteria             bool
 	Remark               string
 	Address              string
@@ -3158,6 +3193,13 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 			"configProfileUuid":        p.ProfileUUID,
 			"configProfileInboundUuid": p.InboundUUID,
 		},
+	}
+	if p.XHTTPTLS {
+		if p.CDN || p.WSHost != "" || p.Hysteria || !validTLSPort(p.Port) || p.SNI == "" || !flowconfig.DirectXHTTP(p.Address, p.Address, p.SNI, p.Path, "auto") {
+			return "", errors.New("Параметры выдачи XHTTP + TLS не совпадают с проверенным входом.")
+		}
+		payload["host"], payload["alpn"] = p.Address, "h2"
+		payload["overrideSniFromAddress"], payload["keepSniBlank"] = false, false
 	}
 	if p.CDN {
 		if err := cdnHost(payload, p); err != nil {

@@ -1,0 +1,403 @@
+package flowtools
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/looksmm/axottle/internal/nativeengine"
+)
+
+func swedenFixture() dcCompileInput {
+	f := simplePalette()
+	n := f.Nodes["node-ru5"]
+	n.Domain = "se.example.org"
+	n.Name = "SE-1"
+	f.Nodes[n.ID] = n
+	f.Blocks[1].Data = map[string]any{
+		"transport": "xhttp", "protocol": "vless", "security": "tls", "assigned_node_ids": []any{n.ID},
+		"advanced": map[string]any{"port": 443}, "transport_settings": map[string]any{"mode": "auto", "path": "/sweden"},
+		"protocol_template": "vless_xhttp_reality", "reality": map[string]any{"dest": "old.example.org:443"},
+	}
+	return f
+}
+
+func TestSwedenDirectTLS(t *testing.T) {
+	f := swedenFixture()
+	p := readPalette(t, f, "compiled")
+	if len(p.Profiles) != 1 || p.Profiles[0].Role != "entry" || len(p.Profiles[0].OutboundNodeIDs) != 0 {
+		t.Fatal("unexpected transit")
+	}
+	body := p.Profiles[0].Body
+	in := cloneMap(sliceAny(body["inbounds"])[0])
+	ss := cloneMap(in["streamSettings"])
+	ts := cloneMap(ss["tlsSettings"])
+	xs := cloneMap(ss["xhttpSettings"])
+	if ss["security"] != "tls" || ss["network"] != "xhttp" || ss["realitySettings"] != nil || ts["serverName"] != "se.example.org" || len(sliceAny(ts["certificates"])) != 1 {
+		t.Fatal("missing TLS identity or certificates", ss)
+	}
+	crt := cloneMap(sliceAny(ts["certificates"])[0])
+	if crt["certificateFile"] != "/etc/letsencrypt/live/se.example.org/fullchain.pem" || crt["keyFile"] != "/etc/letsencrypt/live/se.example.org/privkey.pem" || firstSliceString(ts["alpn"]) != "h2" || xs["host"] != "se.example.org" || xs["mode"] != "auto" || xs["path"] != "/sweden" {
+		t.Fatal(ss)
+	}
+	rules := sliceAny(cloneMap(body["routing"])["rules"])
+	if len(rules) != 1 || cloneMap(rules[0])["outboundTag"] != "DIRECT" {
+		t.Fatal("direct rule missing", rules)
+	}
+	ensureEntryInboundCredentials(in, nil)
+	merged, tag, e := mergeSharedEntryConfig(nil, body, "se.example.org", stringVal(in["tag"]), 443, "123")
+	if e != nil || !strings.HasPrefix(tag, "entry-") || len(sliceAny(merged["inbounds"])) != 1 {
+		t.Fatal(tag, e)
+	}
+}
+
+func TestFirstDirectProtocols(t *testing.T) {
+	for _, net := range []string{"xhttp", "raw", "grpc", "ws", "httpupgrade", "hysteria"} {
+		t.Run(net, func(t *testing.T) {
+			f := swedenFixture()
+			data := f.Blocks[1].Data
+			data["transport"] = net
+			delete(data, "protocol_template")
+			if net == "hysteria" {
+				data["protocol"] = "hysteria"
+			}
+			n := f.Nodes["node-ru5"]
+			p := readPalette(t, f, "compiled")
+			in, _, e := pickEntryInbound(&p.Profiles[0], n.ID)
+			if e != nil {
+				t.Fatal(e)
+			}
+			x := firstEntry{Direct: directStarter(&p, n, in)}
+			if !x.Direct.present() || !x.accepts(&p, n, in) {
+				t.Fatalf("did not accept %s %v %v", net, in, p.Profiles[0].Body["routing"])
+			}
+			other := cloneMap(in)
+			other["port"] = 9443
+			if x.accepts(&p, n, other) {
+				t.Fatal("changed port")
+			}
+			p.Profiles[0].NodeIDs = append(p.Profiles[0].NodeIDs, "other")
+			if x.accepts(&p, n, in) {
+				t.Fatal("multi-node replacement")
+			}
+		})
+	}
+}
+
+func TestSwedenPlanBinding(t *testing.T) {
+	db := swedenDB(t)
+	_, _, remote, primary, _ := starterFixture()
+	var mode string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("mutation during plan")
+		}
+		var res any
+		switch r.URL.Path {
+		case "/api/nodes/remote":
+			res = remote
+		case "/api/config-profiles/old":
+			p := primary
+			if mode == "manual" {
+				p.Name = "manual"
+			}
+			res = p
+		case "/api/hosts":
+			res = []any{}
+			if mode == "used" {
+				res = []any{map[string]any{"inbound": map[string]string{"configProfileInboundUuid": "in"}}}
+			}
+		case "/api/internal-squads":
+			res = map[string]any{"internalSquads": []any{}}
+		default:
+			t.Error(r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"response": res})
+	}))
+	defer srv.Close()
+	fixtureSQL(t, db, `INSERT INTO remnawave_connections(id,name,api_url,api_token_encrypted,project_id) VALUES('conn','local',$1,'fixture','project')`, srv.URL)
+	f := swedenFixture()
+	n := f.Nodes["node-ru5"]
+	n.RemnawaveNodeID, n.IP = "remote", "192.0.2.1"
+	f.Nodes[n.ID] = n
+	s := LocalReality{Database: db}
+	admin := func(_ *http.Request, path string, out any) int {
+		if path != "/api/v1/auth/me" {
+			t.Fatal(path)
+		}
+		if mode != "unauthorized" {
+			if err := json.Unmarshal([]byte(`{"is_admin":true}`), out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return 200
+	}
+	var valid compiledPlanDoc
+	for _, m := range []string{"starter", "manual", "unauthorized", "used", "expired", "foreign"} {
+		mode = m
+		if m == "expired" {
+			fixtureSQL(t, db, `UPDATE node_domains SET cert_not_after=now()-interval '1 day'`)
+		}
+		if m == "foreign" {
+			fixtureSQL(t, db, `UPDATE node_domains SET cert_not_after=now()+interval '1 day';DELETE FROM node_install_recipes`)
+		}
+		p := readPalette(t, f, "compiled")
+		doc := map[string]any{"status": "compiled"}
+		s.planBindings(fixtureRequest("POST", "connection-units/new/compile", "{}"), admin, "project", f.Nodes, doc, &p)
+		issues, _ := doc["issues"].([]map[string]any)
+		if len(issues) != 1 {
+			t.Fatal(m, doc)
+		}
+		if m == "starter" {
+			x := p.FirstEntries[n.ID]
+			if doc["status"] != "compiled" || issues[0]["code"] != "flow.first_entry" || x.Site.Revision != "" || x.Hash == "" || x.Direct != (firstListener{Protocol: "vless", Network: "xhttp", Security: "tls", Port: 443}) || !strings.Contains(stringVal(issues[0]["message"]), "VLESS XHTTP + TLS") {
+				t.Fatal(doc)
+			}
+			valid = p
+		} else {
+			want := "flow.first_entry_conflict"
+			if m == "expired" {
+				want = "flow.entry_certificate"
+			}
+			if m == "foreign" {
+				want = "flow.profile_conflict"
+			}
+			if doc["status"] != "failed" || issues[0]["code"] != want || len(p.FirstEntries) > 0 {
+				t.Fatal(m, doc)
+			}
+		}
+		if m == "starter" || m == "used" || m == "foreign" {
+			rw := &remnawaveClient{base: srv.URL, http: srv.Client(), first: valid.FirstEntries, journal: &profileJournal{db, "project", "conn", valid.BundleID, ""}}
+			guard, err := rw.guardBinding(t.Context(), db, "project", "conn", n, remote, "entry")
+			if m == "starter" && (err != nil || guard.starter == nil) || m != "starter" && err == nil {
+				t.Fatal(m, err)
+			}
+		}
+	}
+}
+
+func TestSwedenXHTTPRejectMismatch(t *testing.T) {
+	for _, key := range []string{"domain", "port", "mode", "host", "sni", "path", "key", "listen"} {
+		t.Run(key, func(t *testing.T) {
+			f := swedenFixture()
+			data := f.Blocks[1].Data
+			switch key {
+			case "domain":
+				n := f.Nodes["node-ru5"]
+				n.Domain = ""
+				f.Nodes[n.ID] = n
+			case "port":
+				data["advanced"] = map[string]any{"port": 1234}
+			case "listen":
+				data["advanced"] = map[string]any{"listen": "127.0.0.1"}
+			case "sni":
+				data["tls"] = map[string]any{"serverName": "other.example.org"}
+			case "key":
+				data["tls"] = map[string]any{"keyFile": "/tmp/key"}
+			default:
+				data["transport_settings"] = map[string]any{key: "other.example.org"}
+			}
+			readPalette(t, f, "failed")
+		})
+	}
+	f := swedenFixture()
+	n := f.Nodes["node-ru5"]
+	p := readPalette(t, f, "compiled")
+	in, _, _ := pickEntryInbound(&p.Profiles[0], n.ID)
+	for _, key := range []string{"path", "mode", "host", "certificates", "same"} {
+		live := cloneMap(in)
+		ss := live["streamSettings"].(map[string]any)
+		switch key {
+		case "same":
+		case "certificates":
+			delete(ss["tlsSettings"].(map[string]any), key)
+		default:
+			ss["xhttpSettings"].(map[string]any)[key] = map[string]string{"path": "/old", "host": "other.example.org", "mode": "packet-up"}[key]
+		}
+		if e := checkSharedXHTTPTLS(in, live, n.Domain); (e == nil) != (key == "same") {
+			t.Fatal(key, e)
+		}
+	}
+}
+
+func swedenDB(t *testing.T) *sql.DB {
+	t.Helper()
+	db := engineFixture(t, "nodes agents agent_enrollment_tokens node_install_recipes node_domains decoy_site_deployments flow_generated_resources remnawave_connections core_flow_apply_operations connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans health_unit_status node_ips agent_tasks node_config_contributions audit_log system_settings health_service_users")
+
+	fixtureSQL(t, db, `ALTER TABLE core_flow_apply_operations ADD COLUMN IF NOT EXISTS confirmed_profiles jsonb NOT NULL DEFAULT '{}'::jsonb;
+ INSERT INTO nodes(id,project_id,name,ip,domain,status,management_mode,remnawave_node_id,connection_id,node_port,config_profile_uuid)
+ VALUES('node-ru5','project','SE-1','192.0.2.1','se.example.org','active','axottle_managed','remote','conn',3000,'old');
+ INSERT INTO agents(id,node_id,auth_token_hash) VALUES('a','node-ru5','hash');
+ INSERT INTO agent_enrollment_tokens(id,node_id,project_id,token_hash,token_prefix,used_by_agent,expires_at) VALUES('orig','node-ru5','project','hash','token','a',now());
+ INSERT INTO node_domains(id,node_id,domain,cert_not_after) VALUES('domain','node-ru5','se.example.org',now()+interval '1 month');
+ INSERT INTO node_install_recipes(id,node_id,mode,status,finished_at,params) VALUES
+ ('orig','node-ru5','native_ssh','success',now(),'{"ip":"192.0.2.1","connection_id":"conn","node_port":3000,"remnawave_attach_mode":"create_new","deferred_registration":false,"active_inbounds":["in"],"config_profile_uuid":"old"}')`)
+
+	return db
+}
+
+// Exercise the same handlers as Studio, including the saved plan, live
+// preflight, profile handoff, client host and repeat submission.
+func TestSwedenApply(t *testing.T) {
+	db := swedenDB(t)
+	_, _, remote, primary, _ := starterFixture()
+	var saved remnaConfigProfile
+	var bound, occupied atomic.Bool
+	var writes, hosts atomic.Int32
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var res any = map[string]any{}
+		if r.Method != "GET" {
+			writes.Add(1)
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/internal-squads":
+			res = map[string]any{"internalSquads": []any{}}
+		case "GET /api/hosts":
+			res = []any{}
+		case "GET /api/nodes/remote":
+			n := remote
+			if bound.Load() {
+				n.ConfigProfile.ActiveConfigProfileUUID = saved.UUID
+				n.ConfigProfile.ActiveInbounds = saved.Inbounds
+			}
+			res = n
+		case "GET /api/config-profiles/old":
+			res = primary
+		case "GET /api/config-profiles/profile":
+			res = saved
+		case "GET /api/config-profiles", "GET /api/subscription-templates", "PATCH /api/subscription-templates":
+		case "POST /api/subscription-templates":
+			res = map[string]any{"uuid": "template"}
+		case "POST /api/config-profiles":
+			if err := json.NewDecoder(r.Body).Decode(&saved); err != nil {
+				t.Error(err)
+			}
+			ins := sliceAny(saved.Config["inbounds"])
+			if len(ins) != 1 {
+				t.Error("wrong number of inbounds")
+				w.WriteHeader(400)
+				return
+			}
+			in := cloneMap(ins[0])
+			if !validXHTTPTLS(in, "se.example.org") || intVal(in["port"]) != 443 {
+				t.Error("invalid TLS")
+			}
+			saved.UUID = "profile"
+			saved.Inbounds = []remnaInboundRef{{"inbound", stringVal(in["tag"])}}
+			res = saved
+		case "PATCH /api/nodes":
+			var body struct {
+				ConfigProfile struct {
+					ActiveConfigProfileUUID string
+					ActiveInbounds          []string
+				}
+			}
+			if json.NewDecoder(r.Body).Decode(&body) != nil || body.ConfigProfile.ActiveConfigProfileUUID != "profile" || fmt.Sprint(body.ConfigProfile.ActiveInbounds) != "[inbound]" {
+				t.Error("wrong node patch")
+			}
+			bound.Store(true)
+		case "POST /api/hosts":
+			var h struct {
+				Address, SNI, Host, Path, SecurityLayer, Alpn string
+				Port                                          int
+			}
+			if json.NewDecoder(r.Body).Decode(&h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != 443 || h.Path != "/sweden" {
+				t.Errorf("wrong host %+v", h)
+			}
+			res = map[string]string{"uuid": fmt.Sprintf("host%d", hosts.Add(1))}
+		default:
+			t.Error("unexpected request", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"response": res})
+	}))
+	defer mock.Close()
+	fixtureSQL(t, db, `INSERT INTO remnawave_connections(id,name,api_url,api_token_encrypted,project_id) VALUES('conn','local',$1,'fixture','project')`, mock.URL)
+	fixtureSQL(t, db, `INSERT INTO connection_bundles(id,name,project_id,draft_version_id) VALUES('flow','Sweden','project','draft');
+ INSERT INTO connection_bundle_versions(id,bundle_id,version_number,version_type,graph_snapshot_json) VALUES('draft','flow',1,'fixture','{}');
+ INSERT INTO flow_graphs(id,bundle_id,version_id) VALUES('graph','flow','draft')`)
+	api := nativeengine.NewAPIPlane(db, nil)
+	s := LocalReality{Database: db}
+	s.PostTask = func(_ *http.Request, _ string, body, out any) int {
+		kind := body.(map[string]any)["kind"].(string)
+		raw := []byte(`{}`)
+		switch kind {
+		case "listener.inspect":
+			owners := []any{}
+			if bound.Load() {
+				owners = append(owners, map[string]any{"process": "xray"})
+			}
+			if occupied.Load() {
+				owners = append(owners, map[string]any{"process": "other"})
+			}
+			raw, _ = json.Marshal(map[string]any{"targets": []any{map[string]any{"port": 443, "protocol": "tcp", "supported": true, "free": len(owners) == 0, "owners": owners}}})
+		case "ufw.management.apply", "ufw.apply_rule":
+			if !bound.Load() {
+				t.Fatal("premature firewall change")
+			}
+		default:
+			t.Fatalf("unexpected task %s", kind)
+		}
+		*out.(*firewallTask) = firewallTask{ID: "tk_test", Node: "node-ru5", Kind: kind, Status: "succeeded", Result: raw}
+		return http.StatusOK
+	}
+	read := func(r *http.Request, path string, out any) int {
+		if path == "/api/v1/auth/me" {
+			if err := json.Unmarshal([]byte(`{"is_admin":true}`), out); err != nil {
+				t.Fatal(err)
+			}
+			return 200
+		}
+		code, _ := api.TryReadJSON(r, path, out)
+		return code
+	}
+	api.Commands = NativeCommands{Service: &s, Read: read}
+	const root = "connection-units/flow/"
+	call := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		req := fixtureRequest(method, root+path, body)
+		if method == "PUT" && path == "graph" {
+			prev := httptest.NewRecorder()
+			if !api.Handle(prev, fixtureRequest("GET", root+path, "")) || prev.Code != 200 {
+				t.Fatal("read graph", prev.Code, prev.Body)
+			}
+			req.Header.Set("X-Axottle-Graph-Stamp", prev.Header().Get("X-Axottle-Graph-Stamp"))
+		}
+		if path == "apply" {
+			s.SharedTransitApply(w, req, read, http.NotFoundHandler())
+		} else if !api.Handle(w, req) || w.Code != 200 {
+			t.Fatal(path, w.Code, w.Body)
+		}
+		return w
+	}
+	call("PUT", "graph", `{"blocks":[{"id":"gw","type":"gateway_root","data":{}},{"id":"entry","type":"entry_node","data":{"protocol":"vless","security":"tls","transport":"xhttp","transport_settings":{"mode":"auto","path":"/sweden"},"assigned_node_ids":["node-ru5"],"advanced":{"port":443}}},{"id":"out","type":"internet","data":{}}],"edges":[{"id":"a","source_block_id":"gw","target_block_id":"entry"},{"id":"b","source_block_id":"entry","target_block_id":"out"}]}`)
+	call("PUT", "configurator", `{"mode":"inject_hosts"}`)
+	w := call("POST", "compile", "{}")
+	var plan struct{ ID, Revision, Status string }
+	if json.Unmarshal(w.Body.Bytes(), &plan) != nil || plan.Status != "compiled" || !strings.Contains(w.Body.String(), "flow.first_entry") {
+		t.Fatal("plan", w.Body)
+	}
+	payload, _ := json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
+	occupied.Store(true)
+	w = call("POST", "apply", string(payload))
+	if w.Code < 400 || writes.Load() != 0 || !strings.Contains(w.Body.String(), "TCP/443") {
+		t.Fatal("busy port", w.Code, w.Body)
+	}
+	occupied.Store(false)
+	w = call("POST", "apply", string(payload))
+	if w.Code != 200 || !bound.Load() || hosts.Load() != 2 {
+		t.Fatal("apply", w.Code, w.Body, hosts.Load())
+	}
+	before := writes.Load()
+	w = call("POST", "apply", string(payload))
+	if w.Code != 200 || before != writes.Load() {
+		t.Fatal("retry", w.Code, w.Body)
+	}
+}

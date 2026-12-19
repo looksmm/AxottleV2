@@ -154,30 +154,56 @@ func existingCDNTask(ctx context.Context, tx *sql.Tx, v siteReadiness, template,
 	return "", errSiteChanged
 }
 
+type siteFailure struct {
+	Code    string `json:"code"`
+	Task    string `json:"task_id,omitempty"`
+	Action  string `json:"action"`
+	Message string `json:"-"`
+}
+
+func (e *siteFailure) Error() string { return e.Message }
+func siteWaitFailure(task string, err error) *siteFailure {
+	cause := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
+		return &siteFailure{"site.timeout", task, "check_task", "Агент не подтвердил завершение в срок. Проверьте задачу перед продолжением установки."}
+	case strings.Contains(cause, "шаблон") || strings.Contains(cause, "template"):
+		return &siteFailure{"site.template", task, "check_template", "Агент отклонил шаблон. Проверьте его доступность и привязку домена."}
+	case strings.Contains(cause, "не подтвердил") || strings.Contains(cause, "https") || strings.Contains(cause, "nginx"):
+		return &siteFailure{"site.verify", task, "check_site", "Не подтверждена публикация сайта. Проверьте Nginx и HTTPS источника."}
+	case strings.Contains(cause, "canceled"):
+		return &siteFailure{"site.canceled", task, "check_task", "Задача отменена. Сверьте состояние сайта перед повтором."}
+	default:
+		return &siteFailure{"site.agent", task, "check_task", "Не удалось получить подтверждение от агента. Проверьте его состояние и результат задачи."}
+	}
+}
 func (j *setupJob) setupCDNSite(ctx context.Context) error {
 	v, template, err := j.cdnSiteTarget(ctx)
 	if err != nil {
-		return err
+		if errors.Is(err, errSiteBundle) {
+			return &siteFailure{"site.template", "", "check_template", errSiteBundle.Error()}
+		}
+		return &siteFailure{"site.target", "", "check_site", err.Error()}
 	}
 	task, err := j.api.scheduleRecipeSite(ctx, v, template, j.op.Username, j.recipe)
 	if err != nil {
-		if errors.Is(err, errSiteBusy) || errors.Is(err, errSiteBundle) || errors.Is(err, errSiteChanged) {
-			return err
+		if errors.Is(err, errSiteBundle) {
+			return &siteFailure{"site.template", "", "check_template", errSiteBundle.Error()}
 		}
-		return errors.New("Не удалось поставить задачу публикации сайта CDN. Проверьте журнал установки.")
+		if errors.Is(err, errSiteBusy) || errors.Is(err, errSiteChanged) {
+			return &siteFailure{"site.conflict", "", "check_site", err.Error()}
+		}
+		return &siteFailure{"site.queue", "", "check_task", "Не удалось поставить задачу публикации сайта CDN. Проверьте журнал установки."}
 	}
 	if _, _, _, err = j.api.waitAgentTask(ctx, j.node, task, cdnSiteWait); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return errors.New("Ответ агента пока не получен. Продолжите установку после проверки задачи " + task + ".")
-		}
-		return errors.New("Не удалось подтвердить публикацию сайта CDN. Проверьте результат задачи " + task + " и HTTPS источника.")
+		return siteWaitFailure(task, err)
 	}
 	var verified bool
 	err = j.api.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM decoy_site_deployments d JOIN nodes n ON n.id=d.node_id
  WHERE d.node_id=$1 AND n.project_id=$2 AND n.domain=$3 AND d.domain=$3 AND n.domain_config_json#>>'{yandex_cdn,address}'=$4
  AND d.template_id=$5 AND d.enabled AND d.deploy_status='deployed' AND d.metadata_json->>'cdn_site'='true' AND d.metadata_json->>'last_task_id'=$6)`, j.node, j.project, v.Domain, v.CDN.Address, template, task).Scan(&verified)
 	if err != nil || !verified {
-		return errors.New("Нода не подтвердила выбранный сайт CDN. Проверьте домен и задачу " + task + ".")
+		return &siteFailure{"site.receipt", task, "check_site", "Нода не подтвердила выбранный сайт CDN. Проверьте домен и результат задачи."}
 	}
 	return nil
 }

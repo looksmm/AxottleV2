@@ -1,10 +1,11 @@
 import { StatusLabel } from '../section-nav';
 import React from 'react';
 import { ArrowUpRight, ArrowRight, Server } from 'lucide-react';
-import { useSession } from '@/lib/state';
+import { useResource, useSession } from '@/lib/state';
 import {
   tunnelLabel,
   siteLabel,
+  traceLabel,
   checks,
   memberState,
   poolMemberState,
@@ -123,6 +124,18 @@ function Member({ m }) {
   );
 }
 const reasons = {
+  connection_token: 'Проверьте доступ панели к токену подключения Remnawave.',
+  hosts_lookup: 'Не удалось получить хосты Remnawave. Проверьте подключение.',
+  profile_lookup: 'Не удалось загрузить профиль. Проверьте привязку входа.',
+  squad_lookup: 'Проверьте доступ к скваду мониторинга.',
+  service_account: 'Проверьте срок действия и сквад служебного пользователя.',
+  user_lookup: 'Проверьте служебного пользователя в Remnawave.',
+  template_missing: 'У хоста нет шаблона. Проверьте привязку подписки.',
+  template_id: 'Некорректный ID шаблона. Проверьте привязку подписки.',
+  template_timeout: 'Истекло время ожидания шаблона. Проверьте доступность Remnawave.',
+  template_mismatch: 'Вернулся другой шаблон. Сверьте ID в Remnawave.',
+  template_format: 'Проверьте тип и содержимое шаблона Xray JSON.',
+  template_lookup: 'Не удалось прочитать шаблон. Проверьте доступ в Remnawave.',
   cdn_identity: 'CDN · параметры хоста и входа не совпадают. Проверьте назначение, домен и путь XHTTP.',
   cdn_origin:
     'CDN · туннель не отвечает. Не удалось подтвердить свежий ответ Nginx. Проверьте HTTPS и источник CDN.',
@@ -163,7 +176,48 @@ const reasons = {
   unexpected_response: 'Неожиданный ответ',
   route_missing: 'Маршрут отсутствует',
 };
-function Tunnel({ tunnel }) {
+function History({ id, stamp }) {
+  const [open, toggle] = React.useState(false);
+  const { data, error, loading, refresh } = useResource(
+    open ? 'health/connection-units/' + encodeURIComponent(id) + '/diagnostics' : null,
+  );
+  const last = React.useRef(stamp);
+  React.useEffect(() => {
+    if (open && last.current !== stamp) refresh();
+    last.current = stamp;
+  }, [stamp, open, refresh]);
+  const probes = data?.probes?.filter((p) => p.details?.path) || [];
+  return (
+    <details className={s.timings} onToggle={(e) => toggle(e.currentTarget.open)}>
+      <summary>Последние проверки маршрутов</summary>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : loading ? (
+        'Загрузка…'
+      ) : probes.length ? (
+        <ul>
+          {probes.map((p) => (
+            <li key={p.id}>
+              <span>
+                {when(p.checked_at)} · {tunnelLabel(p.details.path)}
+                {traceLabel(p.details) && <small className="block">{traceLabel(p.details)}</small>}
+                {siteLabel(p.details.site_http) && <small className="block">{siteLabel(p.details.site_http)}</small>}
+              </span>
+              <span>
+                {p.status === 'ok'
+                  ? 'Прошёл'
+                  : reasons[p.error_code] || (p.status === 'failed' ? 'Сбой' : 'Нет замера')}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        'Нет записей'
+      )}
+    </details>
+  );
+}
+function Tunnel({ tunnel, id }) {
   const passed = tunnel?.checks?.filter((c) => c.status === 'ok' && c.latency_ms > 0) || [];
   return (
     <>
@@ -173,7 +227,13 @@ function Tunnel({ tunnel }) {
             Туннель <Indicator info={result(tunnel)} />{' '}
             {tunnel.checks?.length > 0 && (
               <small>
-                Прошли {tunnel.successful} из {tunnel.checks.length}
+                Проверено {tunnel.checked_paths ?? tunnel.successful + tunnel.failed}
+                {tunnel.expected_paths
+                  ? (tunnel.paths_known ? ' из ' : ' · ранее путей ') + tunnel.expected_paths
+                  : ''}{' '}
+                · Успешно {tunnel.successful}
+                {(tunnel.paths_known === false || tunnel.checks.some((c) => c.status === 'unknown')) &&
+                  ' · Неполная проверка'}
               </small>
             )}
             <small>{when(tunnel.observed_at)}</small>
@@ -184,6 +244,7 @@ function Tunnel({ tunnel }) {
               <p key={i} data-tone={c.status === 'failed' ? 'crit' : 'muted'}>
                 <strong>{tunnelLabel(c.name)}</strong> ·{' '}
                 {reasons[c.code] || c.code || (c.status === 'failed' ? 'Сбой' : 'Нет замера')}
+                {traceLabel(c) && <small className="block">{traceLabel(c)}</small>}
                 {siteLabel(c.site_http) && <small className="block">{siteLabel(c.site_http)}</small>}
               </p>
             ))}
@@ -202,6 +263,7 @@ function Tunnel({ tunnel }) {
           )}
         </div>
       )}
+      <History id={id} stamp={tunnel?.observed_at} />
     </>
   );
 }
@@ -264,7 +326,7 @@ export function FlowDetails({ row, health }) {
           )}
         </div>
       )}
-      {health && applied && <Tunnel tunnel={row.cells?.tunnel} />}
+      {health && applied && <Tunnel id={row.id} tunnel={row.cells?.tunnel} />}
       {extra.length > 0 && <Links pool items={extra} describe />}
       {applied && (
         <>

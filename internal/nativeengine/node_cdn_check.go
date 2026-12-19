@@ -1,13 +1,20 @@
 package nativeengine
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/looksmm/axottle/internal/availability"
 	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/axottle/internal/selfsteal"
+	"golang.org/x/net/html"
 )
 
 func (a *APIPlane) cdnReceipt(ctx context.Context, node string) (flowconfig.YandexOrigin, string, bool) {
@@ -19,7 +26,82 @@ func (a *APIPlane) cdnReceipt(ctx context.Context, node string) (flowconfig.Yand
 	return y, ip, valid
 }
 
+type pageReport struct {
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}
+
+// Fingerprint the visible copy and title of our four single-page templates.
+// Comments, attribute order, styles and whitespace can all change at the CDN.
+func siteIdentity(page []byte) string {
+	doc, err := html.Parse(bytes.NewReader(page))
+	if err != nil {
+		return ""
+	}
+	var words []string
+	var script, title, main bool
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "style", "noscript", "template":
+				return
+			case "script":
+				script = true
+				return
+			case "title":
+				title = true
+			case "main":
+				main = true
+			}
+		}
+		if n.Type == html.TextNode {
+			words = append(words, strings.Fields(n.Data)...)
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(doc)
+	if !title || !main || !script || len(words) == 0 {
+		return ""
+	}
+	return strings.Join(words, " ")
+}
+func pageResult(want string, body []byte, err error) pageReport {
+	switch {
+	case errors.Is(err, flowconfig.ErrCDNCNAME):
+		return pageReport{"pending", "Ожидаем CNAME ресурса Yandex Cloud."}
+	case err != nil:
+		return pageReport{"failed", err.Error()}
+	case want == "":
+		return pageReport{"unknown", "Нет подтверждённой версии шаблона для сравнения."}
+	case siteIdentity(body) != want:
+		return pageReport{"mismatch", "Страница отличается от установленного шаблона."}
+	default:
+		return pageReport{"ok", "Шаблон подтверждён"}
+	}
+}
+func (a *APIPlane) expectedSite(ctx context.Context, project, node, domain string) string {
+	var slug, digest string
+	err := a.db.QueryRowContext(ctx, `SELECT t.slug,d.metadata_json->>'native_index_sha256'
+    FROM decoy_site_deployments d JOIN decoy_site_templates t ON t.id=d.template_id JOIN nodes n ON d.node_id=n.id
+    WHERE n.project_id=$1 AND n.id=$2 AND n.domain=$3 AND d.domain=$3 AND d.enabled AND d.deploy_status='deployed'
+    AND d.metadata_json->>'cdn_site'='true' ORDER BY d.updated_at DESC LIMIT 1`, project, node, domain).Scan(&slug, &digest)
+	if err != nil {
+		return ""
+	}
+	page := []byte(selfsteal.Files(slug)["index.html"])
+	if len(page) == 0 || fmt.Sprintf("%x", sha256.Sum256(page)) != digest {
+		return ""
+	}
+	return siteIdentity(page)
+}
+
 type cdnReport struct {
+	OriginPage  pageReport                   `json:"origin_page"`
+	EdgePage    pageReport                   `json:"edge_page"`
+	Pending     bool                         `json:"pending"`
 	OriginError string                       `json:"origin_error,omitempty"`
 	EdgeError   string                       `json:"edge_error,omitempty"`
 	ExitError   string                       `json:"exit_error,omitempty"`
@@ -49,6 +131,15 @@ func (a *APIPlane) handleCDNCheck(w http.ResponseWriter, r *http.Request, node s
 	}
 	var out cdnReport
 	var wg sync.WaitGroup
+	want := a.expectedSite(ctx, project, node, y.Origin)
+	wg.Go(func() {
+		page, err := y.HomePage(ctx, node, y.Origin, ip, false)
+		out.OriginPage = pageResult(want, page, err)
+	})
+	wg.Go(func() {
+		page, err := y.HomePage(ctx, node, y.Origin, ip, true)
+		out.EdgePage = pageResult(want, page, err)
+	})
 	wg.Go(func() {
 		if err := y.CheckOrigin(ctx, node, y.Origin, ip); err != nil {
 			out.OriginError = err.Error()
@@ -56,6 +147,7 @@ func (a *APIPlane) handleCDNCheck(w http.ResponseWriter, r *http.Request, node s
 	})
 	wg.Go(func() {
 		if err := y.CheckEdge(ctx, node, y.Origin); err != nil {
+			out.Pending = errors.Is(err, flowconfig.ErrCDNCNAME)
 			out.EdgeError = err.Error()
 		}
 	})
@@ -76,7 +168,7 @@ func (a *APIPlane) handleCDNCheck(w http.ResponseWriter, r *http.Request, node s
 		}
 	}
 	wg.Wait()
-	passed := out.OriginError == "" && out.EdgeError == "" && out.ExitError == ""
+	passed := out.OriginPage.Status == "ok" && out.EdgePage.Status == "ok" && out.OriginError == "" && out.EdgeError == "" && out.ExitError == ""
 	for _, exit := range out.Exits {
 		passed = passed && exit.Code == "ok"
 	}

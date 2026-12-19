@@ -57,6 +57,33 @@ func TestManagedEntryScope(t *testing.T) {
 		return json.Unmarshal([]byte(body), out)
 	}
 	p := c.selectRoutes(context.Background(), f)
+	for _, tc := range []struct {
+		id, kind, reply, want string
+		e                     error
+	}{
+		{"", "", "", "template_missing", nil},
+		{"bad", "", "", "template_id", nil},
+		{id, "", "", "template_timeout", context.DeadlineExceeded},
+		{id, "", "", "template_lookup", context.Canceled},
+		{id, "XRAY_JSON", user, "template_mismatch", nil},
+		{id, "MIHOMO", id, "template_format", nil},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			probe := c
+			probe.hosts = []host{h}
+			probe.hosts[0].XrayJSONTemplateUUID = tc.id
+			probe.get = func(ctx context.Context, path string, out any) error {
+				if tc.e != nil {
+					return tc.e
+				}
+				return json.Unmarshal([]byte(`{"uuid":"`+tc.reply+`","templateType":"`+tc.kind+`","templateJson":{}}`), out)
+			}
+			routes := probe.selectRoutes(t.Context(), f).routes
+			if len(routes) != 2 || routes[1].problem != tc.want {
+				t.Fatal(routes)
+			}
+		})
+	}
 	if len(p.routes) != 3 || p.direct != 1 || p.routes[1].problem != "" || p.routes[2].problem != "" || p.routes[2].node != "exit" || p.routes[2].address != direct.Address {
 		t.Fatal("wrong direct routes")
 	}
@@ -164,5 +191,47 @@ func TestHysteriaHealth(t *testing.T) {
 	h.VlessRouteID = 60001
 	if c.dial(t.Context(), h, "entry").problem == "" {
 		t.Fatal("VLESS route leaked")
+	}
+}
+
+func TestIndependentCatalogs(t *testing.T) {
+	cache := catalogCache{}
+	reads, opens := 0, 0
+	read := func(ctx context.Context, id, secret string) (string, error) {
+		reads++
+		if id == "one" {
+			return "", context.DeadlineExceeded
+		}
+		return "ok", nil
+	}
+	open := func(ctx context.Context, f flow, token string) (*catalog, string) { opens++; return &catalog{}, "" }
+	for _, id := range []string{"one", "two", "one", "two"} {
+		resolved, err := cache.resolve(t.Context(), flow{connection: id}, read, open)
+		if err != nil || id == "one" && (resolved.problem != "connection_token" || resolved.c != nil) || id == "two" && resolved.c == nil {
+			t.Fatal(id, err)
+		}
+	}
+	empty, err := cache.resolve(t.Context(), flow{connection: "blank"}, func(context.Context, string, string) (string, error) { return " ", nil }, open)
+	if err != nil || empty.problem != "connection_token" || empty.c != nil {
+		t.Fatal("empty token")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := cache.resolve(ctx, flow{connection: "two"}, read, open); err != context.Canceled || opens != 1 || reads != 2 {
+		t.Fatal(err, opens, reads)
+	}
+}
+func TestProbeHistoryContext(t *testing.T) {
+	res := result{Name: "r_exit", Kind: "websocket", Status: "failed", SiteHTTP: 200, Code: "ws_response_timeout"}
+	values := []result{res, {Name: "template", Kind: "template", Status: "unknown", Code: "template_timeout"}}
+	expected, known := coverage(values, 5)
+	_, counts := summarize(values)
+	if expected != 5 || known || counts["critical"] != 1 || counts["healthy"] != 0 {
+		t.Fatal(expected, known, counts)
+	}
+	raw := historyDetail(flow{version: "v1", short: "private", address: "secret"}, res, expected, known, 1)
+	var d map[string]any
+	if json.Unmarshal(raw, &d) != nil || strings.Contains(string(raw), "private") || strings.Contains(string(raw), "secret") || d["site_http"] != float64(200) || d["node_source"] != "entry_fallback" || d["check_kind"] != "websocket" {
+		t.Fatal(string(raw))
 	}
 }

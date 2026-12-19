@@ -210,7 +210,7 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		  AND ($3 = '' OR coalesce(category,'') = $3)
 		  AND ($4 = '' OR coalesce(resource_type,'') = $4)
 		  AND ($5 = '' OR coalesce(resource_id,'') = $5)
-		  AND ($6 = '' OR coalesce(status,'ok') = $6)
+		  AND ($6 = '' OR coalesce(status,'') = $6)
 		  AND ($7 = '' OR coalesce(action,'') ILIKE $7 OR coalesce(summary,'') ILIKE $7 OR coalesce(resource_name,'') ILIKE $7 OR coalesce(actor_id,'') ILIKE $7)`,
 		isGlobal, op.ID, category, resTypeFilter, resIDFilter, statusFilter, searchLike,
 	).Scan(&total); err != nil {
@@ -221,14 +221,14 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT id, coalesce(actor_type,''), coalesce(actor_id,''), coalesce(action,''),
 		       coalesce(category,''), coalesce(resource_type,''), coalesce(resource_id,''),
-		       coalesce(resource_name,''), coalesce(summary,''), coalesce(status,'ok'),
+		       coalesce(resource_name,''), coalesce(summary,''), coalesce(status,''),
 		       coalesce(method,''), coalesce(path,''), coalesce(ip,''), created_at
 		FROM audit_log
 		WHERE ($1 OR metadata_json->>'project_id' IN (SELECT project_id FROM admin_projects WHERE admin_id = $2))
 		  AND ($3 = '' OR coalesce(category,'') = $3)
 		  AND ($4 = '' OR coalesce(resource_type,'') = $4)
 		  AND ($5 = '' OR coalesce(resource_id,'') = $5)
-		  AND ($6 = '' OR coalesce(status,'ok') = $6)
+		  AND ($6 = '' OR coalesce(status,'') = $6)
 		  AND ($7 = '' OR coalesce(action,'') ILIKE $7 OR coalesce(summary,'') ILIKE $7 OR coalesce(resource_name,'') ILIKE $7 OR coalesce(actor_id,'') ILIKE $7)
 		ORDER BY id DESC LIMIT $8 OFFSET $9`,
 		isGlobal, op.ID, category, resTypeFilter, resIDFilter, statusFilter, searchLike, limit, offset,

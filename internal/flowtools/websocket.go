@@ -66,10 +66,15 @@ func configureWebSocket(in, data map[string]any, nodes []string, n nodeMeta, fro
 	if err != nil {
 		return err
 	}
-	dir := "/etc/letsencrypt/live/" + d + "/"
-	ss["tlsSettings"] = map[string]any{"serverName": d, "alpn": []string{"http/1.1"}, "minVersion": "1.2", "certificates": []any{map[string]any{"certificateFile": dir + "fullchain.pem", "keyFile": dir + "privkey.pem"}}}
+	ss["tlsSettings"] = nodeHTTPServerTLS(d, "http/1.1")
 	ss["wsSettings"] = map[string]any{"path": v.Path, "host": v.Host}
 	return nil
+}
+
+func nodeHTTPServerTLS(domain, alpn string) map[string]any {
+	d := strings.ToLower(domain)
+	dir := "/etc/letsencrypt/live/" + d + "/"
+	return map[string]any{"serverName": d, "alpn": []string{alpn}, "minVersion": "1.2", "certificates": []any{map[string]any{"certificateFile": dir + "fullchain.pem", "keyFile": dir + "privkey.pem"}}}
 }
 
 func checkSharedWS(want, live map[string]any) error {
@@ -106,18 +111,26 @@ func sameWebCert(a, b map[string]any) bool {
 
 // A positive inventory record is required at plan time and again before
 // applying. Validation does not change the domain or request a certificate.
-func checkWebCertificate(ctx context.Context, db *sql.DB, n nodeMeta, in map[string]any) error {
-	ss, ws := wsStream(in)
-	if !ws {
-		return nil
+func validEntryTLS(in map[string]any, domain string) bool {
+	ss, _ := wsStream(in)
+	if isXHTTPTLS(in) {
+		return validXHTTPTLS(in, domain)
 	}
 	tls, _ := ss["tlsSettings"].(map[string]any)
-	if !strings.EqualFold(stringVal(tls["serverName"]), n.Domain) || len(sliceAny(tls["certificates"])) == 0 {
-		return errors.New("Домен или сертификат WebSocket изменился. Пересоберите план.")
+	return flowconfig.WebDomain(strings.ToLower(domain)) && strings.EqualFold(stringVal(tls["serverName"]), domain) && tls["allowInsecure"] == nil && sameWebCert(nodeHTTPServerTLS(domain, "h2"), tls)
+}
+
+func checkWebCertificate(ctx context.Context, db *sql.DB, n nodeMeta, in map[string]any) error {
+	ss, ws := wsStream(in)
+	if !ws && !isXHTTPTLS(in) && !(ss["security"] == "tls" && ss["tlsSettings"] != nil) {
+		return nil
+	}
+	if !validEntryTLS(in, n.Domain) {
+		return errors.New("Проверьте домен и сертификат входа и пересоберите план.")
 	}
 	var verified bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM node_domains WHERE node_id=$1 AND lower(domain)=lower($2) AND cert_not_after>now() AND coalesce(cert_last_error,'')='')`, n.ID, n.Domain).Scan(&verified); err != nil {
-		return errors.New("Не удалось прочитать состояние сертификата WebSocket.")
+		return errors.New("Не удалось прочитать состояние TLS-сертификата входа.")
 	}
 	if !verified {
 		return errors.New("Подтвердите действующий сертификат домена ноды в разделе «Домены и TLS».")

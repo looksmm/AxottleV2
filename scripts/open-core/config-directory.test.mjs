@@ -4,6 +4,7 @@ import {
   directory,
   tunnelLabel,
   siteLabel,
+  traceLabel,
   filters,
   findRows,
   metric,
@@ -119,4 +120,39 @@ test('tunnel labels distinguish AI and keep the website status separate', () => 
   assert.match(siteLabel(-1), /не ответила/);
   assert.match(siteLabel(200), /HTTP 200/);
   assert.match(siteLabel(405), /HEAD .*405/);
+});
+
+test('resource failures stay visible with a working tunnel, only relevant failures count', () => {
+  const capacity = { status: 'critical', code: 'capacity_critical', freshness: 'fresh',
+    max_utilization_resource: 'disk', max_utilization_percent: 95 };
+  const make = (extra) => directory('p', [flow], [], [ready], [{ ...analytics, ...extra }]).flows[0];
+  const warning = make({ capacity });
+  assert.equal(filters.Сбои(warning), true);
+  assert.match(warning.statusInfo[1], /Диск.*95%/);
+  const inactive = { status: 'not_applicable', freshness: 'unknown' };
+  const normal = make({ certificates: inactive, regional_reachability: inactive });
+  assert.equal(filters.Сбои(normal), false);
+  assert.equal(normal.statusInfo[0], 'ok');
+});
+
+test('expired tunnel and unavailable analytics lose green status but keep verified members', () => {
+  const expiry = Date.parse('2026-01-30T00:00:00Z');
+  const data = { ...analytics, tunnel: { ...analytics.tunnel, expires_at: new Date(expiry).toISOString() } };
+  const make = (now, unavailable) => directory('p', [flow], [], [ready], [data], now, unavailable).flows[0];
+  assert.equal(make(expiry - 1).statusInfo[0], 'ok');
+  for (const row of [make(expiry), make(expiry - 1, true)]) {
+    assert.equal(filters['Без замера'](row), true);
+    assert.equal(row.entries[0].node_name, 'Bridge');
+    assert.equal(row.cells.tunnel.freshness, 'stale');
+  }
+});
+
+test('probe timings distinguish entry family, fallback association and partial phases', () => {
+  assert.equal(traceLabel(), '');
+  assert.equal(traceLabel({ timing: { tls_ms: -1, connect_ms: null, entry_family: 'unknown' } }), '');
+  const timing = { entry_family: 'ipv6', phase: 'tls', connect_ms: 0, tls_ms: 301 };
+  assert.equal(traceLabel({ timing, node_source: 'entry_fallback' }),
+    'Привязка по входу · Вход IPv6 · Локальный Xray 0 мс · TLS в туннеле 301 мс (обрыв)');
+  assert.equal(traceLabel({ timing: { entry_family: 'ipv4', phase: 'complete', response_ms: 50 } }),
+    'Вход IPv4 · Ответ 50 мс');
 });

@@ -45,3 +45,13 @@ test('a late GET cannot populate the cache after a mutation', async () => {
   assert.equal((await pending).version,2);
   assert.equal(reads,2);
 });
+
+test('conflicts keep action and reason, never expose arbitrary metadata or invalid task links', async () => {
+  for (const [action, message] of [['verify','Проверить HTTPS'],['retry','Повторить установку']]) {
+    const data = {code:'site.error', step:'cdn.site', action, node_id:'node1', task_id:'../unsafe',
+      validation:{reasons:[{code:'reason',message,private_value:'private'}]},payload:'private'};
+    const { request } = client(async () => new Response(JSON.stringify(data), {status:409}));
+    await assert.rejects(request('action'), (e) => e.message === message && e.action === action &&
+      e.node_id === 'node1' && e.step === 'cdn.site' && e.task_id === undefined && !JSON.stringify(e).includes('private'));
+  }
+});

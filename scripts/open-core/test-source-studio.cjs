@@ -157,15 +157,17 @@ async function test() {
       const settings = a.getByRole('dialog').last();
       if (editConfig) {
         const mode = settings.locator('button[data-mode][aria-pressed=false]').first();
-        const changed = a.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/configurator'));
+        const changed = a.waitForResponse(
+          (r) => r.request().method() === 'PUT' && r.url().endsWith('/configurator'),
+        );
         await mode.click();
         assert.equal((await changed).status(), 200);
         await settings.locator('[data-flow-panel="configurator"][aria-busy="false"]').waitFor();
       }
-      const result = a.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(flow));
-      await settings.getByRole('button', {name:'Сохранить параметры Flow',exact:true}).click();
-      assert.equal((await result).status(),200);
-      await settings.waitFor({state:'hidden'});
+      const result = a.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith(flow));
+      await settings.getByRole('button', { name: 'Сохранить параметры Flow', exact: true }).click();
+      assert.equal((await result).status(), 200);
+      await settings.waitFor({ state: 'hidden' });
     };
     await save('PUT');
     await saveAfter(false);
@@ -188,11 +190,22 @@ async function test() {
       management_mode: 'axottle_managed',
       country_code: 'DE',
     });
+    const seNode = await api('nodes', {
+      name: 'Lab SE ' + Date.now(),
+      ip: '192.0.2.20',
+      management_mode: 'axottle_managed',
+      country_code: 'SE',
+    });
     const nodeList = /\/api\/v1\/nodes(?:\?.*)?$/;
     await a.route(nodeList, (r) =>
       r.fulfill({
         json: {
           items: [
+            {
+              id: seNode.id,
+              name: 'Lab SE',
+              domain: 'se.example.org',
+            },
             {
               id: cdnNode.id,
               name: 'Lab CDN',
@@ -202,15 +215,32 @@ async function test() {
         },
       }),
     );
-    const cdnFlow = 'connection-units/' + (await api('connection-units', {
-      name: 'CDN ' + Date.now(), mode: 'standalone',
-    })).id;
+    const cdnFlow =
+      'connection-units/' +
+      (
+        await api('connection-units', {
+          name: 'CDN ' + Date.now(),
+          mode: 'standalone',
+        })
+      ).id;
     const leg = 'pool/pool/block@exit';
     const cascades = '**/' + cdnFlow + '/ipv6-cascades*';
-    await a.route(cascades, (r) => r.fulfill({ json: { bridges: [{
-      key: leg, node_name: 'Exit', group_name: 'Pool', sources: [{ name: 'Lab' }],
-      selected_ipv6: '2001:db8::1', cdn: { default: 'ipv4', ipv4: '1.2.3.4', pool_ipv6: true },
-    }] } }));
+    await a.route(cascades, (r) =>
+      r.fulfill({
+        json: {
+          bridges: [
+            {
+              key: leg,
+              node_name: 'Exit',
+              group_name: 'Pool',
+              sources: [{ name: 'Lab' }],
+              selected_ipv6: '2001:db8::1',
+              cdn: { default: 'ipv4', ipv4: '1.2.3.4', pool_ipv6: true },
+            },
+          ],
+        },
+      }),
+    );
     await visit(cdnFlow);
     await block('entry_node').click();
     await a.getByText('Lab CDN · Yandex CDN').click();
@@ -246,12 +276,31 @@ async function test() {
     }
     await cdn.click();
     assert.equal(await family.count(), 0);
-    await a.unroute(nodeList);
     console.log('CDN entry and reset OK');
     const transport = async (name) => {
       await wsDialog.getByRole('button', { name: 'Транспорт', exact: true }).click();
       await a.getByRole('option', { name, exact: true }).click();
     };
+    await wsDialog.getByText('Lab SE', { exact: true }).click();
+    await transport('xhttp');
+    await wsDialog.getByRole('button', { name: 'Защита', exact: true }).click();
+    await a.getByRole('option', { name: 'tls', exact: true }).click();
+    await wsDialog.getByText(/Host и SNI берутся из домена se\.example\.org/).waitFor();
+    await wsDialog.getByLabel('Путь', { exact: true }).fill('/sweden');
+    await button('Готово').click();
+    await save('PUT');
+    await visit(flow);
+    const entryBlock = (await api(flow + '/graph')).blocks.find((v) => v.type === 'entry_node');
+    const se = entryBlock.data;
+    assert.equal(se.transport, 'xhttp');
+    assert.equal(se.security, 'tls');
+    assert.equal(se.reality, undefined);
+    assert.deepEqual(se.assigned_node_ids, [seNode.id]);
+    assert.deepEqual(se.transport_settings, { mode: 'auto', path: '/sweden' });
+    console.log('Direct XHTTP TLS draft round trip OK');
+    await a.locator('.react-flow__node[data-id="' + entryBlock.id + '"]').dblclick();
+    await wsDialog.getByText('Lab SE', { exact: true }).click();
+    await a.unroute(nodeList);
     await transport('WebSocket');
     const wsPath = wsDialog.getByLabel('Путь WebSocket', { exact: true });
     await wsPath.fill('/events');
@@ -372,6 +421,16 @@ async function test() {
       'connections',
     ]) {
       await visit(path);
+      if (path === 'agent-updates') {
+        const check = a.getByText(/^Последняя проверка ·/);
+        const empty = a.getByText('Обновлений пока нет.', { exact: true });
+        await check.waitFor();
+        await empty.waitFor();
+        const time = await check.boundingBox();
+        assert.ok((await empty.boundingBox()).y >= time.y + time.height, 'Agent history overlaps check time');
+        assert.ok(await a.getByText('Агент отсутствует', { exact: true }).count());
+        assert.equal(await a.getByText(/not_installed/).count(), 0);
+      }
       const width = await a.evaluate(() => document.documentElement.scrollWidth);
       console.log(path.split('/')[0], width);
       assert.ok(width <= 391);
@@ -420,13 +479,16 @@ async function test() {
     await button('Отмена').click();
     await a.setViewportSize({ width: 390, height: 844 });
     await visit('nodes');
-    await a.getByRole('button', { name: new RegExp(removalName) }).first().click();
+    await a
+      .getByRole('button', { name: new RegExp(removalName) })
+      .first()
+      .click();
     await button('Удалить ноду').click();
     await confirmNode.fill(removalName + 'X');
     assert.ok(await button('Удалить карточку').isDisabled());
     await confirmNode.fill(removalName);
     assert.ok((await a.evaluate(() => document.documentElement.scrollWidth)) <= 391);
-    if (dir) await a.screenshot({path: dir + '/remove-node-mobile.png'});
+    if (dir) await a.screenshot({ path: dir + '/remove-node-mobile.png' });
     await button('Удалить карточку').click();
     await a.waitForURL('**/new/nodes?from=node');
     assert.ok(!(await api('nodes')).items.some((n) => n.id === node));
@@ -439,11 +501,15 @@ async function test() {
     await a.route('**/api/v1/remnawave/**', (r) =>
       r.fulfill({ json: { connections: [{ id: 'local', name: 'Lab' }], profiles: [] } }),
     );
+    let sourceReply = 'known';
     await a.route('**/api/v1/nodes/install/**', (r) => {
       const action = new URL(r.request().url()).pathname.split('/').pop();
       if (action === 'dns') return r.fulfill({ json: { dns_ready: true, dns_addresses: ['192.0.2.220'] } });
       if (action === 'host-key') return r.fulfill({ json: { fingerprint: 'SHA256:fixture' } });
-      if (action === 'sources') return r.fulfill({ json: { api_sources: ['192.0.2.221'] } });
+      if (action === 'sources') {
+        if (sourceReply === 'failed') return r.fulfill({ status: 503, json: { error: 'fixture' } });
+        return r.fulfill({ json: { api_sources: sourceReply === 'empty' ? [] : ['192.0.2.221'] } });
+      }
       if (!['standby', 'sources', 'unfinished', 'relay-targets', 'resume', 'incomplete'].includes(action))
         errors.push('unexpected setup request ' + action);
       return r.fulfill({ json: { items: [], nodes: [], targets: [] } });
@@ -466,6 +532,7 @@ async function test() {
     await next();
     await a.keyboard.press('Escape');
     console.log('Node cards and SSH wizard OK');
+    sourceReply = 'failed';
     await button('Установить по SSH').click();
     await dialog.locator('input').first().fill('LabCDN');
     await dialog.getByRole('button', { name: /Yandex Cloud CDN/ }).click();
@@ -491,6 +558,29 @@ async function test() {
     await dialog.getByText('Отпечаток совпадает').click();
     await next();
     await dialog.getByText('edge.example.org', { exact: true }).waitFor();
+    await dialog.getByText(/Не удалось получить подсказку адресов API/).waitFor();
+    const retrySources = dialog.getByText('Проверить адреса повторно', { exact: true });
+    sourceReply = 'empty';
+    await retrySources.click();
+    await dialog.getByText(/Единого подтверждённого списка IP нет/).waitFor();
+    const apiInput = dialog.getByLabel('Remnanode API', { exact: true });
+    await apiInput.fill('192.0.2.233');
+    sourceReply = 'known';
+    await retrySources.click();
+    await dialog.getByText(/Ищем подтверждённые адреса API/).waitFor({ state: 'hidden' });
+    await retrySources.waitFor({ state: 'hidden' });
+    await dialog
+      .getByText(/Remnanode API · 192.0.2.233/)
+      .first()
+      .waitFor();
+    assert.equal(await apiInput.inputValue(), '192.0.2.233');
+    const expectedErrors = errors.splice(0);
+    assert.ok(
+      expectedErrors.length > 0 &&
+        expectedErrors.every((e) => e[0] === 503 && e[1].endsWith('/nodes/install/sources')),
+      JSON.stringify(expectedErrors),
+    );
+    console.log('Source lookup 503, empty, retry and manual input OK');
     await dialog.getByText('TextBench', { exact: true }).waitFor();
     await dialog.getByText(/packet-up · 127.0.0.1:9003/).waitFor();
     assert.equal(await dialog.getByText(/Опубликовать Inkdown/).count(), 0);

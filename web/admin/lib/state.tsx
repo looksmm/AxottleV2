@@ -198,25 +198,30 @@ export function useResource<T>(path: string | null) {
   const projectID = project?.id || "";
   const cacheKey = path ? `${scope}\0${path}` : "";
   const [data, setData] = useState<T | null>(() =>
-    cacheKey ? readCachedResource<T>(cacheKey) : null,
-  ),
+      cacheKey ? readCachedResource<T>(cacheKey) : null,
+    ),
     [error, setError] = useState(""),
-    [loading, setLoading] = useState(() =>
-      Boolean(path) && !(cacheKey && readCachedResource<T>(cacheKey) !== null),
+    [loading, setLoading] = useState(
+      () =>
+        Boolean(path) &&
+        !(cacheKey && readCachedResource<T>(cacheKey) !== null),
     ),
     [revision, setRevision] = useState(0);
-  const manualRefresh = useRef(false);
+  const manualRefresh = useRef("");
+  const [loadedKey, setLoadedKey] = useState(cacheKey);
   useEffect(() => {
+    setLoadedKey(cacheKey);
     if (!path) {
+      setError("");
       setData(null);
       setLoading(false);
       return;
     }
     const abort = new AbortController();
-    const forced = manualRefresh.current;
-    manualRefresh.current = false;
+    const forced = manualRefresh.current === cacheKey;
+    manualRefresh.current = "";
     const cached = forced ? null : readCachedResource<T>(cacheKey);
-    setError("");
+    if (!forced) setError("");
     if (cached !== null) {
       setData(cached);
       setLoading(false);
@@ -227,6 +232,7 @@ export function useResource<T>(path: string | null) {
     readResource<T>(path, { signal: abort.signal, project: projectID })
       .then((value) => {
         if (!abort.signal.aborted) {
+          setError("");
           writeCachedResource(cacheKey, value);
           setData(value);
         }
@@ -242,8 +248,10 @@ export function useResource<T>(path: string | null) {
   }, [path, projectID, cacheKey, revision]);
   const refresh = useCallback(() => {
     if (cacheKey) resourceCache.delete(cacheKey);
-    manualRefresh.current = true;
+    manualRefresh.current = cacheKey;
     setRevision((v) => v + 1);
   }, [cacheKey]);
+  if (!path || loadedKey !== cacheKey)
+    return { data: null, error: "", loading: !!path, refresh };
   return { data, error, loading, refresh };
 }

@@ -74,6 +74,34 @@ def exercise(container, binary, previous=None, browser=False):
     project = api("projects", {"name": "Stage"})["id"]
     headers = {"X-Axottle-Project": project}
     flow = api("connection-units", {"name": "Test"}, headers, 201)["id"]
+    # Local publication fixture. Never call Apply or contact a real subscription service.
+    def delivery():
+        return api("connection-units/published-fixture/delivery", headers=headers)
+
+    def publication(db="postgres"):
+        return inside("psql", "-XAt", "-d", db, "-c", """
+            SELECT jsonb_build_array(b.active_version_id, v.version_number, g.resource_id, g.metadata_json)
+            FROM connection_bundles b JOIN connection_bundle_versions v
+              ON v.bundle_id=b.id AND v.id=b.active_version_id
+            JOIN flow_generated_resources g ON g.bundle_id=b.id AND g.version_id=v.id
+            WHERE b.id='published-fixture' ORDER BY g.id""")
+
+    if not browser:
+        inside("psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", """
+            INSERT INTO connection_bundles(id,project_id,name,status,work_state)
+            SELECT 'published-fixture',id,'Published fixture','applied','applied' FROM projects WHERE name='Stage';
+            INSERT INTO connection_bundle_versions(id,bundle_id,version_number,version_type)
+            VALUES('fixture-active','published-fixture',2,'active');
+            UPDATE connection_bundles SET active_version_id='fixture-active' WHERE id='published-fixture';
+            INSERT INTO flow_generated_resources(id,bundle_id,version_id,resource_type,resource_id,metadata_json)
+            VALUES ('fixture-a','published-fixture','fixture-active','remnawave_host','h',
+                    '{"name":"Example","role":"standard","address":"entry.example","port":443}'),
+                   ('fixture-b','published-fixture','fixture-active','remnawave_host','t',
+                    '{"role":"transit","address":"transit.example","port":443}');""")
+        expected = {"active": True, "version": 2, "hosts": [{"name": "Example", "address": "entry.example", "port": "443"}]}
+        assert delivery() == expected
+        saved = publication()
+        assert "entry.example" in saved and "transit.example" in saved
     if previous:
         # A pool created before the upgrade must keep its identity on rollback.
         first_pool = api("node-groups", {"name": "Transit"}, headers, 201)["id"]
@@ -95,8 +123,9 @@ def exercise(container, binary, previous=None, browser=False):
         api("workspace/mcp", rpc, status=401)
         api("workspace/mcp", rpc, {**bearer, "Origin": "https://invalid.example"}, 403)
         result = api("workspace/mcp", rpc, bearer)["result"]["content"][0]
-        assert set(json.loads(result["text"])[0]) == {"id", "name", "status"}
-        assert json.loads(result["text"])[0]["id"] == flow
+        listed = json.loads(result["text"])
+        assert all(set(item) == {"id", "name", "status"} for item in listed)
+        assert sorted(item["id"] for item in listed) == sorted([flow] if browser else [flow, "published-fixture"])
         assert api("workspace/mcp", {**rpc,"params":{"name":"apply"}}, bearer)["error"]["code"] == -32602
         assert "token" not in api("workspace/keys", headers=headers)["keys"][0]
         inside("psql","-XAt","-c","UPDATE core_mcp_access SET revoked_at=now()")
@@ -118,7 +147,9 @@ def exercise(container, binary, previous=None, browser=False):
         copy = api(restore, {**confirm, "confirm":archive}, status=201)["database"]
         assert copy.startswith("axottle_restore_")
         assert inside("psql", "-XAt", "-d", copy, "-c", "select count(*) from sessions") == "0"
-        assert inside("psql", "-XAt", "-d", copy, "-c", "select id from connection_bundles") == flow
+        assert inside("psql", "-XAt", "-d", copy, "-c", "select id from connection_bundles where id<>'published-fixture'") == flow
+        if not browser:
+            assert publication(copy) == saved
         assert api("workspace/archives")["archives"][0]["restored_db"] == copy
         inside("truncate", "-s", "1024", "/tmp/axo-test/archives/" + archive + ".age")
         api(restore, {**confirm, "confirm":archive}, status=409)
@@ -148,6 +179,9 @@ def exercise(container, binary, previous=None, browser=False):
     if api("engine/capabilities")["engine"] != "embedded" or api(base + "delivery", headers=headers)["active"]:
         raise RuntimeError("unexpected engine or publication state")
 
+    if not browser:
+        assert delivery() == expected and publication() == saved
+        print("Published delivery and internal host metadata unchanged after restart")
     original = read_draft(require_revision=True)
     missing=api(base+'compile',{},headers,422)
     assert missing["code"] == "flow.empty_graph"
@@ -162,7 +196,7 @@ def exercise(container, binary, previous=None, browser=False):
             subprocess.run(['docker','cp',str(Path(__file__).with_name('test-remna-fixture.pl')),container+':/tmp/mock.pl'],check=True)
             subprocess.run(['docker','exec',container,'chmod','444','/tmp/mock.pl'],check=True)
             subprocess.run(['docker','exec','-du','postgres',container,'env','AXO_FIXTURE='+fixture,'perl','/tmp/mock.pl'],check=True)
-            for name in ['workspace','connections','directory','source-studio']:
+            for name in ['workspace','connections','directory','source-studio','diagnostics']:
                 subprocess.run(['node',str(Path(__file__).with_name('test-'+name+'.cjs'))],check=True,
                     env={**os.environ,'AXOTTLE_TEST_REMNA_FIXTURE':fixture,'AXOTTLE_TEST_USER':login['username'],'AXOTTLE_TEST_PASSWORD_FILE':str(secret),'AXOTTLE_TEST_ORIGIN':origin})
     if previous:
@@ -176,6 +210,9 @@ def exercise(container, binary, previous=None, browser=False):
         subprocess.run(["docker","exec",container,"chmod","755","/tmp/axottle-core"],check=True)
         start()
         api("auth/login",login)
+        if not browser:
+            assert delivery() == expected and publication() == saved
+            print("Published delivery and internal host metadata unchanged after rollback")
         if read_draft() != original:
             raise RuntimeError("rollback changed the stored draft")
         for owner, expected in [(headers, first_pool), (second, second_pool)]:

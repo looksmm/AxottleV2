@@ -73,14 +73,9 @@ func (y YandexOrigin) CheckEdge(ctx context.Context, id, domain string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	name, err := net.DefaultResolver.LookupCNAME(ctx, y.Address+".")
-	if err != nil || !yandexName(name) {
-		return fmt.Errorf("Проверьте CNAME %s на балансировщик Yandex Cloud CDN (*.yccdn.ru).", y.Address)
-	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", name)
-	ip := yandexTarget(name, ips)
-	if err != nil || ip == "" {
-		return fmt.Errorf("Не получен публичный адрес Yandex Cloud CDN для %s.", y.Address)
+	ip, err := y.edgeIP(ctx)
+	if err != nil {
+		return err
 	}
 	return y.checkHTTPS(ctx, y.Address, ip)
 }
@@ -96,9 +91,7 @@ func (y YandexOrigin) CheckOrigin(ctx context.Context, id, domain, ip string) er
 	return y.checkHTTPS(ctx, y.Origin, ip)
 }
 func (y YandexOrigin) checkHTTPS(ctx context.Context, host, ip string) error {
-	tr := &http.Transport{ForceAttemptHTTP2: true, DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(ip, "443"))
-	}}
+	tr := cdnTransport(ip)
 	defer tr.CloseIdleConnections()
 	c := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for i := range 2 {
@@ -121,4 +114,71 @@ func (y YandexOrigin) checkHTTPS(ctx context.Context, host, ip string) error {
 		}
 	}
 	return nil
+}
+
+// Keep DNS validation and address pinning identical for the technical probe
+// and the independently published home page.
+var ErrCDNCNAME = errors.New("CNAME ещё не подтверждён")
+
+func (y YandexOrigin) edgeIP(ctx context.Context) (string, error) {
+	name, err := net.DefaultResolver.LookupCNAME(ctx, y.Address+".")
+	if err != nil || !yandexName(name) {
+		return "", fmt.Errorf("%w. Проверьте CNAME %s на балансировщик Yandex Cloud CDN (*.yccdn.ru).", ErrCDNCNAME, y.Address)
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", name)
+	ip := yandexTarget(name, ips)
+	if err != nil || ip == "" {
+		return "", fmt.Errorf("Не получен публичный адрес Yandex Cloud CDN для %s.", y.Address)
+	}
+
+	return ip, nil
+}
+
+// HomePage fetches only the registered origin or the verified Yandex edge.
+// Never resolve the origin independently or follow a redirect from either.
+func (y YandexOrigin) HomePage(ctx context.Context, id, domain, ip string, edge bool) ([]byte, error) {
+	if !y.Valid(id, domain) || !tcprelay.Public(ip) {
+		return nil, errors.New("Изменилась привязка источника.")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	host := y.Origin
+	if edge {
+		var err error
+		ip, err = y.edgeIP(ctx)
+		if err != nil {
+			return nil, err
+		}
+		host = y.Address
+	}
+	tr := cdnTransport(ip)
+	defer tr.CloseIdleConnections()
+	return fetchCDNPage(ctx, host, tr)
+}
+
+func fetchCDNPage(ctx context.Context, host string, tr http.RoundTripper) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
+	if err != nil {
+		return nil, errors.New("Проверьте домен сайта.")
+	}
+	res, err := tr.RoundTrip(req)
+	if err != nil {
+		return nil, errors.New("Главная страница не ответила по HTTPS.")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return nil, fmt.Errorf("Главная страница вернула HTTP %d.", res.StatusCode)
+	}
+	const limit = 512 << 10
+	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || len(body) > limit {
+		return nil, errors.New("Не удалось прочитать страницу в пределах 512 КиБ.")
+	}
+	return body, nil
+}
+
+func cdnTransport(ip string) *http.Transport {
+	return &http.Transport{ForceAttemptHTTP2: true, DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(ip, "443"))
+	}}
 }

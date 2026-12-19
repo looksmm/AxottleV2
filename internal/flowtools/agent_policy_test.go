@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -269,5 +270,35 @@ func TestSourceAgentUpdateGoesOnlyToSelectedEnrollment(t *testing.T) {
 	current = "v1.3.23"
 	if c, _ := req("PUT", "one", order, false); c != 409 {
 		t.Fatal("upstream agent accepted source order", c)
+	}
+}
+
+func TestRolloutPreviewChecksIndependentPolicyWithoutRegistering(t *testing.T) {
+	s := &AgentPolicies{Dir: t.TempDir()}
+	const id, node, prefix = "agent", "n", "testprefix12"
+	check := func(want string) {
+		t.Helper()
+		if got := s.CheckRollout("project", node, id, prefix); got != want {
+			t.Fatalf("admission %q, want %q", got, want)
+		}
+	}
+	check("")
+	if entries, err := os.ReadDir(s.Dir); err != nil || len(entries) != 0 {
+		t.Fatal("preview registered an agent")
+	}
+	key := enrollmentHandle(id, node, prefix)
+	for reason, p := range map[string]nodePolicy{
+		"registration": {Project: "other", Node: node},
+		"auto_update":  {Project: "project", Node: node, Enabled: true},
+		"scheduled":    {Project: "project", Node: node, SourceTarget: "target"},
+	} {
+		if err := s.store(key, p); err != nil {
+			t.Fatal(err)
+		}
+		check(reason)
+		if _, err := s.RegisterRollout("project", node, id, prefix); err == nil {
+			t.Fatalf("registered despite %s", reason)
+		}
+		check(reason)
 	}
 }

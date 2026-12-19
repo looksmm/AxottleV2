@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"reflect"
@@ -184,6 +185,16 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		if s.Network == "ws" {
 			return wsRoute(id, iid, name, h, s)
 		}
+		if s.Security == "tls" && s.Network == "xhttp" {
+			if in.Port != h.Port || !strings.EqualFold(s.TLSSettings.ServerName, h.Address) || !slices.Contains(s.TLSSettings.ALPN, "h2") || !strings.EqualFold(x.Host, h.Address) || (h.Path != "" && h.Path != x.Path) || !flowconfig.DirectXHTTP(h.Address, h.Host, h.SNI, x.Path, x.Mode) {
+				return skip("entry_changed")
+			}
+			return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
+				"protocol":       "vless",
+				"settings":       map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
+				"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "xhttpSettings": probeXHTTP(h, s), "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "fingerprint": first(h.Fingerprint, "firefox")}},
+			}}
+		}
 		if s.Security != "reality" || s.Network != "xhttp" {
 			return skip("unsupported")
 		}
@@ -200,38 +211,48 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 			return skip("reality")
 		}
 		public := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
-		// Whitelist transport fields. In particular do not inherit sockopt,
-		// downloadSettings, DNS, local listeners or proxy chaining.
-		xs := map[string]any{"mode": first(x.Mode, "auto"), "host": first(h.Host, x.Host), "path": first(h.Path, x.Path)}
-		var extra struct {
-			Padding string           `json:"xPaddingBytes"`
-			Mux     flowconfig.XHTTP `json:"xmux"`
-		}
-		if json.Unmarshal(h.XHTTPExtra, &extra) == nil {
-			v := extra.Mux
-			v.Managed = true
-			v.Padding = extra.Padding
-			if v.Connections == "0" {
-				v.Connections = ""
-			}
-			if v.Concurrency == "0" {
-				v.Concurrency = ""
-			}
-			if v.Valid() {
-				if opts := v.Extra(nil); opts != nil {
-					xs["extra"] = opts
-				}
-			}
-		}
 		return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 			"protocol": "vless",
 			"settings": map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
 			"streamSettings": map[string]any{"network": "xhttp", "security": "reality",
 				"realitySettings": map[string]string{"serverName": first(h.SNI, r.ServerNames[0]), "fingerprint": first(h.Fingerprint, "chrome"), "publicKey": public, "shortId": sid},
-				"xhttpSettings":   xs},
+				"xhttpSettings":   probeXHTTP(h, s)},
 		}}
 	}
 	return skip("inbound_missing")
+}
+
+func probeXHTTP(h host, s stream) map[string]any {
+	x := s.XHTTPSettings
+	// Whitelist transport fields. In particular do not inherit sockopt,
+	// downloadSettings, DNS, local listeners or proxy chaining.
+	xs := map[string]any{"mode": first(x.Mode, "auto"), "host": first(h.Host, x.Host), "path": first(h.Path, x.Path)}
+	var extra struct {
+		Padding string           `json:"xPaddingBytes"`
+		Mux     flowconfig.XHTTP `json:"xmux"`
+	}
+	if json.Unmarshal(h.XHTTPExtra, &extra) == nil {
+		v := extra.Mux
+		v.Managed = true
+		v.Padding = extra.Padding
+		if v.Connections == "0" {
+			v.Connections = ""
+		}
+		if v.Concurrency == "0" {
+			v.Concurrency = ""
+		}
+		if v.Valid() {
+			if opts := v.Extra(nil); opts != nil {
+				xs["extra"] = opts
+			}
+		}
+	}
+	return xs
+}
+
+func (r route) directXHTTPTLS() bool {
+	ss, _ := r.outbound["streamSettings"].(map[string]any)
+	return r.cdnPath == "" && ss["network"] == "xhttp" && ss["security"] == "tls"
 }
 
 func (c *catalog) relay(ctx context.Context, f flow, main, h host, name string) route {
@@ -286,12 +307,12 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 	}
 	carrier := c.dial(ctx, main, "entry")
 	result := plan{routes: []route{carrier}}
-	if result.routes[0].problem != "" || main.XrayJSONTemplateUUID == "" {
+	if result.routes[0].problem != "" {
 		return result
 	}
 	var doc struct {
 		UUID, TemplateType string
-		TemplateJSON       struct {
+		TemplateJSON       *struct {
 			Remnawave struct {
 				InjectHosts []struct {
 					Selector struct{ Type, Pattern string }
@@ -300,9 +321,28 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 		}
 	}
 	t := main.XrayJSONTemplateUUID
-	if !uuid.MatchString(t) || c.get(ctx, "/subscription-templates/"+t, &doc) != nil || doc.UUID != t || doc.TemplateType != "XRAY_JSON" {
-		result.routes = append(result.routes, route{name: "template", problem: "template_lookup"})
+	templateFailure := func(code string) plan {
+		result.routes = append(result.routes, route{name: "template", problem: code})
 		return result
+	}
+	if t == "" {
+		return templateFailure("template_missing")
+	}
+	if !uuid.MatchString(t) {
+		return templateFailure("template_id")
+	}
+	if err := c.get(ctx, "/subscription-templates/"+t, &doc); err != nil {
+		var timeout interface{ Timeout() bool }
+		if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() {
+			return templateFailure("template_timeout")
+		}
+		return templateFailure("template_lookup")
+	}
+	if doc.UUID != t {
+		return templateFailure("template_mismatch")
+	}
+	if doc.TemplateType != "XRAY_JSON" || doc.TemplateJSON == nil {
+		return templateFailure("template_format")
 	}
 	prefix := "axo_" + strings.ToLower(f.id[:min(len(f.id), 8)]) + "_"
 	selected := map[string]bool{}
@@ -336,7 +376,8 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 				// Do not count the public host twice when it is also injected.
 				sameWS := carrier.ws != nil && relay.ws != nil && *relay.ws == *carrier.ws
 				sameCDN := carrier.cdnPath != "" && carrier.cdnPath == relay.cdnPath && reflect.DeepEqual(carrier.outbound, relay.outbound)
-				if (sameWS || sameCDN) && h.Inbound == main.Inbound &&
+				sameTLS := carrier.directXHTTPTLS() && relay.directXHTTPTLS() && reflect.DeepEqual(carrier.outbound, relay.outbound)
+				if (sameWS || sameCDN || sameTLS) && h.Inbound == main.Inbound &&
 					h.VlessRouteID == main.VlessRouteID && relay.address == carrier.address &&
 					result.routes[0].name == "entry" {
 					relay.node = f.node

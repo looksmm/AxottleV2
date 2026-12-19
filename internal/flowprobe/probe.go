@@ -7,15 +7,20 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os/exec"
 	"strconv"
 	"time"
+
+	"github.com/looksmm/axottle/internal/healthpolicy"
 )
 
 type result struct {
+	Timing   *healthpolicy.TunnelTiming `json:"timing,omitempty"`
 	node     string
+	Kind     string `json:"check_kind,omitempty"`
 	Name     string `json:"name"`
 	Status   string `json:"status"`
 	Code     string `json:"code,omitempty"`
@@ -48,7 +53,7 @@ func xrayConfig(r route, ip string, port int, pass string) ([]byte, error) {
 	})
 }
 
-func check(ctx context.Context, binary string, r route, sites *siteChecks) result {
+func check(ctx context.Context, binary string, r route, sites *siteChecks) (out result) {
 	skip := func(reason string) result { return result{Name: r.name, Status: "unknown", Code: reason} }
 	if r.problem != "" {
 		return skip(r.problem)
@@ -106,9 +111,14 @@ func check(ctx context.Context, binary string, r route, sites *siteChecks) resul
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Timeout: 12 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	started := time.Now()
+	trace := &requestTrace{}
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace.client()))
+	trace.start = time.Now()
 	resp, err := client.Do(req)
-	elapsed := max(1, int(time.Since(started).Milliseconds()))
+	end := time.Now()
+	timing := trace.snapshot(ip.Is6(), end, err == nil)
+	defer func() { out.Timing = timing }()
+	elapsed := max(1, int(end.Sub(trace.start).Milliseconds()))
 	if err != nil {
 		select {
 		case <-done:

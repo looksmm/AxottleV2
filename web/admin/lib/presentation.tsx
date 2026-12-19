@@ -10,6 +10,7 @@ import {
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { request } from "./api";
 interface Presentation {
+  state: "loading" | "ready" | "error";
   workspace_tools?: string;
   node_agents?: string;
   flow_archives?: string;
@@ -19,12 +20,14 @@ interface Presentation {
   refresh: () => Promise<void>;
 }
 const Context = createContext<Presentation>({
+  state: "loading",
   name: "Axottle",
   language: "ru",
   timezone: "UTC",
   refresh: async () => {},
 });
 function PresentationProvider({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<Presentation["state"]>("loading");
   const [value, setValue] = useState({
       name: "Axottle",
       language: "ru",
@@ -47,8 +50,13 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
       name: string;
       language: string;
       timezone: string;
-    }>("core/presentation", { project: "" });
+    }>("core/presentation", { project: "" }).catch((error) => {
+      // A failed refresh must not unmount an open archive.
+      setState((old) => old === "ready" ? old : "error");
+      throw error;
+    });
     setValue(next);
+    setState("ready");
     document.title =
       next.name === "Axottle" ? "Axottle" : `${next.name} · Axottle`;
     if (!applied.current) {
@@ -61,7 +69,7 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
     void refresh().catch(() => {});
   }, [refresh]);
   return (
-    <Context.Provider value={{ ...value, refresh }}>
+    <Context.Provider value={{ ...value, state, refresh }}>
       {children}
     </Context.Provider>
   );
