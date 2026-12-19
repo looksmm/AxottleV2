@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRenewalSafeguards(t *testing.T) {
@@ -38,9 +41,35 @@ server = https://acme-v02.api.letsencrypt.org/directory
 			t.Fatal(args)
 		}
 	}
+	// Avoid a delayed renewal job exceeding the task lease. This option
+	// belongs only on dry runs, never on a saved reconfiguration.
+	if got := strings.Join(renewalArgs(name, false), " "); got != "renew --dry-run --no-random-sleep-on-renew --non-interactive --cert-name "+name+" --no-directory-hooks" {
+		t.Fatal(got)
+	}
+	if strings.Contains(strings.Join(renewalArgs(name, true), " "), "--no-random-sleep-on-renew") {
+		t.Fatal("scheduled renewal options must be preserved")
+	}
 	for _, raw := range []string{`{}`, `{"domain":"se.example.org","args":"--force"}`, `{"domain":"../example.org"}`} {
 		if _, e := checkRenewal(t.Context(), nativePolicy{agentID: "test", nodeServices: true, ReceiptDir: t.TempDir()}, json.RawMessage(raw)); e == nil {
 			t.Fatal("unbound task accepted")
+		}
+	}
+}
+
+func TestCertbotCanceledBeforeStart(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		ctx, cancel := context.WithTimeout(t.Context(), -time.Second)
+		want := context.DeadlineExceeded
+		if !expired {
+			cancel()
+			ctx, cancel = context.WithCancel(t.Context())
+			cancel()
+			want = context.Canceled
+		}
+		err := runCertbot(ctx, renewalArgs("se.example.org", false))
+		cancel()
+		if !errors.Is(err, want) || strings.Contains(err.Error(), "HTTP-01") {
+			t.Errorf("want %v, got %v", want, err)
 		}
 	}
 }

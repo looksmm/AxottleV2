@@ -215,6 +215,12 @@ func runCertbot(ctx context.Context, args []string) error {
 	var diagnostic aptDiagnostics
 	c.Stdout, c.Stderr = &diagnostic, &diagnostic
 	if e := c.Run(); e != nil {
+		if errors.Is(op.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("истекло время ожидания Certbot, результат не подтверждён (%w). Журнал /var/log/letsencrypt/letsencrypt.log", op.Err())
+		}
+		if op.Err() != nil {
+			return fmt.Errorf("проверка Certbot прервана (%w)", op.Err())
+		}
 		return fmt.Errorf("Certbot: %s (%w). Журнал /var/log/letsencrypt/letsencrypt.log", certbotFailure(diagnostic.tail), e)
 	}
 

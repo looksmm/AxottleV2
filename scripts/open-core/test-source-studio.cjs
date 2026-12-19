@@ -299,6 +299,30 @@ async function test() {
     assert.deepEqual(se.transport_settings, { mode: 'auto', path: '/sweden' });
     console.log('Direct XHTTP TLS draft round trip OK');
     await a.locator('.react-flow__node[data-id="' + entryBlock.id + '"]').dblclick();
+    await wsDialog.getByRole('button', { name: 'Версии TLS', exact: true }).click();
+    await a.getByRole('option', { name: 'Только TLS 1.3', exact: true }).click();
+    await wsDialog.getByRole('button', { name: 'XHTTP · extra', exact: true }).click();
+    await a.getByRole('option', { name: 'Задать для этого входа', exact: true }).click();
+    const xmux = {
+      maxConnections: '2-5',
+      cMaxReuseTimes: '200-350',
+      hMaxRequestTimes: '1000',
+      hMaxReusableSecs: '1800',
+      hKeepAlivePeriod: 300,
+    };
+    const extra = { xPaddingBytes: '100-600', xmux };
+    for (const [k, v] of Object.entries({ ...xmux, xPaddingBytes: extra.xPaddingBytes })) {
+      await wsDialog.getByLabel(k, { exact: true }).fill(String(v));
+    }
+    await button('Готово').click();
+    await save('PUT');
+    await visit(flow);
+    const savedDirectTest = (await api(flow + '/graph')).blocks.find((v) => v.type === 'entry_node').data;
+    assert.equal(savedDirectTest.tls.minVersion, '1.3');
+    assert.deepEqual(savedDirectTest.transport_settings.extra, extra);
+    await a.locator('.react-flow__node[data-id="' + entryBlock.id + '"]').dblclick();
+    assert.equal(await wsDialog.getByLabel('maxConnections', { exact: true }).inputValue(), '2-5');
+    console.log('Entry TLS and XHTTP extra.xmux actual edit, save and reload OK');
     await wsDialog.getByText('Lab SE', { exact: true }).click();
     await a.unroute(nodeList);
     await transport('WebSocket');

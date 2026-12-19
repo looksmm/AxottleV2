@@ -144,7 +144,9 @@ func renewalState(ctx context.Context, domain string) (renewalReport, error) {
 }
 
 func renewalArgs(domain string, migrate bool) []string {
-	args := []string{"renew", "--dry-run"}
+	// Non-interactive renew may sleep for up to eight minutes, longer
+	// than this interactive check. Leave the unattended timer untouched.
+	args := []string{"renew", "--dry-run", "--no-random-sleep-on-renew"}
 	if migrate {
 		args = []string{"reconfigure", "--authenticator", "nginx", "--preferred-challenges", "http-01"}
 	}
