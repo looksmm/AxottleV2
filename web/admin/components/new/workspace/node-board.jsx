@@ -26,6 +26,7 @@ import { SectionNav, SectionCount, StatusLabel } from '../section-nav';
 import { ErrorState, InlineLoader } from '../state';
 import { ago, nodeRow, orders, percent, resources, selectNodes } from './node-model.mjs';
 import { CountryFlag, ResourceMeter } from './node-visuals';
+import { NodeRemoval } from './node-removal';
 import s from './nodes.module.css';
 
 const sorting = orders.map((o) => ({ ...o, icon: <ArrowDownWideNarrow aria-hidden size={16} /> }));
@@ -120,7 +121,7 @@ function Services({ node: n }) {
   );
 }
 
-function Details({ node: n, canView, onFlow, remember }) {
+function Details({ project, node: n, canView, onFlow, remember }) {
   const tab = new URLSearchParams(location.search).get('tab');
   const link =
     '/new/nodes/' + encodeURIComponent(n.id) + (['site', 'tasks'].includes(tab) ? location.search : '');
@@ -145,6 +146,7 @@ function Details({ node: n, canView, onFlow, remember }) {
             </p>
           );
         })}
+        <NodeRemoval id={n.id} project={project} />
       </div>
       <Services node={n} />
       <div className={s.group}>
@@ -172,7 +174,7 @@ function Details({ node: n, canView, onFlow, remember }) {
     </section>
   );
 }
-function NodeRecord({ node: n, open, toggle, onFlow, canView, remember }) {
+function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember }) {
   return (
     <li className={s.record}>
       <button
@@ -219,7 +221,7 @@ function NodeRecord({ node: n, open, toggle, onFlow, canView, remember }) {
           <ChevronDown className={s.chev} size={16} aria-hidden />
         )}
       </button>
-      {open && <Details remember={remember} node={n} canView={canView} onFlow={onFlow} />}
+      {open && <Details project={project} remember={remember} node={n} canView={canView} onFlow={onFlow} />}
     </li>
   );
 }
@@ -401,6 +403,7 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
                   {display.map((n) => (
                     <NodeRecord
                       key={n.id}
+                      project={project}
                       node={n}
                       canView={canView}
                       open={view.open === n.id}

@@ -28,6 +28,7 @@ import {
 import { Button } from '@/components/new/button';
 import { Input } from '@/components/new/input';
 import { Dialog } from '@/components/new/dialog';
+import { NodeRemoval } from '@/components/new/workspace/node-removal';
 import { ago } from '@/components/new/workspace/node-model.mjs';
 import s from './detail.module.css';
 const definitions = [
@@ -306,6 +307,7 @@ export function NodeHeader({ node: n, row, items, active, navigate, refresh, api
           <Button aria-label="О ноде" variant="outline" size="icon" onClick={() => open('info')}>
             <Info size={16} />
           </Button>
+          <NodeRemoval id={n.id} project={project} compact />
         </div>
       </div>
       <div className={s.nav} ref={nav}>

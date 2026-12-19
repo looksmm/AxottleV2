@@ -19,7 +19,14 @@ import (
 
 // Use the API of the selected project, never a URL from a wizard form.
 func (j *setupJob) remote(ctx context.Context, path string, body, out any) error {
-	method := "GET"
+	method := http.MethodGet
+	if body != nil {
+		method = http.MethodPost
+	}
+	return j.remoteMethod(ctx, method, path, body, out)
+}
+
+func (j *setupJob) remoteMethod(ctx context.Context, method, path string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -27,7 +34,6 @@ func (j *setupJob) remote(ctx context.Context, path string, body, out any) error
 			return errors.New("Неверные параметры Remnawave.")
 		}
 		reader = bytes.NewReader(data)
-		method = "POST"
 	}
 	req, err := http.NewRequestWithContext(ctx, method, j.panel+path, reader)
 	if err != nil {
@@ -41,9 +47,15 @@ func (j *setupJob) remote(ctx context.Context, path string, body, out any) error
 		return errors.New("Нет ответа от Remnawave. Проверьте подключение и журнал панели.")
 	}
 	defer res.Body.Close()
+	if method == http.MethodDelete && res.StatusCode == http.StatusNoContent {
+		return nil
+	}
 	if res.StatusCode != 200 && res.StatusCode != 201 {
 		return fmt.Errorf("Remnawave вернул HTTP %d. Проверьте доступ и параметры ноды.", res.StatusCode)
 	}
+	if method == http.MethodDelete {
+		return nil
+	} // Verify disappearance separately.
 	var envelope struct {
 		Response json.RawMessage `json:"response"`
 	}
@@ -104,7 +116,7 @@ func (j *setupJob) preparePanel(ctx context.Context) error {
 			return nil
 		}
 		if same || strings.EqualFold(n.Name, q.Name) {
-			return errors.New("Имя или адрес уже есть в Remnawave. Проверьте выбор существующей ноды.")
+			return fmt.Errorf("Имя или адрес уже есть в Remnawave у ноды «%s». Выберите существующую ноду или откройте её карточку в разделе «Ноды» и проверьте возможность удаления.", n.Name)
 		}
 	}
 	if q.Mode == "attach_existing" {

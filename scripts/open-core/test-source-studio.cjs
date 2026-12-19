@@ -360,9 +360,10 @@ async function test() {
     }
 
     await a.setViewportSize({ width: 1440, height: 940 });
+    const removalName = 'Browser ' + Date.now();
     const node = (
       await api('nodes', {
-        name: 'Browser ' + Date.now(),
+        name: removalName,
         ip:
           '2001:db8::' +
           Date.now()
@@ -393,6 +394,25 @@ async function test() {
         assert.equal((await a.getByRole('tab', { selected: true }).innerText()).trim(), 'Доступность');
       }
     }
+    await button('Удалить ноду').click();
+    const confirmNode = a.getByLabel('Название ноды для подтверждения');
+    await confirmNode.waitFor();
+    assert.ok(await button('Удалить карточку').isDisabled());
+    await button('Отмена').click();
+    await a.setViewportSize({ width: 390, height: 844 });
+    await visit('nodes');
+    await a.getByRole('button', { name: new RegExp(removalName) }).first().click();
+    await button('Удалить ноду').click();
+    await confirmNode.fill(removalName + 'X');
+    assert.ok(await button('Удалить карточку').isDisabled());
+    await confirmNode.fill(removalName);
+    assert.ok((await a.evaluate(() => document.documentElement.scrollWidth)) <= 391);
+    if (dir) await a.screenshot({path: dir + '/remove-node-mobile.png'});
+    await button('Удалить карточку').click();
+    await a.waitForURL('**/new/nodes?from=node');
+    assert.ok(!(await api('nodes')).items.some((n) => n.id === node));
+    await a.setViewportSize({ width: 1440, height: 940 });
+    console.log('Node card cancellation and confirmed local removal OK');
     await a.route('**/api/v1/engine/capabilities', async (r) => {
       const response = await r.fetch();
       await r.fulfill({ response, json: { ...(await response.json()), node_wizard: true } });
