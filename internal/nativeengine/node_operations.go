@@ -58,6 +58,9 @@ func (a *APIPlane) handleNodeOperations(w http.ResponseWriter, r *http.Request) 
 	nodeID := parts[0]
 
 	switch {
+	case len(parts) == 2 && parts[1] == "cdn-check" && r.Method == http.MethodPost:
+		a.handleCDNCheck(w, r, nodeID)
+		return true
 	// POST /api/v1/nodes/{id}/events
 	case len(parts) == 2 && parts[1] == "events" && r.Method == http.MethodPost:
 		a.handleCreateNodeEvent(w, r, nodeID)
@@ -600,6 +603,10 @@ func (a *APIPlane) handleIssueNodeDomainCert(w http.ResponseWriter, r *http.Requ
 	var domain string
 	if err := a.db.QueryRowContext(r.Context(), `SELECT domain FROM node_domains WHERE id = $1 AND node_id = $2`, domID, nodeID).Scan(&domain); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "domain not found"})
+		return
+	}
+	if y, _, ok := a.cdnReceipt(r.Context(), nodeID); ok && y.Origin == domain {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Продлением сертификата источника CDN управляет Certbot на ноде. Проверьте TLS и таймер certbot.timer."})
 		return
 	}
 	var body map[string]any

@@ -4,11 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/looksmm/axottle/internal/flowconfig"
 	"github.com/looksmm/axottle/internal/tcprelay"
@@ -53,60 +50,7 @@ func configureCDN(p *palettePlan, n nodeMeta, b dcBlock, in map[string]any) erro
 
 // Resolve the provider name once and dial only the public IPv4 returned for
 // that name. Keep the customer's hostname for TLS, SNI and HTTP authority.
-func yandexName(name string) bool {
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
-	return strings.HasSuffix(name, ".yccdn.ru") && flowconfig.WebDomain(name)
-}
-func yandexTarget(name string, ips []net.IP) string {
-	if !yandexName(name) {
-		return ""
-	}
-	for _, ip := range ips {
-		if tcprelay.Public(ip.String()) {
-			return ip.String()
-		}
-	}
-	return ""
-}
-func checkYandex(ctx context.Context, n nodeMeta) error {
-	y := n.CDN
-	if !y.Valid(n.ID, n.Domain) {
-		return errors.New("Изменилась привязка домена источника CDN.")
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	name, err := net.DefaultResolver.LookupCNAME(ctx, y.Address+".")
-	if err != nil || !yandexName(name) {
-		return fmt.Errorf("Проверьте CNAME %s на балансировщик Yandex Cloud CDN (*.yccdn.ru).", y.Address)
-	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", name)
-	ip := yandexTarget(name, ips)
-	if err != nil || ip == "" {
-		return fmt.Errorf("Не получен публичный адрес Yandex Cloud CDN для %s.", y.Address)
-	}
-	tr := &http.Transport{ForceAttemptHTTP2: true, DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(ip, "443"))
-	}}
-	defer tr.CloseIdleConnections()
-	c := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	for i := range 2 {
-		req, nonce, e := flowconfig.CDNProbe(ctx, y.Address, y.Path, i == 1)
-		if e != nil {
-			return e
-		}
-		resp, e := c.Do(req)
-		if e != nil {
-			return fmt.Errorf("Не подтверждён HTTPS для %s. Проверьте сертификат CDN и доступность ресурса.", y.Address)
-		}
-		if !flowconfig.ValidCDNAnswer(resp, y.Path, nonce) {
-			if i == 1 && (resp.StatusCode == 400 || resp.StatusCode == 431 || resp.StatusCode == 413) {
-				return fmt.Errorf("%s отклонил запрос с заголовком 16 КиБ. Проверьте лимиты CDN и Nginx.", y.Address)
-			}
-			return fmt.Errorf("%s не вернул свежий ответ источника %s. Проверьте HTTPS, Host, SNI, передачу параметров и отключение кеширования в CDN.", y.Address, y.Origin)
-		}
-	}
-	return nil
-}
+func checkYandex(ctx context.Context, n nodeMeta) error { return n.CDN.CheckEdge(ctx, n.ID, n.Domain) }
 func cdnHost(payload map[string]any, p hostUpsertParams) error {
 	x := flowconfig.YandexClient(p.Path)
 	if x == nil || p.Hysteria || p.WSHost != "" || !flowconfig.WebDomain(p.Address) || p.Address != p.SNI || p.Port != 443 {

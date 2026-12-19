@@ -144,6 +144,7 @@ func New(cfg Config) (*Server, error) {
 			s.apiPlane.StatusPages.Start(mCtx)
 			geoassets.StartClientUpdates(mCtx, s.database)
 			regionprobe.Service{DB: s.database, Vault: cfg.Secrets}.Start(mCtx)
+			s.localReality.WakeAvailability = s.agentPlane.NotifyTarget
 			availability.Worker{DB: s.database, Wake: s.agentPlane.NotifyTarget}.Start(mCtx)
 		}
 		s.apiPlane.RolloutPolicy = &s.agentPolicies

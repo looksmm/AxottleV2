@@ -13,6 +13,7 @@ import { Operations, useProjectAPI } from '@/components/new/operations/host';
 import { pollVisible } from '@/components/new/operations/poll.cjs';
 import { nodeRow, percent } from '@/components/new/workspace/node-model.mjs';
 import { NodeHeader, Host, sections } from './node-header';
+import { CDNCheck } from './cdn-check';
 import { Overview, Panel } from './overview';
 import { tabName } from './detail-model.mjs';
 import s from './detail.module.css';
@@ -44,6 +45,8 @@ function NodePage({ project, id, can }) {
     [note, report] = useState(''),
     [template, select] = useState(''),
     [refresh, reload] = useState(0);
+  const cdn = node?.domain_config?.yandex_cdn;
+  const isOrigin = (r) => cdn?.origin && cdn.origin === node.domain && r.domain === cdn.origin;
   const edit = can('nodes.operate');
   const canView = can('connection_units.view');
   const items = sections(can);
@@ -119,10 +122,13 @@ function NodePage({ project, id, can }) {
     report('');
     try {
       const r = await api[method](base + '/' + action, body);
+      if (r?.ok === false) throw Error(r.error || 'Проверка не пройдена');
       report(
-        r?.task_id || r?.id
-          ? 'Задача принята · ' + (r.task_id || r.id)
-          : 'Запрос обработан. Обновите состояние службы.',
+        action.endsWith('/certificate/inspect')
+          ? 'Сертификат проверен.'
+          : r?.task_id || r?.id
+            ? 'Задача принята · ' + (r.task_id || r.id)
+            : 'Запрос обработан. Обновите состояние службы.',
       );
       reload((i) => i + 1);
     } catch (e) {
@@ -261,6 +267,15 @@ function NodePage({ project, id, can }) {
                 {r.status || r.state || r.cert_status}
                 {(r.created_at || r.ts) && <p>{new Date(r.created_at || r.ts).toLocaleString('ru-RU')}</p>}
                 {active === 'services' && r.sub_state && <small>{r.sub_state}</small>}
+                {active === 'domains' && isOrigin(r) && (
+                  <CDNCheck
+                    api={api}
+                    base={base}
+                    allowed={edit && canView}
+                    address={cdn.address}
+                    domain={r}
+                  />
+                )}
                 {active === 'domains' && edit && (
                   <div className="flex flex-wrap gap-2">
                     <Button
@@ -294,7 +309,7 @@ function NodePage({ project, id, can }) {
                         Сделать основным
                       </Button>
                     )}
-                    {can('nodes.edit') && (
+                    {can('nodes.edit') && !isOrigin(r) && (
                       <Button
                         variant="outline"
                         disabled={busy}

@@ -75,6 +75,7 @@ type Observation struct {
 	Local  string `json:"local"`
 }
 type Request struct {
+	Transit bool         `json:"cdn_transit,omitempty"`
 	Expires int64        `json:"expires"`
 	Targets []Target     `json:"targets,omitempty"`
 	Socket  *Observation `json:"socket,omitempty"`
@@ -89,7 +90,7 @@ func (q Request) Execute(ctx context.Context) (Result, error) {
 	if q.Expires < now || q.Expires > now+90 {
 		return Result{}, errors.New("expired availability job")
 	}
-	if q.Socket != nil && len(q.Targets) == 0 {
+	if q.Socket != nil && len(q.Targets) == 0 && !q.Transit {
 		c, e := netip.ParseAddrPort(q.Socket.Client)
 		a, err := netip.ParseAddr(q.Socket.Local)
 		if e != nil || err != nil || !public(c.Addr()) || !public(a) || c.Port() < 1024 || c.Addr().Is4() != a.Is4() {
@@ -112,7 +113,13 @@ func (q Request) Execute(ctx context.Context) (Result, error) {
 	var wg sync.WaitGroup
 	out := Result{Samples: make([]Sample, len(q.Targets))}
 	for i, t := range q.Targets {
-		wg.Go(func() { out.Samples[i] = Check(ctx, t, nil) })
+		wg.Go(func() {
+			if q.Transit {
+				out.Samples[i] = transitCheck(ctx, t, (&net.Dialer{Timeout: 3 * time.Second}).DialContext)
+				return
+			}
+			out.Samples[i] = Check(ctx, t, nil)
+		})
 	}
 	wg.Wait()
 	return out, nil
