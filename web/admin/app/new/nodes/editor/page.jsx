@@ -150,11 +150,15 @@ function NodePage({ project, id, can }) {
       if (r?.ok === false) throw Error(r.error || 'Проверка не пройдена');
       linkTask(r?.task_id || '');
       report(
-        action.endsWith('/certificate/inspect')
-          ? 'Сертификат проверен.'
-          : r?.task_id || r?.id
-            ? 'Задача принята · ' + (r.task_id || r.id)
-            : 'Запрос обработан. Обновите состояние службы.',
+        action.endsWith('/certificate/check-renewal')
+          ? r.result?.changed
+            ? 'Certbot перешёл на Nginx. Пробное продление прошло.'
+            : 'Пробное продление прошло. Таймер Certbot активен.'
+          : action.endsWith('/certificate/inspect')
+            ? 'Сертификат проверен.'
+            : r?.task_id || r?.id
+              ? 'Задача принята · ' + (r.task_id || r.id)
+              : 'Запрос обработан. Обновите состояние службы.',
       );
       reload((i) => i + 1);
     } catch (e) {
@@ -356,6 +360,17 @@ function NodePage({ project, id, can }) {
                     domain={r}
                   />
                 )}
+                {active === 'domains' && r.renewal_check && (
+                  <p className="text-sm">
+                    {r.renewal_check.verified && r.renewal_check.status === 'succeeded'
+                      ? 'Пробное продление прошло'
+                      : ['pending', 'leased', 'running'].includes(r.renewal_check.status)
+                        ? 'Проверяем продление…'
+                        : 'Продление не подтверждено. Проверьте журнал агента.'}
+                    {' · '}
+                    {new Date(r.renewal_check.at).toLocaleString('ru-RU')}
+                  </p>
+                )}
                 {active === 'domains' && edit && (
                   <div className="flex flex-wrap gap-2">
                     <Button
@@ -387,6 +402,23 @@ function NodePage({ project, id, can }) {
                         }
                       >
                         Сделать основным
+                      </Button>
+                    )}
+                    {can('nodes.edit') && r.cert_not_after && !isOrigin(r) && (
+                      <Button
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
+                          send(
+                            'domains/' + r.id + '/certificate/check-renewal',
+                            {},
+                            'Проверить продление для ' +
+                              r.domain +
+                              ' через тестовый центр Let’s Encrypt и при конфликте порта 80 перевести Certbot на Nginx',
+                          )
+                        }
+                      >
+                        Проверить продление
                       </Button>
                     )}
                     {can('nodes.edit') && !isOrigin(r) && (

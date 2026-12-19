@@ -1,0 +1,48 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const ts = require('../../web/admin/node_modules/typescript');
+const src = fs.readFileSync(
+  path.resolve(__dirname, '../../web/admin/components/new/flow-studio/settings.jsx'),
+  'utf8',
+);
+const mod = {};
+const { outputText, diagnostics } = ts.transpileModule(src, {
+  fileName: 'settings.jsx',
+  reportDiagnostics: true,
+  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2020 },
+});
+assert.equal(diagnostics.length, 0);
+new Function('exports', outputText)(mod);
+test('XHTTP entry preserves nested XMUX, accepts numeric singleton limits and resets fields', () => {
+  const x = mod.checkedEntryExtra({
+    xPaddingBytes: '100-800',
+    xmux: { maxConnections: 3, maxConcurrency: 0, hKeepAlivePeriod: '-1', cMaxReuseTimes: '200-250' },
+  });
+  assert.deepEqual(x, {
+    xPaddingBytes: '100-800',
+    xmux: { maxConnections: '3', hKeepAlivePeriod: -1, cMaxReuseTimes: '200-250' },
+  });
+  assert.deepEqual(mod.checkedEntryExtra(x), x);
+  assert.deepEqual(mod.checkedEntryExtra({ xmux: { hKeepAlivePeriod: '', maxConnections: '' } }), {});
+  assert.equal(mod.checkedEntryExtra(null), null);
+  assert.deepEqual(mod.clientOptions({ maxConcurrency: '16-32', maxConnections: '0' }), {
+    managed: true,
+    maxConcurrency: '16-32',
+  });
+});
+test('XHTTP entry rejects unsupported keys, conflicting limits and invalid ranges', () => {
+  for (const bad of [
+    { xmux: { maxConnections: 4, maxConcurrency: 8 } },
+    { xmux: { hKeepAlivePeriod: '30-60' } },
+    { xmux: { maxConnections: 65 } },
+    { xmux: { maxConcurrency: '16-2' } },
+    { xmux: { arbitrary: '1' } },
+    { downloadSettings: {} },
+    { xmux: [] },
+    { xPaddingBytes: '2000' },
+  ])
+    assert.throws(() => mod.checkedEntryExtra(bad));
+});

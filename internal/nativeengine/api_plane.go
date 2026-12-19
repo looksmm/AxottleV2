@@ -875,6 +875,10 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, 403, map[string]string{"error": "use TCP relay configuration"})
 		return
 	}
+	if kind == "cert.renewal" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Проверяйте продление в карточке домена."})
+		return
+	}
 	if kind == "webserver.config" {
 		var reqWeb struct{ Action string }
 		if json.Unmarshal(req.Payload, &reqWeb) != nil || reqWeb.Action == "site_rebind" || strings.HasPrefix(reqWeb.Action, "flow_") && (!agenttasks.IsFlowSite(r.Context()) || !op.Can("selfsteal.manage") || !op.Can("nodes.edit")) {

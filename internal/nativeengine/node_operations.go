@@ -96,7 +96,7 @@ func (a *APIPlane) handleNodeOperations(w http.ResponseWriter, r *http.Request) 
 		case "inspect":
 			a.handleInspectNodeDomainCert(w, r, nodeID, parts[2])
 			return true
-		case "issue", "renew":
+		case "issue", "renew", "check-renewal":
 			a.handleIssueNodeDomainCert(w, r, nodeID, parts[2])
 			return true
 		}
@@ -609,6 +609,24 @@ func (a *APIPlane) handleIssueNodeDomainCert(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Продлением сертификата источника CDN управляет Certbot на ноде. Проверьте TLS и таймер certbot.timer."})
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/certificate/check-renewal") {
+		if !op.Can("nodes.edit") {
+			writeJSON(w, 403, map[string]string{"error": "permission required"})
+			return
+		}
+		taskID, result, msg, err := a.runAgentTaskSync(r.Context(), nodeID, "cert.renewal", map[string]string{"domain": domain}, op.Username, 3*time.Minute)
+		ok := err == nil && result["domain"] == domain && result["renewal_verified"] == true && result["auto_renew"] == true
+		a.recordAudit(r.Context(), op, "domain.renewal_check", "node", nodeID, domain, "Проверка автопродления "+domain, ok)
+		if !ok {
+			if msg == "" {
+				msg = "Агент не подтвердил проверку продления. Проверьте версию агента и журнал задачи."
+			}
+			writeJSON(w, 502, map[string]any{"ok": false, "error": msg, "task_id": taskID})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "task_id": taskID, "result": result})
+		return
+	}
 	var body map[string]any
 	_ = decodeJSONLimit(r, &body, 16<<10)
 	if body == nil {
@@ -1014,3 +1032,23 @@ func (a *APIPlane) recordAudit(ctx context.Context, op *Operator, action, resTyp
 }
 
 var _ = strconv.Atoi
+
+// Only schedule for the current enrollment and a certificate issued for the
+// selected domain by that enrollment, never for a manually supplied site.
+func queueSiteRenewal(ctx context.Context, tx *sql.Tx, node, task, agent string, raw []byte) error {
+	var report struct {
+		Domain         string `json:"renewal_domain"`
+		Valid, Applied bool
+	}
+	if json.Unmarshal(raw, &report) != nil || report.Domain == "" || !report.Applied || !report.Valid {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by,created_at,updated_at)
+ SELECT $1,n.id,'cert.renewal',jsonb_build_object('domain',n.domain,'axottle_expected_agent_id',$4::text),'pending',t.created_by,now(),now()
+ FROM nodes n JOIN agent_tasks t ON t.id=$2 AND t.node_id=n.id AND t.agent_id=$4
+ WHERE n.id=$3 AND n.domain=$5 AND n.status='active' AND t.kind='webserver.config' AND t.payload_json->>'action'='apply'
+ AND EXISTS(SELECT 1 FROM agent_tasks a WHERE a.node_id=n.id AND a.agent_id=$4 AND a.kind='cert.issue' AND a.status='succeeded' AND a.result_json->>'domain'=n.domain AND a.result_json->>'test'='false')
+ AND NOT EXISTS(SELECT 1 FROM agent_tasks r WHERE r.node_id=n.id AND r.kind='cert.renewal' AND r.payload_json->>'domain'=n.domain AND r.created_at>now()-interval '10 minutes')`,
+		"tk_"+randomHex(12), task, node, agent, report.Domain)
+	return err
+}

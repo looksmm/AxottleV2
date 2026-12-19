@@ -21,23 +21,24 @@ import (
 )
 
 type webConfigResult struct {
-	Domain     string   `json:"domain,omitempty"`
-	Deployment string   `json:"deployment,omitempty"`
-	Version    string   `json:"version,omitempty"`
-	ExpiresAt  string   `json:"expires_at,omitempty"`
-	Issuer     string   `json:"issuer,omitempty"`
-	Serial     string   `json:"serial,omitempty"`
-	FlowMode   string   `json:"flow_mode,omitempty"`
-	Service    string   `json:"service"`
-	Path       string   `json:"path"`
-	Content    string   `json:"content"`
-	Revision   string   `json:"revision"`
-	Files      []string `json:"files,omitempty"`
-	Valid      bool     `json:"valid"`
-	Applied    bool     `json:"applied"`
-	HTTP4      bool     `json:"nginx_http4,omitempty"`
-	HTTP6      bool     `json:"nginx_http6,omitempty"`
-	Output     string   `json:"output,omitempty"`
+	RenewalDomain string   `json:"renewal_domain,omitempty"`
+	Domain        string   `json:"domain,omitempty"`
+	Deployment    string   `json:"deployment,omitempty"`
+	Version       string   `json:"version,omitempty"`
+	ExpiresAt     string   `json:"expires_at,omitempty"`
+	Issuer        string   `json:"issuer,omitempty"`
+	Serial        string   `json:"serial,omitempty"`
+	FlowMode      string   `json:"flow_mode,omitempty"`
+	Service       string   `json:"service"`
+	Path          string   `json:"path"`
+	Content       string   `json:"content"`
+	Revision      string   `json:"revision"`
+	Files         []string `json:"files,omitempty"`
+	Valid         bool     `json:"valid"`
+	Applied       bool     `json:"applied"`
+	HTTP4         bool     `json:"nginx_http4,omitempty"`
+	HTTP6         bool     `json:"nginx_http6,omitempty"`
+	Output        string   `json:"output,omitempty"`
 }
 
 func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMessage) (webConfigResult, error) {
@@ -175,6 +176,7 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 					return r, e
 				}
 				r.Valid, r.Applied = true, true
+				r.checkSiteRenewal(ctx, binding)
 				return r, nil
 			}
 			ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", binding.Domain+".")
@@ -258,6 +260,7 @@ func inspectWebConfig(ctx context.Context, policy nativePolicy, raw json.RawMess
 		r.Content = q.Content
 		r.Revision = digest
 		r.Output = "Сохранено"
+		r.checkSiteRenewal(ctx, binding)
 		return r, nil
 	}
 	if q.Action == "inspect" {

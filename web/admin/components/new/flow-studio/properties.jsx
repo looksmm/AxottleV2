@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
+import { checkedEntryExtra, xhttpFields } from './settings';
 import { Dialog } from '../dialog';
 import { entryCaption, label, cdnEntry, cascadeFamilies } from './graph.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
@@ -20,6 +21,62 @@ function Choice({ title, items, value, onChange, disabled }) {
         onChange={onChange}
       />
     </Field>
+  );
+}
+function EntryExtra({ settings, onChange, locked }) {
+  const extra = settings.extra;
+  const local = extra != null;
+  const update = (k, v) => {
+    const next = { ...extra };
+    if (k === 'xPaddingBytes') next[k] = v;
+    else next.xmux = { ...extra?.xmux, [k]: v };
+    onChange(next);
+  };
+  return (
+    <div className="space-y-2 sm:col-span-2">
+      <Choice
+        title="XHTTP · extra"
+        value={local ? 'local' : 'flow'}
+        disabled={locked}
+        onChange={(v) => onChange(v === 'flow' ? null : {})}
+        items={[
+          { value: 'flow', label: 'Из настроек Flow' },
+          { value: 'local', label: 'Задать для этого входа' },
+        ]}
+      />
+      {local && (
+        <>
+          <p className="text-sm text-[var(--axo-text-muted)]">
+            Параметры попадут в клиентский конфиг после применения Flow. Пустые поля оставляют значения Xray.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {xhttpFields.map(([k, label, ph], i) => (
+              <React.Fragment key={k}>
+                {i === 1 && (
+                  <div className="space-y-1 sm:col-span-2">
+                    <strong>XMUX</strong>
+                    <p className="text-sm text-[var(--axo-text-muted)]">
+                      Укажите лимит соединений или потоков. Допустимо число или диапазон через дефис.
+                    </p>
+                  </div>
+                )}
+                <Field label={label}>
+                  <Input
+                    aria-label={k}
+                    disabled={locked}
+                    maxLength={14}
+                    placeholder={ph}
+                    value={(i === 0 ? extra?.[k] : extra?.xmux?.[k]) ?? ''}
+                    onChange={(e) => update(k, e.target.value)}
+                  />
+                  <small className="text-[var(--axo-text-muted)]">{k}</small>
+                </Field>
+              </React.Fragment>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   );
 }
 export function Properties({ item, inventory, save, close, locked, pool, linked }) {
@@ -59,6 +116,21 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
     try {
       let next = raw === null ? payload : JSON.parse(raw);
       if (!next || Array.isArray(next) || typeof next !== 'object') throw Error('Ожидается объект JSON.');
+      if (
+        type === 'entry_node' &&
+        next.transport === 'xhttp' &&
+        next.cdn_provider !== 'yandex' &&
+        next.transport_settings &&
+        'extra' in next.transport_settings
+      ) {
+        next = {
+          ...next,
+          transport_settings: {
+            ...next.transport_settings,
+            extra: checkedEntryExtra(next.transport_settings.extra),
+          },
+        };
+      }
       if (type === 'external_ingress' && !next.cloudflare) next = { ...next, cloudflare_origin: undefined };
       if (type === 'transit_node' && next.pool_transport === 'ws_tls') {
         if (next.ws_listener === 'cloudflare' && !next.ws_zone?.trim())
@@ -106,7 +178,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
             flow: '',
             protocol_template: undefined,
             reality: undefined,
-            tls: undefined,
+            tls: next.tls?.minVersion === '1.3' ? { minVersion: '1.3' } : undefined,
             node_domain: undefined,
             transport_settings: {
               ...next.transport_settings,
@@ -484,14 +556,26 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                               choose('security', 'Защита', ['reality', 'tls'])
                             )}
                             {directTLS && !cdn && (
-                              <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
-                                {tlsDomain
-                                  ? 'Host и SNI берутся из домена ' +
-                                    tlsDomain +
-                                    '. Проверьте срок действия сертификата.'
-                                  : 'Выберите одну ноду с доменом и действующим сертификатом TLS.'}{' '}
-                                Для прямого выхода соедините этот блок с «Интернетом».
-                              </p>
+                              <>
+                                <Choice
+                                  title="Версии TLS"
+                                  items={[
+                                    { value: '1.2', label: 'TLS 1.2–1.3 · по умолчанию' },
+                                    { value: '1.3', label: 'Только TLS 1.3' },
+                                  ]}
+                                  value={payload.tls?.minVersion || '1.2'}
+                                  onChange={(minVersion) => set({ tls: { minVersion } })}
+                                />
+                                <p className="text-sm text-[var(--axo-text-muted)] sm:col-span-2">
+                                  {tlsDomain
+                                    ? 'Host и SNI берутся из домена ' +
+                                      tlsDomain +
+                                      '. Проверьте срок действия сертификата.'
+                                    : 'Выберите одну ноду с доменом и действующим сертификатом TLS.'}{' '}
+                                  При выборе TLS 1.3 старые клиенты без его поддержки не подключатся. Для
+                                  прямого выхода соедините этот блок с «Интернетом».
+                                </p>
+                              </>
                             )}
                             {payload.transport === 'xhttp' && (
                               <>
@@ -521,6 +605,15 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                                     }
                                   />
                                 </Field>
+                                {type === 'entry_node' && !cdn && (
+                                  <EntryExtra
+                                    settings={payload.transport_settings || {}}
+                                    locked={locked}
+                                    onChange={(extra) =>
+                                      set({ transport_settings: { ...payload.transport_settings, extra } })
+                                    }
+                                  />
+                                )}
                               </>
                             )}
                             {!ws && payload.security === 'reality' && (

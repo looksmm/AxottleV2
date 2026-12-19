@@ -56,6 +56,9 @@ func ConfigureXHTTPPing(inbound map[string]any, disabled bool) {
 	params["PingTimeout"] = int64(30 * time.Second)
 }
 
+// DirectXHTTPMinTLS applies only to native VLESS XHTTP TLS listeners.
+const DirectXHTTPMinTLS = "1.2"
+
 // DirectXHTTP binds the HTTP authority and TLS identity to the node domain.
 // CDN origins use a separate listener and a different TLS endpoint.
 func DirectXHTTP(domain, host, sni, path, mode string) bool {

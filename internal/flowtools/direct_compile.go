@@ -808,6 +808,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	entryInboundNodeIDs := map[string][]string{}
 	entryInboundBlockIDs := map[string]string{}
 	entryFingerprints := map[string]string{}
+	entryXHTTP := map[string]flowconfig.XHTTP{}
 	siteChecks := map[string]bool{}
 	var wsEntries []map[string]any
 	entryBlockTag := map[string]string{}
@@ -946,6 +947,25 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		entryInboundBlockIDs[tag] = eb.ID
 
 		issues = append(issues, entrySiteChecks(in, activeNids, eb.ID, inb, siteChecks)...)
+		if ts, ok := eb.Data["transport_settings"].(map[string]any); ok && !cdn {
+			if extra, present := ts["extra"]; present && transportName(eb.Data, "transport") == "xhttp" {
+				var opt flowconfig.XHTTP
+				var err error
+				if extra == nil {
+					// Explicit return to the Flow defaults also clears prior block values.
+					opt = in.Configurator.XHTTP
+					opt.Managed = true
+					opt.Mode = ""
+				} else {
+					opt, err = flowconfig.ParseXHTTPExtra(extra)
+				}
+				if err != nil {
+					issues = append(issues, protocolIssue(eb.ID, "XHTTP · "+err.Error()))
+				} else {
+					entryXHTTP[tag] = opt
+				}
+			}
+		}
 		if mode := in.Configurator.XHTTP.Mode; !cdn && mode != "" {
 			stream, _ := inb["streamSettings"].(map[string]any)
 			if xs, ok := stream["xhttpSettings"].(map[string]any); ok {
@@ -1405,6 +1425,9 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		},
 	}
 
+	if len(entryXHTTP) > 0 {
+		profiles[0]["inbound_client_xhttp"] = entryXHTTP
+	}
 	if len(cdnRoutes) > 0 {
 		profiles[0]["cdn_routes"] = cdnRoutes
 	}

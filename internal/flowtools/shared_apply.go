@@ -146,17 +146,18 @@ type compiledPlanDoc struct {
 }
 
 type compiledProfile struct {
-	CDNListeners     map[string]string   `json:"cdn_listeners,omitempty"`
-	CDNRoutes        map[string]cdnLeg   `json:"cdn_routes,omitempty"`
-	Fingerprints     map[string]string   `json:"inbound_client_fingerprints"`
-	Name             string              `json:"name"`
-	Role             string              `json:"role"`
-	NodeIDs          []string            `json:"node_ids"`
-	InboundNodeIDs   map[string][]string `json:"inbound_node_ids"`
-	InboundBlockIDs  map[string]string   `json:"inbound_block_ids"`
-	OutboundNodeIDs  map[string][]string `json:"outbound_node_ids"`
-	OutboundBlockIDs map[string]string   `json:"outbound_block_ids"`
-	Body             map[string]any      `json:"body"`
+	ClientXHTTP      map[string]flowconfig.XHTTP `json:"inbound_client_xhttp,omitempty"`
+	CDNListeners     map[string]string           `json:"cdn_listeners,omitempty"`
+	CDNRoutes        map[string]cdnLeg           `json:"cdn_routes,omitempty"`
+	Fingerprints     map[string]string           `json:"inbound_client_fingerprints"`
+	Name             string                      `json:"name"`
+	Role             string                      `json:"role"`
+	NodeIDs          []string                    `json:"node_ids"`
+	InboundNodeIDs   map[string][]string         `json:"inbound_node_ids"`
+	InboundBlockIDs  map[string]string           `json:"inbound_block_ids"`
+	OutboundNodeIDs  map[string][]string         `json:"outbound_node_ids"`
+	OutboundBlockIDs map[string]string           `json:"outbound_block_ids"`
+	Body             map[string]any              `json:"body"`
 }
 
 type activeTransitInbound struct {
@@ -719,6 +720,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	}
 	if cfg.XHTTP.Managed && clientTransport.Network == "xhttp" {
 		rw.transport = cfg.XHTTP
+	}
+	if rw.transport.Managed || len(entryProfile.ClientXHTTP) > 0 {
+		rw.inboundXHTTP = make(map[string]flowconfig.XHTTP)
 		rw.extras = map[string]map[string]any{}
 		for _, host := range hostsBefore {
 			rw.extras[host.UUID] = host.Extra
@@ -735,6 +739,12 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		inbound, block, err := pickEntryInbound(entryProfile, node)
 		if err != nil {
 			return true, err
+		}
+		if x, ok := entryProfile.ClientXHTTP[stringVal(inbound["tag"])]; ok {
+			ss, _ := inbound["streamSettings"].(map[string]any)
+			if !x.Valid() || !x.Managed || x.Mode != "" || ss["network"] != "xhttp" || cdnInbound(inbound) {
+				return true, errors.New("Перепроверьте параметры extra и XMUX в свойствах входа XHTTP и пересоберите план.")
+			}
 		}
 		port := intendedEntryPort(inbound, draftPorts[block])
 		nm := nodesByID[node]
@@ -1044,6 +1054,11 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		profileUUID := saved.UUID
 		inboundUUID := findInboundUUID(saved.Inbounds, activeTag)
+		// Inbound UUIDs are authoritative after Remnawave reuses a listener.
+		// Both visible and injected hosts of this entry use the same override.
+		if x, ok := entryProfile.ClientXHTTP[stringVal(rawInbound["tag"])]; ok && inboundUUID != "" {
+			rw.inboundXHTTP[inboundUUID] = x
+		}
 		if inboundUUID == "" || !slices.Contains(inboundIDs(guard.node), inboundUUID) {
 			return true, fmt.Errorf("Remnawave не подтвердил активный вход %s", activeTag)
 		}
@@ -1906,6 +1921,11 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		}
 		if err := checkSharedXHTTPTLS(requested, sharedInbound, nodeDomain); err != nil {
 			return nil, "", err
+		}
+		// guardBinding verifies profile ownership. Only replace the exact prior
+		// generated TLS policy or its current equivalent, on the merged copy.
+		if isXHTTPTLS(requested) {
+			sharedInbound["streamSettings"].(map[string]any)["tlsSettings"] = cloneMap(requested["streamSettings"].(map[string]any)["tlsSettings"])
 		}
 		activeTag = stringVal(sharedInbound["tag"])
 	} else {
@@ -2935,14 +2955,15 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 // ---------- Remnawave API client ----------
 
 type remnawaveClient struct {
-	transport flowconfig.XHTTP
-	extras    map[string]map[string]any
-	first     map[string]firstEntry
-	journal   *profileJournal
-	bindings  map[string]*profileGuard
-	base      string
-	token     string
-	http      *http.Client
+	transport    flowconfig.XHTTP
+	inboundXHTTP map[string]flowconfig.XHTTP
+	extras       map[string]map[string]any
+	first        map[string]firstEntry
+	journal      *profileJournal
+	bindings     map[string]*profileGuard
+	base         string
+	token        string
+	http         *http.Client
 }
 
 type remnaInboundRef struct {
@@ -3199,6 +3220,9 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 			return "", errors.New("Параметры выдачи XHTTP + TLS не совпадают с проверенным входом.")
 		}
 		payload["host"], payload["alpn"] = p.Address, "h2"
+		// Reset any previous host override. Verify the name from SNI, including
+		// clients that only support ordinary TLS certificate verification.
+		payload["verifyPeerCertByName"] = nil
 		payload["overrideSniFromAddress"], payload["keepSniBlank"] = false, false
 	}
 	if p.CDN {
@@ -3215,8 +3239,14 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 		payload["xhttpExtraParams"] = nil
 		payload["overrideSniFromAddress"] = false
 		payload["keepSniBlank"] = false
-	} else if c.transport.Managed && !p.Hysteria && p.Path != "" {
-		payload["xhttpExtraParams"] = c.transport.Extra(c.extras[existingHostUUID])
+	} else if !p.Hysteria && p.Path != "" {
+		x, override := c.inboundXHTTP[p.InboundUUID]
+		if !override {
+			x = c.transport
+		}
+		if x.Managed {
+			payload["xhttpExtraParams"] = x.Extra(c.extras[existingHostUUID])
+		}
 	}
 	if p.Hysteria {
 		payload["path"] = nil

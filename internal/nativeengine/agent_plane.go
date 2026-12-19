@@ -952,6 +952,12 @@ func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, ta
 			writeJSON(w, 503, map[string]string{"error": "domain result write failed"})
 			return
 		}
+		if status == "succeeded" {
+			if err = queueSiteRenewal(ctx, tx, ident.NodeID, taskID, ident.ID, []byte(resJSON)); err != nil {
+				writeJSON(w, 503, map[string]string{"error": "renewal task write failed"})
+				return
+			}
+		}
 	}
 	if kind == "decoy.install" && ident.NodeID != "" {
 		if err := finishSite(ctx, tx, ident.NodeID, taskID, status, resJSON); err != nil {

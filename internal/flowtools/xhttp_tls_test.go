@@ -38,7 +38,7 @@ func TestSwedenDirectTLS(t *testing.T) {
 	ss := cloneMap(in["streamSettings"])
 	ts := cloneMap(ss["tlsSettings"])
 	xs := cloneMap(ss["xhttpSettings"])
-	if ss["security"] != "tls" || ss["network"] != "xhttp" || ss["realitySettings"] != nil || ts["serverName"] != "se.example.org" || len(sliceAny(ts["certificates"])) != 1 {
+	if ss["security"] != "tls" || ss["network"] != "xhttp" || ss["realitySettings"] != nil || ts["serverName"] != "se.example.org" || ts["minVersion"] != "1.2" || ts["rejectUnknownSni"] != true || len(sliceAny(ts["certificates"])) != 1 {
 		t.Fatal("missing TLS identity or certificates", ss)
 	}
 	crt := cloneMap(sliceAny(ts["certificates"])[0])
@@ -53,6 +53,52 @@ func TestSwedenDirectTLS(t *testing.T) {
 	merged, tag, e := mergeSharedEntryConfig(nil, body, "se.example.org", stringVal(in["tag"]), 443, "123")
 	if e != nil || !strings.HasPrefix(tag, "entry-") || len(sliceAny(merged["inbounds"])) != 1 {
 		t.Fatal(tag, e)
+	}
+}
+
+func TestDirectXHTTPManagedTLS(t *testing.T) {
+	const domain = "se.example.org"
+	plan := readPalette(t, swedenFixture(), "compiled")
+	body := plan.Profiles[0].Body
+	want := cloneMap(sliceAny(body["inbounds"])[0])
+	tag := stringVal(want["tag"])
+	stream := func(in map[string]any) map[string]any { return in["streamSettings"].(map[string]any) }
+	settings := func(in map[string]any) map[string]any { return stream(in)["tlsSettings"].(map[string]any) }
+	if !validEntryTLS(want, domain) {
+		t.Fatal("strict plan refused")
+	}
+	// A stored plan that predates the new policy must be recompiled. An
+	// already applied listener of that exact shape may be migrated.
+	legacy := cloneMap(body)
+	before := sliceAny(legacy["inbounds"])[0].(map[string]any)
+	stream(before)["tlsSettings"] = nodeHTTPServerTLS(domain, "h2")
+	if validEntryTLS(before, domain) || checkSharedXHTTPTLS(before, want, domain) == nil {
+		t.Fatal("accepted obsolete plan")
+	}
+	merged, active, err := mergeSharedEntryConfig(legacy, body, domain, tag, 443, "123")
+	if err != nil || active != tag || len(sliceAny(merged["inbounds"])) != 1 {
+		t.Fatal("failed upgrade", err)
+	}
+	got := cloneMap(sliceAny(merged["inbounds"])[0])
+	if !validEntryTLS(got, domain) || settings(before)["minVersion"] != "1.2" || entryPath(got) != entryPath(want) {
+		t.Fatal("unsafe merge or original mutated")
+	}
+	for key, bad := range map[string]any{
+		"rejectUnknownSni": false, "minVersion": "1.1", "maxVersion": "1.2", "allowInsecure": true,
+		"serverName": "other.example.org", "alpn": []any{"h2", "http/1.1"}, "cipherSuites": "legacy",
+	} {
+		in := cloneMap(want)
+		settings(in)[key] = bad
+		if validEntryTLS(in, domain) || checkSharedXHTTPTLS(want, in, domain) == nil {
+			t.Error("accepted modified TLS", key)
+		}
+	}
+	for key, bad := range map[string]any{"oneTimeLoading": true, "keyFile": "/tmp/key", "certificateFile": "/tmp/cert", "usage": "verify"} {
+		in := cloneMap(before)
+		sliceAny(settings(in)["certificates"])[0].(map[string]any)[key] = bad
+		if checkSharedXHTTPTLS(want, in, domain) == nil {
+			t.Error("adopted external certificate options", key)
+		}
 	}
 }
 
@@ -304,9 +350,11 @@ func TestSwedenApply(t *testing.T) {
 		case "POST /api/hosts":
 			var h struct {
 				Address, SNI, Host, Path, SecurityLayer, Alpn string
+				VerifyPeerCertByName                          json.RawMessage
+				Extra                                         map[string]any `json:"xhttpExtraParams"`
 				Port                                          int
 			}
-			if json.NewDecoder(r.Body).Decode(&h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != 443 || h.Path != "/sweden" {
+			if json.NewDecoder(r.Body).Decode(&h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || string(h.VerifyPeerCertByName) != "null" || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != 443 || h.Path != "/sweden" || cloneMap(h.Extra["xmux"])["maxConnections"] != "3-5" || h.Extra["xPaddingBytes"] != "100-800" {
 				t.Errorf("wrong host %+v", h)
 			}
 			res = map[string]string{"uuid": fmt.Sprintf("host%d", hosts.Add(1))}
@@ -377,7 +425,7 @@ func TestSwedenApply(t *testing.T) {
 		}
 		return w
 	}
-	call("PUT", "graph", `{"blocks":[{"id":"gw","type":"gateway_root","data":{}},{"id":"entry","type":"entry_node","data":{"protocol":"vless","security":"tls","transport":"xhttp","transport_settings":{"mode":"auto","path":"/sweden"},"assigned_node_ids":["node-ru5"],"advanced":{"port":443}}},{"id":"out","type":"internet","data":{}}],"edges":[{"id":"a","source_block_id":"gw","target_block_id":"entry"},{"id":"b","source_block_id":"entry","target_block_id":"out"}]}`)
+	call("PUT", "graph", `{"blocks":[{"id":"gw","type":"gateway_root","data":{}},{"id":"entry","type":"entry_node","data":{"protocol":"vless","security":"tls","transport":"xhttp","transport_settings":{"mode":"auto","path":"/sweden","extra":{"xPaddingBytes":"100-800","xmux":{"maxConnections":"3-5","maxConcurrency":0,"hKeepAlivePeriod":60}}},"assigned_node_ids":["node-ru5"],"advanced":{"port":443}}},{"id":"out","type":"internet","data":{}}],"edges":[{"id":"a","source_block_id":"gw","target_block_id":"entry"},{"id":"b","source_block_id":"entry","target_block_id":"out"}]}`)
 	call("PUT", "configurator", `{"mode":"inject_hosts"}`)
 	w := call("POST", "compile", "{}")
 	var plan struct{ ID, Revision, Status string }
@@ -400,4 +448,30 @@ func TestSwedenApply(t *testing.T) {
 	if w.Code != 200 || before != writes.Load() {
 		t.Fatal("retry", w.Code, w.Body)
 	}
+}
+
+func TestEntryTLSModesAndExtra(t *testing.T) {
+	for _, mode := range []string{"1.2", "1.3", "1.1", ""} {
+		f := swedenFixture()
+		d := f.Blocks[1].Data
+		d["tls"] = map[string]any{"minVersion": mode}
+		d["transport_settings"].(map[string]any)["extra"] = map[string]any{"xmux": map[string]any{"maxConnections": 3}}
+		if mode == "1.1" || mode == "" {
+			readPalette(t, f, "failed")
+			continue
+		}
+		plan := readPalette(t, f, "compiled")
+		p := plan.Profiles[0]
+		in := cloneMap(sliceAny(p.Body["inbounds"])[0])
+		ss := cloneMap(in["streamSettings"])
+		if cloneMap(ss["tlsSettings"])["minVersion"] != mode || !validEntryTLS(in, "se.example.org") {
+			t.Fatal(mode)
+		}
+		if cloneMap(ss["xhttpSettings"])["extra"] != nil || p.ClientXHTTP[stringVal(in["tag"])].Connections != "3" {
+			t.Fatal("client options misplaced")
+		}
+	}
+	f := swedenFixture()
+	f.Blocks[1].Data["transport_settings"].(map[string]any)["extra"] = map[string]any{"xmux": map[string]any{"maxConnections": 1, "maxConcurrency": 2}}
+	readPalette(t, f, "failed")
 }

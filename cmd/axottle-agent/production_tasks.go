@@ -100,6 +100,8 @@ func executeProductionTask(ctx context.Context, t productionTask, policy nativeP
 		err = fmt.Errorf("operation %s is not supported by this agent", t.Kind)
 	case "cert.inspect":
 		result.Result, err = inspectNodeCert(ctx, policy, t.Payload)
+	case "cert.renewal":
+		result.Result, err = checkRenewal(ctx, policy, t.Payload)
 	case "cert.issue":
 		result.Result, err = issueNodeCert(ctx, policy, t.Payload)
 	case "conntrack.snapshot":

@@ -117,7 +117,11 @@ func inspectNodeCert(ctx context.Context, p nativePolicy, raw json.RawMessage) (
 			domain := filepath.Base(filepath.Dir(q.Path))
 			if siteDomain(domain) {
 				if _, e := os.Stat(filepath.Join("/etc/letsencrypt/renewal", domain+".conf")); e == nil {
-					_, r["auto_renew"] = nodeStatusCommand(ctx, "systemctl", "is-active", "--quiet", "certbot.timer")
+					state, e := renewalState(ctx, domain)
+					r["auto_renew"], r["renewal_method"], r["timer_active"], r["needs_nginx"] = state.Auto, state.Method, state.Timer, state.NeedsNginx
+					if e != nil {
+						r["renewal_error"] = e.Error()
+					}
 				}
 			}
 		}

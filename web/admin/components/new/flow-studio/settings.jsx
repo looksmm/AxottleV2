@@ -1,3 +1,46 @@
+export const xhttpFields = [
+    ['xPaddingBytes','Padding, байт','100-1000'], ['maxConnections','Соединений','2-6'],
+    ['maxConcurrency','Потоков на соединение','16-32'], ['cMaxReuseTimes','Повторных использований','300-600'],
+    ['hMaxRequestTimes','Запросов','1000-2000'], ['hMaxReusableSecs','Время использования, с','1200-2400'],
+    ['hKeepAlivePeriod','Keepalive, с','600']
+  ];
+
+// The Flow form uses flat fields, while a graph entry and Xray use extra.xmux.
+export function clientOptions(values) {
+  const x = {managed:true};
+  const bounds = {xPaddingBytes:[100,1000],maxConnections:[1,64],maxConcurrency:[1,1024],cMaxReuseTimes:[1,100000],hMaxRequestTimes:[1,100000],hMaxReusableSecs:[1,86400]};
+  for (const [k,label] of xhttpFields) {
+    const v=String(values[k]??'').trim();
+    if (!v) continue;
+    if (k==='hKeepAlivePeriod') {
+      if (!/^(?:-1|0|[1-9][0-9]*)$/.test(v) || Number(v)>3600) throw Error('Keepalive должен быть целым числом от −1 до 3600.');
+      if (Number(v)!==0) x[k]=Number(v);
+      continue;
+    }
+    if(v==='0' && k!=='xPaddingBytes') continue;
+    const [min,max]=bounds[k];
+    const [lo,hi=lo]=v.split('-').map(Number);
+    if(!/^[1-9][0-9]*(?:-[1-9][0-9]*)?$/.test(v)||lo<min||hi>max||lo>hi)
+      throw Error(label+' · введите число или диапазон от '+min+' до '+max+'.');
+    x[k]=v;
+  }
+  if(x.maxConnections && x.maxConcurrency) throw Error('Задайте один ненулевой лимит — соединения или потоки.');
+  return x;
+}
+
+export function checkedEntryExtra(extra) {
+  if(extra==null) return extra;
+  const object = v=>v && typeof v==='object' && !Array.isArray(v);
+  if(!object(extra) || Object.keys(extra).some(k=>!['xPaddingBytes','xmux'].includes(k)))
+    throw Error('В extra доступны xPaddingBytes и xmux.');
+  const mux=extra.xmux===undefined?{}:extra.xmux;
+  if(!object(mux) || Object.keys(mux).some(k=>!xhttpFields.slice(1).some(([field])=>field===k)))
+    throw Error('Проверьте поля extra.xmux.');
+  if([...Object.values(mux), ...('xPaddingBytes' in extra?[extra.xPaddingBytes]:[])].some(v=>typeof v!=='number' && typeof v!=='string')) throw Error('Параметры extra должны быть числами или диапазонами.');
+  const {managed,xPaddingBytes,...xmux}=clientOptions({...mux,xPaddingBytes:extra.xPaddingBytes});
+  return {...(xPaddingBytes?{xPaddingBytes}:{}),...(Object.keys(xmux).length?{xmux}:{})};
+}
+
 // The exported application and the source build share this editor. The host
 // supplies the same React and form components as the rest of the page.
 export function createFlowPanels({ React, Button, Field, Select, Input, Modal, Tabs, current, client }) {
@@ -58,28 +101,17 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
   }
   const modes = ['','auto','stream-one','stream-up','packet-up'];
   const options = (values, placeholder) => values.map(value => ({ value, label:value || placeholder }));
-  const inputs = [
-    ['xPaddingBytes','Padding, байт','100-1000'], ['maxConnections','Соединений','2-6'],
-    ['maxConcurrency','Потоков на соединение','16-32'], ['cMaxReuseTimes','Повторных использований','300-600'],
-    ['hMaxRequestTimes','Запросов','1000-2000'], ['hMaxReusableSecs','Время использования, с','1200-2400'],
-    ['hKeepAlivePeriod','Keepalive, с','600']
-  ];
+  const inputs=xhttpFields;
   function Transport({ current, save, locked }) {
     const [values, set] = React.useState(current);
     const [error, warn] = React.useState('');
     const change = (k,v) => {set(prev=>({...prev,[k]:v})); warn('');};
     const apply = () => {
-      const xhttp = { managed:true };
-      for (const [k] of [['mode'], ...inputs]) {
-        const value = String(values[k] ?? '').trim();
-        if (value) xhttp[k]=value;
-      }
-      if (xhttp.maxConnections && xhttp.maxConcurrency) return warn('Выберите один лимит — соединения или потоки.');
-      if (xhttp.hKeepAlivePeriod) {
-        const seconds = Number(xhttp.hKeepAlivePeriod);
-        if (!Number.isInteger(seconds) || seconds < -1 || seconds > 3600) return warn('Keepalive должен быть целым числом от −1 до 3600.');
-        xhttp.hKeepAlivePeriod = seconds;
-      }
+      let xhttp;
+      try {
+        xhttp=clientOptions(values);
+        if(values.mode) xhttp.mode=values.mode;
+      } catch(e) { warn(e.message); return; }
       warn('');
       save({xhttp});
     };
@@ -117,7 +149,7 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
         if (!alive()) return;
         if (!Array.isArray(d.modes) || !d.modes.some(m=>m.id===d.mode)
           || ['mode','fingerprint','disable_xhttp_ping'].some(k=>change && k in change && d[k]!==change[k])
-          || (change?.xhttp && !d.xhttp?.managed)) throw Error('Панель не подтвердила параметры Flow.');
+          || (change?.xhttp && (!d.xhttp?.managed || ['mode',...inputs.map(([k])=>k)].some(k=>(change.xhttp[k]??'')!==(d.xhttp[k]??''))))) throw Error('Панель не подтвердила параметры Flow.');
         const action=change?.preset?.action;
         update(d);
         if(action==='create'){select(change.preset.name);rename('');}

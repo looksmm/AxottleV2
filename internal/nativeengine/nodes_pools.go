@@ -909,8 +909,11 @@ func (a *APIPlane) handleGetNodeDomains(w http.ResponseWriter, r *http.Request, 
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT id, domain, managed, coalesce(dns_mode,''), coalesce(cert_mode,''),
 		       coalesce(cert_issuer,''), cert_not_after, cert_checked_at, coalesce(cert_last_error,''),
-		       dns_ready, coalesce(dns_addresses::text,'[]'), coalesce(dns_last_error,''), dns_checked_at, created_at, updated_at
-		FROM node_domains WHERE node_id = $1 ORDER BY created_at ASC`, nodeID)
+		       dns_ready, coalesce(dns_addresses::text,'[]'), coalesce(dns_last_error,''), dns_checked_at, created_at, updated_at,
+            (SELECT jsonb_build_object('status',t.status,'at',coalesce(t.finished_at,t.created_at),'verified',t.result_json->>'renewal_verified'='true')
+              FROM agent_tasks t WHERE t.node_id=d.node_id AND t.kind='cert.renewal' AND t.payload_json->>'domain'=d.domain
+               AND t.created_at>=d.created_at ORDER BY t.created_at DESC LIMIT 1)
+		FROM node_domains d WHERE node_id = $1 ORDER BY created_at ASC`, nodeID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "domains unavailable"})
 		return
@@ -919,10 +922,11 @@ func (a *APIPlane) handleGetNodeDomains(w http.ResponseWriter, r *http.Request, 
 	list := make([]map[string]any, 0)
 	for rows.Next() {
 		var id, dom, dnsMode, certMode, issuer, certErr, dnsAddrsRaw, dnsErr string
+		var renewal []byte
 		var managed, dnsReady bool
 		var certAfter, certChecked, dnsChecked sql.NullTime
 		var created, updated time.Time
-		if err := rows.Scan(&id, &dom, &managed, &dnsMode, &certMode, &issuer, &certAfter, &certChecked, &certErr, &dnsReady, &dnsAddrsRaw, &dnsErr, &dnsChecked, &created, &updated); err != nil {
+		if err := rows.Scan(&id, &dom, &managed, &dnsMode, &certMode, &issuer, &certAfter, &certChecked, &certErr, &dnsReady, &dnsAddrsRaw, &dnsErr, &dnsChecked, &created, &updated, &renewal); err != nil {
 			rows.Close()
 			storageFailure(w)
 			return
@@ -943,6 +947,9 @@ func (a *APIPlane) handleGetNodeDomains(w http.ResponseWriter, r *http.Request, 
 			"dns_last_error":  dnsErr,
 			"created_at":      created,
 			"updated_at":      updated,
+		}
+		if len(renewal) > 0 && json.Valid(renewal) {
+			item["renewal_check"] = json.RawMessage(renewal)
 		}
 		if certAfter.Valid {
 			item["cert_not_after"] = certAfter.Time

@@ -24,6 +24,8 @@ import (
 type getFunc func(context.Context, string, any) error
 
 type host struct {
+	VerifyPeerCertByName                                                                     string
+	AllowInsecure                                                                            bool
 	XHTTPExtra                                                                               json.RawMessage `json:"xhttpExtraParams"`
 	UUID, Remark, Address, Host, SNI, Path, Fingerprint, SecurityLayer, XrayJSONTemplateUUID string
 	IsHidden, IsDisabled, OverrideSniFromAddress, KeepSniBlank                               bool
@@ -41,6 +43,7 @@ type stream struct {
 	HysteriaSettings struct{ Version int }
 	TLSSettings      struct {
 		ServerName string
+		MinVersion string
 		ALPN       []string
 	}
 	XHTTPSettings struct{ Mode, Path, Host string }
@@ -186,13 +189,23 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 			return wsRoute(id, iid, name, h, s)
 		}
 		if s.Security == "tls" && s.Network == "xhttp" {
+			minTLS := s.TLSSettings.MinVersion
+			if minTLS == "" {
+				minTLS = flowconfig.DirectXHTTPMinTLS
+			}
+			if minTLS != "1.2" && minTLS != "1.3" {
+				return skip("entry_changed")
+			}
+			if h.AllowInsecure || (h.VerifyPeerCertByName != "" && !strings.EqualFold(h.VerifyPeerCertByName, h.Address)) {
+				return skip("entry_changed")
+			}
 			if in.Port != h.Port || !strings.EqualFold(s.TLSSettings.ServerName, h.Address) || !slices.Contains(s.TLSSettings.ALPN, "h2") || !strings.EqualFold(x.Host, h.Address) || (h.Path != "" && h.Path != x.Path) || !flowconfig.DirectXHTTP(h.Address, h.Host, h.SNI, x.Path, x.Mode) {
 				return skip("entry_changed")
 			}
 			return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 				"protocol":       "vless",
 				"settings":       map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
-				"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "xhttpSettings": probeXHTTP(h, s), "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "fingerprint": first(h.Fingerprint, "firefox")}},
+				"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "xhttpSettings": probeXHTTP(h, s), "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "minVersion": minTLS, "fingerprint": first(h.Fingerprint, "firefox")}},
 			}}
 		}
 		if s.Security != "reality" || s.Network != "xhttp" {
@@ -227,21 +240,15 @@ func probeXHTTP(h host, s stream) map[string]any {
 	// Whitelist transport fields. In particular do not inherit sockopt,
 	// downloadSettings, DNS, local listeners or proxy chaining.
 	xs := map[string]any{"mode": first(x.Mode, "auto"), "host": first(h.Host, x.Host), "path": first(h.Path, x.Path)}
-	var extra struct {
-		Padding string           `json:"xPaddingBytes"`
-		Mux     flowconfig.XHTTP `json:"xmux"`
-	}
+	var extra map[string]any
 	if json.Unmarshal(h.XHTTPExtra, &extra) == nil {
-		v := extra.Mux
-		v.Managed = true
-		v.Padding = extra.Padding
-		if v.Connections == "0" {
-			v.Connections = ""
+		safe := map[string]any{}
+		for _, k := range []string{"xPaddingBytes", "xmux"} {
+			if v, ok := extra[k]; ok {
+				safe[k] = v
+			}
 		}
-		if v.Concurrency == "0" {
-			v.Concurrency = ""
-		}
-		if v.Valid() {
+		if v, err := flowconfig.ParseXHTTPExtra(safe); err == nil {
 			if opts := v.Extra(nil); opts != nil {
 				xs["extra"] = opts
 			}

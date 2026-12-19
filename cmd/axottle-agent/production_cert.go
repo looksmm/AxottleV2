@@ -30,6 +30,7 @@ type certIssueResult struct {
 	Certificate string `json:"cert_path"`
 	Key         string `json:"key_path"`
 	Expires     string `json:"expires_at,omitempty"`
+	Method      string `json:"renewal_method,omitempty"`
 	Auto        bool   `json:"auto_renew"`
 	Test        bool   `json:"test"`
 	Email       string `json:"email_used,omitempty"`
@@ -98,6 +99,9 @@ func certArguments(q certRequest, nginx bool) ([]string, error) {
 func certbotFailure(detail []byte) string {
 	message := strings.ToLower(string(detail))
 	for _, rule := range []struct{ needle, reason string }{
+		{"unrecognized arguments: reconfigure", "для безопасной смены режима продления нужен Certbot версии 2.3 или новее"},
+		{"invalid choice: 'reconfigure'", "обновите Certbot до версии 2.3 или новее"},
+		{"could not bind tcp port 80", "порт 80 занят. Проверьте способ продления Certbot"},
 		{"ratelimited", "достигнут лимит запросов центра сертификации"},
 		{"too many certificates", "достигнут лимит выпуска сертификатов"},
 		{"nxdomain", "домен не найден в DNS"},
@@ -159,28 +163,12 @@ func issueNodeCert(ctx context.Context, p nativePolicy, raw json.RawMessage) (ce
 		}
 	}
 	if nginx {
-		status, e := installedPackage(ctx, "python3-certbot-nginx")
-		if e != nil {
+		if e = ensureCertNginx(ctx, p); e != nil {
 			return r, e
 		}
-		if !status.Installed {
-			if !p.manageNodePackages {
-				return r, errors.New("требуется модуль Certbot для Nginx")
-			}
-			if e = runNodeAPT(ctx, "-y", "--no-install-recommends", "--no-remove", "install", "python3-certbot-nginx"); e != nil {
-				return r, e
-			}
-		}
 	}
-	op, done := context.WithTimeout(ctx, 3*time.Minute)
-	defer done()
-	c := exec.CommandContext(op, "/usr/bin/certbot", args...)
-	c.Env = []string{"LC_ALL=C", "HOME=/root", "PATH=/usr/bin:/usr/sbin:/bin:/sbin"}
-	c.WaitDelay = time.Second
-	var diagnostic aptDiagnostics
-	c.Stdout, c.Stderr = &diagnostic, &diagnostic
-	if e = c.Run(); e != nil {
-		return r, fmt.Errorf("Certbot: %s (%w). Журнал /var/log/letsencrypt/letsencrypt.log", certbotFailure(diagnostic.tail), e)
+	if e = runCertbot(ctx, args); e != nil {
+		return r, e
 	}
 	if q.Test {
 		r.Output = "Проверка HTTP-01 прошла"
@@ -198,6 +186,37 @@ func issueNodeCert(ctx context.Context, p nativePolicy, raw json.RawMessage) (ce
 		return r, errors.New("сертификат не соответствует домену или сроку действия")
 	}
 	r.Expires = cert.NotAfter.UTC().Format(time.RFC3339)
-	_, r.Auto = nodeStatusCommand(ctx, "systemctl", "is-active", "--quiet", "certbot.timer")
+	state, _ := renewalState(ctx, q.Domain)
+	r.Auto, r.Method = state.Auto, state.Method
 	return r, nil
+}
+
+func ensureCertNginx(ctx context.Context, p nativePolicy) error {
+	status, e := installedPackage(ctx, "python3-certbot-nginx")
+	if e != nil {
+		return e
+	}
+	if !status.Installed {
+		if !p.manageNodePackages {
+			return errors.New("требуется модуль Certbot для Nginx")
+		}
+		if e = runNodeAPT(ctx, "-y", "--no-install-recommends", "--no-remove", "install", "python3-certbot-nginx"); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func runCertbot(ctx context.Context, args []string) error {
+	op, done := context.WithTimeout(ctx, 3*time.Minute)
+	defer done()
+	c := exec.CommandContext(op, "/usr/bin/certbot", args...)
+	c.Env = []string{"LC_ALL=C", "HOME=/root", "PATH=/usr/bin:/usr/sbin:/bin:/sbin"}
+	c.WaitDelay = time.Second
+	var diagnostic aptDiagnostics
+	c.Stdout, c.Stderr = &diagnostic, &diagnostic
+	if e := c.Run(); e != nil {
+		return fmt.Errorf("Certbot: %s (%w). Журнал /var/log/letsencrypt/letsencrypt.log", certbotFailure(diagnostic.tail), e)
+	}
+
+	return nil
 }
