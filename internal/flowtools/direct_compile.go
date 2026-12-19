@@ -388,12 +388,13 @@ func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, 
 	); err != nil {
 		return nil, true, fmt.Errorf("insert flow_compile_plans: %w", err)
 	}
+	// Compiling a plan changes readiness, not the editor's input revision.
+	// Keep the revision checked by lockCompileInput valid for the next save.
 	if status == "compiled" {
 		if _, err = tx.ExecContext(ctx, `
 			UPDATE connection_bundles
-			SET status = CASE WHEN status = 'draft' THEN 'ready_to_apply' ELSE status END,
-			    updated_at = now()
-			WHERE id = $1 AND project_id = $2`,
+			SET status = 'ready_to_apply'
+			WHERE id = $1 AND project_id = $2 AND status = 'draft'`,
 			in.Bundle.ID, project,
 		); err != nil {
 			return nil, true, err

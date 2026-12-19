@@ -38,20 +38,29 @@ export default function Settings() {
   }, [resource.data]);
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || !resource.data) return;
     setBusy(true);
     setError("");
     try {
       new Intl.DateTimeFormat("en", { timeZone: timezone });
+      const current = resource.data.settings;
+      const settings: Record<string, string> = {};
+      const expected: Record<string, string> = {};
+      for (const [key, next, fallback] of [
+        ["panel.name", name, "Axottle"],
+        ["panel.language", language, "ru"],
+        ["panel.timezone", timezone, "UTC"],
+      ]) {
+        const previous = current[key] ?? fallback;
+        if (previous !== next) {
+          settings[key] = next;
+          expected[key] = previous;
+        }
+      }
+      if (!Object.keys(settings).length) return;
       await request("settings/general", {
         method: "PATCH",
-        body: {
-          settings: {
-            "panel.name": name,
-            "panel.language": language,
-            "panel.timezone": timezone,
-          },
-        },
+        body: { settings, expected },
       });
       await presentation.refresh();
       toast.success(text("Настройки сохранены", "Settings saved"));

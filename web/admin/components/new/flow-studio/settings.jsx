@@ -99,7 +99,7 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
       {error && <p role="alert">{error}</p>}
     </details>;
   }
-  function Configurator({ id, project, api, onSaved }) {
+  function Configurator({ id, project, api, onSaved, revision }) {
     const [doc, update] = React.useState(null);
     const [state, report] = React.useState({busy:true});
     const [name, rename] = React.useState('');
@@ -113,7 +113,7 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
       const alive = () => !controller.signal.aborted && snapshot()===project && operation.current===controller;
       report({busy:true});
       try {
-        const d=await api.config(id,change,project,controller.signal);
+        const d=await api.config(id,change && { ...change, expected_flow_updated_at: revision },project,controller.signal);
         if (!alive()) return;
         if (!Array.isArray(d.modes) || !d.modes.some(m=>m.id===d.mode)
           || ['mode','fingerprint','disable_xhttp_ping'].some(k=>change && k in change && d[k]!==change[k])
@@ -122,7 +122,10 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
         update(d);
         if(action==='create'){select(change.preset.name);rename('');}
         if(change?.xhttp || ['apply','recommend','least_ping'].includes(action)) bump();
-        if(['apply','recommend','least_ping'].includes(action)) await onSaved?.();
+        if (change && (!action || ['apply','recommend','least_ping'].includes(action))) {
+          if (!d.flow_updated_at || d.flow_id!==id) throw Error('Обновите схему для проверки версии Flow.');
+          onSaved?.(d);
+        }
         if (alive()) report({message: change ? ({create:'Шаблон сохранён.',update:'Шаблон обновлён.',delete:'Шаблон удалён.'}[action] || 'Сохранено. Перед применением пересоберите план.') : ''});
       } catch(e) { if (alive()) report({error:e.message || 'Ошибка загрузки параметров.'}); }
       finally {if (operation.current===controller) operation.current=null;}
@@ -224,7 +227,7 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
   }
   function Settings({ unit,onSaved,active }) {
     return <div hidden={!active}><Scope id={unit.id} owner={unit.project_id} render={scope=><>
-      <Configurator {...scope} onSaved={onSaved}/>
+      <Configurator {...scope} onSaved={onSaved} revision={unit.updated_at}/>
       <Editor {...scope} kind="xrayjson"/>
     </>}/></div>;
   }

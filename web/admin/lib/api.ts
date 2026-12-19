@@ -3,6 +3,8 @@ export class APIError extends Error {
     message: string,
     public status: number,
     public code = "",
+    public task_id?: string,
+    public validation?: { reasons?: { code?: string; message?: string }[] },
   ) {
     super(message);
   }
@@ -13,6 +15,27 @@ export function onAPIMutation(listener: () => void): () => void {
   mutationListeners.add(listener);
   return () => mutationListeners.delete(listener);
 }
+let generation = 0;
+function invalidate() {
+  generation++;
+  for (const listener of mutationListeners) listener();
+}
+
+// A read already in flight when a mutation starts or completes must never
+// refill the cache with its stale response. Only reads are retried.
+export async function readResource<T>(path: string, options: { project: string; signal: AbortSignal }): Promise<T> {
+  for (;;) {
+    options.signal.throwIfAborted();
+    const started = generation;
+    try {
+      const value = await request<T>(path, options);
+      if (started === generation) return value;
+    } catch (e) {
+      if (started === generation || options.signal.aborted || (e instanceof APIError && [401, 403].includes(e.status))) throw e;
+    }
+  }
+}
+
 export async function request<T>(
   path: string,
   options: {
@@ -25,46 +48,67 @@ export async function request<T>(
   } = {},
 ): Promise<T> {
   const method = (options.method || "GET").toUpperCase();
-  if (method !== "GET" && method !== "HEAD") {
-    for (const listener of mutationListeners) listener();
-  }
-  let project = options.project;
-  if (project === undefined && typeof window !== "undefined") {
+  const writing = method !== "GET" && method !== "HEAD";
+  if (writing) invalidate();
+  try {
+    let project = options.project;
+    if (project === undefined && typeof window !== "undefined") {
+      try {
+        project = sessionStorage.getItem(WORKSPACE_KEY) || "";
+      } catch {}
+    }
+    const res = await fetch(`/api/v1/${path.replace(/^\//, "")}`, {
+      method,
+      credentials: "include",
+      signal: options.signal,
+      headers: {
+        ...(options.body !== undefined
+          ? { "Content-Type": "application/json" }
+          : {}),
+        ...(options.graphStamp ? {"X-Axottle-Graph-Stamp": options.graphStamp} : {}),
+        ...(project ? { "X-Axottle-Project": project } : {}),
+        ...(options.setupToken ? { "X-Axottle-Setup-Token": options.setupToken } : {}),
+      },
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    });
+    if (res.ok && (method === "HEAD" || res.status === 204 || res.status === 205)) return {} as T;
+    let data;
     try {
-      project = sessionStorage.getItem(WORKSPACE_KEY) || "";
-    } catch {}
+      data = await res.json();
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      if (res.ok) {
+        throw new APIError(
+          writing ? "Панель не подтвердила результат. Проверьте состояние перед повтором." : "Панель вернула некорректный ответ. Обновите страницу.",
+          res.status, "api.invalid_response",
+        );
+      }
+    }
+    if (!res.ok) {
+      if (
+        res.status === 401 &&
+        typeof window !== "undefined" &&
+        window.location.pathname.startsWith("/new")
+      )
+        window.location.replace("/login/");
+      const reasons = data?.validation?.reasons;
+      const messages = Array.isArray(reasons) ? reasons.map((r) => r?.message) : [];
+      const detail = [data?.error, data?.error_message, data?.message, ...messages]
+        .filter((v): v is string => typeof v === "string" && !!v.trim());
+      throw new APIError(
+        Array.from(new Set(detail)).join(" ") || `HTTP ${res.status}`,
+        res.status,
+        data?.code,
+        typeof data?.task_id === "string" ? data.task_id : undefined,
+        data?.validation,
+      );
+    }
+    const stamp = res.headers.get("X-Axottle-Graph-Stamp");
+    if (stamp && data && typeof data==="object") Object.defineProperty(data,"graphStamp",{value:stamp});
+    return data as T;
+  } finally {
+    if (writing) invalidate();
   }
-  const res = await fetch(`/api/v1/${path.replace(/^\//, "")}`, {
-    method,
-    credentials: "include",
-    signal: options.signal,
-    headers: {
-      ...(options.body !== undefined
-        ? { "Content-Type": "application/json" }
-        : {}),
-      ...(options.graphStamp ? {"X-Axottle-Graph-Stamp": options.graphStamp} : {}),
-      ...(project ? { "X-Axottle-Project": project } : {}),
-      ...(options.setupToken ? { "X-Axottle-Setup-Token": options.setupToken } : {}),
-    },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    if (
-      res.status === 401 &&
-      typeof window !== "undefined" &&
-      window.location.pathname.startsWith("/new")
-    )
-      window.location.replace("/login/");
-    throw new APIError(
-      data.error || `HTTP ${res.status}`,
-      res.status,
-      data.code,
-    );
-  }
-  const stamp = res.headers.get("X-Axottle-Graph-Stamp");
-  if (stamp && data && typeof data==="object") Object.defineProperty(data,"graphStamp",{value:stamp});
-  return data as T;
 }
 export interface Account {
   id: string;

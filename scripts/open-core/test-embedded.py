@@ -127,7 +127,17 @@ def exercise(container, binary, previous=None, browser=False):
     for path in ["resources", "graph", "versions", "configurator", "delivery", "xray-json"]:
         api(base + path, headers=headers)
     api(base + "delivery", headers={"X-Axottle-Project": "different"}, status=403)
-    baseline=api(base+"graph",headers=headers)
+    def read_draft(require_revision=False):
+        graph = api(base+"graph", headers=headers)
+        # 1.6.6 adds the parent revision to the API envelope. Compare it
+        # separately so that the stored graph still has to match exactly.
+        parent = api(base.rstrip("/"), headers=headers)["updated_at"]
+        if require_revision or "flow_updated_at" in graph:
+            if graph.pop("flow_updated_at", None) != parent:
+                raise RuntimeError("graph has a stale Flow revision")
+        return graph, parent
+
+    baseline = read_draft()
     inside("sh", "-ec", 'pid=$(cat /tmp/axo.pid); kill -TERM "$pid"')
     wait(lambda: inside("sh", "-c", 'kill -0 "$(cat /tmp/axo.pid)" 2>/dev/null || echo stopped') == "stopped")
     if previous:
@@ -138,7 +148,7 @@ def exercise(container, binary, previous=None, browser=False):
     if api("engine/capabilities")["engine"] != "embedded" or api(base + "delivery", headers=headers)["active"]:
         raise RuntimeError("unexpected engine or publication state")
 
-    original = api(base+"graph",headers=headers)
+    original = read_draft(require_revision=True)
     missing=api(base+'compile',{},headers,422)
     assert missing["code"] == "flow.empty_graph"
     if original!=baseline: raise RuntimeError("upgrade changed the stored draft")
@@ -166,7 +176,7 @@ def exercise(container, binary, previous=None, browser=False):
         subprocess.run(["docker","exec",container,"chmod","755","/tmp/axottle-core"],check=True)
         start()
         api("auth/login",login)
-        if api(base+"graph",headers=headers)!=original:
+        if read_draft() != original:
             raise RuntimeError("rollback changed the stored draft")
         for owner, expected in [(headers, first_pool), (second, second_pool)]:
             pools = api("node-groups", headers=owner)["items"]

@@ -152,7 +152,26 @@ async function test() {
         .first()
         .waitFor();
     };
+    const saveAfter = async (editConfig) => {
+      await button('Настройки').click();
+      const settings = a.getByRole('dialog').last();
+      if (editConfig) {
+        const mode = settings.locator('button[data-mode][aria-pressed=false]').first();
+        const changed = a.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/configurator'));
+        await mode.click();
+        assert.equal((await changed).status(), 200);
+        await settings.locator('[data-flow-panel="configurator"][aria-busy="false"]').waitFor();
+      }
+      const result = a.waitForResponse(r => r.request().method() === 'PATCH' && r.url().endsWith(flow));
+      await settings.getByRole('button', {name:'Сохранить параметры Flow',exact:true}).click();
+      assert.equal((await result).status(),200);
+      await settings.waitFor({state:'hidden'});
+    };
     await save('PUT');
+    await saveAfter(false);
+    await visit(flow);
+    await saveAfter(true);
+    console.log('Flow versions after graph and configurator changes OK');
     await visit(flow);
     await a.getByText('Studio relay', { exact: true }).waitFor();
     const graph = await api(flow + '/graph');

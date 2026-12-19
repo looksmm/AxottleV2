@@ -36,18 +36,11 @@ const nodeDirectoryQuery = nodeColumns + `
    ),
    'relay',(
      SELECT jsonb_build_object('backend',r.backend,'state',r.state,'port',r.port,'target',target.name,
-       'checked_at',w.finished_at,'verified',w.verified)
+       'checked_at',w.finished_at,'observation',obs.state,'verified',
+       CASE WHEN obs.state='fresh' THEN w.status='succeeded' AND coalesce(w.result_json->>'verified','false')='true' END)
      FROM core_tcp_relays r
      LEFT JOIN nodes target ON target.id=r.target_id AND target.project_id=n.project_id AND target.status<>'removed'
-     LEFT JOIN LATERAL (
-       SELECT t.finished_at, CASE WHEN t.status='succeeded' THEN t.result_json->>'verified'='true'
-          WHEN t.status='failed' THEN false END AS verified
-       FROM agent_tasks t
-       WHERE t.node_id=r.node_id AND t.agent_id=a.id AND t.kind='relay.inspect' AND t.created_by='axottle-watch'
-         AND (t.payload_json->'site') IS NOT DISTINCT FROM r.site AND coalesce(t.payload_json->>'backend','systemd')=r.backend
-         AND t.created_at>=a.enrolled_at AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
-       ORDER BY t.created_at DESC LIMIT 1
-     ) w ON true
+     ` + relayObservation + `
      WHERE r.node_id=n.id AND n.node_type='relay'
    )
  )

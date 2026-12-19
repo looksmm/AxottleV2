@@ -137,17 +137,17 @@ func (a *APIPlane) handleUpdateSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	var req struct {
-		Settings map[string]string `json:"settings"`
-	}
+	var req coredata.PreferencePatch
 	if err := decodeJSONLimit(r, &req, 16<<10); err != nil || len(req.Settings) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid settings payload"})
 		return
 	}
-	if err := coredata.SavePreferences(r.Context(), a.db, req.Settings); err != nil {
+	if err := coredata.SavePreferences(r.Context(), a.db, req, op.Username); err != nil {
 		code := http.StatusInternalServerError
 		message := "settings update failed"
-		if errors.Is(err, coredata.ErrInvalidPreference) {
+		if errors.Is(err, coredata.ErrPreferenceChanged) {
+			code, message = http.StatusConflict, err.Error()
+		} else if errors.Is(err, coredata.ErrInvalidPreference) {
 			code = http.StatusBadRequest
 			message = err.Error()
 		}

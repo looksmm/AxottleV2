@@ -11,6 +11,30 @@ import (
 	"github.com/looksmm/axottle/internal/tcprelay"
 )
 
+// The directory and the card use the same observation. A pending probe
+// supersedes the last successful measurement, but keeps its date for context.
+const relayObservation = `
+ LEFT JOIN LATERAL (
+   SELECT t.finished_at,t.status,t.result_json,
+     max(t.finished_at) FILTER(WHERE t.status='succeeded' AND t.result_json->>'verified'='true') OVER () AS last_success
+   FROM agent_tasks t
+   WHERE t.node_id=r.node_id AND (t.agent_id=a.id OR t.agent_id IS NULL AND t.status='pending')
+     AND t.kind='relay.inspect' AND t.created_by='axottle-watch'
+     AND (t.payload_json->'site') IS NOT DISTINCT FROM r.site AND coalesce(t.payload_json->>'backend','systemd')=r.backend
+     AND t.created_at>=a.enrolled_at AND t.created_at>=r.updated_at
+   ORDER BY t.created_at DESC,t.id DESC LIMIT 1
+ ) w ON true
+ CROSS JOIN LATERAL (
+   SELECT CASE
+    WHEN a.id IS NULL OR a.status IS DISTINCT FROM 'online' OR a.last_heartbeat_at IS NULL
+      OR a.last_heartbeat_at NOT BETWEEN now()-interval '2 minutes' AND now()+interval '1 minute' THEN 'offline'
+    WHEN r.state<>'verified' THEN 'unknown'
+    WHEN w.status IN ('pending','leased','running') THEN 'pending'
+    WHEN w.finished_at IS NULL OR w.status NOT IN ('succeeded','failed') THEN 'unknown'
+    WHEN w.finished_at NOT BETWEEN now()-interval '11 minutes' AND now()+interval '1 minute' THEN 'stale'
+    ELSE 'fresh' END AS state
+ ) obs `
+
 func resolveRelay(ctx context.Context, db tcprelay.Rows, project, conn, ip string, port, limit int, target string) (tcprelay.Config, error) {
 	options, err := tcprelay.Targets(ctx, db, project, conn)
 	if err != nil {
@@ -260,20 +284,21 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 			Conn          string   `json:"connection_id"`
 			State         string   `json:"state"`
 			tcprelay.Config
-			Updated time.Time  `json:"updated_at"`
-			Checked *time.Time `json:"checked_at,omitempty"`
-			Healthy *bool      `json:"healthy,omitempty"`
+			Updated     time.Time  `json:"updated_at"`
+			Checked     *time.Time `json:"checked_at,omitempty"`
+			Observation string     `json:"observation"`
+			LastSuccess *time.Time `json:"last_success_at,omitempty"`
+			ValidFor    int        `json:"valid_for_seconds"`
+			Healthy     *bool      `json:"healthy,omitempty"`
 		}
 		var primary string
 		var page []byte
-		err := a.db.QueryRowContext(ctx, `SELECT coalesce(n.domain,''),r.site,r.site_pending IS NOT NULL,(w.result_json->>'site_ok')::boolean,r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
-  w.finished_at, w.status='succeeded' AND coalesce(w.result_json->>'verified','false')='true'
-  FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
-  LEFT JOIN LATERAL (SELECT t.finished_at,t.status,t.result_json FROM agent_tasks t
-    WHERE t.node_id=n.id AND t.kind='relay.inspect' AND t.created_by='axottle-watch'
-    AND (t.payload_json->'site') IS NOT DISTINCT FROM r.site AND coalesce(t.payload_json->>'backend','systemd')=r.backend AND t.created_at>=r.updated_at AND t.finished_at IS NOT NULL
-    ORDER BY t.created_at DESC LIMIT 1) w ON true
-  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&primary, &page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy)
+		err := a.db.QueryRowContext(ctx, `SELECT coalesce(n.domain,''),r.site,r.site_pending IS NOT NULL,CASE WHEN obs.state='fresh' AND w.status='succeeded' THEN w.result_json->'site_ok'='true'::jsonb END,r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
+  w.finished_at,CASE WHEN obs.state='fresh' THEN w.status='succeeded' AND coalesce(w.result_json->>'verified','false')='true' END,
+ obs.state,w.last_success,CASE WHEN obs.state='fresh' THEN greatest(0,floor(extract(epoch from (least(w.finished_at+interval '11 minutes',a.last_heartbeat_at+interval '2 minutes')-now()))))::int ELSE 0 END
+ FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
+ LEFT JOIN agents a ON a.node_id=n.id AND a.role='node' `+relayObservation+`
+  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&primary, &page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy, &item.Observation, &item.LastSuccess, &item.ValidFor)
 		if errors.Is(err, sql.ErrNoRows) {
 			fail(404, "Ретранслятор не найден")
 			return

@@ -383,19 +383,36 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 	if b, ok := body["balancer_settings"].(map[string]any); ok {
 		balRaw = string(flowconfig.BalancerJSON(b, false))
 	}
-	res, err := a.db.ExecContext(r.Context(), `
-		UPDATE connection_bundles
-		SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
+	ctx := r.Context()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
+    WITH prior AS (
+      SELECT id, (
+        ($9 IN ('standalone','balanced') AND mode IS DISTINCT FROM $9)
+        OR ($10 AND nullif(internal_squad_id,'') IS DISTINCT FROM nullif($11,''))
+        OR ($12 <> '' AND balancer_settings_json IS DISTINCT FROM nullif($12,'')::jsonb)
+      ) AS changed
+      FROM connection_bundles
+      WHERE id=$1 AND project_id=$13 AND ($14::timestamptz IS NULL OR updated_at=$14)
+      FOR UPDATE
+    )
+    UPDATE connection_bundles b
+    SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
 		    display_name = CASE WHEN $3 THEN $4 ELSE display_name END,
 		    description = CASE WHEN $5 THEN $6 ELSE description END,
 		    server_description = CASE WHEN $7 THEN $8 ELSE server_description END,
 		    mode = CASE WHEN $9 IN ('standalone','balanced') THEN $9 ELSE mode END,
 		    internal_squad_id = CASE WHEN $10 THEN NULLIF($11,'') ELSE internal_squad_id END,
-		    status = CASE WHEN status='applied' AND $12 <> '' AND balancer_settings_json IS DISTINCT FROM nullif($12,'')::jsonb THEN 'ready_to_apply' ELSE status END,
-		    work_state = CASE WHEN work_state='applied' AND $12 <> '' AND balancer_settings_json IS DISTINCT FROM nullif($12,'')::jsonb THEN 'dirty' ELSE work_state END,
+		    status = CASE WHEN status='applied' AND prior.changed THEN 'ready_to_apply' ELSE status END,
+		    work_state = CASE WHEN work_state='applied' AND prior.changed THEN 'dirty' ELSE work_state END,
 		    balancer_settings_json = CASE WHEN $12 <> '' THEN $12::jsonb ELSE balancer_settings_json END,
 		    updated_at = greatest(clock_timestamp(),updated_at+interval '1 microsecond')
-		WHERE id = $1 AND project_id=$13 AND ($14::timestamptz IS NULL OR updated_at=$14)`,
+		FROM prior WHERE b.id=prior.id`,
 		flowID,
 		strField(body, "name"),
 		hasKey(body, "display_name"), strField(body, "display_name"),
@@ -413,7 +430,13 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 		writeJSON(w, 409, map[string]string{"code": "flow.changed", "error": "flow changed"})
 		return
 	}
-	a.handleGetFlow(w, r, flowID)
+	doc, _, err := scanFlow(tx.QueryRowContext(ctx, flowSelect+"WHERE cb.id=$1", flowID))
+	if err != nil || tx.Commit() != nil {
+		storageFailure(w)
+		return
+	}
+	w.Header().Set("X-Axottle-Engine", "native-go")
+	writeJSON(w, 200, doc)
 }
 
 func (a *APIPlane) handleDeleteFlow(w http.ResponseWriter, r *http.Request, flowID string) {
@@ -477,12 +500,18 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		return
 	}
 	defer tx.Rollback()
+	respondDraft(ctx, tx, w, projID, flowID)
+}
+
+// Both reads and writes return the graph and its parent revision from a single
+// snapshot. Re-reading after commit could acknowledge another editor's changes.
+func respondDraft(ctx context.Context, tx *sql.Tx, w http.ResponseWriter, projID, flowID string) {
 	var graphID, verID, status, layoutRaw string
-	var updated time.Time
-	err = tx.QueryRowContext(ctx, `
-		SELECT g.id,g.version_id,coalesce(g.status,'draft'),coalesce(g.layout_json::text,'{}'),g.updated_at
+	var updated, flowUpdated time.Time
+	err := tx.QueryRowContext(ctx, `
+		SELECT g.id,g.version_id,coalesce(g.status,'draft'),coalesce(g.layout_json::text,'{}'),g.updated_at,b.updated_at
  FROM flow_graphs g JOIN connection_bundles b ON b.id=g.bundle_id AND b.draft_version_id=g.version_id
- WHERE b.id=$1 AND b.project_id=$2 ORDER BY g.updated_at DESC LIMIT 1`, flowID, projID).Scan(&graphID, &verID, &status, &layoutRaw, &updated)
+ WHERE b.id=$1 AND b.project_id=$2 ORDER BY g.updated_at DESC LIMIT 1`, flowID, projID).Scan(&graphID, &verID, &status, &layoutRaw, &updated, &flowUpdated)
 	if err == sql.ErrNoRows {
 		writeJSON(w, 404, map[string]string{"error": "draft graph not found"})
 		return
@@ -519,16 +548,21 @@ func (a *APIPlane) handleGetFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	if err := tx.Commit(); err != nil {
+		storageFailure(w)
+		return
+	}
 	w.Header().Set("X-Axottle-Graph-Stamp", graphID+"@"+updated.Format(time.RFC3339Nano))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":         graphID,
-		"bundle_id":  flowID,
-		"version_id": verID,
-		"status":     status,
-		"updated_at": updated,
-		"layout":     layout,
-		"blocks":     blocks,
-		"edges":      edges,
+		"id":              graphID,
+		"bundle_id":       flowID,
+		"version_id":      verID,
+		"status":          status,
+		"updated_at":      updated,
+		"flow_updated_at": flowUpdated,
+		"layout":          layout,
+		"blocks":          blocks,
+		"edges":           edges,
 	})
 }
 
@@ -555,6 +589,7 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		Blocks     []flowconfig.GraphBlock `json:"blocks"`
 		Edges      []flowconfig.GraphEdge  `json:"edges"`
 		RelayGraph int                     `json:"relay_graph_version,omitempty"`
+		Expected   *time.Time              `json:"expected_flow_updated_at,omitempty"`
 	}
 	if err := decodeJSONLimit(r, &req, 4<<20); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid graph payload"})
@@ -579,15 +614,20 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		return
 	}
 	var graphID, draftVer string
-	var updated time.Time
-	err = tx.QueryRowContext(ctx, `SELECT g.id, coalesce(b.draft_version_id,''), g.updated_at
+	var updated, flowUpdated time.Time
+	err = tx.QueryRowContext(ctx, `SELECT g.id, coalesce(b.draft_version_id,''), g.updated_at,b.updated_at
 		FROM connection_bundles b JOIN flow_graphs g ON g.bundle_id=b.id
 		WHERE b.id=$1 AND b.project_id=$2 AND g.version_id=b.draft_version_id AND g.version_id IS DISTINCT FROM b.active_version_id
-		ORDER BY g.updated_at DESC LIMIT 1 FOR UPDATE OF b,g`, flowID, projID).Scan(&graphID, &draftVer, &updated)
+		ORDER BY g.updated_at DESC LIMIT 1 FOR UPDATE OF b,g`, flowID, projID).Scan(&graphID, &draftVer, &updated, &flowUpdated)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "draft unavailable, reload the graph"})
 		return
 	}
+	if req.Expected != nil && !req.Expected.Equal(flowUpdated) {
+		writeJSON(w, 409, map[string]string{"code": "flow.changed", "error": "Параметры Flow изменились. Обновите схему перед сохранением."})
+		return
+	}
+	req.Expected = nil // A write precondition is not part of the stored graph.
 	id, version, _ := strings.Cut(stamp, "@")
 	base, err := time.Parse(time.RFC3339Nano, version)
 	if id != graphID || err != nil || !base.Equal(updated) {
@@ -653,16 +693,13 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE connection_bundles SET
- status = CASE WHEN status='applied' OR ($2 AND coalesce(active_version_id,'')<>'') THEN 'ready_to_apply' ELSE 'draft' END,
- work_state=CASE WHEN $2 OR work_state='applied' THEN 'dirty' ELSE work_state END, updated_at=now() WHERE id=$1`, flowID, hadRelay || legacy != "" || flowconfig.HasRelay(req.Blocks)); err != nil {
+ status = CASE WHEN coalesce(active_version_id,'')<>'' THEN 'ready_to_apply' ELSE 'draft' END,
+ work_state=CASE WHEN coalesce(active_version_id,'')<>'' OR work_state='applied' THEN 'dirty' ELSE work_state END,
+ updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond') WHERE id=$1`, flowID); err != nil {
 		storageFailure(w)
 		return
 	}
-	if err := tx.Commit(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to commit graph"})
-		return
-	}
-	a.handleGetFlowGraph(w, r, flowID)
+	respondDraft(ctx, tx, w, projID, flowID)
 }
 
 func (a *APIPlane) handleListFlowVersions(w http.ResponseWriter, r *http.Request, flowID string) {

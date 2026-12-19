@@ -12,6 +12,7 @@ import { useI18n } from "@/lib/i18n";
 import {
   APIError,
   onAPIMutation,
+  readResource,
   request,
   WORKSPACE_KEY,
   type Account,
@@ -223,7 +224,7 @@ export function useResource<T>(path: string | null) {
       setLoading(true);
       if (!forced) setData(null);
     }
-    request<T>(path, { signal: abort.signal, project: projectID })
+    readResource<T>(path, { signal: abort.signal, project: projectID })
       .then((value) => {
         if (!abort.signal.aborted) {
           writeCachedResource(cacheKey, value);

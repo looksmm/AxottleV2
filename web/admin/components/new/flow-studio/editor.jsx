@@ -357,18 +357,18 @@ function Workspace({ project, id, pool, can }) {
       ? await api('/' + path, { graph: data, revision: unit.revision }, 'PATCH')
       : await api(
           '/' + path + '/graph',
-          { blocks: data.blocks, edges: data.edges, layout: data.layout, relay_graph_version: 1 },
+          { blocks: data.blocks, edges: data.edges, layout: data.layout, relay_graph_version: 1, expected_flow_updated_at: unit.updated_at },
           'PUT',
           doc.original.graphStamp,
         );
-    if (!pool && !result.blocks) {
+    if (!pool && (!result.blocks || !result.flow_updated_at || !result.graphStamp)) {
       await start();
       report('Черновик сохранён.');
       return;
     }
     const original = pool ? result.graph : result;
     draw(unpack(original));
-    load({ ...doc, original, unit: pool ? result : unit });
+    load({ ...doc, original, unit: pool ? result : { ...unit, updated_at: result.flow_updated_at } });
     touch(false);
     review(null);
     report(pool ? 'Точка сохранена. Проверьте связанные Flow перед публикацией.' : 'Черновик сохранён.');
@@ -828,6 +828,14 @@ function Workspace({ project, id, pool, can }) {
                     : undefined
                 }
                 {...{ unit, api, tab, project, pool, can, busy, run, report, locked }}
+                onConfigured={(config) => {
+                  review(null);
+                  load((current) => ({ ...current, unit: {
+                    ...current.unit,
+                    updated_at: config.flow_updated_at,
+                    balancer_settings: config.balancer_settings,
+                  } }));
+                }}
                 updated={async () => {
                   show('');
                   await start();

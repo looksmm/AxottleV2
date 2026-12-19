@@ -75,7 +75,7 @@ func listPresets(ctx context.Context, db *sql.DB, project string) ([]preset, err
 	return list, rows.Err()
 }
 
-func changePreset(ctx context.Context, db *sql.DB, project, flow string, req presetRequest) error {
+func changePreset(ctx context.Context, db *sql.DB, project, flow string, req presetRequest, rev *flowRevision) error {
 	name := strings.TrimSpace(req.Name)
 	if req.Action != "recommend" && req.Action != "least_ping" && (name == "" || utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0) {
 		return errPresetInvalid
@@ -90,11 +90,10 @@ func changePreset(ctx context.Context, db *sql.DB, project, flow string, req pre
 	defer tx.Rollback()
 	// Lock the Flow before reading its settings to take one consistent snapshot
 	// and to make applying a preset atomic with respect to the native editor.
-	var bal json.RawMessage
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce(balancer_settings_json,'{}'::jsonb) FROM connection_bundles
- WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, flow).Scan(&bal); err != nil {
+	if err := rev.lock(ctx, tx, project, flow); err != nil {
 		return err
 	}
+	bal := rev.balancer
 	switch req.Action {
 	case "create", "update":
 		var cfg Settings
@@ -162,5 +161,5 @@ func changePreset(ctx context.Context, db *sql.DB, project, flow string, req pre
 	default:
 		return errPresetInvalid
 	}
-	return tx.Commit()
+	return rev.commit(ctx, tx, flow)
 }

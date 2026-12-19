@@ -45,13 +45,13 @@ const definitions = [
   ['warp', 'WARP', Cloud],
   ['relay', 'Ретранслятор', Waypoints],
 ];
-export function sections(can) {
+export function sections(can, node) {
   return definitions.filter(
     ([key]) =>
       ({
         monitoring: can('health.view') || can('health.manage'),
         site: can('selfsteal.view') || can('selfsteal.manage'),
-        relay: can('nodes.operate'),
+        relay: node?.node_type === 'relay' && can('nodes.operate') && can('nodes.edit'),
       })[key] !== false,
   );
 }

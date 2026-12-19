@@ -251,10 +251,6 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		a.handleStandby(w, r, op, pid, action)
 		return
 	}
-	if action == "resume" {
-		a.resumeInstall(w, r, op, pid)
-		return
-	}
 	var q setupRequest
 	if decodeJSONLimit(r, &q, 64<<10) != nil || !q.normalize() {
 		fail(400, "Проверьте публичный IP и полное имя домена.")
@@ -414,6 +410,7 @@ type setupJob struct {
 	siteRequest                          *http.Request
 	registration                         bool
 	resumeOrder                          int
+	resumeStep                           string
 	api                                  *APIPlane
 	op                                   *Operator
 	q                                    setupRequest
@@ -589,7 +586,7 @@ func (j *setupJob) recordSetup(ctx context.Context, tx *sql.Tx, mode string) err
 	// No form, password, private key or invitation is written to the recipe.
 	params, _ := json.Marshal(map[string]any{
 		"use_primary": q.Primary, "registration_agent_id": j.agent,
-		"setup_ufw": q.UFW, "publish_inkdown": q.Inkdown, "cdn_site": q.CDNSite, "deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
+		"setup_ufw": q.UFW, "publish_inkdown": q.Inkdown, "cdn_site": q.CDNSite, "cdn_origin": q.Domain, "cdn_address": q.CDN, "deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
 		"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
 	if _, e := tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,$5,'running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params), mode); e != nil {
 		return e
@@ -615,11 +612,11 @@ func (j *setupJob) run() {
 		// Earlier versions have fewer SSH steps. Use the original journal's
 		// order and match every remaining step by type as well.
 		offset = j.resumeOrder - 1
-		for len(steps) > 0 && steps[0].kind != "remnanode.install" {
+		for len(steps) > 0 && steps[0].kind != j.resumeStep {
 			steps = steps[1:]
 		}
 		if len(steps) == 0 {
-			status, msg = "failed", "Не найден этап установки Remnanode."
+			status, msg = "failed", "Не найден сохранённый этап установки."
 		}
 	}
 	for i, step := range steps {
@@ -702,7 +699,7 @@ func waitInstall(ctx context.Context, d time.Duration) bool {
 func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any, secret string) (map[string]any, error) {
 	id := "tk_" + randomHex(12)
 	if secret != "" {
-		j.api.agents.installKeys.Store(id, installKey{agent: j.agent, node: j.node, secret: secret, port: j.q.NodePort, resume: j.resumeOrder > 0})
+		j.api.agents.installKeys.Store(id, installKey{agent: j.agent, node: j.node, secret: secret, port: j.q.NodePort, resume: j.resumeStep == "remnanode.install"})
 		defer j.api.agents.installKeys.Delete(id)
 	}
 	payload["axottle_expected_agent_id"] = j.agent

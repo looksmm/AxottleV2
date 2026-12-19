@@ -30,6 +30,9 @@ type Status = {
   site_healthy?: boolean;
   can_site: boolean;
   checked_at?: string;
+  last_success_at?: string;
+  observation?: 'offline' | 'stale' | 'fresh' | 'pending' | 'unknown';
+  valid_for_seconds?: number;
   healthy?: boolean;
   updated_at: string;
 };
@@ -101,6 +104,17 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
   }) {
     const { status: d, targets } = snapshot;
     const t = useText();
+    const [expired, expire] = React.useState<Status>();
+    React.useEffect(() => {
+      if (d.observation !== 'fresh') return;
+      const timer = setTimeout(() => expire(d), (d.valid_for_seconds ?? 0) * 1000);
+      return () => clearTimeout(timer);
+    }, [d]);
+    const waiting = expired === d || d.observation === 'stale'
+      ? t('Проверка устарела', 'Check expired')
+      : d.observation === 'offline' ? t('Агент не на связи', 'Agent offline')
+      : d.observation === 'pending' ? t('Идёт проверка', 'Checking')
+      : d.observation !== 'fresh' ? t('Ожидаем проверку Watch', 'Waiting for Watch') : '';
     const current = d.backend || 'systemd';
     const [backend, setBackend] = React.useState(current);
     const [bridge, setBridge] = React.useState(d.target_id);
@@ -199,13 +213,16 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
                 {t('Лимит соединений', 'Connection limit')} · {d.limit}
               </p>
               <p className={d.healthy === false ? 'text-sm text-[var(--axo-status-crit)]' : muted}>
-                {d.checked_at
-                  ? (d.healthy
+                {waiting || !d.checked_at
+                  ? waiting || t('Нет данных', 'No data')
+                  : (d.healthy
                       ? t('TLS через мост подтверждён', 'Bridge TLS verified')
                       : t('Проверка моста не пройдена', 'Bridge check failed')) +
                     ' · ' +
-                    new Date(d.checked_at).toLocaleString()
-                  : t('Ожидаем первую проверку Watch', 'Waiting for Watch')}
+                    new Date(d.checked_at).toLocaleString()}
+                {waiting && d.last_success_at && (
+                  <span>{t(' · Последняя успешная проверка моста ', ' · Last successful bridge check ') + new Date(d.last_success_at).toLocaleString()}</span>
+                )}
               </p>
             </>
           )}
@@ -345,11 +362,11 @@ export function createRelayService({ Button, Modal, Field, Select, Input, useLoc
                 {d.site
                   ? d.site.domain +
                     ' · ' +
-                    (d.site_healthy == null
+                    (waiting || (d.site_healthy == null
                       ? t('Ожидаем Watch', 'Waiting for Watch')
                       : d.site_healthy
                         ? t('HTTP и HTTPS работают', 'HTTP and HTTPS verified')
-                        : t('Ошибка проверки сайта', 'Website check failed'))
+                        : t('Ошибка проверки сайта', 'Website check failed')))
                   : t('Выключен', 'Off')}
               </p>
             </div>

@@ -121,13 +121,41 @@ func Load(ctx context.Context, db *sql.DB, flow string) (Settings, time.Time, er
 
 var errInvalid = errors.New("Проверьте режим, fingerprint и диапазоны XHTTP. Выберите один лимит XMUX.")
 
+var errFlowChanged = errors.New("Параметры Flow изменились в другом окне. Обновите схему перед сохранением.")
+
+// Keep the version of this write, never a later editor's revision. Older API
+// clients omit the precondition. All mutations share the same parent lock.
+type flowRevision struct {
+	expected *time.Time
+	updated  time.Time
+	balancer json.RawMessage
+}
+
+func (v *flowRevision) lock(ctx context.Context, tx *sql.Tx, project, flow string) error {
+	if err := tx.QueryRowContext(ctx, `SELECT updated_at, coalesce(balancer_settings_json,'{}'::jsonb)
+ FROM connection_bundles WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, flow).Scan(&v.updated, &v.balancer); err != nil {
+		return err
+	}
+	if v.expected != nil && !v.expected.Equal(v.updated) {
+		return errFlowChanged
+	}
+	return nil
+}
+
+func (v *flowRevision) commit(ctx context.Context, tx *sql.Tx, flow string) error {
+	if err := tx.QueryRowContext(ctx, `SELECT updated_at,coalesce(balancer_settings_json,'{}'::jsonb) FROM connection_bundles WHERE id=$1`, flow).Scan(&v.updated, &v.balancer); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Omitted fields keep their current values, including for older mode-only clients.
 // Setting fingerprint to the empty string explicitly restores per-block defaults.
 func Save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *string) (Settings, time.Time, error) {
-	return save(ctx, db, project, flow, mode, fp, nil, nil)
+	return save(ctx, db, project, flow, mode, fp, nil, nil, &flowRevision{})
 }
 
-func save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *string, disabled *bool, transport *XHTTP) (Settings, time.Time, error) {
+func save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *string, disabled *bool, transport *XHTTP, rev *flowRevision) (Settings, time.Time, error) {
 	var cfg Settings
 	var at time.Time
 	if mode == nil && fp == nil && disabled == nil && transport == nil {
@@ -155,15 +183,14 @@ func save(ctx context.Context, db *sql.DB, project, flow string, mode, fp *strin
 		return cfg, at, err
 	}
 	defer tx.Rollback()
-	var lockedID string
-	if err = tx.QueryRowContext(ctx, `SELECT id FROM connection_bundles WHERE id=$1 AND project_id=$2 FOR UPDATE`, flow, project).Scan(&lockedID); err != nil {
+	if err = rev.lock(ctx, tx, project, flow); err != nil {
 		return cfg, at, err
 	}
 	cfg, at, err = saveLocked(ctx, tx, flow, mode, fp, disabled, transport, nil)
 	if err != nil {
 		return cfg, at, err
 	}
-	return cfg, at, tx.Commit()
+	return cfg, at, rev.commit(ctx, tx, flow)
 }
 
 // The caller holds the bundle row lock. Mark a previously applied Flow dirty
@@ -203,7 +230,7 @@ func saveLocked(ctx context.Context, tx *sql.Tx, flow string, mode, fp *string, 
 	_, err = tx.ExecContext(ctx, `UPDATE connection_bundles SET
  balancer_settings_json=coalesce($2::jsonb,balancer_settings_json),
  status=CASE WHEN status='applied' THEN 'ready_to_apply' ELSE status END,
- work_state=CASE WHEN work_state='applied' THEN 'dirty' ELSE work_state END, updated_at=now()
+ work_state=CASE WHEN work_state='applied' THEN 'dirty' ELSE work_state END, updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
  WHERE id=$1 AND ($3 OR ($2::jsonb IS NOT NULL AND balancer_settings_json IS DISTINCT FROM $2::jsonb))`, flow, []byte(balancer), cfg != before)
 	return cfg, at, err
 }
@@ -215,10 +242,12 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 	var cfg Settings
 	var at time.Time
 	var err error
+	var rev flowRevision
 	if r.Method == http.MethodGet {
 		cfg, at, err = Load(r.Context(), db, flow)
 	} else {
 		var body struct {
+			Expected         *time.Time      `json:"expected_flow_updated_at"`
 			Edit             json.RawMessage `json:"relay_edit"`
 			Relays           json.RawMessage `json:"tcp_relays"`
 			Mode             *string         `json:"mode"`
@@ -228,7 +257,9 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 			Preset           *presetRequest  `json:"preset"`
 		}
 		raw, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
-		if bodyErr := json.Unmarshal(raw, &body); !canEdit {
+		bodyErr := json.Unmarshal(raw, &body)
+		rev.expected = body.Expected
+		if !canEdit {
 			err = errPresetDenied
 		} else if readErr != nil || bodyErr != nil {
 			err = errInvalid
@@ -239,18 +270,20 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 		} else if body.Preset != nil {
 			if body.Mode != nil || body.Fingerprint != nil || body.DisableXHTTPPing != nil || body.XHTTP != nil {
 				err = errPresetInvalid
-			} else if err = changePreset(r.Context(), db, project, flow, *body.Preset); err == nil {
+			} else if err = changePreset(r.Context(), db, project, flow, *body.Preset, &rev); err == nil {
 				cfg, at, err = Load(r.Context(), db, flow)
 			}
 		} else {
-			cfg, at, err = save(r.Context(), db, project, flow, body.Mode, body.Fingerprint, body.DisableXHTTPPing, body.XHTTP)
+			cfg, at, err = save(r.Context(), db, project, flow, body.Mode, body.Fingerprint, body.DisableXHTTPPing, body.XHTTP, &rev)
 		}
 	}
 	var presets []preset
 	var bal json.RawMessage
 	if err == nil && canEdit {
 		presets, err = listPresets(r.Context(), db, project)
-		if err == nil {
+		if err == nil && !rev.updated.IsZero() {
+			bal = rev.balancer
+		} else if err == nil {
 			err = db.QueryRowContext(r.Context(), `SELECT coalesce(balancer_settings_json,'{}'::jsonb) FROM connection_bundles WHERE project_id=$1 AND id=$2`, project, flow).Scan(&bal)
 		}
 	}
@@ -263,6 +296,10 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 			status, msg = http.StatusForbidden, err.Error()
 		case errPresetMissing:
 			status, msg = http.StatusNotFound, err.Error()
+		case errFlowChanged:
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": "flow.changed", "error": err.Error()})
+			return
 		case errPresetExists:
 			status, msg = http.StatusConflict, err.Error()
 		}
@@ -272,6 +309,9 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, flow str
 	}
 	result := map[string]any{"can_edit": canEdit, "flow_id": flow, "mode": cfg.Mode, "fingerprint": cfg.Fingerprint, "disable_xhttp_ping": cfg.DisableXHTTPPing, "xhttp": cfg.XHTTP, "fingerprints": fingerprints, "modes": configuratorModeCatalog()}
 	if canEdit {
+		if !rev.updated.IsZero() {
+			result["flow_updated_at"] = rev.updated
+		}
 		result["presets"] = presets
 		result["recommended"] = recommended
 		result["balancer_settings"] = bal

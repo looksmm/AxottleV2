@@ -401,9 +401,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, map[string]any{"settings": values})
 }
 func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Settings map[string]string `json:"settings"`
-	}
+	var req coredata.PreferencePatch
 	if !decode(w, r, &req) {
 		return
 	}
@@ -411,17 +409,18 @@ func (s *Server) updateSettings(w http.ResponseWriter, r *http.Request) {
 		failure(w, 400, "settings are required")
 		return
 	}
-	if err := coredata.SavePreferences(r.Context(), s.db.DB, req.Settings); err != nil {
+	if err := coredata.SavePreferences(r.Context(), s.db.DB, req, auth.AdminFromContext(r.Context()).Username); err != nil {
 		code := http.StatusInternalServerError
 		message := "settings update failed"
-		if errors.Is(err, coredata.ErrInvalidPreference) {
+		if errors.Is(err, coredata.ErrPreferenceChanged) {
+			code, message = http.StatusConflict, err.Error()
+		} else if errors.Is(err, coredata.ErrInvalidPreference) {
 			code = http.StatusBadRequest
 			message = err.Error()
 		}
 		failure(w, code, message)
 		return
 	}
-	s.log(r, "settings.updated", "settings", "general")
 	s.getSettings(w, r)
 }
 

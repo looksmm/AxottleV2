@@ -193,6 +193,10 @@ var errSiteChanged = errors.New("Данные ноды изменились. П�
 // Serialize the fresh validation snapshot, deployment record and targeted task.
 // Progress is finalized by the authenticated agent result, even if the browser leaves.
 func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, actor string) (string, error) {
+	return a.scheduleRecipeSite(ctx, v, template, actor, "")
+}
+
+func (a *APIPlane) scheduleRecipeSite(ctx context.Context, v siteReadiness, template, actor, recipe string) (string, error) {
 	if !v.CanEnable || v.agent == "" || v.Domain == "" {
 		return "", errSiteChanged
 	}
@@ -215,6 +219,12 @@ func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, 
 	}
 	if err != nil {
 		return "", err
+	}
+	if recipe != "" {
+		task, err := existingCDNTask(ctx, tx, v, template, recipe)
+		if err != nil || task != "" {
+			return task, err
+		}
 	}
 	if err = checkSiteQueue(ctx, tx, v.Node); err != nil {
 		return "", err
@@ -269,6 +279,13 @@ func (a *APIPlane) scheduleSite(ctx context.Context, v siteReadiness, template, 
 	_, err = tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by) VALUES($1,$2,'decoy.install',$3::jsonb,'pending',$4)`, task, v.Node, string(body), actor)
 	if err != nil {
 		return "", err
+	}
+	if recipe != "" {
+		// Persist the task receipt and the enqueue atomically, before an agent can take it.
+		result, err := tx.ExecContext(ctx, `UPDATE node_install_recipes SET params=jsonb_set(params,'{cdn_task_id}',to_jsonb($3::text)),updated_at=now() WHERE node_id=$1 AND id=$2 AND status='running'`, v.Node, recipe, task)
+		if err != nil || !oneSetupRow(result) {
+			return "", errSiteChanged
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return "", err

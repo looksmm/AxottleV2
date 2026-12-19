@@ -14,7 +14,8 @@ function Single({ unit, project, busy, api, run, updated, locked }) {
     [error, fail] = useState('');
   const [squad, choose] = useState(unit.internal_squad_id || ''),
     [mode, change] = useState(unit.mode);
-  const [strategy, balance] = useState(unit.balancer_settings?.strategy?.type || 'leastPing');
+  const [override, balance] = useState(null);
+  const strategy = override ?? unit.balancer_settings?.strategy?.type ?? 'leastPing';
   useEffect(() => {
     if (!locked)
       api('/remnawave/internal-squads')
@@ -174,7 +175,7 @@ export function StudioPanels(props) {
     return (
       <>
         <Single {...props} />
-        <panels.Settings unit={unit} active onSaved={updated} />
+        <panels.Settings unit={unit} active onSaved={props.onConfigured} />
       </>
     );
   if (tab === 'Выдача') return <panels.Delivery unit={unit} active />;

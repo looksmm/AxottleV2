@@ -2,6 +2,7 @@ package nativeengine
 
 import (
 	"context"
+	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -96,24 +97,87 @@ func (j *setupJob) cdnTemplate(ctx context.Context) (string, error) {
 	return id, nil
 }
 
-func (j *setupJob) setupCDNSite(ctx context.Context) error {
+// Allow the five-minute task lease to expire and a second poll to complete.
+// This stays below the sixteen-minute stale recipe threshold.
+const cdnSiteWait = 12 * time.Minute
+
+func (j *setupJob) cdnSiteTarget(ctx context.Context) (siteReadiness, string, error) {
 	v, err := j.api.siteReadiness(ctx, j.node)
-	if err != nil || v.agent != j.agent || v.project != j.project || v.Domain != j.q.Domain || v.CDN == nil || v.CDN.Address != j.q.CDN {
-		return errors.New("Не удалось подтвердить привязку сайта CDN к ноде.")
+	if err != nil || v.agent != j.agent || v.project != j.project || v.IP != j.q.IP || v.Domain != j.q.Domain || v.CDN == nil || v.CDN.Address != j.q.CDN {
+		return v, "", errors.New("Не удалось подтвердить привязку сайта CDN к ноде.")
 	}
 	if !v.CanEnable {
-		return errors.New(v.Reasons[0]["message"])
+		return v, "", errors.New(v.Reasons[0]["message"])
 	}
 	template, err := j.cdnTemplate(ctx)
+	return v, template, err
+}
+
+// Called with the node locked. Reuse an in-flight or verified deployment,
+// including a matching manual repair. A different site must not be overwritten.
+func existingCDNTask(ctx context.Context, tx *sql.Tx, v siteReadiness, template, recipe string) (string, error) {
+	var previous string
+	err := tx.QueryRowContext(ctx, `SELECT coalesce(params->>'cdn_task_id','') FROM node_install_recipes r
+ WHERE id=$1 AND node_id=$2 AND status='running' AND params->>'cdn_origin'=$3 AND params->>'cdn_address'=$4
+ AND EXISTS (SELECT FROM node_install_steps WHERE recipe_id=r.id AND type='cdn.site' AND status='running') FOR UPDATE`, recipe, v.Node, v.Domain, v.CDN.Address).Scan(&previous)
+	if err != nil {
+		return "", errSiteChanged
+	}
+	var task, state string
+	var matches, deployed bool
+	cdn, _ := json.Marshal(v.CDN)
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(t.id,''),coalesce(t.status,''),
+ coalesce(t.kind='decoy.install' AND t.payload_json->>'axottle_expected_agent_id'=$3 AND t.payload_json->>'deployment_id'=d.id
+ AND t.payload_json->>'domain'=$2 AND t.payload_json#>>'{metadata,template_id}'=$4 AND t.payload_json->'yandex_cdn'=$5::jsonb,false),
+ coalesce(d.enabled AND d.deploy_status='deployed' AND d.template_id=$4 AND d.metadata_json->>'cdn_site'='true' AND t.agent_id=$3
+ AND d.metadata_json->>'active_version'=t.payload_json->>'version',false)
+ FROM decoy_site_deployments d LEFT JOIN agent_tasks t ON t.node_id=d.node_id AND t.id=d.metadata_json->>'last_task_id'
+ WHERE d.node_id=$1 AND lower(d.domain)=$2 ORDER BY d.enabled DESC,d.updated_at DESC LIMIT 1 FOR UPDATE OF d`, v.Node, v.Domain, v.agent, template, string(cdn)).Scan(&task, &state, &matches, &deployed)
+	if errors.Is(err, sql.ErrNoRows) && previous == "" {
+		return "", nil
+	}
+	if err != nil || !matches {
+		return "", errSiteChanged
+	}
+	switch state {
+	case "pending", "leased", "running":
+		return task, nil
+	case "succeeded":
+		if deployed {
+			return task, nil
+		}
+	case "failed", "canceled":
+		if task == previous {
+			return "", nil
+		}
+	}
+	return "", errSiteChanged
+}
+
+func (j *setupJob) setupCDNSite(ctx context.Context) error {
+	v, template, err := j.cdnSiteTarget(ctx)
 	if err != nil {
 		return err
 	}
-	task, err := j.api.scheduleSite(ctx, v, template, j.op.Username)
+	task, err := j.api.scheduleRecipeSite(ctx, v, template, j.op.Username, j.recipe)
 	if err != nil {
-		return errors.New("Не удалось запланировать установку сайта CDN. Проверьте шаблон и журнал агента.")
+		if errors.Is(err, errSiteBusy) || errors.Is(err, errSiteBundle) || errors.Is(err, errSiteChanged) {
+			return err
+		}
+		return errors.New("Не удалось поставить задачу публикации сайта CDN. Проверьте журнал установки.")
 	}
-	if _, _, _, err = j.api.waitAgentTask(ctx, j.node, task, 3*time.Minute); err != nil {
-		return errors.New("Агент не подтвердил сайт CDN по HTTPS. Проверьте задачу " + task + " в карточке ноды.")
+	if _, _, _, err = j.api.waitAgentTask(ctx, j.node, task, cdnSiteWait); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			return errors.New("Ответ агента пока не получен. Продолжите установку после проверки задачи " + task + ".")
+		}
+		return errors.New("Не удалось подтвердить публикацию сайта CDN. Проверьте результат задачи " + task + " и HTTPS источника.")
+	}
+	var verified bool
+	err = j.api.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM decoy_site_deployments d JOIN nodes n ON n.id=d.node_id
+ WHERE d.node_id=$1 AND n.project_id=$2 AND n.domain=$3 AND d.domain=$3 AND n.domain_config_json#>>'{yandex_cdn,address}'=$4
+ AND d.template_id=$5 AND d.enabled AND d.deploy_status='deployed' AND d.metadata_json->>'cdn_site'='true' AND d.metadata_json->>'last_task_id'=$6)`, j.node, j.project, v.Domain, v.CDN.Address, template, task).Scan(&verified)
+	if err != nil || !verified {
+		return errors.New("Нода не подтвердила выбранный сайт CDN. Проверьте домен и задачу " + task + ".")
 	}
 	return nil
 }

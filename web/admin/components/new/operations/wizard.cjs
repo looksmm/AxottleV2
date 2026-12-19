@@ -612,8 +612,8 @@ function Wizard({ onClose, onCreated, ui }) {
             h('strong', null, t('Незавершённые установки', 'Incomplete installations')),
             note(
               t(
-                'Агент уже установлен. Продолжим с Docker и Remnanode, сохранив пройденные этапы.',
-                'The agent is installed. Resume at Docker and Remnanode, keeping completed steps.',
+                'Агент уже установлен. Продолжим с незавершённого этапа. Пройденные шаги сохранятся.',
+                'The agent is installed. Resume at the incomplete step, keeping completed steps.',
               ),
             ),
             ...unfinished.map((n) =>
@@ -629,6 +629,7 @@ function Wizard({ onClose, onCreated, ui }) {
                   stack(
                     note(
                       [
+                        n.resume_step === 'cdn.site' && t('Сайт CDN', 'CDN site') + ' · ' + n.domain + ' · ' + n.cdn_site,
                         'Remnanode ' + n.node_port,
                         n.use_primary ? 'Primary config' : t('Сохранённый профиль', 'Saved profile'),
                         n.deferred_registration

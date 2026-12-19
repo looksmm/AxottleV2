@@ -246,6 +246,28 @@ func TestRelaySitePostgres(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"can_site":true`) || !strings.Contains(rec.Body.String(), `"domains":["site.example.org"]`) {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
+	checkStatus := func(want string, ok bool) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/v1/nodes/install/relay-status", strings.NewReader(`{"node_id":"n"}`))
+		w := httptest.NewRecorder()
+		api.handleRelay(w, req, j.op, "p", "relay-status")
+		var res map[string]any
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &res) != nil || res["observation"] != want || (res["healthy"] == true) != ok || (res["site_healthy"] == true) != ok {
+			t.Fatalf("%s: %d %s", want, w.Code, w.Body)
+		}
+	}
+	checkStatus("unknown", false)
+	exec(`INSERT INTO agent_tasks(id,node_id,agent_id,kind,created_by,payload_json)
+ SELECT 'watch','n','a','relay.inspect','axottle-watch',jsonb_build_object('site',site,'backend',backend) FROM core_tcp_relays WHERE node_id='n'`)
+	checkStatus("fresh", true)
+	exec(`UPDATE agent_tasks SET finished_at=now()-interval '12 minutes' WHERE id='watch'`)
+	checkStatus("stale", false)
+	exec(`UPDATE agent_tasks SET status='leased',finished_at=NULL WHERE id='watch'`)
+	checkStatus("pending", false)
+	exec(`UPDATE agent_tasks SET status='succeeded',finished_at=now() WHERE id='watch'; UPDATE agents SET last_heartbeat_at=now()-interval '15 minutes' WHERE id='a'`)
+	checkStatus("offline", false)
+	exec(`UPDATE agents SET last_heartbeat_at=now() WHERE id='a'`)
+	checkStatus("fresh", true)
 	if e := j.changeRelay(ctx, "relay-switch"); e == nil {
 		t.Fatal("backend changed underneath page")
 	}

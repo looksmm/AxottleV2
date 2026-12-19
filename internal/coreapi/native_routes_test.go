@@ -685,3 +685,119 @@ func TestPublicPanelVersionWithNativeAPI(t *testing.T) {
 		t.Fatalf("unexpected check handler: HTTP %d %s", w.Code, w.Body)
 	}
 }
+
+func TestFlowVersionChainDB(t *testing.T) {
+	p := graphPanel(t)
+	const path = "/api/v1/connection-units/flow"
+	send := func(method, suffix, body, stamp string, want int) (map[string]any, string) {
+		t.Helper()
+		req := httptest.NewRequest(method, path+suffix+"?project_id=pa", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+p.owner)
+		if stamp != "" {
+			req.Header.Set("X-Axottle-Graph-Stamp", stamp)
+		}
+		w := httptest.NewRecorder()
+		p.http.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("%s %s got %d want %d %s", method, suffix, w.Code, want, w.Body)
+		}
+		var d map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &d); err != nil {
+			t.Fatal(err)
+		}
+		return d, w.Header().Get("X-Axottle-Graph-Stamp")
+	}
+	reset := func() {
+		if _, err := p.app.db.Exec(`UPDATE connection_bundles SET status='applied',work_state='applied',active_version_id='live',mode='standalone',internal_squad_id='group'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(changed bool) string {
+		t.Helper()
+		d, _ := send("GET", "", "", "", 200)
+		state := d["state"].(map[string]any)["desired"].(map[string]any)
+		if d["active_version_id"] != "live" || state["has_unapplied_changes"] != changed || changed && (d["status"] != "ready_to_apply" || d["work_state"] != "dirty") {
+			t.Fatalf("expected changed=%v, got %v", changed, d)
+		}
+		return d["updated_at"].(string)
+	}
+	for _, item := range []struct {
+		body    string
+		changed bool
+	}{
+		{`{"mode":"standalone","internal_squad_id":"group"}`, false},
+		{`{"mode":"balanced"}`, true},
+		{`{"internal_squad_id":"team"}`, true},
+		{`{"internal_squad_id":""}`, true},
+	} {
+		reset()
+		send("PATCH", "", item.body, "", 200)
+		check(item.changed)
+	}
+	reset()
+	before := check(false)
+	_, stamp := send("GET", "/graph", "", "", 200)
+	const g = `{"blocks":[{"id":"a","type":"test"}],"edges":[]}`
+	for range 2 {
+		var saved map[string]any
+		saved, stamp = send("PUT", "/graph", g, stamp, 200)
+		if stamp == "" || saved["flow_updated_at"] != check(true) {
+			t.Fatal("missing or stale Flow version", saved)
+		}
+	}
+	send("PATCH", "", fmt.Sprintf(`{"mode":"balanced","expected_updated_at":%q}`, before), "", 409)
+	send("PUT", "/graph", fmt.Sprintf(`{"expected_flow_updated_at":%q,"blocks":[],"edges":[]}`, before), stamp, 409)
+	version := check(true)
+	for _, field := range []string{`"mode":"server_balancer"`, `"fingerprint":"firefox"`, `"disable_xhttp_ping":true`, `"xhttp":{"managed":true,"mode":"auto"}`, `"preset":{"action":"recommend"}`} {
+		old := version
+		response, _ := send("PUT", "/configurator", fmt.Sprintf(`{%s,"expected_flow_updated_at":%q}`, field, version), "", 200)
+		version = check(true)
+		if response["flow_updated_at"] != version {
+			t.Fatal("wrong configurator version", response)
+		}
+		if old != version {
+			send("PUT", "/configurator", fmt.Sprintf(`{%s,"expected_flow_updated_at":%q}`, field, old), "", 409)
+		}
+		doc, _ := send("PATCH", "", fmt.Sprintf(`{"mode":"balanced","expected_updated_at":%q}`, version), "", 200)
+		version = doc["updated_at"].(string)
+	}
+}
+
+func TestGeneralSettingsConflictAndAuditDB(t *testing.T) {
+	p := openNativePanel(t)
+	for _, endpoint := range []http.Handler{p.http, p.app} {
+		if _, err := p.app.db.Exec("DELETE FROM system_settings WHERE key LIKE 'panel.%'"); err != nil {
+			t.Fatal(err)
+		}
+		count := func() int {
+			var n int
+			if err := p.app.db.QueryRow("SELECT count(*) FROM audit_log WHERE action='settings.updated' AND resource_id='general' AND actor_id='owner'").Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		n := count()
+		save := func(body string, status int) {
+			t.Helper()
+			r := call(endpoint, "PATCH", "/api/v1/settings/general", body, p.owner, "")
+			if r.Code != status {
+				t.Fatalf("settings %d expected %d %s", r.Code, status, r.Body)
+			}
+		}
+		save(`{"settings":{"panel.name":"One"},"expected":{"panel.name":"Axottle"}}`, 200)
+		if count() != n+1 {
+			t.Fatal("missing or duplicate audit event")
+		}
+		save(`{"settings":{"panel.timezone":"Europe/Moscow"},"expected":{"panel.timezone":"UTC"}}`, 200)
+		save(`{"settings":{"panel.timezone":"Europe/Moscow"},"expected":{"panel.timezone":"Europe/Moscow"}}`, 200)
+		save(`{"settings":{"panel.name":"Two","panel.language":"en"},"expected":{"panel.name":"Axottle","panel.language":"ru"}}`, 409)
+		save(`{"settings":{"panel.name":"Three"},"expected":{}}`, 400)
+		if count() != n+2 {
+			t.Fatal("duplicate or misleading audit event")
+		}
+		r := call(endpoint, "GET", "/api/v1/settings/general", "", p.owner, "")
+		if r.Code != 200 || !strings.Contains(r.Body.String(), `"One"`) || !strings.Contains(r.Body.String(), `"Europe/Moscow"`) || strings.Contains(r.Body.String(), `"en"`) {
+			t.Fatalf("settings %d %s", r.Code, r.Body)
+		}
+	}
+}

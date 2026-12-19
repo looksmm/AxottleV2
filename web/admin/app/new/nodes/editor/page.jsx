@@ -49,7 +49,7 @@ function NodePage({ project, id, can }) {
   const isOrigin = (r) => cdn?.origin && cdn.origin === node.domain && r.domain === cdn.origin;
   const edit = can('nodes.operate');
   const canView = can('connection_units.view');
-  const items = sections(can);
+  const items = sections(can, node);
   const active = items.some(([k]) => k === tab) ? tab : 'overview';
   const dashboard = ['overview', 'metrics', 'events'].includes(active);
   const templates = can('selfsteal.manage');
