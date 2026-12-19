@@ -1,5 +1,21 @@
 'use strict';
 const { pollVisible } = require('./poll.cjs');
+// Same read permission as the availability and external-providers endpoints.
+function canReadAvailability(can) {
+  return (
+    can('nodes.view') &&
+    ['health.view', 'health.manage', 'settings.view', 'settings.manage'].some((p) => can(p))
+  );
+}
+
+function agentHint(n, t) {
+  if (n.has_agent === false) return t('Агент отсутствует', 'No agent');
+  if (!n.live) return t('Нет связи', 'Offline');
+  if (!n.capable) return t('Обновите агент', 'Update agent');
+  if (!n.supported) return t('Нужны домен и публичный IP', 'Domain and public IP required');
+  return n.host;
+}
+
 function Availability({ React, api, Card, Title, Button, id }) {
   const h = React.createElement,
     ru = (document.documentElement.lang || navigator.language).toLowerCase().startsWith('ru');
@@ -125,15 +141,7 @@ function Availability({ React, api, Card, Title, Button, id }) {
             },
             n.name,
           ),
-          note(
-            !n.capable
-              ? t('Обновите агент', 'Update agent')
-              : !n.live
-                ? t('Нет связи', 'Offline')
-                : !n.supported
-                  ? t('Нужны домен и публичный IP', 'Domain and public IP required')
-                  : n.host,
-          ),
+          note(agentHint(n, t)),
           badge(n),
         ),
       ),
@@ -361,4 +369,4 @@ function Availability({ React, api, Card, Title, Button, id }) {
     ),
   );
 }
-module.exports = { Availability };
+module.exports = { Availability, canReadAvailability, agentHint };

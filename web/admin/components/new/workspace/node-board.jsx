@@ -19,6 +19,7 @@ import {
   Server,
 } from 'lucide-react';
 import { useSession } from '@/lib/state';
+import { useI18n } from '@/lib/i18n';
 import { Button } from '../button';
 import { Input } from '../input';
 import { Select } from '../select';
@@ -228,6 +229,7 @@ function NodeRecord({ project, node: n, open, toggle, onFlow, canView, remember 
 
 export function NodeBoard({ project, listing, saved, busy, actions, create, feedback }) {
   const { can, scope: key } = useSession();
+  const { lang } = useI18n();
   const canView = can('connection_units.view');
   const { data, error, loading, refresh } = listing;
   // The return link and browser Back both restore the list for this tab.
@@ -260,8 +262,8 @@ export function NodeBoard({ project, listing, saved, busy, actions, create, feed
   }, []);
   const [expanded, setExpanded] = useState(false);
   const rows = useMemo(
-    () => (data?.items || []).filter((n) => n.project_id === project).map((n) => nodeRow(n, canView)),
-    [data, project, canView],
+    () => (data?.items || []).filter((n) => n.project_id === project).map((n) => nodeRow(n, canView, lang)),
+    [data, project, canView, lang],
   );
   const { groups, display } = useMemo(() => selectNodes(rows, view), [rows, view]);
   const searchHint = canView ? 'Нода, адрес, локация, хостер или Flow' : 'Нода, адрес, локация или хостер';

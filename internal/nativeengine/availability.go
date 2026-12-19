@@ -50,7 +50,7 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		stale := !p.Scheduler || n.Paused || now.Sub(n.Updated) > 3*time.Minute
-		item := map[string]any{"id": n.ID, "name": n.Name, "host": n.Host, "live": n.Live, "capable": n.Capable, "paused": n.Paused, "supported": n.Valid(), "stale": stale, "signal": n.State.Signal}
+		item := map[string]any{"id": n.ID, "name": n.Name, "host": n.Host, "has_agent": n.Agent != "", "live": n.Live, "capable": n.Capable, "paused": n.Paused, "supported": n.Valid(), "stale": stale, "signal": n.State.Signal}
 		if id != "" {
 			item["ip"] = n.IP
 			item["sources"] = n.State.Sources

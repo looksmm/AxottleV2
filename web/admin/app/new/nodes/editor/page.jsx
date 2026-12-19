@@ -34,6 +34,7 @@ export default function Page() {
   return <NodePage key={project.id + ':' + id} project={project.id} id={id} can={can} />;
 }
 function NodePage({ project, id, can }) {
+  const { lang } = useI18n();
   const content = useRef(null);
   const api = useProjectAPI(project),
     base = '/nodes/' + encodeURIComponent(id);
@@ -57,7 +58,7 @@ function NodePage({ project, id, can }) {
   const active = (!node && tab === 'relay') || items.some(([k]) => k === tab) ? tab : 'overview';
   const dashboard = ['overview', 'metrics', 'events'].includes(active);
   const templates = can('selfsteal.manage');
-  const current = node ? nodeRow(node, canView) : null;
+  const current = node ? nodeRow(node, canView, lang) : null;
   useEffect(() => {
     function back() {
       set(null);

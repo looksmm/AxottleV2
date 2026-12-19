@@ -1,5 +1,6 @@
 'use strict';
 const { pollVisible } = require('./poll.cjs');
+const { Availability } = require('./availability.cjs');
 function parseSelection(rows) {
   const targets = [];
   for (const { node, ports } of rows) {

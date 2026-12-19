@@ -17,7 +17,7 @@ import { AbuseForm } from './abuse.cjs';
 import { TelegramForm } from './telegram.cjs';
 import { ProbeSettings } from './probes.cjs';
 import { SecurityCenter } from './security.cjs';
-import { Availability } from './availability.cjs';
+import { Availability, canReadAvailability } from './availability.cjs';
 
 export function useProjectAPI(project) {
   const [life] = useState(() => ({}));
@@ -191,8 +191,8 @@ export function Operations({ section = '', id = '', title, general, auth }) {
     auth: !!auth,
     security: can('nodes.view') && (can('security.view') || can('security.manage')),
     health: can('health.view') || can('settings.view') || can('health.manage'),
-    monitoring: can('health.view') || can('health.manage'),
-    probes: can('nodes.view'),
+    monitoring: canReadAvailability(can),
+    probes: canReadAvailability(can),
     abuse: can('settings.view') || can('abuse.view') || can('abuse.manage'),
     telegram: can('settings.view') || can('settings.manage'),
   };

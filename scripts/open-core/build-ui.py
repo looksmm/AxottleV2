@@ -136,6 +136,7 @@ def main():
         raise SystemExit(f'Public UI build requires Node.js {required}; found {actual}.')
     env = dict(os.environ, NEXT_TELEMETRY_DISABLED='1', AXOTTLE_UI_BUILD_ID='core-' + source_digest(ui)[:24])
     install_dependencies(ui, env)
+    subprocess.run(['node', 'check-references.cjs'], cwd=ui, env=env, check=True)
     subprocess.run(['npm', 'run', 'build'], cwd=ui, env=env, check=True)
     output = ui / 'out'
     subprocess.run([sys.executable, str(Path(__file__).with_name('check-screens.py')), str(output)], check=True)

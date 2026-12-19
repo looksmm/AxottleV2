@@ -4,7 +4,29 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { migrate, parseSelection } = require('./probe-providers.cjs');
+const { migrate } = require('./probe-providers.cjs');
+const { parseSelection } = require('../../web/admin/components/new/operations/probes.cjs');
+const {
+  canReadAvailability,
+  agentHint,
+} = require('../../web/admin/components/new/operations/availability.cjs');
+
+test('agent overview distinguishes missing, disconnected and outdated agents', () => {
+  const hint = (node) => agentHint(node, (ru) => ru);
+  assert.equal(hint({ has_agent: false, live: false, capable: false }), 'Агент отсутствует');
+  assert.equal(hint({ has_agent: true, live: false, capable: false }), 'Нет связи');
+  assert.equal(hint({ live: true, capable: false }), 'Обновите агент');
+  assert.equal(hint({ live: true, capable: true, supported: false }), 'Нужны домен и публичный IP');
+  assert.equal(hint({ live: true, capable: true, supported: true, host: 'a.example' }), 'a.example');
+});
+test('probe and availability read access needs nodes and a health or settings permission', () => {
+  const allowed = (...permissions) => canReadAvailability((p) => permissions.includes(p));
+  assert.equal(allowed('nodes.view'), false);
+  for (const scope of ['health.view', 'health.manage', 'settings.view', 'settings.manage']) {
+    assert.equal(allowed(scope), false);
+    assert.equal(allowed('nodes.view', scope), true);
+  }
+});
 test('bind only the selected node and individual TCP ports', () => {
   const node = { id: 'a', address: 'node.example' };
   for (const ports of ['', '1-2', '0', '65536', '443,443', '22,', '1.5', '2e2', '1,2,3,4,5,6,7,8,9']) {

@@ -1,4 +1,5 @@
 'use client';
+import { canReadAvailability } from '@/components/new/operations/availability.cjs';
 import { CountryFlag } from '@/components/new/workspace/node-visuals';
 import { SectionNav } from '@/components/new/section-nav';
 import React, { useEffect, useRef, useState } from 'react';
@@ -49,7 +50,7 @@ export function sections(can, node) {
   return definitions.filter(
     ([key]) =>
       ({
-        monitoring: can('health.view') || can('health.manage'),
+        monitoring: canReadAvailability(can),
         site: can('selfsteal.view') || can('selfsteal.manage'),
         relay: node?.node_type === 'relay' && can('nodes.operate') && can('nodes.edit'),
       })[key] !== false,

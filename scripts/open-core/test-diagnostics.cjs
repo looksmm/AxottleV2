@@ -246,6 +246,35 @@ async function test() {
         country_code: 'DE',
       })
     ).id;
+    let providerWrites = 0;
+    a.on('request', (req) => {
+      if (req.url().includes('/health/external-providers') && req.method() !== 'GET') providerWrites++;
+    });
+    for (const width of [390, 1440]) {
+      await a.setViewportSize({ width, height: 844 });
+      await visit('settings?tab=probes');
+      const agents = button('Агенты Axottle');
+      const response = a.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/health/availability');
+      await agents.click();
+      const entry = (await (await response).json()).nodes.find((n) => n.id === node);
+      assert.equal(entry.has_agent, false);
+      assert.equal(Object.hasOwn(entry, 'agent_id'), false);
+      const link = a.locator('a[href="/new/nodes/' + node + '?tab=monitoring"]');
+      await link.waitFor();
+      await link.locator('..').getByText('Агент отсутствует', { exact: true }).waitFor();
+      assert.equal(await a.getByText('Обновите агент', { exact: true }).count(), 0);
+      assert.ok((await a.evaluate(() => document.documentElement.scrollWidth)) <= width + 1);
+      const dir = process.env.AXOTTLE_TEST_SHOTS;
+      if (dir) await a.screenshot({ path: dir + '/probes-agents-' + width + '.png' });
+      for (const provider of ['IWTSY', 'LatencyLab']) {
+        await button(provider).click();
+        await link.waitFor({ state: 'detached' });
+        await agents.click();
+        await link.waitFor();
+      }
+      console.log('Probe provider tabs', width, 'OK');
+    }
+    assert.equal(providerWrites, 0);
     let relay = 0;
     await a.route('**/api/v1/nodes/install/relay-status', (r) => {
       relay++;

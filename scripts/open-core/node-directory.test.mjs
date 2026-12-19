@@ -108,3 +108,13 @@ test('routes are filtered by ID, deduplicated and hidden without permission', ()
     assert.equal(choose([a], { query }).length, 1);
   assert.deepEqual(choose([row(item, {}, false)], { query: 'Турция' }), []);
 });
+
+test('node countries follow the panel locale without losing search terms or unknown labels', () => {
+  const node = row({ country_code: 'de', country_name: 'Germany' });
+  assert.equal(node.geo, 'Германия');
+  assert.ok(node.search.includes('германия') && node.search.includes('germany'));
+  assert.equal(row({ location: { country_code: 'SE', country_name: 'Sweden' } }).geo, 'Швеция');
+  assert.equal(nodeRow({ id: '2', country_code: 'SE' }, false, 'en').geo, 'Sweden');
+  assert.equal(row({ country_code: 'ZZ', country_name: 'Офис' }).geo, 'Офис');
+  assert.equal(row({ country_code: '---', country_name: 'Офис' }).geo, 'Офис');
+});

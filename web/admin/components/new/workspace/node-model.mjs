@@ -160,7 +160,15 @@ function diagnose(n) {
   notices.sort((a, b) => rank[a.tone] - rank[b.tone]);
   return notices;
 }
-export function nodeRow(row, canViewFlows) {
+const countries = new Map();
+function countryLabel(code, lang) {
+  if (!/^[a-z]{2}$/.test(code) || code === 'zz' || typeof Intl.DisplayNames !== 'function') return;
+  if (!countries.has(lang))
+    countries.set(lang, new Intl.DisplayNames(lang, { type: 'region', fallback: 'none' }));
+  return countries.get(lang).of(code.toUpperCase());
+}
+
+export function nodeRow(row, canViewFlows, lang = 'ru') {
   const e = row.directory || {},
     isRelay = row.node_type === 'relay';
   const links = canViewFlows && Array.isArray(row.flows) ? row.flows.filter((f) => f?.id) : [];
@@ -187,11 +195,13 @@ export function nodeRow(row, canViewFlows) {
   const name = row.display_name || row.name || row.id;
   const provider = typeof row.location?.provider === 'string' ? row.location.provider : '';
   const city = row.city || (typeof row.location?.city === 'string' ? row.location.city : '');
+  const supplied =
+    row.country_name || (typeof row.location?.country_name === 'string' && row.location.country_name);
   const geo =
-    row.country_name ||
-    (typeof row.location?.country_name === 'string' && row.location.country_name) ||
+    countryLabel(code, lang) ||
+    supplied ||
     code.toUpperCase() ||
-    'Страна неизвестна';
+    (lang === 'ru' ? 'Страна неизвестна' : 'Unknown country');
   const role = isRelay
     ? 'Ретранслятор'
     : roles.join(' / ') ||
@@ -235,6 +245,7 @@ export function nodeRow(row, canViewFlows) {
     row.domain,
     code,
     geo,
+    supplied || '',
     city,
     provider,
     role,
