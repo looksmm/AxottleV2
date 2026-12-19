@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Button } from '../button';
 import { Input, FormField as Field } from '../input';
 import { Select } from '../select';
-import { changeXHTTPField, checkedEntryExtra, xhttpFields, xmuxLimitHint } from './settings';
+import { changeXHTTPField, checkedEntryExtra, xhttpFields, XMUXLimits } from './settings';
 import { Dialog } from '../dialog';
 import { entryCaption, label, cdnEntry, cascadeFamilies } from './graph.mjs';
 const pairs = (rows) => rows.map((row) => ({ value: row.id, label: row.name || row.id }));
@@ -23,7 +23,7 @@ function Choice({ title, items, value, onChange, disabled }) {
     </Field>
   );
 }
-function EntryExtra({ settings, onChange, locked }) {
+function EntryExtra({ settings, onChange, locked, scope }) {
   const extra = settings.extra;
   const local = extra != null;
   const previous = React.useRef(null);
@@ -56,17 +56,11 @@ function EntryExtra({ settings, onChange, locked }) {
             После «Готово» нажмите «Сохранить» на схеме. Клиенты получат параметры после применения Flow.
           </p>
           <div className="grid gap-3 sm:grid-cols-2">
-            {xhttpFields.map(([k, label, ph], i) => (
-              <React.Fragment key={k}>
-                {i === 1 && (
-                  <div className="space-y-1 sm:col-span-2">
-                    <strong>XMUX</strong>
-                    <p className="text-sm text-[var(--axo-text-muted)]">
-                      {xmuxLimitHint} Допустимо число или диапазон через дефис.
-                    </p>
-                  </div>
-                )}
-                <Field label={label} hint={k}>
+            {xhttpFields.map(([k, label, ph], i) => k === 'maxConcurrency' ? null : k === 'maxConnections' ? (
+              <XMUXLimits key={k} {...{ React, Button, Field, Input, locked, scope }} technical
+                values={extra.xmux ?? {}} onChange={(xmux) => onChange({ ...extra, xmux })} />
+            ) : (
+                <Field key={k} label={label} hint={k}>
                   <Input
                     aria-label={k}
                     disabled={locked}
@@ -76,7 +70,6 @@ function EntryExtra({ settings, onChange, locked }) {
                     onChange={(e) => update(k, e.target.value)}
                   />
                 </Field>
-              </React.Fragment>
             ))}
           </div>
         </>
@@ -84,7 +77,7 @@ function EntryExtra({ settings, onChange, locked }) {
     </div>
   );
 }
-export function Properties({ item, inventory, save, close, locked, pool, linked }) {
+export function Properties({ item, inventory, save, close, locked, pool, linked, xmuxScope }) {
   const type = item.data?.blockType;
   const [payload, update] = useState(item.data?.payload || item.data?.condition || {});
   const [priority, rank] = useState(item.data?.priority ?? 100);
@@ -615,6 +608,7 @@ export function Properties({ item, inventory, save, close, locked, pool, linked 
                                 </Field>
                                 {type === 'entry_node' && !cdn && (
                                   <EntryExtra
+                                    scope={xmuxScope}
                                     settings={payload.transport_settings || {}}
                                     locked={locked}
                                     onChange={(extra) =>

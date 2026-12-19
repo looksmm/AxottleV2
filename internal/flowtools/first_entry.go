@@ -441,7 +441,7 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				continue
 			}
 			if !transit {
-				if e := checkEntryMerge(guard, n, in, intVal(in["port"])); e != nil {
+				if e := rw.checkEntryMerge(ctx, guard, n, in, intVal(in["port"]), block); e != nil {
 					issue("flow.entry_port_conflict", "error", e.Error())
 				}
 			}

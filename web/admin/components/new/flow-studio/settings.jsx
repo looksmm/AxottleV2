@@ -5,7 +5,7 @@ export const xhttpFields = [
     ['hKeepAlivePeriod','Keepalive, с','600']
   ];
 
-export const xmuxLimitHint = 'В Xray можно ограничить либо соединения, либо потоки. Когда вы задаёте один лимит, второй сбрасывается.';
+const limits = ['maxConnections', 'maxConcurrency'];
 const bounds = {
   xPaddingBytes: [100, 1000], maxConnections: [1, 64], maxConcurrency: [1, 1024],
   cMaxReuseTimes: [1, 100000], hMaxRequestTimes: [1, 100000], hMaxReusableSecs: [1, 86400],
@@ -23,6 +23,70 @@ export function changeXHTTPField(values, key, value) {
   const peer = key === 'maxConnections' ? 'maxConcurrency' : key === 'maxConcurrency' ? 'maxConnections' : null;
   if (peer && validRange(key, String(value).trim())) delete next[peer];
   return next;
+}
+
+// Only the selected limit belongs to the Flow. Remember the inactive value
+// locally, scoped to this project, Flow and block, including across reloads.
+export function xmuxMemory(raw) {
+  const values = {};
+  for (const key of limits) {
+    const v = String(raw?.[key] ?? '').trim();
+    if (validRange(key, v)) values[key] = v;
+  }
+  return values;
+}
+
+export function selectXMUX(values, key, memory) {
+  const next = { ...values };
+  for (const k of limits) delete next[k];
+  if (limits.includes(key)) next[key] = memory[key] ?? '';
+  return next;
+}
+
+export function XMUXLimits({ React, Button, Field, Input, locked, values, onChange, scope, technical }) {
+  const storage = 'axo.xmux.v1.' + JSON.stringify(scope);
+  const [memory, remember] = React.useState(() => {
+    try { return xmuxMemory(JSON.parse(window.localStorage.getItem(storage))); }
+    catch { return {}; }
+  });
+  const [choice, choose] = React.useState('');
+  const active = limits.find(k => values[k] && String(values[k]) !== '0') || choice;
+  const select = key => {
+    if (key && key === active) return;
+    const cache = { ...memory, ...xmuxMemory(values) };
+    remember(cache);
+    try { window.localStorage.setItem(storage, JSON.stringify(cache)); } catch { /* private browsing */ }
+    choose(key);
+    onChange(selectXMUX(values, key, cache));
+  };
+  return <section className="space-y-2 sm:col-span-2" style={{ gridColumn: '1 / -1' }}>
+    <strong>Лимит XMUX</strong>
+    <div role="group" aria-label="Лимит XMUX" className="flex flex-wrap gap-2">
+      {[['','По умолчанию'], ['maxConnections','Соединения'], ['maxConcurrency','Потоки']].map(([key,title]) =>
+        <Button type="button" key={key} size="sm" variant={active===key?'primary':'outline'}
+          disabled={locked} aria-pressed={active===key} onClick={()=>select(key)}>{title}</Button>)}
+    </div>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {xhttpFields.slice(1,3).map(([key,label,ph]) => {
+        const selected = key === active;
+        return <Field key={key} label={label} hint={technical ? key : undefined}>
+          <Input aria-label={technical ? key : label} placeholder={ph} maxLength={14}
+            disabled={locked || !selected}
+            value={(selected ? values[key] : memory[key]) ?? ''}
+            onChange={e => {
+              choose(key);
+              onChange(changeXHTTPField(values,key,e.target.value));
+            }}/>
+        </Field>;
+      })}
+    </div>
+    <p className="text-sm text-[var(--axo-text-muted)]">
+      {active && values[active] && String(values[active])!=='0'
+        ? 'В конфиг попадёт только выбранный лимит.'
+        : 'Пустое поле или 0 оставляет лимиты по умолчанию.'}{' '}
+      Второе значение запоминается в этом браузере.
+    </p>
+  </section>;
 }
 
 // The Flow form uses flat fields, while a graph entry and Xray use extra.xmux.
@@ -130,7 +194,7 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
   const modes = ['','auto','stream-one','stream-up','packet-up'];
   const options = (values, placeholder) => values.map(value => ({ value, label:value || placeholder }));
   const inputs=xhttpFields;
-  function Transport({ current, save, locked, draft, setDraft }) {
+  function Transport({ current, save, locked, draft, setDraft, scope }) {
     const values = draft ?? current;
     const set = next => {
       // Preserve an explicit reset even when the previous Flow was unmanaged.
@@ -155,10 +219,12 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
       save({xhttp});
     };
     return <details className="axo-cfg-presets"><summary>XHTTP и XMUX</summary>
-      <p className="xj-muted">Задайте число или диапазон через дефис. Пустое поле при сохранении возвращает параметр Xray по умолчанию. {xmuxLimitHint}</p>
+      <p className="xj-muted">Задайте число или диапазон через дефис. Пустое поле при сохранении возвращает параметр Xray по умолчанию.</p>
       <div className="axo-studio-fields">
         <Field label="Режим нового входа"><Select options={options(modes,'Из блока')} disabled={locked} value={values.mode || ''} onChange={v=>change('mode',v)}/></Field>
-        {inputs.map(([k,label,ph])=><Field key={k} label={label}>
+        {inputs.map(([k,label,ph])=>k==='maxConcurrency' ? null : k==='maxConnections'
+          ? <XMUXLimits key={k} {...{React,Button,Field,Input,locked,scope,values}} onChange={next=>{warn('');set(next);}}/>
+          : <Field key={k} label={label}>
           <Input disabled={locked} placeholder={ph} maxLength={14} value={values[k]??''} onChange={e=>change(k,e.target.value)}/>
         </Field>)}
       </div>
@@ -236,7 +302,7 @@ export function createFlowPanels({ React, Button, Field, Select, Input, Modal, T
           {doc.fingerprints?.length>0 && <Field label="Единый fingerprint для Flow"><Select disabled={locked} value={doc.fingerprint||''} options={options(['',...doc.fingerprints],'По настройкам блоков')} onChange={fingerprint=>request({fingerprint})}/></Field>}
           {typeof doc.disable_xhttp_ping==='boolean' && <Field label="Проверка соединений XHTTP"><Select disabled={locked} value={doc.disable_xhttp_ping?'off':'on'} options={[{value:'on',label:'Включена · 60 с / 30 с'},{value:'off',label:'Выключена'}]} onChange={v=>request({disable_xhttp_ping:v==='off'})}/></Field>}
         </div>
-        {doc.xhttp && <Transport key={version} current={doc.xhttp} save={request} locked={locked}
+        {doc.xhttp && <Transport key={version} current={doc.xhttp} scope={[project,id]} save={request} locked={locked}
           draft={transport.draft} setDraft={transport.setDraft}/>}
         {service?.squad==='System' && <p className="xj-muted">Служебный доступ · System · {service.username} · Входов {service.inbounds} · {new Date(service.checked_at).toLocaleString('ru-RU')}</p>}
         {doc.recommended && <section className="axo-cfg-presets">

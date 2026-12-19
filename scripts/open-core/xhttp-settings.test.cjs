@@ -64,3 +64,17 @@ test('editing one XMUX limit resets only its peer, including after a preset', ()
     /maxConnections.*maxConcurrency/,
   );
 });
+
+test('XMUX selection remembers validated values separately and only serializes the active limit', () => {
+  const values = { maxConnections: '4', maxConcurrency: '16-32', hKeepAlivePeriod: 300 };
+  const memo = mod.xmuxMemory(values);
+  assert.deepEqual(memo, { maxConnections: '4', maxConcurrency: '16-32' });
+  assert.deepEqual(mod.xmuxMemory({ maxConnections: '65', maxConcurrency: '32-16' }), {});
+  for (const key of ['maxConnections', 'maxConcurrency', '']) {
+    const expected = { hKeepAlivePeriod: 300 };
+    if (key) expected[key] = values[key];
+    const next = mod.selectXMUX(values, key, memo);
+    assert.deepEqual(mod.checkedEntryExtra({ xmux: next }), { xmux: expected });
+    assert.deepEqual(mod.flowTransport(next), { managed: true, ...expected });
+  }
+});

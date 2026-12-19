@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -293,9 +294,13 @@ func TestSwedenApply(t *testing.T) {
 	db := swedenDB(t)
 	_, _, remote, primary, _ := starterFixture()
 	var saved remnaConfigProfile
-	var bound, occupied atomic.Bool
+	var bound, occupied, otherHost, otherNode atomic.Bool
 	var writes, hosts atomic.Int32
+	var catalog []remnaHostSummary
+	var mu sync.Mutex
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
 		var res any = map[string]any{}
 		if r.Method != "GET" {
 			writes.Add(1)
@@ -304,7 +309,22 @@ func TestSwedenApply(t *testing.T) {
 		case "GET /api/internal-squads":
 			res = map[string]any{"internalSquads": []any{}}
 		case "GET /api/hosts":
-			res = []any{}
+			list := append([]remnaHostSummary{}, catalog...)
+			if otherHost.Load() {
+				h := list[0]
+				h.UUID, h.Remark = "manual", "manual"
+				list = append(list, h)
+			}
+			res = list
+		case "GET /api/nodes":
+			n := remote
+			n.ConfigProfile.ActiveConfigProfileUUID = saved.UUID
+			list := []remnaNode{n}
+			if otherNode.Load() {
+				n.UUID = "second"
+				list = append(list, n)
+			}
+			res = list
 		case "GET /api/nodes/remote":
 			n := remote
 			if bound.Load() {
@@ -319,7 +339,7 @@ func TestSwedenApply(t *testing.T) {
 		case "GET /api/config-profiles", "GET /api/subscription-templates", "PATCH /api/subscription-templates":
 		case "POST /api/subscription-templates":
 			res = map[string]any{"uuid": "template"}
-		case "POST /api/config-profiles":
+		case "POST /api/config-profiles", "PATCH /api/config-profiles":
 			if err := json.NewDecoder(r.Body).Decode(&saved); err != nil {
 				t.Error(err)
 			}
@@ -347,17 +367,23 @@ func TestSwedenApply(t *testing.T) {
 				t.Error("wrong node patch")
 			}
 			bound.Store(true)
-		case "POST /api/hosts":
+		case "POST /api/hosts", "PATCH /api/hosts":
 			var h struct {
 				Address, SNI, Host, Path, SecurityLayer, Alpn string
 				VerifyPeerCertByName                          json.RawMessage
 				Extra                                         map[string]any `json:"xhttpExtraParams"`
 				Port                                          int
 			}
-			if json.NewDecoder(r.Body).Decode(&h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || string(h.VerifyPeerCertByName) != "null" || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != 443 || h.Path != "/sweden" || cloneMap(h.Extra["xmux"])["maxConnections"] != "3-5" || h.Extra["xPaddingBytes"] != "100-800" {
+			var summary remnaHostSummary
+			var raw json.RawMessage
+			if json.NewDecoder(r.Body).Decode(&raw) != nil || json.Unmarshal(raw, &summary) != nil || json.Unmarshal(raw, &h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || string(h.VerifyPeerCertByName) != "null" || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != 443 || h.Path != "/sweden" || cloneMap(h.Extra["xmux"])["maxConnections"] != "3-5" || h.Extra["xPaddingBytes"] != "100-800" {
 				t.Errorf("wrong host %+v", h)
 			}
-			res = map[string]string{"uuid": fmt.Sprintf("host%d", hosts.Add(1))}
+			if r.Method == "POST" {
+				summary.UUID = fmt.Sprintf("host%d", hosts.Add(1))
+				catalog = append(catalog, summary)
+			}
+			res = map[string]string{"uuid": summary.UUID}
 		default:
 			t.Error("unexpected request", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -425,7 +451,8 @@ func TestSwedenApply(t *testing.T) {
 		}
 		return w
 	}
-	call("PUT", "graph", `{"blocks":[{"id":"gw","type":"gateway_root","data":{}},{"id":"entry","type":"entry_node","data":{"protocol":"vless","security":"tls","transport":"xhttp","transport_settings":{"mode":"auto","path":"/sweden","extra":{"xPaddingBytes":"100-800","xmux":{"maxConnections":"3-5","maxConcurrency":0,"hKeepAlivePeriod":60}}},"assigned_node_ids":["node-ru5"],"advanced":{"port":443}}},{"id":"out","type":"internet","data":{}}],"edges":[{"id":"a","source_block_id":"gw","target_block_id":"entry"},{"id":"b","source_block_id":"entry","target_block_id":"out"}]}`)
+	const graph = `{"blocks":[{"id":"gw","type":"gateway_root","data":{}},{"id":"entry","type":"entry_node","data":{"protocol":"vless","security":"tls","transport":"xhttp","transport_settings":{"mode":"auto","path":"/sweden","extra":{"xPaddingBytes":"100-800","xmux":{"maxConnections":"3-5","maxConcurrency":0,"hKeepAlivePeriod":60}}},"assigned_node_ids":["node-ru5"],"advanced":{"port":443}}},{"id":"out","type":"internet","data":{}}],"edges":[{"id":"a","source_block_id":"gw","target_block_id":"entry"},{"id":"b","source_block_id":"entry","target_block_id":"out"}]}`
+	call("PUT", "graph", graph)
 	call("PUT", "configurator", `{"mode":"inject_hosts"}`)
 	w := call("POST", "compile", "{}")
 	var plan struct{ ID, Revision, Status string }
@@ -447,6 +474,37 @@ func TestSwedenApply(t *testing.T) {
 	w = call("POST", "apply", string(payload))
 	if w.Code != 200 || before != writes.Load() {
 		t.Fatal("retry", w.Code, w.Body)
+	}
+	// A mode change on the same Flow is not a second listener. Simulate
+	// a manual host and a shared profile before allowing the actual update.
+	call("PUT", "graph", strings.Replace(graph, `"mode":"auto"`, `"mode":"packet-up"`, 1))
+	compile := func(ok bool) {
+		t.Helper()
+		w = call("POST", "compile", "{}")
+		if json.Unmarshal(w.Body.Bytes(), &plan) != nil || (plan.Status == "compiled") != ok || !ok && !strings.Contains(w.Body.String(), "flow.entry_port_conflict") || before != writes.Load() {
+			t.Fatal("mode plan", w.Code, w.Body)
+		}
+	}
+	for _, other := range []*atomic.Bool{&otherHost, &otherNode} {
+		other.Store(true)
+		compile(false)
+		other.Store(false)
+	}
+	compile(true)
+	payload, _ = json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
+	otherHost.Store(true)
+	w = call("POST", "apply", string(payload))
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "flow.entry_port_conflict") || before != writes.Load() {
+		t.Fatal("late consumer", w.Code, w.Body)
+	}
+	otherHost.Store(false)
+	compile(true)
+	payload, _ = json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
+	w = call("POST", "apply", string(payload))
+	mu.Lock()
+	defer mu.Unlock()
+	if w.Code != 200 || hosts.Load() != 2 || len(sliceAny(saved.Config["inbounds"])) != 1 || xhttpMode(cloneMap(sliceAny(saved.Config["inbounds"])[0])) != "packet-up" {
+		t.Fatal("retune", w.Code, w.Body, hosts.Load())
 	}
 }
 

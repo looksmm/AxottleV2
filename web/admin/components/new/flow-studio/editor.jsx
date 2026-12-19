@@ -664,6 +664,7 @@ function Workspace({ project, id, pool, can }) {
       {item && (
         <Properties
           item={item}
+          xmuxScope={[project, id, item.id]}
           pool={pool}
           locked={locked || !!inventory.missing[item.data?.blockType]}
           inventory={inventory}

@@ -855,7 +855,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			response(w, http.StatusConflict, map[string]any{"code": "no_available_entry_port", "node_id": node, "ports": candidates, "message": "Входные порты заняты или недоступны"})
 			return true, nil
 		}
-		if err := checkEntryMerge(guard, nodesByID[node], inbound, chosen); err != nil {
+		if err := rw.checkEntryMerge(ctx, guard, nm, inbound, chosen, block); err != nil {
 			response(w, http.StatusConflict, map[string]any{"code": "flow.entry_port_conflict", "message": err.Error(), "block_id": block, "node_id": node, "field": "transport"})
 			return true, nil
 		}
@@ -1040,7 +1040,13 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 		}
 
-		merged, activeTag, err := mergeEntryWithPing(existingProfCfg, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
+		// Check ownership again immediately before merging. saveBoundProfile
+		// still compares Remnawave against the untouched live snapshot.
+		base, err := rw.entryMergeBase(ctx, guard, nm, rawInbound, entryPort, blockID)
+		if err != nil {
+			return true, err
+		}
+		merged, activeTag, err := mergeEntryWithPing(base, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
 		if err != nil {
 			return true, fmt.Errorf("merge entry on %s: %w", nm.Name, err)
 		}

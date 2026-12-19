@@ -178,14 +178,27 @@ async function test() {
     const connections = flowSettings.getByLabel('Соединений', { exact: true });
     const streams = flowSettings.getByLabel('Потоков на соединение', { exact: true });
     await xhttpSummary.click();
+    const pickLimit = async (dialog, name) => {
+      const selector = dialog.getByRole('group', { name: 'Лимит XMUX' });
+      const limit = selector.getByRole('button', { name, exact: true });
+      await limit.click();
+      assert.equal(await limit.getAttribute('aria-pressed'), 'true');
+    };
+    await pickLimit(flowSettings, 'Потоки');
     await streams.fill('32-16');
     await flowSettings.getByRole('button', { name: 'Сохранить параметры Flow', exact: true }).click();
     const rangeAlert = flowSettings.getByRole('alert').filter({ hasText: 'Потоков на соединение' });
     await rangeAlert.waitFor();
     await streams.fill('16-32');
     await rangeAlert.waitFor({ state: 'hidden' });
+    await pickLimit(flowSettings, 'Соединения');
     await connections.fill('4');
-    assert.equal(await streams.inputValue(), '');
+    assert.equal(await streams.inputValue(), '16-32');
+    assert.equal(await streams.isDisabled(), true);
+    await pickLimit(flowSettings, 'По умолчанию');
+    assert.equal(await connections.isDisabled(), true);
+    assert.equal(await streams.isDisabled(), true);
+    await pickLimit(flowSettings, 'Соединения');
     await flowSettings.getByLabel('Повторных использований', { exact: true }).fill('250-400');
     a.once('dialog', (d) => d.dismiss());
     await a.keyboard.press('Escape');
@@ -200,8 +213,10 @@ async function test() {
     await button('Настройки').click();
     await xhttpSummary.click();
     assert.equal(await connections.inputValue(), '4');
-    await streams.fill('16-32');
-    assert.equal(await connections.inputValue(), '');
+    await pickLimit(flowSettings, 'Потоки');
+    assert.equal(await streams.inputValue(), '16-32');
+    assert.equal(await connections.inputValue(), '4');
+    assert.equal(await connections.isDisabled(), true);
     const transportPut = a.waitForResponse(
       (r) => r.request().method() === 'PUT' && r.url().endsWith('/configurator'),
     );
@@ -349,6 +364,8 @@ async function test() {
     await a.getByRole('option', { name: 'Только TLS 1.3', exact: true }).click();
     await wsDialog.getByRole('button', { name: 'XHTTP · extra', exact: true }).click();
     await a.getByRole('option', { name: 'Задать для этого входа', exact: true }).click();
+    await pickLimit(wsDialog, 'Соединения');
+    assert.equal(await wsDialog.getByLabel('maxConcurrency', { exact: true }).inputValue(), '');
     const xmux = {
       maxConnections: '2-5',
       cMaxReuseTimes: '200-350',
@@ -369,6 +386,7 @@ async function test() {
     await a.locator('.react-flow__node[data-id="' + entryBlock.id + '"]').dblclick();
     assert.equal(await wsDialog.getByLabel('maxConnections', { exact: true }).inputValue(), '2-5');
     const muxField = (key) => wsDialog.getByLabel(key, { exact: true });
+    await pickLimit(wsDialog, 'Потоки');
     await muxField('maxConcurrency').fill('32-16');
     await button('Готово').click();
     await wsDialog.getByRole('alert').waitFor();
@@ -378,8 +396,12 @@ async function test() {
       ['maxConcurrency', '16-32', 'maxConnections'],
       ['maxConnections', '4', 'maxConcurrency'],
     ]) {
+      await pickLimit(wsDialog, field === 'maxConnections' ? 'Соединения' : 'Потоки');
+      const inactive = field === 'maxConnections' ? '16-32' : '2-5';
+      assert.equal(await muxField(field).inputValue(), field === 'maxConnections' ? '2-5' : value);
       await muxField(field).fill(value);
-      assert.equal(await muxField(other).inputValue(), '');
+      assert.equal(await muxField(other).inputValue(), inactive);
+      assert.equal(await muxField(other).isDisabled(), true);
       await wsDialog.getByRole('button', { name: 'XHTTP · extra', exact: true }).click();
       await a.getByRole('option', { name: 'Из настроек Flow', exact: true }).click();
       await wsDialog.getByRole('button', { name: 'XHTTP · extra', exact: true }).click();
@@ -394,8 +416,10 @@ async function test() {
       assert.deepEqual(entry.data.transport_settings.extra, { ...extra, xmux: adjusted });
       await a.locator('.react-flow__node[data-id="' + entry.id + '"]').dblclick();
       assert.equal(await muxField(field).inputValue(), value);
-      assert.equal(await muxField(other).inputValue(), '');
+      assert.equal(await muxField(other).inputValue(), inactive);
+      assert.equal(await muxField(other).isDisabled(), true);
     }
+    if (dir) await wsDialog.getByRole('group', { name: 'Лимит XMUX' }).locator('..').screenshot({ path: dir + '/xmux.png' });
     console.log('Entry TLS and XHTTP extra.xmux actual edit, save and reload OK');
     await wsDialog.getByText('Lab SE', { exact: true }).click();
     await a.unroute(nodeList);
