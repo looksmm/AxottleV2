@@ -1,5 +1,5 @@
 'use strict';
-const { chromium } = require('playwright');
+const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const base = process.argv[2];
 const op = {
@@ -287,7 +287,10 @@ const fixtures = {
   '/api/v1/nodes/install/relay-status': status,
 };
 (async () => {
-  const browser = await chromium.launch();
+  const engine = process.env.AXOTTLE_TEST_BROWSER || 'chromium';
+  const launchers = { chromium, firefox, webkit };
+  assert(Object.hasOwn(launchers, engine), 'Unknown browser ' + engine);
+  const browser = await launchers[engine].launch();
   try {
     const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 1440, height: 960 } });
     const errors = [],
@@ -302,7 +305,7 @@ const fixtures = {
         errors.push(message.text().slice(0, 240));
       }
     });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(engine === 'chromium' ? 5000 : 10000);
     await page.context().addCookies([{ url: base, name: 'axo_authed', value: '1' }]);
     await page.addInitScript(() => {
       if (window !== window.top) return;
@@ -458,6 +461,12 @@ const fixtures = {
         await page.getByRole('option', { name: 'Автоматически по IP' }).click();
         assert.equal(await modal.locator('input[name=country]').inputValue(), '');
       };
+      async function navigate(url) {
+        // WebKit reports canceled Next.js prefetches as page errors when
+        // the test replaces the document before the read has settled.
+        if (engine === 'webkit') await page.waitForLoadState('networkidle');
+        return url ? page.goto(url) : page.reload();
+      }
       for (const [route, selector] of [
         ['login', '#username'],
         ['setup', '[role=dialog]'],
@@ -470,7 +479,7 @@ const fixtures = {
         ['new/nodes/wl', '[aria-label="Все разделы"]'],
       ]) {
         fixtures['/api/v1/setup/status'].setup_complete = route !== 'setup';
-        const response = await page.goto(base + '/' + route);
+        const response = await navigate(base + '/' + route);
         assert.equal(response.status(), 200, route);
         const policies = await response.headerValues('content-security-policy');
         assert(
@@ -515,7 +524,7 @@ const fixtures = {
           await btn('Заявки на вывод').click();
           await btn('Оплачено').waitFor();
           await page.waitForURL(/section=payouts/);
-          await page.reload();
+          await navigate();
           await btn('Оплачено').waitFor();
           assert.equal(
             await page.getByText('@example_user').getAttribute('href'),
@@ -527,7 +536,7 @@ const fixtures = {
           await page.setViewportSize({ width: 1440, height: 960 });
           await btn('Тарифы').click();
           await page.waitForURL(/section=plans/);
-          await page.reload();
+          await navigate();
           await page.locator('button[aria-pressed=true]').filter({ hasText: 'Тарифы' }).waitFor();
           for (const [label, expected] of [
             ['Клиент платит', '900'],
@@ -553,6 +562,13 @@ const fixtures = {
             'История',
           ]) {
             await btn(tab).click();
+            if (tab === 'Домен и сайт') {
+              const iframe = page.locator('iframe[title="Предпросмотр страницы подписки"]');
+              assert.equal(await iframe.getAttribute('sandbox'), 'allow-scripts');
+              const preview = iframe.contentFrame();
+              await preview.locator('#horizon[aria-busy=false]').waitFor();
+              assert.equal(await preview.locator('#brand').textContent(), 'Nordline');
+            }
             await page.setViewportSize({ width: 320, height: 780 });
             await page.evaluate(() => document.fonts.ready);
             const issues = await page.locator('[data-franchises]').evaluate((root) => {
@@ -592,22 +608,22 @@ const fixtures = {
           await btn('Все франшизы').click();
           await btn('Открыть').waitFor();
           await page.waitForURL((url) => !url.searchParams.has('franchise'));
-          await page.reload();
+          await navigate();
           await btn('Открыть').waitFor();
           assert(!new URL(page.url()).searchParams.has('franchise'));
           const original = fixtures['/api/v1/franchises'];
           fixtures['/api/v1/franchises'] = { ...original, items: [] };
-          await page.goto(base + '/new/franchises?franchise=studio&section=payouts');
+          await navigate(base + '/new/franchises?franchise=studio&section=payouts');
           await page.waitForURL((url) => !url.searchParams.has('franchise'));
           assert.equal(await btn('Оплачено').count(), 0);
           fixtures['/api/v1/franchises'] = original;
-          await page.reload();
+          await navigate();
           await btn('Открыть').waitFor();
         } else if (route === 'new/security') {
           const server = page.getByRole('tab', { name: 'Сервер и SSH' });
           await server.click();
           await page.waitForURL(/tab=server/);
-          await page.reload();
+          await navigate();
           const defense = page.locator('[data-defense]');
           await defense.getByText('Fail2Ban · работает').waitFor();
           const chart = defense.getByRole('group', { name: 'Динамика запросов' });
@@ -627,7 +643,7 @@ const fixtures = {
           await btn('Сохранить', defense).click();
           await defense.getByText('Настройки сохранены').waitFor();
           await page.setViewportSize({ width: 1440, height: 960 });
-          await page.reload();
+          await navigate();
           await defense.getByText('Лимиты и оповещения').click();
           assert.equal(await threshold.inputValue(), '12');
           fixtures['/api/v1/panel/security'].ssh = null;
@@ -637,7 +653,7 @@ const fixtures = {
           await tab.click();
           await page.getByText('Стоит проверить активность').waitFor();
           await page.waitForURL(/tab=traffic/);
-          await page.reload();
+          await navigate();
           await page.locator('[data-panel-traffic]').waitFor();
           const report = page.locator('[data-panel-traffic]');
           await report.getByText('361ff2b1d430').waitFor();
@@ -657,21 +673,21 @@ const fixtures = {
           await page.getByText('Пороги оповещения не превышены').waitFor();
           const me = fixtures['/api/v1/auth/me'];
           fixtures['/api/v1/auth/me'] = { ...me, is_bootstrap_superuser: false };
-          await page.reload();
+          await navigate();
           await page.getByRole('tab', { name: 'Ноды', exact: true }).waitFor();
           assert.equal(await tab.count(), 0);
           assert.equal(await server.count(), 0);
           assert.equal(await defense.count(), 0);
           assert.equal(await report.count(), 0);
           fixtures['/api/v1/auth/me'] = me;
-          await page.reload();
+          await navigate();
           await report.waitFor();
         } else if (route === 'new/settings') {
           const protection = page.getByRole('switch', { name: 'Автоматическая защита' });
           const card = page.locator('[data-protection]');
           const security = fixtures['/api/v1/panel/security'];
           security.ssh = { at: minute };
-          await page.reload();
+          await navigate();
           await card.getByText('Правило включено').waitFor();
           assert.equal(await protection.getAttribute('aria-checked'), 'true');
           await capture('protection');
@@ -685,14 +701,14 @@ const fixtures = {
           await capture('protection-mobile');
           await btn('Приостановить',card).click();
           await card.getByText('Правило на паузе').waitFor();
-          await page.reload();
+          await navigate();
           await protection.waitFor();
           assert.equal(await protection.getAttribute('aria-checked'), 'false');
           await protection.click();
           await card.getByText('Правило включено').waitFor();
           assert.equal(security.settings.ssh_threshold, 12);
           security.ssh_guard = 'optin_off';
-          await page.reload();
+          await navigate();
           const sshToggle = card.getByRole('switch', { name: 'Fail2Ban · SSH' });
           await sshToggle.waitFor();
           assert.equal(await sshToggle.getAttribute('aria-checked'), 'false');
@@ -712,15 +728,15 @@ const fixtures = {
           await page.setViewportSize({ width: 1440, height: 960 });
           const owner = fixtures['/api/v1/auth/me'];
           fixtures['/api/v1/auth/me'] = { ...owner, is_bootstrap_superuser: false };
-          await page.reload();
+          await navigate();
           await page.locator('#panel-name').waitFor();
           assert.equal(await card.count(), 0);
           fixtures['/api/v1/auth/me'] = owner;
-          await page.reload();
+          await navigate();
           await protection.waitFor();
           await page.getByRole('tab', { name: 'Обновления' }).click();
           await page.getByText('Тестовая сборка').waitFor();
-          await page.reload();
+          await navigate();
           await page.getByText('Тестовая сборка').waitFor();
           assert.equal(await btn('Установить').count(), 0);
           await capture('updates-dev');
@@ -731,7 +747,7 @@ const fixtures = {
           }
           await page.setViewportSize({ width: 1440, height: 960 });
           unavailable = '/api/v1/panel/version';
-          await page.reload();
+          await navigate();
           await btn('Повторить').first().waitFor();
           assert.equal(await btn('Установить').count(), 0);
           unavailable = '';
@@ -747,7 +763,7 @@ const fixtures = {
             },
           };
           fixtures['/api/v1/panel/upgrade/status'] = { can_trigger: true, status: '' };
-          await page.reload();
+          await navigate();
           await page.getByText('Доступно обновление').waitFor();
           await capture('updates-ready');
           await btn('Установить').click();
@@ -932,7 +948,7 @@ const fixtures = {
         'subscription-page',
       ]) {
         const label = route.replaceAll('/', '-') || 'overview';
-        const response = await page.goto(base + '/new' + (route ? '/' + route : ''));
+        const response = await navigate(base + '/new' + (route ? '/' + route : ''));
         assert.equal(response.status(), 200, route);
         await page.waitForLoadState('domcontentloaded');
         const selector =
@@ -984,7 +1000,7 @@ const fixtures = {
             { times: 1 },
           );
           try {
-            await page.reload();
+            await navigate();
             await page.getByText('Загружаем данные…', { exact: true }).first().waitFor();
             assert.equal(await btn('Установить').count(), 0);
           } finally {
@@ -1004,7 +1020,7 @@ const fixtures = {
               steps: [{ type: 'remnanode.install', title: 'Remnanode', status: 'running' }],
             },
           };
-          await page.reload();
+          await navigate();
           await page.getByText('Агент · Нет связи', { exact: true }).waitFor();
           await page.getByText('Установка · в процессе', { exact: true }).waitFor();
           await checkWidths('node-offline');
@@ -1014,12 +1030,12 @@ const fixtures = {
             agent_status: 'online',
             directory: { as_of: now, heartbeat_at: now },
           };
-          await page.reload();
+          await navigate();
           await page.getByText('Агент · В сети', { exact: true }).waitFor();
           await page.getByText('Сверьте состояние Remnanode', { exact: false }).waitFor();
           fixtures[key] = node;
           delete fixtures[key + '/recipes/latest'];
-          await page.reload();
+          await navigate();
           for (const [tab, title] of [
             ['monitoring', 'Доступность'],
             ['metrics', 'Нагрузка'],

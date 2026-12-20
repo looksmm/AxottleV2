@@ -1,10 +1,14 @@
 package horizon
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
-	"github.com/looksmm/AxottleV2/internal/statuspage"
 	"html"
 	"strings"
+	"sync"
+
+	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 
 // The franchise gateway shares the account renderer, styles and illustration
@@ -45,6 +49,24 @@ func FranchisePage(v Subscriber) string {
 	data, _ := json.Marshal(v)
 	return strings.NewReplacer("<%= metaTitle %>", html.EscapeString(v.Brand), "@@DATA@@", `<script type="application/json" id="account-data">`+string(data)+"</script>").Replace(page)
 }
+
+// The sandboxed preview has an opaque origin. WebKit rejects even local
+// 'self' subresources there. Keep the iframe isolated and authorize only
+// the bundled script. Account pages still use their cacheable asset URLs.
+var FranchisePreview = sync.OnceValues(func() (string, string) {
+	script := strings.ReplaceAll(Script, "\r\n", "\n")
+	sum := sha256.Sum256([]byte(script))
+	policy := "default-src 'none'; script-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) +
+		"'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+	// Execute after the fixed sample data instead of deferring an inline script.
+	page := strings.NewReplacer(
+		`<link rel="stylesheet" href="/assets/franchise/horizon.css">`, "<style>"+Styles+"</style>",
+		`<script defer src="/assets/franchise/horizon.js"></script>`, "",
+		"</body>", "<script>"+script+"</script></body>",
+	).Replace(FranchisePage(Subscriber{Preview: true}))
+	return page, policy
+})
+
 func FontLicenses() string { _, a := statuspage.HorizonArtwork(); return string(a["fonts.txt"]) }
 
 // CabinetAssets reuses the locally bundled import helpers and licensed fonts.

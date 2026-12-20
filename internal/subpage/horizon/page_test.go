@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/base64"
 	"io"
 	"regexp"
 	"strings"
@@ -11,6 +13,32 @@ import (
 
 	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
+
+func TestSandboxedFranchisePreview(t *testing.T) {
+	page, policy := FranchisePreview()
+	_, afterData, ok := strings.Cut(page, `id="account-data">`)
+	if !ok || !strings.Contains(afterData, `"Preview":true`) ||
+		strings.Contains(page, "/assets/franchise/horizon.") || !strings.Contains(page, "<style>"+Styles+"</style>") {
+		t.Fatal("preview requires an external asset or lacks the local sample")
+	}
+	_, body, ok := strings.Cut(afterData, "<script>")
+	if !ok || strings.Count(page, "<script>") != 1 {
+		t.Fatal("expected a single boot script following the sample")
+	}
+	script, _, ok := strings.Cut(body, "</script>")
+	if !ok || script != strings.ReplaceAll(Script, "\r\n", "\n") {
+		t.Fatal("inline script truncated")
+	}
+	hash := sha256.Sum256([]byte(script))
+	if !strings.Contains(policy, "script-src 'sha256-"+base64.StdEncoding.EncodeToString(hash[:])+"';") ||
+		!strings.Contains(policy, "frame-ancestors 'self'") || !strings.Contains(policy, "default-src 'none'") {
+		t.Fatal("the preview must authorize only its bundled script")
+	}
+	live := FranchisePage(Subscriber{Brand: "Example"})
+	if !strings.Contains(live, `src="/assets/franchise/horizon.js"`) || !strings.Contains(live, `href="/assets/franchise/horizon.css"`) {
+		t.Fatal("public subscriber pages must retain their cacheable assets")
+	}
+}
 
 func TestFrontendArchive(t *testing.T) {
 	var a, b bytes.Buffer
