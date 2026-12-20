@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/looksmm/AxottleV2/internal/flowtools"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"slices"
 )
 

@@ -13,7 +13,7 @@ import (
 	"github.com/looksmm/AxottleV2-sdk/contracttest"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 func simplePalette() dcCompileInput {

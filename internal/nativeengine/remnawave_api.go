@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"io"
 	"net/http"
 	"net/url"

@@ -1,7 +1,7 @@
 package flowtools
 
 import (
-	"github.com/looksmm/AxottleV2/internal/pointjson"
+	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
 	"net/http"
 	"strings"
 )

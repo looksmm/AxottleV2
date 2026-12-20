@@ -10,7 +10,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 func bindFranchise(parent context.Context, domain, revision string) error {

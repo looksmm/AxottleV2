@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2-sdk/availability"
 	"github.com/looksmm/AxottleV2-sdk/selfsteal"
 	"github.com/looksmm/AxottleV2/internal/franchise"
 	"github.com/looksmm/AxottleV2/internal/regionprobe"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
 	"io"
 	"log"
 	"net/http"
@@ -27,14 +27,15 @@ import (
 
 	"github.com/looksmm/AxottleV2-engine/applyreceipt"
 	"github.com/looksmm/AxottleV2-engine/enginebridge"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/authhttp"
+	"github.com/looksmm/AxottleV2-engine/runtime/coredata"
+	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
 	"github.com/looksmm/AxottleV2-sdk/nodediag"
 	"github.com/looksmm/AxottleV2-sdk/version"
-	"github.com/looksmm/AxottleV2/internal/authhttp"
-	"github.com/looksmm/AxottleV2/internal/coredata"
 	"github.com/looksmm/AxottleV2/internal/flowtools"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2/internal/pointjson"
 	"github.com/looksmm/AxottleV2/internal/staticui"
 	"github.com/looksmm/AxottleV2/internal/statuspage"
 	"github.com/looksmm/AxottleV2/internal/subpage"
@@ -45,6 +46,7 @@ import (
 type Config struct {
 	Secrets        *secretstore.Service
 	SourceEngine   bool
+	SourceUI       http.Handler
 	Version        string
 	EngineSocket   string
 	DatabaseURL    string
@@ -55,6 +57,7 @@ type Config struct {
 }
 
 type Server struct {
+	sourceBoundary    *auth.CredentialBoundaryFile
 	healthPolls       healthPolls
 	config            Config
 	engine            *enginebridge.Client
@@ -91,6 +94,9 @@ func New(cfg Config) (*Server, error) {
 	dataDir := os.Getenv("AXOTTLE_DATA_DIR")
 	if dataDir == "" {
 		dataDir = "./data"
+	}
+	if cfg.SourceEngine && cfg.SourceUI != nil {
+		s.sourceBoundary = auth.NewCredentialBoundaryFile(dataDir)
 	}
 	s.agentPolicies.Dir = filepath.Join(dataDir, "fork-agent-policies")
 	s.agentReleases = nativeagent.ReleaseFiles(flowtools.AgentBuild())
@@ -391,6 +397,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.healthPolls.invalidate()
 	}
 	if s.config.SourceEngine {
+		// Only Core embeds the frontend. The engine still owns all API routes.
+		root, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		if s.config.SourceUI != nil && root != "api" && root != "agent" && root != "install" {
+			w.Header().Set("Cache-Control", "no-store")
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			if err, _ := s.compatible(r.Context()); err != nil || s.sourceBoundary.Blocked() {
+				w.Header().Set("Retry-After", "2")
+				http.Error(w, "Axottle engine is not ready", http.StatusServiceUnavailable)
+				return
+			}
+			s.config.SourceUI.ServeHTTP(w, r)
+			return
+		}
 		s.proxy.ServeHTTP(w, request)
 		return
 	}

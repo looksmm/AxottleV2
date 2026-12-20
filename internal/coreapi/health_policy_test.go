@@ -1,4 +1,4 @@
-package coreapi
+package coreapi_test
 
 import (
 	"encoding/json"
@@ -10,7 +10,7 @@ import (
 func TestGlobalHealthPolicyDB(t *testing.T) {
 	p := openNativePanel(t)
 	const path = "/api/v1/health/settings"
-	_, err := p.app.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'),('pb','B');
+	_, err := p.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'),('pb','B');
  INSERT INTO system_settings(key,value_json) VALUES ('health.tunnels.pa','{"count":3,"private":"never-return"}')`)
 	if err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ go test ./internal/staticui -run '^$' -bench BenchmarkFlightNavigation -benchmem
 - В [Web](https://github.com/looksmm/AxottleV2-web) находятся страницы, запросы клиента и ресурсы Go для редактора и оформления. Сборка использует одну версию исходников для статического экспорта и встроенных компонентов. Копия `web/admin` в основном проекте генерируется из зафиксированной версии. При обнаружении локальных изменений сборка остановится и сохранит их.
 - В [SDK](https://github.com/looksmm/AxottleV2-sdk) находятся общие форматы, правила валидации и метаданные версии. Образец `contracttest.HAProxyV1Request` используется тестами панели и агента. При изменении формата сохраните тесты для предыдущей версии.
 - В [Agent](https://github.com/looksmm/AxottleV2-agent) собирается команда `cmd/axottle-agent`. Пакет `siterecovery` также используется инструментом подготовки пакетов в основном проекте.
-- В [Engine](https://github.com/looksmm/AxottleV2-engine) находятся компилятор, транспорт, работа с процессами и подтверждения применения. В основном проекте команда `cmd/axottle-engine` передаёт реализацию API через `enginebridge.Application`. Компоненты `internal/nativeengine` и `internal/coreapi` пока используют общую БД и прикладные сервисы панели.
+- [Engine](https://github.com/looksmm/AxottleV2-engine) содержит компилятор, транспорт, управление процессами, команду `cmd/axottle-engine` и общие модули `runtime` для авторизации, API и миграций. В Core остались `internal/nativeengine`, интеграционные тесты и интерфейс обоих режимов.
 - В [Installer](https://github.com/looksmm/AxottleV2-installer) находится отдельный интерфейс установки. Пакеты панели от него не зависят.
 
 ## Обновление зависимости

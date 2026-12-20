@@ -4,12 +4,13 @@ GO_BUILD = go build -mod=readonly -trimpath -buildvcs=false
 VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
+ENGINE = github.com/looksmm/AxottleV2-engine
 
 .PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
-	$(GO_BUILD) -o bin/axottle-engine ./cmd/axottle-engine
+	$(GO_BUILD) -o bin/axottle-engine $(ENGINE)/cmd/axottle-engine
 	$(GO_BUILD) -o bin/axottle-agent $(AGENT)
 
 web:
@@ -18,9 +19,9 @@ web:
 test: web
 	python3 -m unittest discover -s scripts/open-core -p test_web_source.py
 	npm --prefix web/admin test
-	go test -mod=readonly ./...
+	go test -mod=readonly ./... $(ENGINE)/...
 	go -C cmd/axottle-reality-probe test -mod=readonly ./...
-	go test -mod=readonly -race ./internal/auth ./internal/authhttp ./internal/coreapi ./internal/coreui ./internal/staticui
+	go test -mod=readonly -race $(ENGINE)/runtime/auth $(ENGINE)/runtime/authhttp $(ENGINE)/runtime/coreapi ./internal/coreapi ./internal/coreui ./internal/staticui
 
 integration:
 	go run -mod=readonly ./scripts/open-core/integration
@@ -44,5 +45,5 @@ package-dev: linux
 
 linux-amd64 linux-arm64: web
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w $(EMBEDDED)" -o bin/$@/axottle ./cmd/axottle-core
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w" -o bin/$@/axottle-engine ./cmd/axottle-engine
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w" -o bin/$@/axottle-engine $(ENGINE)/cmd/axottle-engine
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w" -o bin/$@/axottle-agent $(AGENT)

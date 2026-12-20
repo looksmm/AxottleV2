@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/selfsteal"
-	"github.com/looksmm/AxottleV2/internal/enrollment"
+	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
 	"net/http"
 	"strings"
 	"time"

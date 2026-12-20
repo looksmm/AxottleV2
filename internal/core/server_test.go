@@ -422,3 +422,43 @@ func TestBackupRoutesUseEngineResult(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceUIRouting(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("AXOTTLE_DATA_DIR", dir)
+	socket := engineFixture(t, "v1", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	cfg := Config{Version: "v1", SourceEngine: true, EngineSocket: socket, SourceUI: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	check := func(s *Server, method, path string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		if w.Code != want {
+			t.Fatalf("%s %s got %d want %d", method, path, w.Code, want)
+		}
+	}
+	check(s, "GET", "/new/nodes", 200)
+	check(s, "HEAD", "/_next/static/script.js", 200)
+	check(s, "POST", "/new/nodes", 405)
+	for _, path := range []string{"/api/v1/auth/me", "/agent/report", "/install/agent"} {
+		check(s, "GET", path, 204)
+	}
+	cfg.Version = "v2"
+	other, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	check(other, "GET", "/", 503)
+	if err = os.Mkdir(filepath.Join(dir, "restore"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "restore", "checkpoint.json"), []byte(`{"version":1,"security_pending":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(s, "GET", "/", 503)
+}

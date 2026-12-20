@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/availability"
-	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 )
 
 // An operator must see the exact replacement in the persisted plan first.

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/projects"
+	"github.com/looksmm/AxottleV2-engine/runtime/projects"
 )
 
 // A slow sshd or PAM login can outlast the HTTP proxy's response timeout.

@@ -13,7 +13,7 @@ import (
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2/internal/pointjson"
+	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
 )
 
 func TestNativeCommandBoundary(t *testing.T) {

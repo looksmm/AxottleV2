@@ -91,7 +91,10 @@ with tempfile.TemporaryDirectory(prefix="axottle-src-") as work, tempfile.Tempor
             flags = f"-X {pkg}Version={label} -X {pkg}Commit={revision}"
             if cmd == "axottle-core":
                 flags += f" -X {pkg}EngineRequired=source"
-            package = "github.com/looksmm/AxottleV2-agent/cmd/axottle-agent" if cmd == "axottle-agent" else "./cmd/" + cmd
+            package = {
+                "axottle-agent": "github.com/looksmm/AxottleV2-agent/cmd/axottle-agent",
+                "axottle-engine": "github.com/looksmm/AxottleV2-engine/cmd/axottle-engine",
+            }.get(cmd, "./cmd/" + cmd)
             binary = target / cmd
             subprocess.run(
                 ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags, "-o", str(binary), package],

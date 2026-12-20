@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 type payTransport func(*http.Request) (*http.Response, error)

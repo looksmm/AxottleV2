@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
-	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"log"
 	"maps"

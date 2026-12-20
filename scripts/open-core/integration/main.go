@@ -17,7 +17,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/AxottleV2/internal/coredata"
+	"github.com/looksmm/AxottleV2-engine/runtime/coredata"
 )
 
 func main() {
@@ -92,11 +92,12 @@ func run(ctx context.Context, dsn string) (result error) {
 	if err := coredata.MigrateNative(ctx, db); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "go", "test", "-mod=readonly", "-count=1", "-timeout=5m", "./...")
+	cmd := exec.CommandContext(ctx, "go", "test", "-mod=readonly", "-count=1", "-timeout=5m",
+		"./...", "github.com/looksmm/AxottleV2-engine/...")
 	cmd.Env = append(os.Environ(),
 		"AXOTTLE_TEST_CLUSTER_URL=", "TEST_DATABASE_URL="+empty, "TEST_SCHEDULE_DATABASE_URL="+empty,
 		"POINTJSON_TEST_DSN="+empty, "TEST_ENGINE_DATABASE_URL="+engine, "TEST_FRANCHISE_DATABASE_URL="+engine,
-		"TEST_RESTORE_DATABASE_URL="+restore)
+		"APPLY_RECEIPT_TEST_DSN="+empty, "TEST_RESTORE_DATABASE_URL="+restore)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

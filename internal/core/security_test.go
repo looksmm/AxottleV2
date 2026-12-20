@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/looksmm/AxottleV2/internal/authhttp"
+	"github.com/looksmm/AxottleV2-engine/runtime/authhttp"
 	"github.com/looksmm/AxottleV2/internal/franchise"
 )
 

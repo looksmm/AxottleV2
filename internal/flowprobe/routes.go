@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"github.com/looksmm/AxottleV2/internal/pointjson"
+	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
 )
 
 type getFunc func(context.Context, string, any) error

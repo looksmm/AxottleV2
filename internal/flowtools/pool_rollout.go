@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 )
 
 // Keep the compiled snapshot and the cache check on exactly the same inputs.

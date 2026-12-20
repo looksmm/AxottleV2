@@ -9,7 +9,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/looksmm/AxottleV2/internal/flowprobe"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 // The timer uses a separate, bounded process. Never bootstrap or migrate the

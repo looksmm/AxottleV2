@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/looksmm/AxottleV2/internal/pointjson"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
-	"github.com/looksmm/AxottleV2/internal/auth"
-	"github.com/looksmm/AxottleV2/internal/coredata"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/coredata"
 	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 

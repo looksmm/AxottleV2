@@ -19,7 +19,7 @@ This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) c
 | [Engine](https://github.com/looksmm/AxottleV2-engine) | Compilation, Unix socket transport, process supervision and apply receipts |
 | [Installer](https://github.com/looksmm/AxottleV2-installer) | Independent terminal interface for installation |
 
-Clone just this repository to build the panel. [go.mod](go.mod) pins the Web, SDK, Agent and Engine revisions. [go.sum](go.sum) records their checksums. The embedded engine API and the standalone engine entry point stay in the main project. [Component maintenance guide in Russian](docs/components.ru.md).
+Clone just this repository to build the panel. [go.mod](go.mod) pins the Web, SDK, Agent and Engine revisions. [go.sum](go.sum) records their checksums. Engine owns the shared runtime API and standalone command. Core serves the UI in both modes. [Component maintenance guide in Russian](docs/components.ru.md).
 
 ## Build from source
 

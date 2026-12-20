@@ -3,7 +3,7 @@ package flowtools
 import (
 	"net/http"
 
-	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 )
 
 type session struct {

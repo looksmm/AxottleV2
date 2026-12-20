@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 func TestRemnawaveSavedConnectionState(t *testing.T) {

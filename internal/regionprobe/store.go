@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
-	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 type Service struct {

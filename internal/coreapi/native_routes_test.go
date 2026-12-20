@@ -1,8 +1,9 @@
-package coreapi
+package coreapi_test
 
 import (
 	"crypto/hmac"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/json"
@@ -15,34 +16,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/coreapi"
 	"github.com/looksmm/AxottleV2/internal/core"
 	"github.com/looksmm/AxottleV2/internal/flowtools"
 	"golang.org/x/crypto/bcrypt"
 )
 
 type nativeTestPanel struct {
-	app   *Server
+	app   *coreapi.Server
+	db    *sql.DB
 	http  *core.Server
 	owner string
 }
 
 func openNativePanel(t *testing.T) nativeTestPanel {
 	t.Helper()
-	app, cfg := standaloneDB(t)
-	h, err := core.New(core.Config{Version: "test", DatabaseURL: cfg.DatabaseURL, Application: app, Secrets: app.secrets})
+	app, cfg, db, token := panelDB(t, false)
+	h, err := core.New(core.Config{Version: "test", DatabaseURL: cfg.DatabaseURL, Application: app, Secrets: app.SecretStore()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
 	body := `{"username":"owner","password":"panel-test-password"}`
 	r := httptest.NewRequest("POST", "/api/v1/setup/admin", strings.NewReader(body))
-	r.Header.Set("X-Axottle-Setup-Token", app.setupTokenForTest())
+	r.Header.Set("X-Axottle-Setup-Token", token)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("setup: %d %s", w.Code, w.Body)
 	}
-	return nativeTestPanel{app, h, panelLogin(t, h, body)}
+	return nativeTestPanel{app: app, db: db, http: h, owner: panelLogin(t, h, body)}
 }
 
 func panelLogin(t *testing.T, h http.Handler, body string) string {
@@ -62,7 +65,7 @@ func panelLogin(t *testing.T, h http.Handler, body string) string {
 
 func TestNativeProjectConnectionScopeDB(t *testing.T) {
 	p := openNativePanel(t)
-	_, err := p.app.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'),('pb','B');
+	_, err := p.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'),('pb','B');
 	CREATE TABLE remnawave_connections (id text PRIMARY KEY, name text, project_id text, api_url text, api_token_encrypted text, status text, last_test_at timestamptz, last_sync_at timestamptz, created_at timestamptz DEFAULT now());
 	INSERT INTO remnawave_connections(id,name,project_id,api_url,status) VALUES ('ca','A','pa','','unknown'),('cb','B','pb','','unknown')`)
 	if err != nil {
@@ -93,10 +96,10 @@ func TestNativeProjectConnectionScopeDB(t *testing.T) {
 		t.Fatalf("scope: %d %s", w.Code, w.Body)
 	}
 	var names string
-	if err := p.app.db.QueryRow("SELECT string_agg(name,',' ORDER BY id) FROM remnawave_connections").Scan(&names); err != nil || names != "A,B" {
+	if err := p.db.QueryRow("SELECT string_agg(name,',' ORDER BY id) FROM remnawave_connections").Scan(&names); err != nil || names != "A,B" {
 		t.Fatalf("names=%q err=%v", names, err)
 	}
-	if _, err := p.app.db.Exec("DELETE FROM admin_projects WHERE project_id='pa'"); err != nil {
+	if _, err := p.db.Exec("DELETE FROM admin_projects WHERE project_id='pa'"); err != nil {
 		t.Fatal(err)
 	}
 	checkList(token, "", "", 403)
@@ -122,7 +125,7 @@ func TestNativeProjectListStandaloneAndInventoryDB(t *testing.T) {
 		}
 	}
 	check(0)
-	if _, err := p.app.db.Exec(`CREATE TABLE nodes(project_id text, status text); INSERT INTO nodes SELECT id,'active' FROM projects; INSERT INTO nodes SELECT id,'removed' FROM projects`); err != nil {
+	if _, err := p.db.Exec(`CREATE TABLE nodes(project_id text, status text); INSERT INTO nodes SELECT id,'active' FROM projects; INSERT INTO nodes SELECT id,'removed' FROM projects`); err != nil {
 		t.Fatal(err)
 	}
 	check(1)
@@ -153,7 +156,7 @@ func TestNativeTOTPLoginDB(t *testing.T) {
 		t.Fatal("TOTP confirmation failed", w.Code)
 	}
 	var before, after int
-	if err := p.app.db.QueryRow("SELECT count(*) FROM sessions").Scan(&before); err != nil {
+	if err := p.db.QueryRow("SELECT count(*) FROM sessions").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	for _, otp := range []string{"", "invalid"} {
@@ -162,7 +165,7 @@ func TestNativeTOTPLoginDB(t *testing.T) {
 			t.Fatalf("challenge status %d", w.Code)
 		}
 	}
-	if err := p.app.db.QueryRow("SELECT count(*) FROM sessions").Scan(&after); err != nil || after != before {
+	if err := p.db.QueryRow("SELECT count(*) FROM sessions").Scan(&after); err != nil || after != before {
 		t.Fatal("unexpected session after failed challenge")
 	}
 	panelLogin(t, p.http, fmt.Sprintf(`{"username":"owner","password":%q,"totp_code":%q}`, password, code(counter)))
@@ -170,7 +173,7 @@ func TestNativeTOTPLoginDB(t *testing.T) {
 
 func TestNativeAccountGrantsDB(t *testing.T) {
 	p := openNativePanel(t)
-	if _, err := p.app.db.Exec("INSERT INTO projects(id,name) VALUES ('pa','A'),('pb','B')"); err != nil {
+	if _, err := p.db.Exec("INSERT INTO projects(id,name) VALUES ('pa','A'),('pb','B')"); err != nil {
 		t.Fatal(err)
 	}
 	w := call(p.http, "GET", "/api/v1/auth/permissions", "", p.owner, "")
@@ -201,13 +204,13 @@ func TestNativeAccountGrantsDB(t *testing.T) {
 
 func TestNativeRemnawaveCredentialMigrationDB(t *testing.T) {
 	p := openNativePanel(t)
-	_, err := p.app.db.Exec(`CREATE TABLE remnawave_connections (id text PRIMARY KEY, name text, project_id text, api_url text, api_token_encrypted text, status text, last_test_at timestamptz, last_sync_at timestamptz, created_at timestamptz DEFAULT now());
+	_, err := p.db.Exec(`CREATE TABLE remnawave_connections (id text PRIMARY KEY, name text, project_id text, api_url text, api_token_encrypted text, status text, last_test_at timestamptz, last_sync_at timestamptz, created_at timestamptz DEFAULT now());
 	INSERT INTO projects(id,name) VALUES ('pa','A'); INSERT INTO remnawave_connections(id,name,project_id,api_url,api_token_encrypted,status) VALUES ('old','Old','pa','http://example.invalid','fixture-old','unknown')`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := p.app.secrets.MigrateRemnawave(t.Context(), p.app.db.DB); err != nil {
+		if err := p.app.SecretStore().MigrateRemnawave(t.Context(), p.db); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -215,13 +218,13 @@ func TestNativeRemnawaveCredentialMigrationDB(t *testing.T) {
 		t.Helper()
 		var stored string
 		var ciphertext []byte
-		if err := p.app.db.QueryRow("SELECT api_token_encrypted,value_encrypted FROM remnawave_connections c JOIN secrets s ON s.id=c.api_token_encrypted WHERE c.id=$1", id).Scan(&stored, &ciphertext); err != nil {
+		if err := p.db.QueryRow("SELECT api_token_encrypted,value_encrypted FROM remnawave_connections c JOIN secrets s ON s.id=c.api_token_encrypted WHERE c.id=$1", id).Scan(&stored, &ciphertext); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(stored, want) || strings.Contains(string(ciphertext), want) {
 			t.Fatal("credential was stored in clear")
 		}
-		got, err := p.app.secrets.RemnawaveToken(t.Context(), id, stored)
+		got, err := p.app.SecretStore().RemnawaveToken(t.Context(), id, stored)
 		if err != nil || got != want {
 			t.Fatal("stored credential is unreadable", err)
 		}
@@ -258,13 +261,13 @@ func TestNativeRemnawaveSyncDB(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	_, err := p.app.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'); CREATE TABLE remnawave_connections(id text primary key, project_id text, api_url text,api_token_encrypted text,status text,last_sync_at timestamptz,last_test_at timestamptz,created_at timestamptz default now());
+	_, err := p.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'); CREATE TABLE remnawave_connections(id text primary key, project_id text, api_url text,api_token_encrypted text,status text,last_sync_at timestamptz,last_test_at timestamptz,created_at timestamptz default now());
 	CREATE TABLE remnawave_nodes_snapshot(id text,connection_id text,remnawave_node_id text,name text,status text,raw_json jsonb,updated_at timestamptz);
 	CREATE TABLE nodes(id text,project_id text,remnawave_node_id text,connection_id text); CREATE TABLE node_current_status(node_id text, remnawave_status text,updated_at timestamptz);`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.app.db.Exec("INSERT INTO remnawave_connections(id,project_id,api_url,api_token_encrypted) VALUES ('first','pa','http://example.invalid','fixture'),('selected','pa',$1,'fixture')", upstream.URL); err != nil {
+	if _, err := p.db.Exec("INSERT INTO remnawave_connections(id,project_id,api_url,api_token_encrypted) VALUES ('first','pa','http://example.invalid','fixture'),('selected','pa',$1,'fixture')", upstream.URL); err != nil {
 		t.Fatal(err)
 	}
 	var last string
@@ -292,14 +295,14 @@ func TestNativeRemnawaveSyncDB(t *testing.T) {
 		}
 	}
 	var conn string
-	if err := p.app.db.QueryRow("SELECT connection_id FROM remnawave_nodes_snapshot WHERE remnawave_node_id='n1'").Scan(&conn); err != nil || conn != "selected" {
+	if err := p.db.QueryRow("SELECT connection_id FROM remnawave_nodes_snapshot WHERE remnawave_node_id='n1'").Scan(&conn); err != nil || conn != "selected" {
 		t.Fatal(conn, err)
 	}
 }
 
 func TestNativeSystemdSnapshotDB(t *testing.T) {
 	p := openNativePanel(t)
-	_, err := p.app.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'); CREATE TABLE nodes(id text,project_id text,status text);
+	_, err := p.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A'); CREATE TABLE nodes(id text,project_id text,status text);
 	INSERT INTO nodes VALUES ('n1','pa','active'); CREATE TABLE agent_tasks(node_id text,kind text,payload_json jsonb,status text,finished_at timestamptz,result_json jsonb);
 	INSERT INTO agent_tasks VALUES ('n1','systemd.inspect','{}','succeeded',now(),'{"captured_at":"2026-12-10T12:00:00Z","units":[{"name":"nginx.service","active_state":"active","sub_state":"running"},{"name":"caddy.service","active_state":"failed","sub_state":"failed"}]}');
 	CREATE TABLE node_services(node_id text,name text,state text,sub_state text,detail text,ts timestamptz);
@@ -326,7 +329,7 @@ func TestNativeSystemdSnapshotDB(t *testing.T) {
 func graphPanel(t *testing.T) nativeTestPanel {
 	t.Helper()
 	p := openNativePanel(t)
-	_, err := p.app.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A');
+	_, err := p.db.Exec(`INSERT INTO projects(id,name) VALUES ('pa','A');
 	CREATE TABLE connection_bundles(id text primary key,name text,display_name text,description text,server_description text,status text,work_state text,mode text,ownership text,active_version_id text,draft_version_id text,internal_squad_id text,project_id text, metadata_json jsonb,balancer_settings_json jsonb,created_at timestamptz default now(),updated_at timestamptz default now());
 	CREATE TABLE connection_bundle_versions(id text primary key,bundle_id text,graph_snapshot_json jsonb,version_number int default 1,version_type text,status text,normalized_model_json jsonb,created_by text,message text);
  CREATE TABLE connection_bundle_nodes(bundle_id text,node_id text);
@@ -388,7 +391,7 @@ func TestGraphConcurrentSaveDB(t *testing.T) {
 
 func TestGraphRestoreReplacesCompilerDraftDB(t *testing.T) {
 	p := graphPanel(t)
-	_, err := p.app.db.Exec(`UPDATE connection_bundles SET active_version_id='active';
+	_, err := p.db.Exec(`UPDATE connection_bundles SET active_version_id='active';
 	INSERT INTO connection_bundle_versions VALUES
 	('active','flow','{"layout":{"zoom":2},"blocks":[{"id":"a","type":"entry","data":{"port":443}}],"edges":[]}'),
 	('older','flow','{"layout":{"zoom":3},"blocks":[{"id":"a","type":"entry","data":{"port":8443}}],"edges":[]}')`)
@@ -401,7 +404,7 @@ func TestGraphRestoreReplacesCompilerDraftDB(t *testing.T) {
 			t.Fatal(c.path, w.Code, w.Body)
 		}
 		var matches bool
-		err = p.app.db.QueryRow(`SELECT d.graph_snapshot_json=s.graph_snapshot_json AND g.layout_json=s.graph_snapshot_json->'layout' FROM connection_bundle_versions d,connection_bundle_versions s,flow_graphs g WHERE d.id=(SELECT draft_version_id FROM connection_bundles WHERE id='flow') AND g.version_id=d.id AND s.id=$1 AND g.id='graph'`, c.src).Scan(&matches)
+		err = p.db.QueryRow(`SELECT d.graph_snapshot_json=s.graph_snapshot_json AND g.layout_json=s.graph_snapshot_json->'layout' FROM connection_bundle_versions d,connection_bundle_versions s,flow_graphs g WHERE d.id=(SELECT draft_version_id FROM connection_bundles WHERE id='flow') AND g.version_id=d.id AND s.id=$1 AND g.id='graph'`, c.src).Scan(&matches)
 		if err != nil || !matches {
 			t.Fatal(c.path, matches, err)
 		}
@@ -410,7 +413,7 @@ func TestGraphRestoreReplacesCompilerDraftDB(t *testing.T) {
 
 func TestPublicPointJSONRouteDB(t *testing.T) {
 	p := graphPanel(t)
-	_, err := p.app.db.Exec(`CREATE TABLE remnawave_connections(id text primary key,name text,project_id text,api_url text,api_token_encrypted text,status text,last_test_at timestamptz,last_sync_at timestamptz,created_at timestamptz default now());
+	_, err := p.db.Exec(`CREATE TABLE remnawave_connections(id text primary key,name text,project_id text,api_url text,api_token_encrypted text,status text,last_test_at timestamptz,last_sync_at timestamptz,created_at timestamptz default now());
 	CREATE TABLE flow_generated_resources(resource_id text,bundle_id text,version_id text,resource_type text,ownership text,metadata_json jsonb)`)
 	if err != nil {
 		t.Fatal(err)
@@ -467,10 +470,10 @@ func TestPublicPointJSONRouteDB(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"response": data})
 	}))
 	defer up.Close()
-	if _, err := p.app.db.Exec("INSERT INTO remnawave_connections(id,name,project_id,api_url,api_token_encrypted) VALUES ('rw','Fixture','pa',$1,'fixture')", up.URL); err != nil {
+	if _, err := p.db.Exec("INSERT INTO remnawave_connections(id,name,project_id,api_url,api_token_encrypted) VALUES ('rw','Fixture','pa',$1,'fixture')", up.URL); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.app.db.Exec(`UPDATE connection_bundles SET active_version_id='draft' WHERE id='flow';
+	if _, err := p.db.Exec(`UPDATE connection_bundles SET active_version_id='draft' WHERE id='flow';
 	INSERT INTO flow_generated_resources VALUES ('aaaaaaaa-0000-4000-8000-000000000001','flow','draft','remnawave_host','managed_by_flow_builder','{"connection_id":"rw","local_ref":"block","role":"standard","name":"Fixture"}')`); err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +502,7 @@ func TestPublicPointJSONRouteDB(t *testing.T) {
 
 func TestAgentInventoryAndExpiredTaskDB(t *testing.T) {
 	p := openNativePanel(t)
-	_, err := p.app.db.Exec(`CREATE TABLE agents(id text,node_id text,role text,remnawave_connection_id text,auth_token_hash text,auth_token_prefix text);
+	_, err := p.db.Exec(`CREATE TABLE agents(id text,node_id text,role text,remnawave_connection_id text,auth_token_hash text,auth_token_prefix text);
 	CREATE TABLE agent_tasks(id text primary key,kind text,status text,node_id text,remnawave_connection_id text,agent_id text,result_json jsonb,error_message text,finished_at timestamptz,updated_at timestamptz);
 	CREATE TABLE nodes(id text,project_id text,status text,ip text);
 	INSERT INTO nodes VALUES ('n','pa','active','192.0.2.1');
@@ -513,7 +516,7 @@ func TestAgentInventoryAndExpiredTaskDB(t *testing.T) {
 	}
 	const token = "agent-inventory-test-token"
 	hash, _ := bcrypt.GenerateFromPassword([]byte(token), bcrypt.MinCost)
-	if _, err = p.app.db.Exec("INSERT INTO agents VALUES ('a','n','node',null,$1,$2)", string(hash), token[:12]); err != nil {
+	if _, err = p.db.Exec("INSERT INTO agents VALUES ('a','n','node',null,$1,$2)", string(hash), token[:12]); err != nil {
 		t.Fatal(err)
 	}
 	type address struct {
@@ -534,7 +537,7 @@ func TestAgentInventoryAndExpiredTaskDB(t *testing.T) {
 		{"succeeded", `{"status":"ok","addresses":[],"interfaces":[],"routes":[],"rules":[]}`, false},
 	} {
 		id := fmt.Sprintf("task%d", i)
-		if _, err = p.app.db.Exec("INSERT INTO agent_tasks(id,node_id,kind,status) VALUES($1,'n','netaddr.inventory','running')", id); err != nil {
+		if _, err = p.db.Exec("INSERT INTO agent_tasks(id,node_id,kind,status) VALUES($1,'n','netaddr.inventory','running')", id); err != nil {
 			t.Fatal(err)
 		}
 		body := fmt.Sprintf(`{"status":"%s","result":%s}`, tc.status, tc.report)
@@ -571,7 +574,7 @@ func TestHealthPolicyWriteFailureDB(t *testing.T) {
 	if first.Code != 200 {
 		t.Fatal(first.Code, first.Body)
 	}
-	if _, err := p.app.db.Exec(`ALTER TABLE system_settings ADD CHECK(key<>'health.settings' OR (value_json->>'metrics_retention_days')::int<10)`); err != nil {
+	if _, err := p.db.Exec(`ALTER TABLE system_settings ADD CHECK(key<>'health.settings' OR (value_json->>'metrics_retention_days')::int<10)`); err != nil {
 		t.Fatal(err)
 	}
 	w := call(p.http, "PATCH", route, `{"metrics_retention_days":15}`, p.owner, "")
@@ -587,14 +590,14 @@ func TestHealthPolicyWriteFailureDB(t *testing.T) {
 		t.Fatal(w.Code, w.Body, e)
 	}
 	var n int
-	if err := p.app.db.QueryRow("SELECT count(*) FROM audit_log WHERE action='health.settings.update' AND status='ok'").Scan(&n); err != nil || n != 1 {
+	if err := p.db.QueryRow("SELECT count(*) FROM audit_log WHERE action='health.settings.update' AND status='ok'").Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
 }
 
 func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 	p := openNativePanel(t)
-	_, err := p.app.db.Exec(`CREATE TABLE nodes(id text, name text, display_name text, ip text, domain text, remnawave_node_id text, connection_id text, status text,
+	_, err := p.db.Exec(`CREATE TABLE nodes(id text, name text, display_name text, ip text, domain text, remnawave_node_id text, connection_id text, status text,
 	traffic_status text, source text, management_mode text, runtime_mode text, node_type text, country_code text, country_name text, city text,
 	location_json jsonb, ssh_port int, ssh_user text, ssh_auth_mode text, node_port int, config_profile_uuid text, dns_mode text, cert_mode
 	text, domain_source text, domain_config_json jsonb, security_profile_id text, monitoring_config_json jsonb, recovery_config_json jsonb,
@@ -708,7 +711,7 @@ func TestFlowVersionChainDB(t *testing.T) {
 		return d, w.Header().Get("X-Axottle-Graph-Stamp")
 	}
 	reset := func() {
-		if _, err := p.app.db.Exec(`UPDATE connection_bundles SET status='applied',work_state='applied',active_version_id='live',mode='standalone',internal_squad_id='group'`); err != nil {
+		if _, err := p.db.Exec(`UPDATE connection_bundles SET status='applied',work_state='applied',active_version_id='live',mode='standalone',internal_squad_id='group'`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -795,12 +798,12 @@ func TestFlowVersionChainDB(t *testing.T) {
 func TestGeneralSettingsConflictAndAuditDB(t *testing.T) {
 	p := openNativePanel(t)
 	for _, endpoint := range []http.Handler{p.http, p.app} {
-		if _, err := p.app.db.Exec("DELETE FROM system_settings WHERE key LIKE 'panel.%'"); err != nil {
+		if _, err := p.db.Exec("DELETE FROM system_settings WHERE key LIKE 'panel.%'"); err != nil {
 			t.Fatal(err)
 		}
 		count := func() int {
 			var n int
-			if err := p.app.db.QueryRow("SELECT count(*) FROM audit_log WHERE action='settings.updated' AND resource_id='general' AND actor_id='owner'").Scan(&n); err != nil {
+			if err := p.db.QueryRow("SELECT count(*) FROM audit_log WHERE action='settings.updated' AND resource_id='general' AND actor_id='owner'").Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			return n

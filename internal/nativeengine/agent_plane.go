@@ -21,7 +21,7 @@ import (
 
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
-	"github.com/looksmm/AxottleV2/internal/enrollment"
+	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
 	"golang.org/x/crypto/bcrypt"
 )
 

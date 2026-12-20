@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/enginerun"
+	"github.com/looksmm/AxottleV2-engine/runtime/coreapi"
 	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/internal/core"
-	"github.com/looksmm/AxottleV2/internal/coreapi"
 	"github.com/looksmm/AxottleV2/internal/coreui"
 	"github.com/looksmm/AxottleV2/internal/remnacache"
 )
@@ -155,6 +155,9 @@ func run() error {
 		proxies = strings.Split(trusted, ",")
 	}
 	coreConfig := core.Config{SourceEngine: version.EngineRequired == "source", Version: version.Compatibility(), EngineSocket: socket, TrustedProxies: proxies, DatabaseURL: os.Getenv("AXOTTLE_DB_URL"), StaticUIDir: staticUIDir}
+	if coreConfig.SourceEngine {
+		coreConfig.SourceUI = coreui.Handler()
+	}
 	if socket == "" || (!coreConfig.SourceEngine && coreConfig.DatabaseURL != "") {
 		databaseURL := os.Getenv("AXOTTLE_DB_URL")
 		if databaseURL == "" {

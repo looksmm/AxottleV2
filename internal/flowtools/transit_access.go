@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/pointjson"
+	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
 )
 
 // A shared REALITY listener owns its keys, but Remnawave supplies the VLESS
