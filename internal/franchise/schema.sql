@@ -140,3 +140,11 @@ CREATE TABLE IF NOT EXISTS franchise_gifts(
  PRIMARY KEY(service,chat), FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS franchise_access_remote ON franchise_access(service,remote_id);
+
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS poll_until timestamptz;
+CREATE TABLE IF NOT EXISTS franchise_key_confirmations(
+ service text, chat bigint, slot text, epoch bigint NOT NULL, digest text NOT NULL,
+ key_hash text NOT NULL, device_hash text NOT NULL, expires timestamptz NOT NULL,
+ PRIMARY KEY(service,chat,slot),
+ FOREIGN KEY(service,chat,slot) REFERENCES franchise_access ON DELETE CASCADE
+);

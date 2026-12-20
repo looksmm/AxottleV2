@@ -190,6 +190,10 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 		fail(401, "Войдите через Telegram.")
 		return
 	}
+	if errors.Is(e, ErrUnavailable) {
+		fail(503, "Данные временно недоступны. Повторите проверку.")
+		return
+	}
 	if e != nil {
 		fail(403, e.Error())
 		return
@@ -198,6 +202,11 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 	if e != nil {
 		if errors.Is(e, errRemote) || errors.Is(e, ErrUnavailable) {
 			fail(503, "Не удалось обновить данные. Повторите проверку.")
+			return
+		}
+		if errors.Is(e, errOpenOrder) {
+			w.WriteHeader(http.StatusConflict)
+			json.NewEncoder(w).Encode(obj{"Error": e.Error(), "OpenOrder": true})
 			return
 		}
 		if errors.Is(e, ErrConflict) {

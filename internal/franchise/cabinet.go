@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -29,7 +27,7 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',status,currency,coalesce(provider,''),amount,created_at,coalesce(purchase->>'Kind','subscription'),
  CASE WHEN status='invoiced' AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
  (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id)
- FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY created_at DESC LIMIT 50`, o.Service, o.Chat, o.Guest, o.digestOf(o.Request))
+ FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY (status IN ('creating','review','invoiced','paid','verify')) DESC,created_at DESC LIMIT 50`, o.Service, o.Chat, o.Gift != "", o.digestOf(o.Request))
 	if e != nil {
 		return nil, ErrUnavailable
 	}
@@ -39,6 +37,9 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 		var v billInfo
 		if rows.Scan(&v.ID, &v.Name, &v.Status, &v.Currency, &v.Provider, &v.Amount, &v.Created, &v.Kind, &v.URL, &v.Expires, &v.Returned) != nil {
 			return nil, ErrUnavailable
+		}
+		if o.Guest && len(v.ID) > 8 {
+			v.ID = hash(v.ID)[:16] + v.ID[len(v.ID)-8:]
 		}
 		if !goodURL(v.URL) {
 			v.URL = ""
@@ -91,20 +92,38 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 		if !ok {
 			return nil, ErrAccess
 		}
+		if o.Guest && (q.Action != "devices" || o.Opened != q.Slot || o.Gift != "") {
+			return nil, ErrAccess
+		}
 		if q.Action == "revoke" {
-			if !usable(a) || q.Current != hash(a.ShortUUID) {
-				return nil, ErrConflict
-			}
-			if e = r.call(ctx, "POST", fmt.Sprintf("/users/%d/actions/revoke", a.ID), obj{"revokeOnlyPasswords": false}, nil); e != nil {
+			if _, e := r.rotateKey(ctx, o.Service, o.Chat, q.Slot, c, a, q.Current); e != nil {
 				return nil, e
-			}
-			changed, err := r.lookup(ctx, o.Service, o.Chat, q.Slot, c)
-			if err != nil || changed.ID != a.ID || changed.ShortUUID == a.ShortUUID {
-				return nil, errRemote
 			}
 			return obj{}, nil
 		}
-		return r.manageDevices(ctx, a, q)
+		if q.Action == "deleteDevice" {
+			if e := r.removeDevice(ctx, a, q.Current, q.Device); e != nil {
+				return nil, e
+			}
+			return obj{}, nil
+		}
+		devices, e := r.devices(ctx, a)
+		if e != nil {
+			return nil, e
+		}
+		list := []obj{}
+		for _, d := range devices {
+			entry := obj{"Name": d.label()}
+			if !o.Guest {
+				entry["Token"] = d.token(a)
+			}
+			list = append(list, entry)
+		}
+		out := obj{"Devices": list}
+		if !o.Guest {
+			out["Current"] = hash(a.ShortUUID)
+		}
+		return out, nil
 	}
 	info, e := s.site(ctx, c.Domain, c.External, false)
 	if e != nil {
@@ -116,6 +135,11 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 				info.Plans[i].ID = productID(p)
 				break
 			}
+		}
+	}
+	if q.Action == "refresh" {
+		if e := s.requestPaymentCheck(ctx, o); e != nil {
+			return nil, e
 		}
 	}
 	bills, e := s.history(ctx, o)
@@ -173,49 +197,6 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 	return obj{"Guest": o.Guest, "Opened": o.Opened, "Gift": o.Gift != "", "HasExtra": len(c.addonSquads()) > 0 || snap.Keys["wl"].ID > 0, "Site": info, "Keys": keys, "Trial": trial, "Orders": bills, "Revision": o.Epoch, "ExtraSeats": snap.Extra, "Tariff": title, "Options": opts}, nil
 }
 
-type hwRecord struct {
-	HWID, Platform, DeviceModel, OSVersion string
-	UserID                                 int64
-}
-
-func (r remote) manageDevices(ctx context.Context, a account, q accountRequest) (any, error) {
-	var data struct {
-		Devices []hwRecord
-		Total   int
-	}
-	if e := r.call(ctx, "GET", fmt.Sprintf("/hwid/devices/%d", a.ID), nil, &data); e != nil {
-		return nil, e
-	}
-	if data.Total != len(data.Devices) || data.Devices == nil {
-		return nil, errRemote
-	}
-	list := []obj{}
-	for _, d := range data.Devices {
-		if d.UserID != a.ID || d.HWID == "" {
-			return nil, errRemote
-		}
-		token := hash(a.ShortUUID + "/" + d.HWID)
-		if q.Action == "deleteDevice" && q.Device == token {
-			if !usable(a) {
-				return nil, errInactive
-			}
-			e := r.call(ctx, "POST", "/hwid/devices/delete", obj{"userId": a.ID, "hwid": d.HWID}, nil)
-			if e != nil {
-				return nil, e
-			}
-			return obj{}, nil
-		}
-		name := strings.TrimSpace(d.DeviceModel + " " + d.Platform + " " + d.OSVersion)
-		if name == "" {
-			name = "Устройство"
-		}
-		list = append(list, obj{"Token": token, "Name": name})
-	}
-	if q.Action == "deleteDevice" {
-		return nil, ErrAccess
-	}
-	return obj{"Devices": list, "Current": hash(a.ShortUUID)}, nil
-}
 func (s Service) startTrial(ctx context.Context, o owner) (any, error) {
 	if o.Live.Trial == nil {
 		return nil, ErrAccess
@@ -253,6 +234,9 @@ func lockOwner(ctx context.Context, tx *sql.Tx, o owner) bool {
 	return tx.QueryRowContext(ctx, `SELECT 1 FROM franchise_services s JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published
  WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND t.digest=$3 AND t.chat=$4 FOR UPDATE OF s,t`, o.Service, o.Epoch, o.Session, o.Chat).Scan(&n) == nil
 }
+
+var errOpenOrder = errors.New("Уже есть незавершённый заказ. Проверьте его состояние в платежах.")
+
 func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create bool) (any, error) {
 	if q.Revision != o.Epoch || !providerName(q.Provider) || len(q.Request) != 32 || !idRE.MatchString(q.Request) || len(q.Promo) > 100 {
 		return nil, ErrConflict
@@ -288,13 +272,13 @@ func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create 
 	}
 	var result checkout
 	var raw []byte
-	e = tx.QueryRowContext(ctx, `SELECT id,status,amount,coalesce(invoice_url,''),purchase FROM franchise_orders WHERE service=$1 AND chat=$2 AND client_request=$3`, o.Service, o.Chat, digest).Scan(&result.Order, &result.Status, &result.Amount, &result.URL, &raw)
+	e = tx.QueryRowContext(ctx, `SELECT id,status,amount,CASE WHEN expires_at IS NULL OR expires_at>now() THEN coalesce(invoice_url,'') ELSE '' END,purchase FROM franchise_orders WHERE service=$1 AND chat=$2 AND client_request=$3`, o.Service, o.Chat, digest).Scan(&result.Order, &result.Status, &result.Amount, &result.URL, &raw)
 	if e == nil {
 		var old purchase
 		if json.Unmarshal(raw, &old) != nil || old.Selection != pick.Selection || create && q.Amount != result.Amount {
 			return nil, ErrConflict
 		}
-		if result.Status != "invoiced" {
+		if result.Status != "invoiced" || !goodURL(result.URL) {
 			result.URL = ""
 		}
 		return result, nil
@@ -307,7 +291,10 @@ func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create 
 		return nil, ErrUnavailable
 	}
 	if busy {
-		return nil, errors.New("У вас есть незавершённый заказ. Откройте «Платежи» и проверьте его состояние.")
+		if o.Gift != "" {
+			return nil, errors.New("У владельца уже есть незавершённый заказ. Дождитесь его завершения.")
+		}
+		return nil, errOpenOrder
 	}
 	if e = o.verifyFunding(snap, p, pick); e != nil {
 		return nil, e

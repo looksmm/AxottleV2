@@ -45,22 +45,20 @@ func (s Service) authorize(ctx context.Context, o *owner, token string, q accoun
 			return ErrUnavailable
 		}
 		a, e := api.lookup(ctx, o.Service, o.Chat, o.Opened, o.Live)
+		if errors.Is(e, errRemote) {
+			return ErrUnavailable
+		}
 		if e != nil || a.ID != rid || subtle.ConstantTimeCompare([]byte(q.Access), []byte(keyProof(o.Live.Domain, a))) != 1 {
 			return ErrAccess
 		}
 		o.Access = q.Access
-		if token != "" {
-			authenticated := *o
-			if e = s.session(ctx, &authenticated, token, q.Action); e == nil && authenticated.Chat == o.Chat {
-				o.Session = authenticated.Session
-				return nil
-			} else if e != nil && !errors.Is(e, errSession) {
-				return e
-			}
-		}
 	}
+	// An import link has the same scope even with a browser session.
 	o.Guest = true
 	o.Request = q.Request
+	if q.Action == "devices" && o.Opened != "" && q.Slot == o.Opened {
+		return nil
+	}
 	switch q.Action {
 	case "state", "refresh", "poll", "quote", "invoice":
 		return nil
@@ -153,6 +151,10 @@ func (o owner) verifyFunding(s snapshot, p Plan, k purchase) error {
 		}
 		groups, cap := p.Squads, p.GB
 		if slot == "wl" {
+			// allocate leaves a separately purchased key untouched on renewal.
+			if len(p.Extra) == 0 {
+				continue
+			}
 			groups, cap = p.Extra, p.ExtraGB
 		}
 		if !sameSquads(state(a).Squads, groups) || cap > 0 && (a.TrafficLimitBytes == 0 || slot == "main" && int64(cap)*gib < a.TrafficLimitBytes) {

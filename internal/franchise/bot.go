@@ -114,6 +114,7 @@ type reply struct {
 	Rows                      [][]obj
 	Entities                  []messageEntity `json:",omitempty"`
 	Account                   bool
+	Manage                    string `json:",omitempty"`
 	Invoice, Check            obj
 }
 
@@ -275,6 +276,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		_, e = tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid) VALUES($1,$2,$3,$4,0,'TRIAL','paid',now()) ON CONFLICT DO NOTHING`, uid(), id, chat, Encode(c.Trial))
 		return fallback("Готовим пробную подписку. Пришлём ссылку сюда."), e
 	}
+	if c.cabinet() && u.Message == nil && u.Callback != nil && len(action) <= 64 && deviceAction(action) {
+		return reply{Chat: chat, Manage: action}, nil
+	}
 	if action == "account" || action == "renew" {
 		if !expires.Valid {
 			return fallback("У вас пока нет подписки."), nil
@@ -397,6 +401,7 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 	}
 	rows := [][]obj{}
 	renewURL := ""
+	activeKeys := 0
 	for _, slot := range []string{"main", "wl"} {
 		var remoteID int64
 		var current bool
@@ -414,13 +419,17 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 		if slot == "main" {
 			renewURL = link(v, c) + "#renew"
 		}
-		if !current {
-			continue
-		}
 		title := "Основная подписка"
 		if slot == "wl" {
 			title = c.extraName()
 		}
+		if !current {
+			if c.cabinet() && usable(v) {
+				rows = append(rows, []obj{c.key("Заменить · "+title, "reissue:"+slot)})
+			}
+			continue
+		}
+		activeKeys++
 		state := map[string]string{"ACTIVE": "Активна", "DISABLED": "Отключена", "LIMITED": "Трафик исчерпан", "EXPIRED": "Срок истёк"}[v.Status]
 		msg.Text += "\n"
 		msg.line(c, "link", title)
@@ -436,8 +445,11 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 			msg.line(c, "traffic", "Трафик · безлимит")
 		}
 		rows = append(rows, []obj{c.url("Открыть · "+title, "open", link(v, c))})
+		if c.cabinet() && usable(v) {
+			rows = append(rows, []obj{c.key("Устройства", "devices:"+slot), c.key("Заменить ссылку", "reissue:"+slot)})
+		}
 	}
-	if len(rows) == 0 {
+	if activeKeys == 0 {
 		msg.line(c, "inactive", "Срок подписки истёк.")
 	}
 	if pic := c.Screens["account"]; pic.Image != "" {

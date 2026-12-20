@@ -51,8 +51,16 @@
   };
   const access = branding.access || "";
   const gift = new URLSearchParams(location.hash.slice(1)).get("gift") || "";
+  // Embedded browsers can disable web storage. Access to an existing invoice
+  // is derived on the server and never depends on these preferences.
+  function remember(store, key, value) {
+    try {
+      if (value === undefined) return window[store].getItem(key);
+      window[store].setItem(key, value);
+    } catch {}
+  }
   const requestKey = "last-checkout";
-  let request = sessionStorage.getItem(requestKey) || "",
+  let request = remember("sessionStorage", requestKey) || "",
     initial = true;
   const extra = () => data.Keys.find((k) => k.Slot === "wl");
   const trafficReady = () =>
@@ -75,7 +83,7 @@
     screen = "",
     generation = 0,
     method = "";
-  const current = () => data.Keys.find((k) => k.Slot === slot);
+  const current = () => data?.Keys.find((k) => k.Slot === slot);
   const main = () => data.Keys.find((k) => k.Slot === "main");
   const active = (k) =>
     k &&
@@ -145,6 +153,20 @@
       signedOut();
       throw new Error("");
     }
+    if (res.status === 403 && (access || gift)) {
+      clear();
+      const text = gift
+        ? "Срок ссылки для оплаты истёк или её отозвали."
+        : "Ссылка недействительна. Откройте актуальную ссылку в боте.";
+      root.innerHTML = hero(text) + help();
+      throw new Error("");
+    }
+    if (v?.OpenOrder && res.status === 409) {
+      close();
+      await load(true);
+      if (!data.Gift) historyView();
+      throw new Error("");
+    }
     if (!res.ok || !v)
       throw new Error(
         v?.Error ||
@@ -186,7 +208,8 @@
       );
     const list = methods();
     method =
-      list.find((m) => m.ID === localStorage.getItem("method-" + kind))?.ID ||
+      list.find((m) => m.ID === remember("localStorage", "method-" + kind))
+        ?.ID ||
       list[0]?.ID ||
       "";
   }
@@ -212,7 +235,7 @@
       `<div class="summary"><b>${title}</b><p>${message}</p></div>`;
     const limits = main() || k;
     const seats = limits
-      ? `<div class="dev">${icon("monitor-smartphone")}${k?.URL && !data.Guest ? btn("devices", "Устройства", "link") : "Устройства"}<b>${k?.Devices || limits.Devices ? "до " + (k?.Devices || limits.Devices) : "без лимита"}</b>${active(main()) && canAdd() && data.Options.SeatPrice && data.Keys.every((x) => x.Devices > 0 && x.Devices < data.Options.MaxDevices) ? btn("seats", "Добавить", "link", "plus") : ""}</div>`
+      ? `<div class="dev">${icon("monitor-smartphone")}${k?.URL ? btn("devices", "Устройства", "link") : "Устройства"}<b>${k?.Devices || limits.Devices ? "до " + (k?.Devices || limits.Devices) : "без лимита"}</b>${active(main()) && canAdd() && data.Options.SeatPrice && data.Keys.every((x) => x.Devices > 0 && x.Devices < data.Options.MaxDevices) ? btn("seats", "Добавить", "link", "plus") : ""}</div>`
       : "";
     if (!k)
       return `<section class="key card">${tabs}${desc("Второй ключ ещё не создан", trafficReady() ? "После покупки пакета у владельца появятся отдельная ссылка и QR-код. Срок до " + date(main().Until) : "Выберите тариф со вторым ключом, чтобы подключить трафик.")}${seats}</section>`;
@@ -241,9 +264,19 @@
             ? "Дополнительные устройства"
             : "Подписка";
       const head = `<h2>${caption}</h2><b>${esc(open.Name)}</b>`;
-      return data.Guest
-        ? `${head}<p>${esc(states[open.Status])}</p>${open.URL ? href(open.URL, "Вернуться к оплате", "primary") : ""}`
-        : `${head}<p>${esc(states[open.Status])}</p>${btn("history", "Открыть платежи", "primary")}`;
+      return (
+        `${head}<p>${esc(states[open.Status])}${open.Currency === "RUB" ? " · " + money(open.Amount) : ""}</p>` +
+        (open.URL ? href(open.URL, "Вернуться к оплате", "primary") : "") +
+        (open.Status === "invoiced" && open.Expires
+          ? `<small data-until="${esc(open.Expires)}"></small>`
+          : "") +
+        (open.Status === "review"
+          ? "<p>Нужна сверка с поддержкой. Назовите номер заказа " +
+            esc(open.ID.slice(-8)) +
+            ". Повторно платить не нужно.</p>"
+          : "") +
+        btn("refresh", "Проверить оплату", "soft")
+      );
     }
     const trial = data.Trial
       ? `<p>Пробный период · ${data.Trial.Days} дн. · устройств до ${data.Trial.Devices}${data.Trial.Extra ? " · " + esc(data.Options.ExtraName || "Второй ключ") + " " + (data.Trial.GB ? data.Trial.GB + " ГБ" : "без лимита") : ""}</p>${btn("trial", "Попробовать бесплатно", "soft")}`
@@ -335,7 +368,7 @@
     el("#actions").innerHTML =
       help() +
       (data.Guest
-        ? '<a href="/" class="assist">Войти</a>'
+        ? ""
         : btn(
             "profile",
             "",
@@ -362,7 +395,8 @@
       (data.Guest
         ? '<div class="funding">Оплата зачислится владельцу открытой подписки.</div>'
         : "") +
-      `<div class="${main() || k ? "grid" : "compact"}">${main() || k ? keyPanel(k) : ""}<section class="payment card">${form()}</section></div><footer>${btn("refresh", "Обновить", "link")}${data.Guest ? "" : btn("history", "Платежи", "link", "receipt-text")}${!data.Guest && main() ? btn("share", "Попросить оплатить", "link", "link") : ""}</footer>`;
+      `<div class="${main() || k ? "grid" : "compact"}">${main() || k ? keyPanel(k) : ""}<section class="payment card">${form()}</section></div><footer>${data.Orders.some(pending) ? "" : btn("refresh", "Обновить", "link")}${data.Gift ? "" : btn("history", "Платежи", "link", "receipt-text")}${!data.Guest && main() ? btn("share", "Попросить оплатить", "link", "link") : ""}</footer>`;
+    tick();
   }
 
   function historyView() {
@@ -378,6 +412,7 @@
     );
     tick();
   }
+  let lastExpiryCheck = 0;
   function tick() {
     document.querySelectorAll("[data-until]").forEach((x) => {
       const left = Math.max(
@@ -390,7 +425,16 @@
           ":" +
           String(left % 60).padStart(2, "0")
         : "Сверяем состояние счёта";
-      if (!left) x.parentNode.querySelector("a")?.remove();
+      if (!left) {
+        x.parentNode.querySelector("a")?.remove();
+        if (!x.dataset.requested && !busy && !document.hidden) {
+          x.dataset.requested = "yes";
+          if (Date.now() - lastExpiryCheck > 30000) {
+            lastExpiryCheck = Date.now();
+            run(() => load(true));
+          }
+        }
+      }
     });
   }
   setInterval(tick, 1000);
@@ -415,7 +459,8 @@
         el(".payment")?.scrollIntoView({ block: "start" }),
       );
     initial = false;
-    if (screen === "history" && !data.Guest) historyView();
+    if (screen === "cashier") close();
+    if (screen === "history" && !data.Gift) historyView();
     schedule();
   }
   function schedule() {
@@ -427,7 +472,12 @@
         return;
       }
       try {
+        const previous = data;
         const orders = await api("poll");
+        if (busy || previous !== data) {
+          schedule();
+          return;
+        }
         if (JSON.stringify(orders) !== JSON.stringify(data.Orders)) {
           const paid = orders.some(
             (v) =>
@@ -484,9 +534,17 @@
       case "close":
         close();
         return;
-      case "refresh":
+      case "refresh": {
+        const was = data?.Orders.find(pending);
         await load(true);
+        if (was) {
+          const now = data.Orders.find((x) => x.ID === was.ID);
+          if (now?.Status === "invoiced")
+            hint("Проверяем оплату. Статус обновится автоматически.");
+          else if (now) hint(states[now.Status] || "Статус обновлён.");
+        }
         return;
+      }
       case "share": {
         const giftLink = await api("share");
         show(
@@ -561,22 +619,43 @@
       case "trial":
         await api("trial");
         await load();
-        if (!data.Guest) historyView();
+        if (!data.Gift) historyView();
         return;
       case "invoice": {
         if (!order) return;
         request = order.Request;
-        sessionStorage.setItem(requestKey, request);
-        const b = await api("invoice", { Selection: order });
-        localStorage.setItem("method-" + order.Kind, order.Provider);
+        remember("sessionStorage", requestKey, request);
+        let b;
+        try {
+          b = await api("invoice", { Selection: order });
+        } catch (e) {
+          // The provider may have accepted an invoice before a network error.
+          if (data && screen === "quote" && e.message) {
+            try {
+              await load();
+              if (data.Orders.some(pending)) {
+                close();
+                if (!data.Gift) historyView();
+                return;
+              }
+            } catch {}
+          }
+          throw e;
+        }
+        remember("localStorage", "method-" + order.Kind, order.Provider);
         order = null;
         close();
+        // Keep the cabinet usable when Telegram intercepts the external link.
         if (b.URL) {
+          show(
+            "Счёт готов",
+            href(b.URL, "Перейти к оплате", "primary") +
+              btn("refresh", "Проверить оплату", "soft"),
+            "cashier",
+          );
           location.assign(b.URL);
-          return;
         }
         await load();
-        if (!data.Guest) historyView();
         return;
       }
       case "connect": {
@@ -618,9 +697,21 @@
           `<p>Устройства · ${devices.Devices.length} из ${k.Devices || "∞"}</p>` +
             devices.Devices.map(
               (d, i) =>
-                `<div class="row"><div>${esc(d.Name)}</div>${btn("remove:" + i, "Удалить", "link")}</div>`,
+                `<div class="row"><div>${esc(d.Name)}</div>${data.Guest ? "" : btn("remove:" + i, "Удалить", "link")}</div>`,
             ).join("") +
-            btn("reissue", "Заменить ссылку и ключ", "soft"),
+            (devices.Devices.length
+              ? ""
+              : "<p>Пока нет подключённых устройств.</p>") +
+            (data.Guest
+              ? "<p>Удалить устройство или заменить ссылку можно в боте, в разделе «Моя подписка».</p>" +
+                (branding.bot
+                  ? href(
+                      "https://t.me/" + encodeURIComponent(branding.bot),
+                      "Открыть бота",
+                      "soft",
+                    )
+                  : "")
+              : btn("reissue", "Заменить ссылку и ключ", "soft")),
         );
         return;
       }
@@ -707,7 +798,7 @@
   });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && data && !busy && data.Orders.some(pending))
-      run(() => load());
+      run(() => load(true));
   });
   if (el("#mark")) {
     const cv = document.createElement("canvas");

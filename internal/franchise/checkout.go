@@ -212,13 +212,27 @@ func (s Service) issueInvoice(ctx context.Context, tx *sql.Tx, id string, chat i
 	return result, nil
 }
 
+// Only the worker contacts the provider. A browser can bring a check
+// forward, but cannot steal its lease or set the state of a payment.
+func (s Service) requestPaymentCheck(ctx context.Context, o owner) error {
+	_, e := s.DB.ExecContext(ctx, `UPDATE franchise_orders SET retry=now()
+    WHERE service=$1 AND chat=$2 AND status='invoiced' AND retry>now()
+    AND (NOT $3 OR client_request=$4)
+    AND checked_at<now()-interval '15 seconds'
+    AND coalesce(poll_until,'-infinity')<=now()`, o.Service, o.Chat, o.Gift != "", o.digestOf(o.Request))
+	if e != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 // Claim briefly, release the transaction before network I/O. pollAmount only
 // authorizes the existing immutable order, never a user-provided destination.
 func (s Service) pollAmount(ctx context.Context) (bool, error) {
 	var b bill
 	var id, provider string
 	var attempt int
-	e := s.DB.QueryRowContext(ctx, `UPDATE franchise_orders o SET retry=now()+interval '50 seconds',attempt=attempt+1 WHERE id=(
+	e := s.DB.QueryRowContext(ctx, `UPDATE franchise_orders o SET retry=now()+interval '50 seconds',poll_until=now()+interval '50 seconds',attempt=attempt+1 WHERE id=(
  SELECT id FROM franchise_orders WHERE status='invoiced' AND retry<=now()
  ORDER BY retry LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING service,provider,id,amount,external_id,attempt`).Scan(&id, &provider, &b.ID, &b.Amount, &b.External, &attempt)
 	if e == sql.ErrNoRows {
@@ -247,7 +261,7 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 	if state == "paid" {
 		charge = fmt.Sprintf("%s:%s", provider, b.External)
 	}
-	_, e = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status=$2,detail=$3,checked_at=now(),
+	_, e = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status=$2,detail=$3,checked_at=now(),poll_until=NULL,
  charge=nullif($4,''),paid=CASE WHEN $2='paid' THEN now() END,attempt=CASE WHEN $2='invoiced' THEN attempt ELSE 0 END,
  retry=CASE WHEN $2='invoiced' THEN now()+least(120,10+attempt*3)*interval '1 second' ELSE now() END,
  invoice_url=CASE WHEN $2='invoiced' THEN invoice_url END
@@ -264,6 +278,7 @@ func (s Service) billingLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-cleanup.C:
+			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_key_confirmations WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_login WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_sessions WHERE issued<now()-interval '30 days' OR touched<now()-interval '7 days'`)
 		case <-ticker.C:

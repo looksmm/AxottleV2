@@ -92,6 +92,8 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	users := map[int64]*account{11: &a, 12: &b}
 	writes := map[int64]int{}
 	failSecond := false
+	devicePresent := true
+	rotations := 0
 	remoteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -106,7 +108,26 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		case "/api/users/by-username/" + b.Username:
 			respond(b)
 		case "/api/hwid/devices/11":
-			respond(obj{"total": 1, "devices": []obj{{"userId": 11, "deviceModel": "Планшет", "hwid": "hidden-device"}}})
+			if devicePresent {
+				respond(obj{"total": 1, "devices": []obj{{"userId": 11, "deviceModel": "Планшет", "hwid": "hidden-device"}}})
+			} else {
+				respond(obj{"total": 0, "devices": []obj{}})
+			}
+		case "/api/hwid/devices/delete":
+			var item hwRecord
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&item) != nil || item.UserID != 11 || item.HWID != "hidden-device" || !devicePresent {
+				t.Error("wrong removal")
+			}
+			devicePresent = false
+			respond(obj{})
+		case "/api/users/11/actions/revoke":
+			var opts obj
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&opts) != nil || opts["revokeOnlyPasswords"] != false {
+				t.Error("wrong revoke")
+			}
+			rotations++
+			a.ShortUUID = "replacedkey"
+			respond(a)
 		case "/api/users":
 			var patch struct {
 				ID                int64
@@ -168,6 +189,9 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	run("UPDATE franchise_access SET expires=now()-interval '1 day' WHERE service=$1", id)
 	expired, e := s.accountReply(ctx, pid, id, 45, c)
 	must(e)
+	if !strings.Contains(string(Encode(card.Rows)), "devices:main") || !strings.Contains(string(Encode(card.Rows)), "reissue:wl") {
+		t.Fatal("missing device controls")
+	}
 	if strings.Contains(expired.Text, "shortmain") || !strings.Contains(expired.Text, "истёк") || !strings.Contains(string(Encode(expired.Rows)), "shortmain#renew") {
 		t.Fatal("expired subscription")
 	}
@@ -195,6 +219,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	if _, e = s.identify(ctx, host, wl); e == nil {
 		t.Fatal("wrong squad")
 	}
+	var browserURL string
 	if os.Getenv("AXOTTLE_NATIVE_FRANCHISES") == "1" {
 		store := httptest.NewServer(http.HandlerFunc(s.Store))
 		defer store.Close()
@@ -206,6 +231,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 			}
 		}))
 		defer server.Close()
+		browserURL = server.URL
 		run("DELETE FROM franchise_access WHERE service=$1 AND slot='wl'", id)
 		if out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server.URL, host, code, "single").CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
@@ -234,6 +260,9 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 			t.Fatal("cross-domain key")
 		}
 		must(s.authorize(ctx, &guest, "", q))
+		if e := guest.verifyFunding(snapshot{Keys: map[string]account{"main": a, "wl": b}}, Plan{Squads: []string{primary}}, purchase{Kind: renew}); e != nil {
+			t.Fatal("unaffected extra blocked payment", e)
+		}
 		if !guest.Guest || guest.Chat != 45 || guest.Opened != "main" {
 			t.Fatal("wrong guest")
 		}
@@ -242,7 +271,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		if raw := string(Encode(state)); strings.Contains(raw, "shortwl") || !strings.Contains(raw, "shortmain") {
 			t.Fatal("guest key exposure")
 		}
-		for _, action := range []string{"share", "deleteDevice", "devices", "trial", "history"} {
+		for _, action := range []string{"share", "deleteDevice", "revoke", "devices", "trial", "history"} {
 			v, _ := s.identify(ctx, host, external)
 			if s.authorize(ctx, &v, "", accountRequest{Access: q.Access, Action: action}) == nil {
 				t.Fatalf("allowed %s", action)
@@ -250,8 +279,21 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		}
 		tmp, _ := s.identify(ctx, host, external)
 		must(s.authorize(ctx, &tmp, token, q))
-		if tmp.Guest || tmp.Chat != 45 {
-			t.Fatal("owner downgraded")
+		if !tmp.Guest || tmp.Chat != 45 || tmp.Session != "" {
+			t.Fatal("cookie broadened access")
+		}
+		q.Action = "devices"
+		q.Slot = "wl"
+		if s.authorize(ctx, &tmp, token, q) == nil {
+			t.Fatal("other slot accessible")
+		}
+		q.Slot = "main"
+		must(s.authorize(ctx, &tmp, "", q))
+		view, e := s.accountAction(ctx, tmp, q)
+		must(e)
+		raw := string(Encode(view))
+		if !strings.Contains(raw, "Планшет") || strings.Contains(raw, "hidden-device") || strings.Contains(raw, "Token") || strings.Contains(raw, "Current") {
+			t.Fatal("device view")
 		}
 		share, e := s.share(ctx, o, false)
 		must(e)
@@ -262,6 +304,9 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		must(e)
 		if !tmp.Guest || strings.Contains(string(Encode(state)), "short") {
 			t.Fatal("gift exposed key")
+		}
+		if s.authorize(ctx, &tmp, "", accountRequest{Gift: gift.Gift, Action: "devices", Slot: "main"}) == nil {
+			t.Fatal("gift allowed device access")
 		}
 		_, e = s.share(ctx, o, true)
 		must(e)
@@ -302,6 +347,45 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		must(err)
 		if len(bills) == 0 || bills[0].ID != bill.Order || bills[0].Kind != q.Kind {
 			t.Fatal("missing or wrong payment type in history")
+		}
+		if i == 0 {
+			visit, e := s.identify(ctx, host, external)
+			must(e)
+			must(s.authorize(ctx, &visit, "", accountRequest{Access: keyProof(host, a), Action: "poll", Request: uid()}))
+			out, e := s.history(ctx, visit)
+			must(e)
+			if len(out) != 1 || out[0].URL != bill.URL || out[0].ID == bill.Order {
+				t.Fatal("invoice not restored safely")
+			}
+			gift := visit
+			gift.Gift = uid()
+			hidden, e := s.history(ctx, gift)
+			must(e)
+			if len(hidden) != 0 {
+				t.Fatal("gift saw account history")
+			}
+			changed := q
+			changed.Request = uid()
+			if _, e = s.orderCabinet(ctx, visit, changed, true); !errors.Is(e, errOpenOrder) {
+				t.Fatal("duplicate allowed", e)
+			}
+			if browserURL != "" {
+				if output, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", browserURL, host, "unused", "invoice").CombinedOutput(); err != nil {
+					t.Fatalf("%v %s", err, output)
+				}
+			}
+			run("UPDATE franchise_orders SET checked_at=now()-interval '25 seconds', retry=now()+interval '60 seconds', poll_until=now()+interval '40 seconds' WHERE id=$1", bill.Order)
+			for _, leased := range []bool{true, false} {
+				if !leased {
+					run("UPDATE franchise_orders SET poll_until=NULL WHERE id=$1", bill.Order)
+				}
+				must(s.requestPaymentCheck(ctx, visit))
+				var future bool
+				must(db.QueryRowContext(ctx, "SELECT retry>now() FROM franchise_orders WHERE id=$1", bill.Order).Scan(&future))
+				if future != leased {
+					t.Fatal("bad provider lease")
+				}
+			}
 		}
 		y, e := s.orderCabinet(ctx, o, q, true)
 		must(e)
@@ -352,6 +436,96 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	if len(bills) != 3 {
 		t.Fatal("history")
 	}
+	t.Run("private bot device controls and revocation", func(t *testing.T) {
+		callback := func(from int64, chatType, action string) reply {
+			t.Helper()
+			tx, e := db.BeginTx(ctx, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer tx.Rollback()
+			var event update
+			if e := json.Unmarshal(Encode(obj{"callback_query": obj{"id": "cb", "from": obj{"id": from}, "data": action, "message": obj{"message_id": 51, "chat": obj{"id": 45, "type": chatType}}}}), &event); e != nil {
+				t.Fatal(e)
+			}
+			msg, e := s.process(ctx, tx, id, "testbot", c, event)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return msg
+		}
+		click := func(action string) reply {
+			t.Helper()
+			msg := callback(45, "private", action)
+			if msg.Manage != action || strings.Contains(string(Encode(msg)), "hidden-device") {
+				t.Fatal("invalid device callback")
+			}
+			out, e := s.deviceReply(ctx, pid, id, 1, 45, c, msg.Manage)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if strings.Contains(string(Encode(out)), "hidden-device") {
+				t.Fatal("exposed HWID")
+			}
+			for _, row := range out.Rows {
+				for _, button := range row {
+					if raw, _ := button["callback_data"].(string); len(raw) > 64 {
+						t.Fatal("oversized callback")
+					}
+				}
+			}
+			return out
+		}
+		first := func(menu reply) string { t.Helper(); return menu.Rows[0][0]["callback_data"].(string) }
+		if callback(46, "private", "devices:main").Manage != "" || callback(45, "group", "reissue:main").Manage != "" {
+			t.Fatal("non-owner")
+		}
+		listing := click("devices:main")
+		if !strings.Contains(string(Encode(listing)), "Планшет") {
+			t.Fatal("missing device")
+		}
+		cancel := first(click(first(listing)))
+		click("devices:main")
+		if !strings.Contains(click(cancel).Text, "устарела") {
+			t.Fatal("canceled action")
+		}
+		confirm := first(click(first(listing)))
+		if _, e := s.deviceReply(ctx, pid, id, 1, 46, c, confirm); e == nil {
+			t.Fatal("other chat")
+		}
+		if !strings.Contains(click(strings.Replace(confirm, "main", "wl", 1)).Text, "устарела") {
+			t.Fatal("wrong subscription")
+		}
+		if !strings.Contains(click(confirm).Text, "удалено") || !strings.Contains(click(confirm).Text, "устарела") {
+			t.Fatal("device confirmation or replay")
+		}
+		if !strings.Contains(click("devices:main").Text, "Пока нет") {
+			t.Fatal("device still present")
+		}
+		rotate := first(click("reissue:main"))
+		run("UPDATE franchise_key_confirmations SET expires=now()-interval '1 minute' WHERE service=$1", id)
+		if !strings.Contains(click(rotate).Text, "устарела") {
+			t.Fatal("expired challenge")
+		}
+		rotate = first(click("reissue:main"))
+		old := keyProof(host, a)
+		if !strings.Contains(click(rotate).Text, "replacedkey") || !strings.Contains(click(rotate).Text, "устарела") {
+			t.Fatal("rotation or replay")
+		}
+		if rotations != 1 || b.ShortUUID != "shortwl" {
+			t.Fatal("wrong key changed")
+		}
+		for _, act := range []string{"state", "invoice", "devices", "poll"} {
+			account, _ := s.identify(ctx, host, external)
+			if s.authorize(ctx, &account, token, accountRequest{Action: act, Slot: "main", Access: old}) == nil {
+				t.Fatal("old subscription still valid")
+			}
+		}
+		current, _ := s.identify(ctx, host, external)
+		if e := s.authorize(ctx, &current, "", accountRequest{Action: "state", Access: keyProof(host, a)}); e != nil {
+			t.Fatal(e)
+		}
+	})
 	_, e = s.accountAction(ctx, o, accountRequest{Action: "logoutAll"})
 	must(e)
 	if e = s.session(ctx, &o, token, "state"); e == nil {

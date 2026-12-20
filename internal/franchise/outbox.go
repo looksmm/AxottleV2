@@ -46,12 +46,18 @@ func (s Service) flush(parent context.Context, service string) bool {
 	if err != nil {
 		return false
 	}
-	if msg.Account {
+	if msg.Account || msg.Manage != "" {
 		var c Config
 		if json.Unmarshal(live, &c) != nil {
 			return false
 		}
-		body, e := s.accountReply(ctx, pid, id, msg.Chat, c)
+		var body reply
+		var e error
+		if msg.Manage != "" {
+			body, e = s.deviceReply(ctx, pid, id, epoch, msg.Chat, c, msg.Manage)
+		} else {
+			body, e = s.accountReply(ctx, pid, id, msg.Chat, c)
+		}
 		if e != nil {
 			body = keyboard(message(msg.Chat, "Не удалось проверить подписку. Повторите попытку через минуту."), [][]obj{{c.key("Моя подписка", "account")}, {c.key("Назад", "home")}})
 		}
