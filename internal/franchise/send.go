@@ -98,6 +98,11 @@ func (r reply) request(cached photoSize) (string, obj) {
 	if len(r.Rows) > 0 {
 		body["reply_markup"] = obj{"inline_keyboard": r.Rows}
 	}
+	entities := func(fields obj, name string) {
+		if len(r.Entities) > 0 {
+			fields[name] = r.Entities
+		}
+	}
 	editing := r.Message > 0
 	if editing {
 		body["message_id"] = r.Message
@@ -108,16 +113,21 @@ func (r reply) request(cached photoSize) (string, obj) {
 	}
 	if photo != "" && !(editing && cached.same(r.Current)) {
 		if editing {
-			body["media"] = obj{"type": "photo", "media": photo, "caption": r.Text}
+			media := obj{"type": "photo", "media": photo, "caption": r.Text}
+			entities(media, "caption_entities")
+			body["media"] = media
 			return "editMessageMedia", body
 		}
+		entities(body, "caption_entities")
 		body["photo"], body["caption"] = photo, r.Text
 		return "sendPhoto", body
 	}
 	if editing && r.Current.File != "" {
+		entities(body, "caption_entities")
 		body["caption"] = r.Text
 		return "editMessageCaption", body
 	}
+	entities(body, "entities")
 	body["text"] = r.Text
 	body["link_preview_options"] = obj{"is_disabled": true}
 	if editing {
@@ -159,7 +169,14 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 		}
 	}
 	pattern := decorations(r.Rows)
+	if len(r.Entities) > 0 {
+		pattern += "text:"
+		for _, entity := range r.Entities {
+			pattern += entity.ID + ","
+		}
+	}
 	if time.Now().Before(lane.rejected[pattern]) {
+		r.Entities = nil
 		simpleKeys(r.Rows)
 	}
 	// Every recovery removes one failed optional component. Never fall back
@@ -190,7 +207,12 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 			return nil
 		case errors.Is(err, botpoll.ErrNotEditable) && r.Message > 0:
 			r.Message = 0
-		case errors.Is(err, botpoll.ErrDecorations) && simpleKeys(r.Rows):
+		case errors.Is(err, botpoll.ErrDecorations):
+			keys := simpleKeys(r.Rows)
+			if !keys && len(r.Entities) == 0 {
+				return err
+			}
+			r.Entities = nil
 			if lane.rejected == nil || len(lane.rejected) >= 64 {
 				lane.rejected = make(map[string]time.Time)
 			}

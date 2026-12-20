@@ -112,6 +112,7 @@ type reply struct {
 	Current                   photoSize
 	Text, Image, ImageVersion string
 	Rows                      [][]obj
+	Entities                  []messageEntity `json:",omitempty"`
 	Account                   bool
 	Invoice, Check            obj
 }
@@ -293,7 +294,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	if action == "invite" {
 		refURL := fmt.Sprintf("https://t.me/%s?start=ref_%d", username, chat)
-		return keyboard(message(chat, "Ваша ссылка для приглашения\n"+refURL), [][]obj{{c.url("Поделиться с другом", "share", "https://t.me/share/url?url="+url.QueryEscape(refURL))}, {c.key("Назад", "home")}}), nil
+		msg := message(chat, "")
+		msg.line(c, "invite", "Ваша ссылка для приглашения\n"+refURL)
+		return keyboard(msg, [][]obj{{c.url("Поделиться с другом", "share", "https://t.me/share/url?url="+url.QueryEscape(refURL))}, {c.key("Назад", "home")}}), nil
 	}
 	// Old inline keyboards now refresh the menu and cannot create an invoice.
 	if action == "buy" || strings.HasPrefix(action, "plan:") {
@@ -306,8 +309,10 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		state = "expired"
 	}
 	screen, ok := c.Screens[action]
-	if !ok || action == "home" || action == "start" {
+	home := !ok || action == "home" || action == "start"
+	if home {
 		screen = c.Screens[state]
+		action = state
 	}
 	if screen.Text == "" {
 		screen.Text = "Добро пожаловать в {service}, {name}!"
@@ -320,8 +325,8 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if c.Cabinet != nil && c.Cabinet.MaxDevices > 0 {
 		limit = c.Cabinet.MaxDevices
 	}
-	text := strings.NewReplacer("{name}", from.Name, "{service}", c.Name, "{date}", date, "{max_devices}", strconv.Itoa(limit), "{extra}", c.extraName()).Replace(screen.Text)
-	msg := message(chat, text)
+	fields := strings.NewReplacer("{name}", from.Name, "{service}", c.Name, "{date}", date, "{max_devices}", strconv.Itoa(limit), "{extra}", c.extraName())
+	msg := c.screenMessage(chat, action, screen.Text, fields)
 	if screen.Image != "" {
 		msg.Image = screen.Image
 		msg.ImageVersion = screen.ImageVersion
@@ -371,7 +376,7 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		}
 		rows = append(rows, []obj{c.key("Поддержка", "support")})
 	}
-	if (action == "home" || action == "start" || !ok) && partnerID(c.Business.Partner) == chat {
+	if home && partnerID(c.Business.Partner) == chat {
 		rows = append(rows, []obj{c.key("Кабинет партнёра", "partner")})
 	}
 	return keyboard(msg, s.paymentButtons(ctx, tx, id, chat, c, rows)), nil
@@ -381,12 +386,13 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 	if e != nil {
 		return reply{}, e
 	}
-	text := c.Name
+	msg := message(chat, "")
+	msg.line(c, "info", c.Name)
+	msg.line(c, "id", fmt.Sprintf("ID · %d", chat))
 	var tariff string
 	if s.DB.QueryRowContext(ctx, `SELECT coalesce((SELECT plan->>'Name' FROM franchise_orders WHERE service=$1 AND chat=$2 AND delivered IS NOT NULL AND coalesce(purchase->>'Kind','subscription')='subscription' ORDER BY delivered DESC LIMIT 1),'')`, id, chat).Scan(&tariff) == nil {
-		text += fmt.Sprintf("\nID · %d", chat)
 		if tariff != "" {
-			text += "\nТариф · " + tariff
+			msg.line(c, "plan", "Тариф · "+tariff)
 		}
 	}
 	rows := [][]obj{}
@@ -394,7 +400,7 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 	for _, slot := range []string{"main", "wl"} {
 		var remoteID int64
 		var current bool
-		e = s.DB.QueryRowContext(ctx, "SELECT remote_id,expires>now() FROM franchise_access WHERE service=$1 AND chat=$2 AND slot=$3", id, chat, slot).Scan(&remoteID)
+		e = s.DB.QueryRowContext(ctx, "SELECT remote_id,expires>now() FROM franchise_access WHERE service=$1 AND chat=$2 AND slot=$3", id, chat, slot).Scan(&remoteID, &current)
 		if errors.Is(e, sql.ErrNoRows) {
 			continue
 		}
@@ -416,20 +422,24 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 			title = c.extraName()
 		}
 		state := map[string]string{"ACTIVE": "Активна", "DISABLED": "Отключена", "LIMITED": "Трафик исчерпан", "EXPIRED": "Срок истёк"}[v.Status]
-		text += "\n\n" + title + " · " + state + "\nДо " + v.ExpireAt.In(time.FixedZone("MSK", 10800)).Format("02.01.2006 15:04") + " МСК"
+		msg.Text += "\n"
+		msg.line(c, "link", title)
+		msg.Text += "\n" + link(v, c)
+		msg.line(c, "status", "Статус · "+state)
+		msg.line(c, "expiry", "До "+v.ExpireAt.In(time.FixedZone("MSK", 10800)).Format("02.01.2006 15:04")+" МСК")
 		if v.HWIDDeviceLimit > 0 {
-			text += fmt.Sprintf("\nУстройств · до %d", v.HWIDDeviceLimit)
+			msg.line(c, "devices", fmt.Sprintf("Устройств · до %d", v.HWIDDeviceLimit))
 		}
 		if v.TrafficLimitBytes > 0 && v.UserTraffic != nil {
-			text += fmt.Sprintf("\nОсталось %.2f из %.2f ГБ", float64(max(0, v.TrafficLimitBytes-v.UserTraffic.UsedTrafficBytes))/float64(gib), float64(v.TrafficLimitBytes)/float64(gib))
+			msg.line(c, "traffic", fmt.Sprintf("Осталось %.2f из %.2f ГБ", float64(max(0, v.TrafficLimitBytes-v.UserTraffic.UsedTrafficBytes))/float64(gib), float64(v.TrafficLimitBytes)/float64(gib)))
+		} else if v.TrafficLimitBytes == 0 {
+			msg.line(c, "traffic", "Трафик · безлимит")
 		}
-		text += "\n" + link(v, c)
 		rows = append(rows, []obj{c.url("Открыть · "+title, "open", link(v, c))})
 	}
 	if len(rows) == 0 {
-		text += "\nСрок подписки истёк."
+		msg.line(c, "inactive", "Срок подписки истёк.")
 	}
-	msg := message(chat, text)
 	if pic := c.Screens["account"]; pic.Image != "" {
 		msg.Image = pic.Image
 		msg.ImageVersion = pic.ImageVersion

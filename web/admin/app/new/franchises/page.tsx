@@ -1363,30 +1363,58 @@ function Workspace({ pid }: { pid: string }) {
                   >
                     Добавить кнопку
                   </Button>
-                  <details>
-                    <summary>Общие значки бота</summary>
-                    <div className={s.grid}>
-                      {Object.entries(list.icons)
-                        .filter(([k]) => k !== "servers")
-                        .map(([k, v]) => (
-                          <label key={k}>
-                            {v.Name}
-                            <Input
-                              value={config.Icons[k] || ""}
-                              placeholder={v.Glyph + " " + v.ID}
-                              onChange={(e) =>
-                                update({
-                                  Icons: {
-                                    ...config.Icons,
-                                    [k]: e.target.value,
-                                  },
-                                })
-                              }
-                            />
-                          </label>
-                        ))}
-                    </div>
-                  </details>
+                  {["messages", "buttons"].map((group) => {
+                    const textIcons = group === "messages";
+                    return (
+                      <details key={group}>
+                        <summary>
+                          {textIcons
+                            ? "Эмодзи в сообщениях"
+                            : "Значки на кнопках"}
+                        </summary>
+                        <p>
+                          Укажите ID кастомного эмодзи или обычный значок.
+                          Пустое поле возвращает исходный значок, минус
+                          отключает его.
+                        </p>
+                        {textIcons && (
+                          <p>
+                            В «О сервисе» и «Помощи» строки со ⭐️ в начале
+                            используют значки из шаблона по порядку. В Telegram
+                            оформление зависит от прав бота.
+                          </p>
+                        )}
+                        <div className={s.grid}>
+                          {Object.entries(list.icons)
+                            .filter(
+                              ([k]) =>
+                                k !== "servers" &&
+                                k.startsWith("msg_") === textIcons,
+                            )
+                            .sort(([, a], [, b]) =>
+                              a.Name.localeCompare(b.Name, "ru"),
+                            )
+                            .map(([k, v]) => (
+                              <label key={k}>
+                                {v.Name}
+                                <Input
+                                  value={config.Icons[k] || ""}
+                                  placeholder={v.Glyph + " " + v.ID}
+                                  onChange={(e) =>
+                                    update({
+                                      Icons: {
+                                        ...config.Icons,
+                                        [k]: e.target.value,
+                                      },
+                                    })
+                                  }
+                                />
+                              </label>
+                            ))}
+                        </div>
+                      </details>
+                    );
+                  })}
                 </div>
               </div>
               <div className={s.card}>

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -14,22 +15,40 @@ import (
 type icon struct{ Name, ID, Glyph, Style string }
 
 var icons = map[string]icon{
-	"privacy":   {"Конфиденциальность", "5134434944814155593", "🔐", ""},
-	"agreement": {"Соглашение", "5134572839034160675", "📃", ""},
-	"contact":   {"Написать в поддержку", "5134642413209390485", "💬", ""},
-	"renew":     {"Продлить подписку", "5134483443584861960", "🛒", "success"},
-	"trial":     {"Пробный период", "5134602083466479299", "🎁", "primary"},
-	"account":   {"Моя подписка", "5134263008683362081", "🔑", "primary"},
-	"buy":       {"Купить подписку", "5134483443584861960", "🛒", "success"},
-	"servers":   {"Серверы", "5134175189487060488", "🌐", ""},
-	"invite":    {"Приглашения", "5134245055720067085", "👥", ""},
-	"about":     {"О сервисе", "5134178204554102435", "ℹ️", ""},
-	"support":   {"Поддержка", "5134642413209390485", "💬", ""},
-	"help":      {"Помощь", "5134642413209390485", "💬", ""},
-	"home":      {"Назад", "5134598458514081480", "⬅️", ""},
-	"open":      {"Подключить подписку", "5134484732075051047", "🔗", "primary"},
-	"share":     {"Поделиться", "", "🎁", ""},
-	"plan":      {"Выбор тарифа", "", "", ""},
+	// Message emoji and keyboard icons are independent in the Python catalog.
+	"msg_brand":      {"Название сервиса", "5134310846029104988", "⭐️", ""},
+	"msg_about":      {"О сервисе", "5134178204554102435", "ℹ️", ""},
+	"msg_platforms":  {"Платформы", "5134118513098622450", "📱", ""},
+	"msg_link":       {"Ключ подписки", "5134448482551072071", "🔑", ""},
+	"msg_plan_limit": {"Устройства в тарифе", "5134602766366279491", "💻", ""},
+	"msg_install":    {"Установка", "5134495186025448714", "🔗", ""},
+	"msg_help":       {"Поддержка", "5134642413209390485", "💬", ""},
+	"msg_id":         {"ID клиента", "5134658978898249174", "👤", ""},
+	"msg_info":       {"Информация о подписке", "5134423807963957081", "📋", ""},
+	"msg_plan":       {"Тариф", "5134474814995563968", "🏷️", ""},
+	"msg_status":     {"Статус", "5134178204554102435", "ℹ️", ""},
+	"msg_devices":    {"Лимит устройств", "5134479582409262489", "📱", ""},
+	"msg_expiry":     {"Срок действия", "5134197574856607298", "📅", ""},
+	"msg_traffic":    {"Трафик", "5134431040688883176", "📊", ""},
+	"msg_actions":    {"Действия", "5134239931824080876", "👇", ""},
+	"msg_invite":     {"Приглашение", "5134475154297980647", "🎁", ""},
+	"msg_inactive":   {"Нет подписки", "5134236216677369423", "⏳", ""},
+	"privacy":        {"Конфиденциальность", "5134434944814155593", "🔐", ""},
+	"agreement":      {"Соглашение", "5134572839034160675", "📃", ""},
+	"contact":        {"Написать в поддержку", "5134642413209390485", "💬", ""},
+	"renew":          {"Продлить подписку", "5134483443584861960", "🛒", "success"},
+	"trial":          {"Пробный период", "5134602083466479299", "🎁", "primary"},
+	"account":        {"Моя подписка", "5134263008683362081", "🔑", "primary"},
+	"buy":            {"Купить подписку", "5134483443584861960", "🛒", "success"},
+	"servers":        {"Серверы", "5134175189487060488", "🌐", ""},
+	"invite":         {"Приглашения", "5134245055720067085", "👥", ""},
+	"about":          {"О сервисе", "5134178204554102435", "ℹ️", ""},
+	"support":        {"Поддержка", "5134642413209390485", "💬", ""},
+	"help":           {"Помощь", "5134642413209390485", "💬", ""},
+	"home":           {"Назад", "5134598458514081480", "⬅️", ""},
+	"open":           {"Подключить подписку", "5134484732075051047", "🔗", "primary"},
+	"share":          {"Поделиться", "", "🎁", ""},
+	"plan":           {"Выбор тарифа", "", "", ""},
 }
 var errIcon = errors.New("Укажите один эмодзи или числовой ID значка Telegram до 20 цифр.")
 var customIconRE = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
@@ -66,7 +85,7 @@ func validIcon(v string) bool {
 			flag = !flag
 			join = false
 			base = true
-		case (unicode.Is(unicode.So, r) || r >= 0x2190 && r <= 0x2bff) && r != '\ufffd':
+		case (r == 0x2139 || unicode.Is(unicode.So, r) || r >= 0x2190 && r <= 0x2bff) && r != '\ufffd':
 			if base && !join {
 				return false
 			}
@@ -140,3 +159,70 @@ func simpleKeys(rows [][]obj) bool {
 	return changed
 }
 func ButtonIcons() map[string]icon { return icons }
+
+// Telegram offsets are measured in UTF-16 code units. Build ranges against
+// the final text, including user names, rather than parsing it as HTML.
+type messageEntity struct {
+	Type   string `json:"type"`
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	ID     string `json:"custom_emoji_id"`
+}
+
+func (r *reply) addIcon(c Config, name string) {
+	k := "msg_" + name
+	item := icons[k]
+	id := c.Icons[k]
+	if id == "" {
+		id = item.ID
+	}
+	if id == "-" || id == "" {
+		return
+	}
+	if !customIconRE.MatchString(id) {
+		r.Text += id + " "
+		return
+	}
+	r.Entities = append(r.Entities, messageEntity{
+		Type: "custom_emoji", Offset: len(utf16.Encode([]rune(r.Text))), Length: len(utf16.Encode([]rune(item.Glyph))), ID: id,
+	})
+	r.Text += item.Glyph + " "
+}
+func (r *reply) line(c Config, icon, text string) {
+	if r.Text != "" {
+		r.Text += "\n"
+	}
+	r.addIcon(c, icon)
+	r.Text += text
+}
+
+// The 1.9.0 catalog persisted plain stars in place of custom emoji. Match
+// these markers on the template, before substituting customer-provided text.
+func (c Config) screenMessage(chat int64, screen, text string, fields *strings.Replacer) reply {
+	var names []string
+	switch screen {
+	case "new", "active", "expired":
+		names = []string{"brand", "about", "actions"}
+	case "about":
+		names = []string{"about", "platforms", "link", "plan_limit", "install"}
+	case "help":
+		names = []string{"help"}
+	}
+	r := message(chat, "")
+	for i, line := range strings.Split(text, "\n") {
+		if i > 0 {
+			r.Text += "\n"
+		}
+		if len(names) > 0 {
+			if tail, ok := strings.CutPrefix(line, "⭐️ "); ok {
+				r.addIcon(c, names[0])
+				names = names[1:]
+				line = tail
+			} else if i == 0 && (text == "Добро пожаловать в {service}, {name}!" || text == "Ваша подписка действует до {date}." || text == "Срок подписки закончился {date}.") {
+				r.addIcon(c, names[0])
+			}
+		}
+		r.Text += fields.Replace(line)
+	}
+	return r
+}

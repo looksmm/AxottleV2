@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/looksmm/axottle/internal/botpoll"
 )
@@ -190,10 +191,77 @@ func checkMenus(t *testing.T, s Service, x Record, node, otherID string) {
 	if b := check("editMessageText,editMessageText"); strings.Contains(string(Encode(b)), "icon_custom_emoji_id") {
 		t.Fatal("previously rejected icons retried")
 	}
+	act(115, "account", true)
+	card := check("answerCallbackQuery,editMessageCaption")[1]
+	if !strings.Contains(card["caption"].(string), "Основная подписка") || !strings.Contains(string(Encode(card["caption_entities"])), "5134658978898249174") {
+		t.Fatal("menu did not resolve account with custom emoji")
+	}
+	fail = botpoll.ErrDecorations
+	act(116, "account", false)
+	retry := check("answerCallbackQuery,editMessageText,editMessageText")
+	if retry[1]["entities"] == nil || retry[2]["entities"] != nil || !strings.Contains(retry[2]["text"].(string), "Основная подписка") || !strings.Contains(string(Encode(retry[2]["reply_markup"])), "https://team.example.org/abc") {
+		t.Fatal("emoji fallback lost the account")
+	}
 	fail = context.DeadlineExceeded
-	act(115, "support", false)
+	act(117, "support", false)
 	check("answerCallbackQuery,editMessageText")
 	if s.flush(ctx, x.ID) {
 		t.Fatal("ambiguous response replayed")
+	}
+}
+
+func TestPythonMessageEmoji(t *testing.T) {
+	var defaults struct{ About, Help Screen }
+	if err := json.Unmarshal(Defaults(), &defaults); err != nil {
+		t.Fatal(err)
+	}
+	c := Config{}
+	fields := strings.NewReplacer("{max_devices}", "15", "{name}", "👋 <b>& ⭐️")
+	body := c.screenMessage(7, "about", defaults.About.Text, fields)
+	ids := []string{"5134178204554102435", "5134118513098622450", "5134448482551072071", "5134602766366279491", "5134495186025448714"}
+	if len(body.Entities) != len(ids) {
+		t.Fatal("about template did not keep all custom emoji")
+	}
+	units := utf16.Encode([]rune(body.Text))
+	for i, e := range body.Entities {
+		if e.ID != ids[i] || e.Type != "custom_emoji" || e.Length == 0 || e.Offset+e.Length > len(units) {
+			t.Fatal("custom emoji range", i)
+		}
+		if got := string(utf16.Decode(units[e.Offset : e.Offset+e.Length])); !validIcon(got) {
+			t.Fatalf("invalid emoji %q", got)
+		}
+	}
+	help := c.screenMessage(7, "help", defaults.Help.Text, fields)
+	if len(help.Entities) != 1 || help.Entities[0].ID != "5134642413209390485" {
+		t.Fatal("missing help icon")
+	}
+	for _, op := range []struct {
+		method      string
+		msg         int64
+		image, file string
+	}{
+		{"sendMessage", 0, "", ""}, {"editMessageText", 1, "", ""}, {"sendPhoto", 0, "img", ""}, {"editMessageCaption", 1, "", "file"}, {"editMessageMedia", 1, "img", "file"},
+	} {
+		body.Message, body.Image, body.Current.File = op.msg, op.image, op.file
+		var queued reply
+		if e := json.Unmarshal(Encode(body), &queued); e != nil {
+			t.Fatal(e)
+		}
+		method, data := queued.request(photoSize{})
+		name := "entities"
+		if op.image != "" || op.file != "" {
+			name = "caption_entities"
+		}
+		if method == "editMessageMedia" {
+			data = data["media"].(obj)
+		}
+		if method != op.method || string(Encode(data[name])) != string(Encode(body.Entities)) || data["parse_mode"] != nil {
+			t.Fatal("lost formatting", op.method)
+		}
+	}
+	c.Icons = map[string]string{"msg_brand": "-", "msg_about": "☀️", "msg_actions": "5134474814995563968"}
+	r := c.screenMessage(42, "active", "⭐️ {name}\n⭐️ О сервисе\n⭐️ Действия", fields)
+	if len(r.Entities) != 1 || r.Entities[0].ID != "5134474814995563968" || !strings.HasPrefix(r.Text, "👋 <b>& ⭐️\n☀️ О сервисе") {
+		t.Fatal("custom template override or injection")
 	}
 }

@@ -278,6 +278,11 @@ func TestStoreAndWorker(t *testing.T) {
 	if len(rep.Days) != 90 || rep.Active != 1 || len(rep.Orders) != 1 || rep.Orders[0].Status != "delivered" {
 		t.Fatalf("orders=%+v active=%d", rep.Orders, rep.Active)
 	}
+	var notified bool
+	must(db.QueryRowContext(ctx, "SELECT notice IS NOT NULL FROM franchise_orders WHERE service=$1 AND chat=17", x.ID).Scan(&notified))
+	if !notified {
+		t.Fatal("subscription notice failed despite delivered status")
+	}
 	act(3, "plan:"+hash(string(Encode(plan)))[:16])
 	if invoice != "" {
 		t.Fatal("issued a new Stars invoice")

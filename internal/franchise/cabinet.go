@@ -18,15 +18,15 @@ type keyInfo struct {
 	Limit                   int64
 }
 type billInfo struct {
-	ID, Name, Status, Currency, Provider, URL string
-	Amount                                    int64
-	Created                                   time.Time
-	Expires                                   *time.Time
-	Returned                                  int64
+	ID, Name, Status, Currency, Provider, URL, Kind string
+	Amount                                          int64
+	Created                                         time.Time
+	Expires                                         *time.Time
+	Returned                                        int64
 }
 
 func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
-	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',status,currency,coalesce(provider,''),amount,created_at,
+	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',status,currency,coalesce(provider,''),amount,created_at,coalesce(purchase->>'Kind','subscription'),
  CASE WHEN status='invoiced' AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
  (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id)
  FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY created_at DESC LIMIT 50`, o.Service, o.Chat, o.Guest, o.digestOf(o.Request))
@@ -37,7 +37,7 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 	bills := []billInfo{}
 	for rows.Next() {
 		var v billInfo
-		if rows.Scan(&v.ID, &v.Name, &v.Status, &v.Currency, &v.Provider, &v.Amount, &v.Created, &v.URL, &v.Expires, &v.Returned) != nil {
+		if rows.Scan(&v.ID, &v.Name, &v.Status, &v.Currency, &v.Provider, &v.Amount, &v.Created, &v.Kind, &v.URL, &v.Expires, &v.Returned) != nil {
 			return nil, ErrUnavailable
 		}
 		if !goodURL(v.URL) {

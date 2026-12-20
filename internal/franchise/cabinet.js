@@ -54,11 +54,12 @@
   const requestKey = "last-checkout";
   let request = sessionStorage.getItem(requestKey) || "",
     initial = true;
+  const extra = () => data.Keys.find((k) => k.Slot === "wl");
   const trafficReady = () =>
     active(main()) &&
     data.HasExtra &&
     data.Options.Packs?.length &&
-    (!current() || (active(current()) && current().Limit));
+    (!extra() || (active(extra()) && extra().Limit));
   const titleExtra = () => data.Options.ExtraName || "Белые списки";
   let data = null,
     slot = "main",
@@ -168,7 +169,11 @@
       hero(branding.title) +
       `<div class="compact"><section class="card"><h2>Вход через Telegram</h2><p>Откройте бота, нажмите «Запустить» и скопируйте код. Если бот уже открыт, отправьте /login.</p>${href("https://t.me/" + encodeURIComponent(branding.bot) + "?start=cabinet", "Получить код в Telegram", "primary")}<form id="login"><label>Одноразовый код<input name="code" required autocomplete="one-time-code" maxlength="24" placeholder="Из сообщения бота"></label><button class="soft">Войти</button></form><small>Код действует 5 минут. Ссылку подписки вводить не нужно.</small></section></div>`;
   }
+  // Tariffs and packages always own their respective key tabs. Devices are
+  // an add-on for both keys and return to the tab they were opened from.
   function setMode(k) {
+    if (k === "subscription") slot = "main";
+    if (k === "traffic") slot = "wl";
     kind = k;
     idx = 0;
     qty = k === "devices" ? 1 : 0;
@@ -228,10 +233,18 @@
     if (!methods().some((m) => m.ID === method))
       method = methods()[0]?.ID || "";
     const open = data.Orders.find(pending);
-    if (open)
+    if (open) {
+      const caption =
+        open.Kind === "traffic"
+          ? "Пакет трафика"
+          : open.Kind === "devices"
+            ? "Дополнительные устройства"
+            : "Подписка";
+      const head = `<h2>${caption}</h2><b>${esc(open.Name)}</b>`;
       return data.Guest
-        ? `<h2>${esc(open.Name)}</h2><p>${esc(states[open.Status])}</p>${open.URL ? href(open.URL, "Вернуться к оплате", "primary") : ""}`
-        : `<h2>${esc(open.Name)}</h2><p>${esc(states[open.Status])}</p>${btn("history", "Открыть платежи", "primary")}`;
+        ? `${head}<p>${esc(states[open.Status])}</p>${open.URL ? href(open.URL, "Вернуться к оплате", "primary") : ""}`
+        : `${head}<p>${esc(states[open.Status])}</p>${btn("history", "Открыть платежи", "primary")}`;
+    }
     const trial = data.Trial
       ? `<p>Пробный период · ${data.Trial.Days} дн. · устройств до ${data.Trial.Devices}${data.Trial.Extra ? " · " + esc(data.Options.ExtraName || "Второй ключ") + " " + (data.Trial.GB ? data.Trial.GB + " ГБ" : "без лимита") : ""}</p>${btn("trial", "Попробовать бесплатно", "soft")}`
       : "";
@@ -247,16 +260,27 @@
           ? "Купить трафик"
           : "Подключить трафик"
         : "Добавить устройства";
-    const back = !plans ? btn("renew", "К тарифам", "link") : "";
+    const back =
+      plans || (kind === "devices" && slot === "wl")
+        ? main() && data.HasExtra
+          ? btn("traffic", "К трафику", "link")
+          : ""
+        : btn("renew", "К тарифам", "link");
+    const header = `<div class="head"><h2>${title}</h2>${back}</div>`;
     if (main()?.Status === "DISABLED" || current()?.Status === "DISABLED")
-      return "<h2>Доступ приостановлен</h2><p>Обратитесь в поддержку.</p>";
+      return header + "<p>Доступ приостановлен. Обратитесь в поддержку.</p>";
+    if (packs && !trafficReady())
+      return (
+        header +
+        `<p>${!active(main()) ? "Сначала продлите основную подписку." : !data.Options.Packs?.length ? "Пакеты трафика пока недоступны." : !active(extra()) ? "Срок дополнительной подписки истёк. Выберите тариф с трафиком." : "У этой подписки безлимитный трафик."}</p>`
+      );
     if (!methods().length || (!item && kind !== "devices"))
       return (
         trial +
-        "<p>Для этой покупки пока нет доступных способов оплаты.</p>" +
-        back
+        header +
+        "<p>Для этой покупки пока нет доступных способов оплаты.</p>"
       );
-    let html = trial + `<div class="head"><h2>${title}</h2>${back}</div>`;
+    let html = trial + header;
     if (plans || packs) {
       html += `<div class="pick">${options()
         .map((p, i) =>
@@ -287,9 +311,12 @@
     if (data.Site.Promos && (plans || data.Options.DiscountExtras))
       html += `<label>Промокод<input name="promo" maxlength="100" value="${esc(promo)}" placeholder="Если есть"></label>`;
     const total = plans
-      ? "Проверить заказ"
-      : "Проверить заказ · " +
-        money(packs ? item.Kopecks : qty * data.Options.SeatPrice);
+      ? main()
+        ? "Проверить продление"
+        : "Проверить тариф"
+      : packs
+        ? "Проверить пакет · " + item.GB + " ГБ"
+        : "Проверить места · " + money(qty * data.Options.SeatPrice);
     return (
       html +
       `<div class="rule"></div><label>Способ оплаты<select id="method">${methods()
@@ -370,13 +397,20 @@
   async function load(touch = false) {
     const v = await api(touch ? "refresh" : "state");
     data = v;
-    if (initial)
-      slot = location.hash === "#renew" ? "main" : v.Opened || "main";
-    if (!current() && !(slot === "wl" && data.HasExtra))
-      slot = data.Keys[0]?.Slot || "main";
-    setMode(slot === "wl" && trafficReady() ? "traffic" : "subscription");
+    const target = initial
+      ? location.hash === "#renew"
+        ? "main"
+        : location.hash === "#traffic"
+          ? "wl"
+          : v.Opened
+      : slot;
+    setMode(
+      target === "wl" && data.HasExtra && (main() || extra())
+        ? "traffic"
+        : "subscription",
+    );
     view();
-    if (initial && location.hash === "#renew")
+    if (initial && ["#renew", "#traffic"].includes(location.hash))
       requestAnimationFrame(() =>
         el(".payment")?.scrollIntoView({ block: "start" }),
       );
@@ -425,13 +459,21 @@
     order = { ...q, Amount: result.Amount };
     const desc =
       kind === "subscription"
-        ? esc(p.Name) + " · " + p.Days + " дн."
+        ? "Основная подписка · " +
+          esc(p.Name) +
+          (p.Name.startsWith(p.Days + " ") ? "" : " · " + p.Days + " дн.")
         : kind === "traffic"
           ? esc(titleExtra()) + " · +" + q.GB + " ГБ"
           : "Места для устройств";
     show(
-      "Проверьте заказ",
-      `<b>${desc}</b>${kind === "subscription" ? '<p class="hint">' + esc(p.Description) + "</p><p>До " + date(result.Until) + " · устройств на ключ " + (p.Devices + qty + data.ExtraSeats) + "</p>" : ""}${qty ? "<p>Дополнительные места · " + qty + "</p>" : ""}<p>${esc(methods().find((m) => m.ID === method).Name)}</p>${result.Gross > result.Amount ? "<p>Скидка " + money(result.Gross - result.Amount) + "</p>" : ""}${btn("invoice", "Оплатить " + money(result.Amount), "primary")}`,
+      q.Kind === "traffic"
+        ? "Покупка трафика"
+        : q.Kind === "devices"
+          ? "Дополнительные устройства"
+          : main()
+            ? "Продление подписки"
+            : "Покупка подписки",
+      `<b>${desc}</b>${q.Kind === "traffic" ? "<p>Срок подписки останется прежним.</p>" : ""}${kind === "subscription" ? '<p class="hint">' + esc(p.Description) + "</p><p>До " + date(result.Until) + " · устройств на ключ " + (p.Devices + qty + data.ExtraSeats) + "</p>" : ""}${qty ? "<p>Дополнительные места · " + qty + "</p>" : ""}<p>${esc(methods().find((m) => m.ID === method).Name)}</p>${result.Gross > result.Amount ? "<p>Скидка " + money(result.Gross - result.Amount) + "</p>" : ""}${btn("invoice", "Оплатить " + money(result.Amount), "primary")}`,
       "quote",
     );
   }
@@ -488,9 +530,7 @@
         historyView();
         return;
       case "slot":
-        slot = v;
-
-        setMode(v === "wl" && trafficReady() ? "traffic" : "subscription");
+        setMode(v === "wl" ? "traffic" : "subscription");
         break;
       case "seats":
         setMode("devices");
@@ -499,7 +539,11 @@
         );
         break;
       case "renew":
-        setMode("subscription");
+      case "traffic":
+        setMode(a === "traffic" ? "traffic" : "subscription");
+        requestAnimationFrame(() =>
+          el(".payment")?.scrollIntoView({ block: "nearest" }),
+        );
         break;
       case "pick":
         idx = Number(v);

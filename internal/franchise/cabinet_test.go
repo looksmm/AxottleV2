@@ -160,6 +160,18 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	testEdge(t, s, id, host)
 	run("INSERT INTO franchise_clients(service,chat) VALUES($1,45),($1,46)", id)
 	run("INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,45,'main',11,$2),($1,45,'wl',12,$2)", id, start)
+	card, e := s.accountReply(ctx, pid, id, 45, c)
+	must(e)
+	if !strings.Contains(card.Text, "shortmain") || !strings.Contains(card.Text, "shortwl") || !strings.Contains(card.Text, "Мобильная сеть") || !strings.Contains(string(Encode(card.Rows)), "shortmain#renew") {
+		t.Fatal("incomplete account card")
+	}
+	run("UPDATE franchise_access SET expires=now()-interval '1 day' WHERE service=$1", id)
+	expired, e := s.accountReply(ctx, pid, id, 45, c)
+	must(e)
+	if strings.Contains(expired.Text, "shortmain") || !strings.Contains(expired.Text, "истёк") || !strings.Contains(string(Encode(expired.Rows)), "shortmain#renew") {
+		t.Fatal("expired subscription")
+	}
+	run("UPDATE franchise_access SET expires=$2 WHERE service=$1", id, start)
 	key := uid()
 	must(vault.Put(ctx, merchantKey(id, "cardlink"), "franchise_billing", []byte(key), nil))
 	run("INSERT INTO franchise_merchants(service,provider,shop,token_digest,enabled) VALUES($1,'cardlink',$2,$3,true)", id, id, hash(key))
@@ -286,6 +298,11 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		x, e := s.orderCabinet(ctx, o, q, true)
 		must(e)
 		bill := x.(checkout)
+		bills, err := s.history(ctx, o)
+		must(err)
+		if len(bills) == 0 || bills[0].ID != bill.Order || bills[0].Kind != q.Kind {
+			t.Fatal("missing or wrong payment type in history")
+		}
 		y, e := s.orderCabinet(ctx, o, q, true)
 		must(e)
 		if bill.Order != y.(checkout).Order || calls != i+1 {
