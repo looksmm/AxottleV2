@@ -8,3 +8,4 @@ __pycache__/
 !/internal/coreui/static/.gitkeep
 /internal/subpage/horizon/web/node_modules/
 /bin/
+/scripts/browser/node_modules/

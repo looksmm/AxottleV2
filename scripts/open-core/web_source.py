@@ -24,25 +24,27 @@ def module_source(root):
             f"{MODULE} {version} {module['Sum']}" not in lock or
             f"{MODULE} {version}/go.mod {module['GoModSum']}" not in lock):
         raise ValueError('Missing or inconsistent web module checksums')
+    # Check extracted files too, before executing any code from the UI.
+    subprocess.run(['go', 'mod', 'verify'], cwd=root, env=env, check=True,
+                   stdout=subprocess.DEVNULL)
     return Path(module['Dir'])
 
 
 def source_digest(ui):
     digest = hashlib.sha256()
-    ignored = {'node_modules', '.next', 'out', 'generated', '_assets'}
+    generated_dirs = {'node_modules', '.next', 'out', 'lib/generated', 'public/_assets'}
     sources = []
     for directory, directories, filenames in os.walk(ui):
-        directories[:] = [name for name in directories if name not in ignored]
         root = Path(directory)
-        for name in directories:
+        for name in directories + filenames:
             if (root / name).is_symlink():
                 raise ValueError('UI source symlinks are not allowed.')
+        directories[:] = [name for name in directories
+                          if (root / name).relative_to(ui).as_posix() not in generated_dirs]
         for name in filenames:
-            if name in ignored or name in {'next-env.d.ts', 'tsconfig.tsbuildinfo'}:
+            if root == ui and name in {'next-env.d.ts', 'tsconfig.tsbuildinfo'}:
                 continue
             file = root / name
-            if file.is_symlink():
-                raise ValueError('UI source symlinks are not allowed.')
             if file.is_file():
                 sources.append(file)
     for file in sorted(sources):

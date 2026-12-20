@@ -38,3 +38,24 @@ class WebSourceTest(unittest.TestCase):
         (self.root / 'web').symlink_to(self.source)
         with self.assertRaises(ValueError):
             prepare_web(self.root)
+
+    def test_build_paths_cannot_redirect_writes(self):
+        ui = prepare_web(self.root)
+        for name in ('node_modules', '.next', 'out', 'lib/generated', 'public/_assets', 'next-env.d.ts'):
+            with self.subTest(path=name):
+                link = ui / name
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(self.source if name != 'next-env.d.ts' else self.source / 'package.json')
+                with self.assertRaisesRegex(ValueError, 'symlinks'):
+                    prepare_web(self.root)
+                link.unlink()
+
+    def test_unrelated_generated_directory_is_preserved(self):
+        ui = prepare_web(self.root)
+        local = ui / 'src/generated/notes'
+        local.parent.mkdir(parents=True)
+        local.write_text('local')
+        (self.source / 'package.json').write_text('v2')
+        with self.assertRaisesRegex(ValueError, 'Local web/admin changes'):
+            prepare_web(self.root)
+        self.assertEqual(local.read_text(), 'local')

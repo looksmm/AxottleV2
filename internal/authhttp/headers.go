@@ -3,8 +3,8 @@ package authhttp
 import "net/http"
 
 // SecurityHeaders applies to the public entry point, including static UI and
-// error responses. Next's static export uses inline hydration scripts; keep
-// that allowance explicit until the exporter can supply per-page CSP hashes.
+// error responses. Legacy pages use inline scripts. The embedded panel
+// adds a restrictive script-src policy with hashes for each HTML document.
 func SecurityHeaders(w http.ResponseWriter, secure bool) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")

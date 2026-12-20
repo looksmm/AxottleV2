@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/looksmm/AxottleV2/internal/authhttp"
+	"github.com/looksmm/AxottleV2/internal/coreui"
 	"github.com/looksmm/AxottleV2/internal/flowtools"
 	"github.com/looksmm/AxottleV2/internal/franchise"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
@@ -20,13 +21,19 @@ import (
 func TestPanelBrowser(t *testing.T) {
 	dir := os.Getenv("AXOTTLE_PANEL_FIXTURE")
 	if dir == "" {
-		t.Skip("set AXOTTLE_PANEL_FIXTURE to the prepared export")
+		t.Skip("set AXOTTLE_PANEL_FIXTURE to embedded or the path to a prepared export")
 	}
-	h := newStaticUIHandler(dir)
-	if h == nil {
-		t.Fatal("missing export")
+	var h http.Handler
+	if dir == "embedded" {
+		h = coreui.Handler()
+	} else {
+		export := newStaticUIHandler(dir)
+		if export == nil {
+			t.Fatal("missing export")
+		}
+		export.geoDirect = true
+		h = export
 	}
-	h.geoDirect = true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authhttp.SecurityHeaders(w, false)
 		if franchise.Asset(w, r) || geoassets.AdminAsset(w, r) || statuspage.AdminAsset(w, r) || subpage.Asset(w, r) {
@@ -42,7 +49,7 @@ func TestPanelBrowser(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	cmd := exec.CommandContext(t.Context(), "node", "panel_browser.cjs", srv.URL)
+	cmd := exec.CommandContext(t.Context(), "node", "../../scripts/browser/panel.cjs", srv.URL)
 	if raw, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("%v\n%s", err, raw)
 	} else {

@@ -234,7 +234,12 @@ const fixtures = {
       errors.push(e.message);
       console.error(e.message, e.stack?.slice(0, 450));
     });
-    page.setDefaultTimeout(3500);
+    page.on('console', message => {
+      if (message.type() === 'error' && /Content Security Policy/i.test(message.text())) {
+        errors.push(message.text().slice(0, 240));
+      }
+    });
+    page.setDefaultTimeout(5000);
     await page.context().addCookies([{ url: base, name: 'axo_authed', value: '1' }]);
     await page.addInitScript(() => {
       if (window !== window.top) return;
@@ -301,6 +306,46 @@ const fixtures = {
         });
     }
     const nativeFranchises = process.env.AXOTTLE_NATIVE_FRANCHISES === '1';
+    // Current exports load page-specific modules instead of the legacy global
+    // Flow script. Exercise actual React hydration and the page-level CSP.
+    if (process.env.AXOTTLE_PANEL_FIXTURE === 'embedded') {
+      fixtures['/api/v1/core/presentation'] = {
+        name: 'AxottleV2', language: 'ru', timezone: 'UTC', workspace_tools: 'enabled',
+      };
+      for (const [route, selector] of [
+        ['login', '#username'],
+        ['setup', '[role=dialog]'],
+        ['new/statuspage', 'axottle-statuspage[data-project="p"]'],
+        ['new/subscription-page', 'axottle-subpage[data-project="p"]'],
+        ['new/franchises', '[data-franchises]'],
+        ['new/nodes', '.core-shell'],
+      ]) {
+        fixtures['/api/v1/setup/status'].setup_complete = route !== 'setup';
+        const response = await page.goto(base + '/' + route);
+        assert.equal(response.status(), 200, route);
+        const policies = await response.headerValues('content-security-policy');
+        assert(policies.some(policy => /script-src 'self' 'sha256-/.test(policy) &&
+          !policy.split('script-src ')[1].split(';')[0].includes("'unsafe-inline'")), route);
+        await page.locator(selector).first().waitFor();
+        if (route === 'login') {
+          await btn('Switch to English').click();
+          await page.getByText('Sign in to AxottleV2').waitFor();
+          await btn('Переключить на русский').click();
+        } else if (route === 'new/statuspage' || route === 'new/subscription-page') {
+          await page.waitForFunction(tag => !!customElements.get(tag), selector.split('[')[0]);
+        } else if (route === 'new/nodes') {
+          await btn('Добавить ноду').click();
+          await modal.waitFor();
+        }
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.evaluate(() => document.fonts.ready);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), route);
+        await page.setViewportSize({ width: 1440, height: 960 });
+        assert.deepEqual(errors, [], route + ' script errors');
+      }
+      assert.deepEqual(writes, []);
+      return;
+    }
     for (const [route, tag] of nativeFranchises
       ? [['franchises', '[data-franchises]']]
       : [

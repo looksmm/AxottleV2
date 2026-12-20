@@ -5,7 +5,7 @@ VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
 
-.PHONY: build web test check linux linux-amd64 linux-arm64
+.PHONY: build web test check browser linux linux-amd64 linux-arm64
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
@@ -20,7 +20,12 @@ test: web
 	npm --prefix web/admin test
 	go test -mod=readonly ./...
 	go -C cmd/axottle-reality-probe test -mod=readonly ./...
-	go test -mod=readonly -race ./internal/auth ./internal/authhttp ./internal/coreapi ./internal/coreui
+	go test -mod=readonly -race ./internal/auth ./internal/authhttp ./internal/coreapi ./internal/coreui ./internal/staticui
+
+browser: web
+	npm --prefix scripts/browser ci --ignore-scripts --no-fund --no-audit
+	scripts/browser/node_modules/.bin/playwright install --only-shell chromium
+	AXOTTLE_PANEL_FIXTURE=embedded go test -mod=readonly -count=1 -run '^TestPanelBrowser$$' -v ./internal/core
 
 check: test build
 	go mod verify

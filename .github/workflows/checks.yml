@@ -45,8 +45,10 @@ jobs:
         with:
           node-version-file: web/admin/.nvmrc
           cache: npm
-          cache-dependency-path: web/admin/package-lock.json
+          cache-dependency-path: |
+            web/admin/package-lock.json
+            scripts/browser/package-lock.json
       - name: Build components and run checks with disposable PostgreSQL
         env:
           TEST_DATABASE_URL: postgres://postgres:local_test_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/axottle_test?sslmode=disable
-        run: make check
+        run: make check browser
