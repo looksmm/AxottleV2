@@ -59,9 +59,11 @@ func Asset(w http.ResponseWriter, r *http.Request) bool {
 	}
 	switch r.URL.Path {
 	case "/axottle-assets/franchise-preview.html":
+		// Only this sample page can be framed by the same panel. It contains no account data.
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: https:; font-src data:; form-action 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: https:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
 		w.Write([]byte(horizon.FranchisePage(horizon.Subscriber{Preview: true})))
 	case "/axottle-assets/franchises.js":
 		serveEditor(w, r)

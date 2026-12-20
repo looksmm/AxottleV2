@@ -4,9 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/looksmm/axottle/internal/authhttp"
+	"github.com/looksmm/axottle/internal/franchise"
 )
 
 func TestInternalPathVariantsNeverReachApplication(t *testing.T) {
@@ -43,5 +47,22 @@ func TestReadinessCoalescesConcurrentRequests(t *testing.T) {
 	wg.Wait()
 	if calls.Load() != 1 {
 		t.Fatalf("readiness probes=%d", calls.Load())
+	}
+}
+
+func TestOnlyFranchiseSampleCanBeFramedByPanel(t *testing.T) {
+	for _, tc := range []struct{ path, frames, ancestors string }{
+		{"/axottle-assets/franchise-preview.html", "SAMEORIGIN", "'self'"},
+		{"/axottle-assets/franchises.js", "DENY", "'none'"},
+		{"/assets/franchise/horizon.js", "DENY", "'none'"},
+	} {
+		w := httptest.NewRecorder()
+		authhttp.SecurityHeaders(w, true)
+		if !franchise.Asset(w, httptest.NewRequest(http.MethodGet, tc.path, nil)) {
+			t.Fatal("missing asset", tc.path)
+		}
+		if w.Header().Get("X-Frame-Options") != tc.frames || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors "+tc.ancestors) {
+			t.Error("unexpected frame policy", tc.path)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/looksmm/axottle/internal/authhttp"
 	"github.com/looksmm/axottle/internal/flowtools"
 	"github.com/looksmm/axottle/internal/franchise"
 	"github.com/looksmm/axottle/internal/geoassets"
@@ -27,6 +28,7 @@ func TestPanelBrowser(t *testing.T) {
 	}
 	h.geoDirect = true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authhttp.SecurityHeaders(w, false)
 		if franchise.Asset(w, r) || geoassets.AdminAsset(w, r) || statuspage.AdminAsset(w, r) || subpage.Asset(w, r) {
 			return
 		}
