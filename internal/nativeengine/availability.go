@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/availability"
@@ -30,20 +32,159 @@ func (a *APIPlane) independentAvailability(ctx context.Context, pid, id string) 
 	if err != nil {
 		return n, err
 	}
+	if relay {
+		// This is a former bridge. Its old listener is not an HTTPS target.
+		n.Relay = &availability.RelayCheck{}
+	}
 	var saved availability.State
 	n.State.Sources = map[string]availability.Reading{}
 	n.State.Signal.Status = "unknown"
 	if json.Unmarshal(raw, &saved) == nil && saved.Project == pid && saved.Target == n.Target {
 		for key, r := range saved.Sources {
-			if key == "xray" || (key == "core" && !relay && saved.Relay == nil) {
-				if time.Since(time.Unix(r.At, 0)) > 3*time.Minute {
-					r.Stale = true
-				}
+			if key == "xray" || (key == "core" && !relay && saved.Relay == nil && !strings.HasPrefix(r.Revision, "relay:")) {
 				n.State.Sources[key] = r
 			}
 		}
+	} else {
+		n.Updated = time.Time{}
 	}
 	return n, nil
+}
+
+// Report eligible sources, not the current worker batch. The worker rotates
+// batches and skips recently checked targets. Only the target needs a valid
+// public endpoint. A source may have no public domain of its own.
+func availabilityPeerIDs(n availability.Node, list []availability.Node, p healthpolicy.Policy, independent bool) []string {
+	ids := []string{}
+	if independent || !p.Scheduler || !p.Peers || n.Paused || n.Relay != nil || !n.Valid() {
+		return ids
+	}
+	for _, peer := range list {
+		if !peer.Paused && peer.Relay == nil && peer.Agent != "" && peer.Live && peer.Capable &&
+			peer.ID != n.ID && peer.IP != n.IP {
+			ids = append(ids, peer.ID)
+		}
+	}
+	return ids
+}
+
+func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time, peers map[string]string, independent, detail bool) map[string]any {
+	mode := "axottle_managed"
+	supported := n.Valid()
+	var relay map[string]int
+	if independent {
+		mode = "agentless"
+	} else if n.Relay != nil {
+		relay = map[string]int{}
+		if supported {
+			relay["port"] = n.Relay.Port
+		}
+	}
+	var updated *time.Time
+	if n.Updated.Unix() > 0 {
+		updated = &n.Updated
+	}
+	stale := !p.Scheduler || n.Paused || updated == nil || now.Sub(n.Updated) > 3*time.Minute || n.Updated.After(now.Add(time.Minute))
+	// Re-evaluate the saved state without advancing counters or trusting a
+	// cached alarm from a former source, another role or an expired sample.
+	state := n.State
+	state.Sources = maps.Clone(state.Sources)
+	if independent || n.Relay != nil || n.Paused {
+		peers = nil
+	}
+	if n.Relay != nil && !supported {
+		delete(state.Sources, "core")
+	}
+	// Independent snapshots stop receiving worker updates. Keep the existing
+	// three-minute ceiling even when a longer per-probe TTL would apply.
+	archived := map[string]availability.Reading{}
+	for key, r := range state.Sources {
+		if r.Total < 0 || r.OK < 0 || r.OK > r.Total {
+			delete(state.Sources, key)
+		} else if independent && (r.Stale || now.Sub(time.Unix(r.At, 0)) > 3*time.Minute || key == "core" && !p.Front) {
+			r.Stale = true
+			archived[key] = r
+			delete(state.Sources, key)
+		}
+	}
+	state.RefreshReadings(now, p, peers)
+	maps.Copy(state.Sources, archived)
+	if n.Relay != nil && n.Relay.SNI != "" {
+		state.Signal.Title = strings.Replace(state.Signal.Title, " через "+n.Relay.SNI, "", 1)
+	}
+	incidents := []string{}
+	if stale {
+		state.Signal = availability.Signal{Status: "unknown"}
+	}
+	for key, r := range state.Sources {
+		if stale {
+			r.Stale = true
+			state.Sources[key] = r
+		}
+		// Older snapshots can contain a failed sample without confirmation
+		// counters. A read cannot confirm an incident or count another try.
+		if !r.Stale && r.OK < r.Total && state.Signal.Status == "ok" {
+			state.Signal.Status = "pending"
+		}
+		if !r.Stale && r.Total > 0 && r.Alarm {
+			incidents = append(incidents, key)
+			if independent && r.At < state.Signal.Since {
+				state.Signal.Since = r.At
+			}
+		}
+	}
+	slices.Sort(incidents)
+	item := map[string]any{
+		"id": n.ID, "name": n.Name, "host": n.Host, "management_mode": mode, "relay": relay,
+		"has_agent": n.Agent != "", "live": n.Live, "capable": n.Capable, "paused": n.Paused,
+		"supported": supported, "stale": stale, "updated_at": updated, "signal": state.Signal,
+		"incident_sources": incidents,
+	}
+	if detail {
+		item["ip"] = n.IP
+		item["sources"] = state.Sources
+	}
+	return item
+}
+
+// Exclude old peer and relay samples before the 400-event limit and before
+// aggregation. Otherwise a busy agent can hide every independent sample.
+func (a *APIPlane) independentHistory(ctx context.Context, pid string, n availability.Node, days int) ([]availability.Event, []availability.Bucket, error) {
+	const paths = ` FROM axottle_path_history WHERE project_id=$1 AND node_id=$2
+		AND (source='xray' OR (source='core' AND $3 AND coalesce(reading->>'revision','') NOT LIKE 'relay:%')) `
+	events := []availability.Event{}
+	daily := []availability.Bucket{}
+	rows, err := a.db.QueryContext(ctx, `SELECT source,reading`+paths+`ORDER BY ts DESC,source LIMIT 400`, pid, n.ID, n.Relay == nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var event availability.Event
+		var raw []byte
+		if rows.Scan(&event.Source, &raw) != nil || json.Unmarshal(raw, &event.Reading) != nil {
+			return nil, nil, errors.New("invalid independent history")
+		}
+		events = append(events, event)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	rows, err = a.db.QueryContext(ctx, `SELECT ts/86400,source,sum((reading->>'ok')::int),sum((reading->>'total')::int)`+paths+
+		`AND ts>=(extract(epoch from now())::bigint/86400-$4::bigint+1)*86400 GROUP BY 1,2 ORDER BY 1,2`,
+		pid, n.ID, n.Relay == nil, days)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bucket availability.Bucket
+		if err = rows.Scan(&bucket.Day, &bucket.Source, &bucket.OK, &bucket.Total); err != nil {
+			return nil, nil, err
+		}
+		daily = append(daily, bucket)
+	}
+	return events, daily, rows.Err()
 }
 
 func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
@@ -90,36 +231,36 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	names := map[string]string{}
+	peers := map[string]string{}
 	for _, n := range list {
 		names[n.ID] = n.Name
+		if !n.Paused && n.Relay == nil && !(independent && n.ID == id) {
+			peers[n.ID] = n.Name
+		}
 	}
 	items := []map[string]any{}
 	for _, n := range list {
 		if id != "" && n.ID != id {
 			continue
 		}
-		stale := !p.Scheduler || n.Paused || now.Sub(n.Updated) > 3*time.Minute
-		item := map[string]any{"id": n.ID, "name": n.Name, "host": n.Host, "has_agent": n.Agent != "", "live": n.Live, "capable": n.Capable, "paused": n.Paused, "supported": n.Valid(), "stale": stale, "signal": n.State.Signal}
+		item := availabilityView(n, p, now, peers, independent, id != "")
 		if id != "" {
-			item["ip"] = n.IP
-			item["sources"] = n.State.Sources
-			events, e := availability.History(ctx, a.db, pid, id)
+			item["peer_ids"] = availabilityPeerIDs(n, list, p, independent)
+			var events []availability.Event
+			var daily []availability.Bucket
+			if independent {
+				events, daily, e = a.independentHistory(ctx, pid, n, p.History)
+			} else {
+				events, e = availability.History(ctx, a.db, pid, id)
+				if e == nil {
+					daily, e = availability.Daily(ctx, a.db, pid, id, p.History)
+				}
+			}
 			if e != nil {
 				storageFailure(w)
 				return
-			}
-			if independent {
-				events = slices.DeleteFunc(events, func(e availability.Event) bool { return e.Source != "xray" && e.Source != "core" })
 			}
 			item["history"] = events
-			daily, e := availability.Daily(ctx, a.db, pid, id, p.History)
-			if e != nil {
-				storageFailure(w)
-				return
-			}
-			if independent {
-				daily = slices.DeleteFunc(daily, func(b availability.Bucket) bool { return b.Source != "xray" && b.Source != "core" })
-			}
 			item["daily"] = daily
 		}
 		items = append(items, item)

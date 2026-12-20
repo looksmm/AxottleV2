@@ -2,6 +2,7 @@
 const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const { protectionScenarios } = require('./protection-scenarios.cjs');
+const { availabilityScenarios } = require('./availability-scenarios.cjs');
 const { eventScenarios } = require('./event-scenarios.cjs');
 const { securityScenarios } = require('./security-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
@@ -302,6 +303,7 @@ const fixtures = {
       merchantPosts = [];
     const nodes = nodeScenarios(page, fixtures, node);
     const protectionChecks = protectionScenarios(page, fixtures, traffic);
+    const availability = availabilityScenarios(page, fixtures);
     const eventChecks = eventScenarios(page, fixtures);
     const securityChecks = securityScenarios(page, fixtures);
     page.on('pageerror', (e) => {
@@ -910,7 +912,6 @@ const fixtures = {
           })),
         },
         '/api/v1/audit-log': { entries: [] },
-        '/api/v1/health/availability': { scheduler: true, peers: true, https: true, nodes: [] },
         '/api/v1/workspace/checklist': {
           steps: [
             { id: 'nodes', done: true },
@@ -943,6 +944,7 @@ const fixtures = {
       });
       fixtures['/api/v1/core/presentation'].flow_archives = 'enabled';
       nodes.prepare();
+      availability.prepare();
       Object.assign(fixtures, {
         '/api/v1/security/readiness': protectionChecks.readiness,
         '/api/v1/abuse/incidents': { items: [] },
@@ -998,6 +1000,7 @@ const fixtures = {
           await securityChecks.checkLayout(label, width);
           await eventChecks.layout(label, selector, width);
           await protectionChecks.layout(label, selector, width);
+          await availability.layout(label, selector, width);
           await capture('design-' + label + '-' + width);
           assert.deepEqual(defects, [], label + ' at ' + width);
           assert.deepEqual(errors, [], label + ' script errors');
@@ -1048,6 +1051,7 @@ const fixtures = {
             throw Error(label + ': ' + (await page.locator('body').innerText()).slice(-320) + ' ' + err);
           });
         await checkWidths(label, selector);
+        if (route === 'health') await availability.list(checkWidths);
         if (route === 'profile') {
           const sessions = page.locator('[data-account-sessions]');
           await sessions.getByText('Другой сеанс', { exact: true }).waitFor();
@@ -1067,6 +1071,7 @@ const fixtures = {
           for (const name of ['Health', 'Anti Abuse', 'Probe-провайдеры', 'Telegram', 'Вход']) {
             await page.getByRole('tab', { name, exact: true }).click();
             await checkWidths('settings-' + name);
+            if (name === 'Health') await availability.policy(checkWidths);
           }
           await page.getByRole('tab', { name: 'Обновления' }).click();
           const saved = fixtures['/api/v1/panel/version'];
@@ -1100,6 +1105,7 @@ const fixtures = {
         if (route === 'nodes/wl') {
           const key = '/api/v1/nodes/wl';
           await nodes.checkDetail(key, navigate, checkWidths);
+          await availability.independent(checkWidths);
           fixtures[key] = { ...node, management_mode: 'axottle_managed', agent_status: 'offline' };
           fixtures[key + '/recipes/latest'] = {
             recipe: {
@@ -1139,6 +1145,7 @@ const fixtures = {
             await btn('Все разделы').click();
             await modal.getByRole('button', { name: title, exact: true }).click();
             await page.getByRole('tab', { name: title, selected: true, exact: true }).waitFor();
+            if (tab === 'monitoring') await page.locator('.av-target[data-mode=axottle_managed]').waitFor();
             await checkWidths('node-' + tab);
           }
         }
