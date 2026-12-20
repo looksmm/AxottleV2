@@ -200,6 +200,10 @@ func (n *nodeRemoval) checkUse(ctx context.Context, tx *sql.Tx, project string) 
 	return nil
 }
 
+const cancelRemovedTasks = `UPDATE agent_tasks t SET status='canceled',finished_at=now(),
+ updated_at=now(),lease_expires_at=NULL,error_message='Нода удалена из панели. Задача отменена.'
+ WHERE t.status IN ('pending','leased','running') AND t.finished_at IS NULL`
+
 func (n *nodeRemoval) stage(ctx context.Context, tx *sql.Tx, remote bool) error {
 	result, err := tx.ExecContext(ctx, `UPDATE nodes SET status='removed',updated_at=now(),
  remnawave_deleted_at=CASE WHEN $2 THEN now() ELSE remnawave_deleted_at END WHERE id=$1 AND status<>'removed'`, n.ID, remote)
@@ -209,7 +213,7 @@ func (n *nodeRemoval) stage(ctx context.Context, tx *sql.Tx, remote bool) error 
 	for _, q := range []string{
 		`UPDATE agent_enrollment_tokens SET revoked_at=now() WHERE node_id=$1 AND revoked_at IS NULL`,
 		`UPDATE agents SET auth_token_hash='',auth_token_prefix='',status='offline',updated_at=now() WHERE node_id=$1`,
-		`UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now() WHERE node_id=$1 AND status IN ('pending','leased','running')`,
+		cancelRemovedTasks + " AND t.node_id=$1",
 		`DELETE FROM core_tcp_relays WHERE node_id=$1 AND state='pending'`,
 	} {
 		if _, err = tx.ExecContext(ctx, q, n.ID); err != nil {

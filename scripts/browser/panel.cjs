@@ -161,6 +161,8 @@ const fixtures = {
     assign: true,
     profile: { name: 'Demo', domain_strategy: 'IPIfNonMatch' },
     policy: { tag: 'inline' },
+    settings: { routes_enabled: true, routes: {}, groups: [] },
+    available: [],
     routing: { allowed: true, connections: [] },
     recommended: {},
   },
@@ -317,11 +319,20 @@ const fixtures = {
       sessionStorage.setItem('axo.workspace', 'p');
     });
     let unavailable = '';
+    let revocations = 0;
     await page.route('**/*', async (r) => {
       const u = new URL(r.request().url()),
         k = u.pathname;
       if (u.origin !== base) return r.abort();
       if (!k.startsWith('/api/')) return r.continue();
+      if (k === '/api/v1/auth/sessions/others' && r.request().method() === 'DELETE') {
+        const list = fixtures['/api/v1/auth/sessions'];
+        assert.equal(list.items.length, 2);
+        list.items = list.items.filter(s => s.current);
+        list.total = 1;
+        revocations++;
+        return r.fulfill({ json: { revoked: 1 } });
+      }
       if (k === unavailable)
         return r.fulfill({ status: 503, json: { error: 'Сервис временно недоступен' } });
       if (k === '/api/v1/panel/security' && r.request().method() === 'PATCH') {
@@ -791,6 +802,270 @@ const fixtures = {
         );
         await page.setViewportSize({ width: 1440, height: 960 });
         assert.deepEqual(errors, [], route + ' script errors');
+      }
+      // Exercise the real Next exports. All responses are local, including
+      // optional features which the server can hide for individual projects.
+      Object.assign(fixtures, {
+        '/api/v1/auth/accounts': { accounts: [op] },
+        '/api/v1/auth/permissions': { groups: [] },
+        '/api/v1/auth/totp': { enabled: false },
+        '/api/v1/auth/sessions': {
+          total: 2,
+          items: [true, false].map((current) => ({
+            current, started_at: '2026-03-10T09:00:00Z', expires_at: '2026-03-17T09:00:00Z',
+          })),
+        },
+        '/api/v1/audit-log': { entries: [] },
+        '/api/v1/health/availability': { scheduler: true, peers: true, https: true, nodes: [] },
+        '/api/v1/workspace/checklist': {
+          steps: [
+            { id: 'nodes', done: true },
+            { id: 'flows', done: false },
+          ],
+        },
+        '/api/v1/workspace/telegram': { configured: false, can_manage: true, enabled: false },
+        '/api/v1/workspace/keys': { keys: [] },
+        '/api/v1/workspace/archives': { archives: [], can_create: true, can_restore: true },
+        '/api/v1/workspace/fleet': { nodes: [], history: [], ready: true },
+        '/api/v1/remnawave/connections': { connections: [], can_manage: true },
+        '/api/v1/agent/update-rollouts': { items: [], candidates: {} },
+        '/api/v1/connection-units': { items: [] },
+        '/api/v1/node-groups': { items: [] },
+        '/api/v1/connection-units/studio': {
+          id: 'studio',
+          project_id: 'p',
+          name: 'North',
+          draft_version_id: 'v1',
+        },
+        '/api/v1/connection-units/studio/graph': { version_id: 'v1', nodes: [], edges: [] },
+        '/api/v1/node-groups/central': {
+          id: 'central',
+          project_id: 'p',
+          name: 'Central',
+          graph: { nodes: [], edges: [] },
+        },
+        '/api/v1/projects/p/flow-archives': { flows: [] },
+        '/api/v1/projects/p/bridge-hosts': { hosts: [] },
+      });
+      fixtures['/api/v1/core/presentation'].flow_archives = 'enabled';
+      fixtures['/api/v1/security/overview'].abuse = true;
+      Object.assign(fixtures, {
+        '/api/v1/security/readiness': { project: 'p', nodes: [] },
+        '/api/v1/abuse/incidents': { items: [] },
+        '/api/v1/abuse/signals': { items: [] },
+        '/api/v1/abuse/summary': { open_incidents: 0, signals_24h: 0 },
+        '/api/v1/abuse/runtime': { nodes: [] },
+        '/api/v1/abuse/service-identities': { items: [] },
+        '/api/v1/abuse/qos-overrides': { items: [] },
+      });
+      const checkWidths = async (label, selector = '[data-section-art]') => {
+        await page.locator(selector).first().waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        for (const width of [1440, 390, 320]) {
+          await page.setViewportSize({ width, height: width === 1440 ? 960 : 830 });
+          await page.evaluate(
+            () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+          );
+          const defects = await page.evaluate(() => {
+            const issues = [];
+            if (document.documentElement.scrollWidth > innerWidth + 1) issues.push('page overflow');
+            for (const el of document.querySelectorAll(
+              '[data-section-art], [data-section-art] button, main nav button, main nav a',
+            )) {
+              if (el.clientWidth && el.scrollWidth > el.clientWidth + 2)
+                issues.push(
+                  el.textContent.slice(0, 40) + ' overflows by ' + (el.scrollWidth - el.clientWidth),
+                );
+            }
+            const containers = document.querySelectorAll('[data-section-art], main nav');
+            for (const group of containers) {
+              const targets = [...group.querySelectorAll('button,a')].filter(
+                (el) => el.offsetWidth && el.offsetHeight,
+              );
+              for (let i = 0; i < targets.length; i++) {
+                const a = targets[i].getBoundingClientRect();
+                for (const target of targets.slice(i + 1)) {
+                  const b = target.getBoundingClientRect();
+                  if (
+                    Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+                    Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+                  )
+                    issues.push(targets[i].innerText + ' intersects ' + target.innerText);
+                }
+              }
+            }
+            return issues;
+          });
+          if (label === 'sessions') await page.locator(selector).scrollIntoViewIfNeeded();
+          await capture('design-' + label + '-' + width);
+          assert.deepEqual(defects, [], label + ' at ' + width);
+          assert.deepEqual(errors, [], label + ' script errors');
+        }
+        await page.setViewportSize({ width: 1440, height: 960 });
+      };
+      for (const route of [
+        '',
+        'projects',
+        'profile',
+        'accounts',
+        'audit-log',
+        'geo-assets',
+        'connections',
+        'mcp',
+        'backups',
+        'health',
+        'agent-updates',
+        'connection-units',
+        'node-groups',
+        'connection-units/verification',
+        'haproxy',
+        'flows',
+        'connection-units/studio',
+        'node-groups/central',
+        'enrollment',
+        'nodes',
+        'nodes/wl',
+        'franchises',
+        'security',
+        'settings',
+        'statuspage',
+        'subscription-page',
+      ]) {
+        const label = route.replaceAll('/', '-') || 'overview';
+        const response = await page.goto(base + '/new' + (route ? '/' + route : ''));
+        assert.equal(response.status(), 200, route);
+        await page.waitForLoadState('domcontentloaded');
+        const selector =
+          route.endsWith('/studio') || route.endsWith('/central')
+            ? '.core-editor-tools'
+            : '[data-section-art]';
+        await page
+          .locator(selector)
+          .first()
+          .waitFor()
+          .catch(async (err) => {
+            throw Error(label + ': ' + (await page.locator('body').innerText()).slice(-320) + ' ' + err);
+          });
+        await checkWidths(label, selector);
+        if (route === 'profile') {
+          const sessions = page.locator('[data-account-sessions]');
+          await sessions.getByText('Другой сеанс', { exact: true }).waitFor();
+          await sessions.scrollIntoViewIfNeeded();
+          await checkWidths('sessions', '[data-account-sessions]');
+          const closeOthers = btn('Завершить другие сеансы', sessions);
+          await closeOthers.click();
+          assert.equal(revocations, 0);
+          page.once('dialog', (d) => d.accept());
+          await closeOthers.click();
+          await closeOthers.waitFor({ state: 'detached' });
+          await sessions.getByText('Этот сеанс', { exact: true }).waitFor();
+          assert.equal(revocations, 1);
+          assert.equal(await sessions.getByText('Другой сеанс', { exact: true }).count(), 0);
+        }
+        if (route === 'settings') {
+          for (const name of ['Health', 'Anti Abuse', 'Probe-провайдеры', 'Telegram', 'Вход']) {
+            await page.getByRole('tab', { name, exact: true }).click();
+            await checkWidths('settings-' + name);
+          }
+          await page.getByRole('tab', { name: 'Обновления' }).click();
+          const saved = fixtures['/api/v1/panel/version'];
+          fixtures['/api/v1/panel/version'] = {};
+          // Keep the response open until hydration and the loading state are visible.
+          let release;
+          const delayed = new Promise((resolve) => {
+            release = resolve;
+          });
+          await page.route(
+            '**/api/v1/panel/version*',
+            async (r) => {
+              await delayed;
+              await r.fallback();
+            },
+            { times: 1 },
+          );
+          try {
+            await page.reload();
+            await page.getByText('Загружаем данные…', { exact: true }).first().waitFor();
+            assert.equal(await btn('Установить').count(), 0);
+          } finally {
+            release();
+          }
+          await page.getByText('Панель не вернула сведения о версии.').waitFor();
+          fixtures['/api/v1/panel/version'] = saved;
+          await btn('Повторить').first().click();
+          await page.locator('[data-updates]').waitFor();
+        }
+        if (route === 'nodes/wl') {
+          const key = '/api/v1/nodes/wl';
+          fixtures[key] = { ...node, management_mode: 'axottle_managed', agent_status: 'offline' };
+          fixtures[key + '/recipes/latest'] = {
+            recipe: {
+              status: 'running',
+              steps: [{ type: 'remnanode.install', title: 'Remnanode', status: 'running' }],
+            },
+          };
+          await page.reload();
+          await page.getByText('Агент · Нет связи', { exact: true }).waitFor();
+          await page.getByText('Установка · в процессе', { exact: true }).waitFor();
+          await checkWidths('node-offline');
+          const now = new Date().toISOString();
+          fixtures[key] = {
+            ...fixtures[key],
+            agent_status: 'online',
+            directory: { as_of: now, heartbeat_at: now },
+          };
+          await page.reload();
+          await page.getByText('Агент · В сети', { exact: true }).waitFor();
+          await page.getByText('Сверьте состояние Remnanode', { exact: false }).waitFor();
+          fixtures[key] = node;
+          delete fixtures[key + '/recipes/latest'];
+          await page.reload();
+          for (const [tab, title] of [
+            ['monitoring', 'Доступность'],
+            ['metrics', 'Нагрузка'],
+            ['services', 'Службы'],
+            ['network', 'Сеть'],
+            ['domains', 'Домены и TLS'],
+            ['events', 'События'],
+            ['agent', 'Агент'],
+            ['tasks', 'Задачи'],
+            ['site', 'SelfSteal'],
+            ['warp', 'WARP'],
+            ['relay', 'Ретранслятор'],
+          ]) {
+            await btn('Все разделы').click();
+            await modal.getByRole('button', { name: title, exact: true }).click();
+            await page.getByRole('tab', { name: title, selected: true, exact: true }).waitFor();
+            await checkWidths('node-' + tab);
+          }
+        }
+        if (route === 'security') {
+          for (const [tab, name] of [
+            ['server', 'Сервер и SSH'],
+            ['traffic', 'Трафик панели'],
+            ['readiness', 'Готовность'],
+            ['egress', 'Egress Guard'],
+            ['cases', 'Инциденты'],
+            ['signals', 'Сигналы'],
+            ['infra', 'Инфраструктура'],
+            ['policy', 'Настройки'],
+          ]) {
+            await page.getByRole('tab', { name, exact: true }).click();
+            await page.waitForURL(new RegExp('tab=' + tab));
+            await checkWidths('security-' + tab);
+          }
+        }
+        if (route === 'geo-assets') {
+          await btn('GeoAssets').click();
+          await checkWidths('geo-database');
+        }
+        if (route === 'franchises') {
+          await btn('Переключить тему').click();
+          await btn('Мятная палитра').click();
+          await checkWidths('franchises-mint-dark');
+          await btn('Мятная палитра').click();
+          await btn('Переключить тему').click();
+        }
       }
       assert.deepEqual(writes, []);
       return;

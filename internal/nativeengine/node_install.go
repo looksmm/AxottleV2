@@ -67,6 +67,12 @@ func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revisio
 }
 
 func (a *APIPlane) expireInstalls(ctx context.Context) {
+	// Historical imports may contain unfinished jobs on tombstoned cards.
+	// Leave live leases alone. Network outages never imply node removal.
+	_, _ = a.db.ExecContext(ctx, cancelRemovedTasks+`
+ AND EXISTS (SELECT FROM nodes n WHERE n.id=t.node_id AND n.status='removed')
+ AND (t.lease_expires_at IS NULL OR t.lease_expires_at<now())
+ AND (t.status='pending' OR t.updated_at<now()-interval '30 minutes')`)
 	// A lost completion must not leave a permanent running task, nor trigger
 	// a second destructive install. Allow late reports well beyond SSH setup.
 	_, _ = a.db.ExecContext(ctx, `UPDATE agent_tasks t SET status='failed',

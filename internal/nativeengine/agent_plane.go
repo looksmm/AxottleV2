@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
-	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -254,7 +254,8 @@ func (p *AgentPlane) authenticate(r *http.Request) (AgentIdentity, bool) {
 	rows, err := p.db.QueryContext(r.Context(), `
 		SELECT id, coalesce(node_id,''), coalesce(role,'node'), coalesce(remnawave_connection_id,''), auth_token_hash
 		FROM agents
-		WHERE auth_token_prefix = $1`, prefix)
+		WHERE auth_token_prefix = $1
+		  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agents.node_id AND n.status='removed')`, prefix)
 	if err != nil {
 		return AgentIdentity{}, false
 	}
@@ -351,6 +352,18 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	if role == "node" && (!nodeID.Valid || nodeID.String == "") {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "enrollment token has no target node"})
 		return
+	}
+	if role == "node" {
+		// Old installations could leave unused invitations behind after removal.
+		// Removal locks the node before revoking tokens, so don't wait on it
+		// while holding the invitation lock in the opposite order.
+		var target string
+		err = tx.QueryRowContext(ctx, `SELECT id FROM nodes WHERE id=$1 AND status<>'removed'
+			FOR UPDATE SKIP LOCKED`, nodeID.String).Scan(&target)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "enrollment target unavailable"})
+			return
+		}
 	}
 
 	// A cloud-init file is an invitation for one unpaired card. Recheck
@@ -750,6 +763,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			SELECT id, kind, payload_json::text
 			FROM agent_tasks
 			WHERE remnawave_connection_id = $1
+			  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agent_tasks.node_id AND n.status='removed')
 			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install'))
 			ORDER BY created_at ASC
 			LIMIT 1
@@ -780,12 +794,19 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 
 	// Bot polling runs on a separate lease. Never deliver a queued VPN or
 	// web-server task to a dedicated bot node, even from a legacy client.
-	if ident.Role == "node" && !botHostTask(kind) {
+	if ident.NodeID != "" && ident.Role != "remnawave" {
+		// Check only after finding work. An idle long poll should not lock a
+		// node row. Removal takes the node first, so skip a conflicting lock.
 		var botOnly bool
-		if err := tx.QueryRowContext(ctx, "SELECT node_type='bot_runner' FROM nodes WHERE id=$1", ident.NodeID).Scan(&botOnly); err != nil {
+		err := tx.QueryRowContext(ctx, `SELECT node_type='bot_runner' FROM nodes
+			WHERE id=$1 AND status<>'removed' FOR SHARE SKIP LOCKED`, ident.NodeID).Scan(&botOnly)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
 			return nil, err
 		}
-		if botOnly {
+		if botOnly && !botHostTask(kind) {
 			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',agent_id=$2,finished_at=now(),updated_at=now(),lease_expires_at=NULL,error_message='Для ноды «Только боты» эта задача недоступна.' WHERE id=$1`, id, ident.ID); err != nil {
 				return nil, err
 			}
@@ -958,7 +979,8 @@ func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, ta
 		    error_message = $5,
 		    finished_at = $6,
 		    updated_at = now()
-		WHERE id = $1 AND status NOT IN ('succeeded','failed','canceled')`,
+		WHERE id = $1 AND status NOT IN ('succeeded','failed','canceled')
+		  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agent_tasks.node_id AND n.status='removed')`,
 		taskID, status, ident.ID, resJSON, errMsg, finishedAt,
 	)
 	if err != nil {

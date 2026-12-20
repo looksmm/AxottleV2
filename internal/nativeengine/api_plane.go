@@ -240,6 +240,12 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 	case r.Method == http.MethodGet && p == "/api/v1/auth/me":
 		a.handleAuthMe(w, r)
 		return true
+	case r.Method == http.MethodGet && p == "/api/v1/auth/sessions":
+		a.accountSessions(w, r, false)
+		return true
+	case r.Method == http.MethodDelete && p == "/api/v1/auth/sessions/others":
+		a.accountSessions(w, r, true)
+		return true
 	case r.Method == http.MethodPost && p == "/api/v1/auth/logout":
 		a.handleLogout(w, r)
 		return true

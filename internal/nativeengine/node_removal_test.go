@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestNodeRemovalPostgres(t *testing.T) {
@@ -141,10 +142,73 @@ func TestNodeRemovalPostgres(t *testing.T) {
 	call("DELETE", "new?remnawave=true", local, 409)
 	call("DELETE", "new?remnawave=false", local, 200)
 	check(`SELECT NOT EXISTS(SELECT FROM nodes WHERE domain='origin.example.org' AND status<>'removed')`)
-	call("DELETE", "n?remnawave=false", removalConfirmation{Name: "Node", Address: "192.0.2.1"}, 200)
+	confirmNode := removalConfirmation{Name: "Node", Address: "192.0.2.1"}
+	exec(`INSERT INTO agent_tasks(id,node_id,kind,status,lease_expires_at)
+ VALUES('running','n','remnanode.install','running',now()+interval '10 minutes')`)
+	call("DELETE", "n?remnawave=false", confirmNode, 409)
+	exec("UPDATE agent_tasks SET lease_expires_at=now()-interval '1 minute' WHERE id='running'")
+	call("DELETE", "n?remnawave=false", confirmNode, 200)
+	check(`SELECT status='canceled' AND error_message<>'' AND lease_expires_at IS NULL FROM agent_tasks WHERE id='running'`)
 	check(`SELECT revoked_at IS NOT NULL FROM agent_enrollment_tokens WHERE id='t'`)
 	check(`SELECT auth_token_hash='' AND status='offline' FROM agents WHERE id='a'`)
 	if deletes.Load() != 2 {
 		t.Fatal("incorrect number of remote mutations")
+	}
+}
+
+// Simulate cards imported from versions that only set the removed status.
+func TestRemovedNodeTasksPostgres(t *testing.T) {
+	db, exec := abuseTestDB(t)
+	for _, table := range strings.Fields("node_install_recipes node_install_steps agent_enrollment_tokens") {
+		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
+	}
+	const invitation = "axe_test_legacy_invitation_1234567890"
+	exec(fmt.Sprintf(`UPDATE nodes SET status='removed' WHERE id='n';
+ INSERT INTO nodes(id,project_id,name,ip,status) VALUES('next','p','Node','192.0.2.2','active');
+ INSERT INTO agent_enrollment_tokens(id,token_hash,token_prefix,node_id,expires_at)VALUES('token','%x','pre','n',now()+interval '1 day');
+ INSERT INTO agent_tasks(id,node_id,kind,status,updated_at,lease_expires_at) VALUES
+ ('old','n','remnanode.install','running',now()-interval '2 hours',NULL),
+ ('queue','n','relay.inspect','pending',now(),NULL),
+ ('lease','n','relay.inspect','leased',now()-interval '2 hours',now()-interval '1 hour'),
+ ('live','n','relay.inspect','leased',now()-interval '1 hour',now()+interval '1 hour'),
+ ('fresh','n','relay.inspect','running',now(),NULL),
+ ('complete','n','relay.inspect','succeeded',now(),NULL),
+ ('other','next','relay.inspect','pending',now(),NULL)`, sha256.Sum256([]byte(invitation))))
+	ctx := t.Context()
+	p := NewAgentPlane(db, nil)
+	a := NewAPIPlane(db, p)
+	ident := AgentIdentity{ID: "a", NodeID: "n", Role: "node", VerifiedAt: time.Now()}
+	if task, err := p.leaseNextTask(ctx, ident, ""); err != nil || task != nil {
+		t.Fatalf("leased removed node task %v, %v", task, err)
+	}
+	req := httptest.NewRequest("POST", "/agent/v1/enroll", strings.NewReader(`{"enrollment_token":"`+invitation+`"}`))
+	w := httptest.NewRecorder()
+	p.handleEnroll(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatal("removed target", w.Code)
+	}
+	const token = "test-cached-removed-agent"
+	p.authCache[sha256.Sum256([]byte(token))] = ident
+	late := func() {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/agent/v1/tasks/old/result", strings.NewReader(`{"status":"succeeded"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		p.handleTaskResult(w, req, "old")
+		if w.Code != http.StatusGone {
+			t.Fatal("late result", w.Code)
+		}
+	}
+	late()
+	a.expireInstalls(ctx)
+	a.expireInstalls(ctx)
+	late()
+	var got string
+	if err := db.QueryRow(`SELECT string_agg(id,',' ORDER BY id) FROM agent_tasks WHERE status='canceled'
+ AND finished_at IS NOT NULL AND lease_expires_at IS NULL AND error_message LIKE 'Нода удалена%'`).Scan(&got); err != nil || got != "lease,old,queue" {
+		t.Fatal("canceled", got, err)
+	}
+	if err := db.QueryRow(`SELECT string_agg(id||':'||status,',' ORDER BY id) FROM agent_tasks WHERE status<>'canceled'`).Scan(&got); err != nil || got != "complete:succeeded,fresh:running,live:leased,other:pending" {
+		t.Fatal("unexpected survivors", got, err)
 	}
 }
