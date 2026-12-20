@@ -55,7 +55,7 @@ func quote(ctx context.Context, tx *sql.Tx, id string, chat int64, v Business, p
 			if !v.partnerPromos() {
 				return 0, false, errLimit
 			}
-			err := tx.QueryRowContext(ctx, "SELECT percent FROM franchise_promos WHERE service=$1 AND beneficiary=$2 AND code=$3", id, partnerID(v.Partner), strings.ToUpper(code)).Scan(&v.PromoPercent)
+			err := tx.QueryRowContext(ctx, "SELECT percent FROM franchise_promos WHERE service=$1 AND beneficiary=$2 AND code=$3 AND enabled", id, partnerID(v.Partner), strings.ToUpper(code)).Scan(&v.PromoPercent)
 			if err == sql.ErrNoRows {
 				return 0, false, errLimit
 			}
@@ -79,21 +79,24 @@ func quote(ctx context.Context, tx *sql.Tx, id string, chat int64, v Business, p
 	if personal == 0 && !promo {
 		return p.Kopecks, false, nil
 	}
+	// A zero monthly cap is unlimited. MaxDiscount alone enables discounts.
 	var uses, spent int64
-	if tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE x.used_promo),coalesce(sum(x.discount),0) FROM franchise_splits x
- JOIN franchise_orders o ON o.id=x.order_id WHERE x.service=$1 AND x.discount>0 AND o.status NOT IN ('failed','refunded','cancelled')
- AND x.created_at >= date_trunc('month',now(),'Europe/Moscow')`, id).Scan(&uses, &spent) != nil {
-		return 0, false, ErrUnavailable
+	if v.Budget > 0 || v.PromoUses > 0 {
+		var err error
+		uses, spent, err = discountUsage(ctx, tx, id)
+		if err != nil {
+			return 0, false, err
+		}
 	}
-	if promo && uses < int64(v.PromoUses) {
+	if promo && (v.PromoUses == 0 || uses < int64(v.PromoUses)) {
 		discount := p.Kopecks * int64(v.PromoPercent) / 100
-		if discount > 0 && p.Kopecks-discount >= v.Floor && spent+discount <= v.Budget {
+		if discount > 0 && p.Kopecks-discount >= v.Floor && (v.Budget == 0 || spent+discount <= v.Budget) {
 			return p.Kopecks - discount, true, nil
 		}
 	}
 	if personal > 0 {
 		discount := p.Kopecks * int64(personal) / 100
-		if discount > 0 && p.Kopecks-discount >= v.Floor && spent+discount <= v.Budget {
+		if discount > 0 && p.Kopecks-discount >= v.Floor && (v.Budget == 0 || spent+discount <= v.Budget) {
 			return p.Kopecks - discount, false, nil
 		}
 	}
@@ -330,6 +333,7 @@ func (s Service) billingLoop(ctx context.Context) {
 		case <-cleanup.C:
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_key_confirmations WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_login WHERE expires<now()`)
+			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_partner_dialogs WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_sessions WHERE issued<now()-interval '30 days' OR touched<now()-interval '7 days'`)
 		case <-ticker.C:
 			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status='review',detail='Сверьте заказ в кассе.' WHERE status='creating' AND retry<now()`)
@@ -341,4 +345,14 @@ func (s Service) billingLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func discountUsage(ctx context.Context, tx *sql.Tx, id string) (int64, int64, error) {
+	var uses, spent int64
+	if tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE x.used_promo),coalesce(sum(x.discount),0) FROM franchise_splits x
+ JOIN franchise_orders o ON o.id=x.order_id WHERE x.service=$1 AND x.discount>0 AND o.status NOT IN ('failed','refunded','cancelled')
+ AND x.created_at >= date_trunc('month',now(),'Europe/Moscow')`, id).Scan(&uses, &spent) != nil {
+		return 0, 0, ErrUnavailable
+	}
+	return uses, spent, nil
 }

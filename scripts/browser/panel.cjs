@@ -130,6 +130,7 @@ const fixtures = {
   '/api/v1/settings/general': { settings: {} },
   '/api/v1/panel/version': {
     current: { current_version: 'dev', stamped: false, blocked_reason: 'Тестовая сборка' },
+    build: { dist: 'linux-amd64', commit: 'a'.repeat(40) },
   },
   '/api/v1/panel/upgrade/status': { status: 'unavailable', can_trigger: false },
   '/api/v1/nodes': { nodes: [node], items: [node] },
@@ -315,11 +316,14 @@ const fixtures = {
       });
       sessionStorage.setItem('axo.workspace', 'p');
     });
+    let unavailable = '';
     await page.route('**/*', async (r) => {
       const u = new URL(r.request().url()),
         k = u.pathname;
       if (u.origin !== base) return r.abort();
       if (!k.startsWith('/api/')) return r.continue();
+      if (k === unavailable)
+        return r.fulfill({ status: 503, json: { error: 'Сервис временно недоступен' } });
       if (k === '/api/v1/panel/security' && r.request().method() === 'PATCH') {
         const { revision, enabled, fail2ban_enabled } = r.request().postDataJSON();
         const v = fixtures[k];
@@ -341,6 +345,19 @@ const fixtures = {
         assert.equal(next.revision, 1);
         fixtures[k].settings = { ...next, revision: 2 };
         return r.fulfill({ json: fixtures[k] });
+      }
+      if (k === '/api/v1/franchises/payouts') {
+        assert.equal(r.request().headers()['x-axottle-project'], 'p');
+        const payouts = fixtures[k];
+        const Items = fixtures['/api/v1/franchises'].items.length && payouts.State === u.searchParams.get('state') ? [payouts] : [];
+        return r.fulfill({ json: { project: 'p', payouts: { Items, Pending: payouts.State === 'reserved' ? 1 : 0, Total: Items.length } } });
+      }
+      if (k === '/api/v1/franchises/settle') {
+        assert.deepEqual(r.request().postDataJSON(), { ID: 'studio', Payment: 'p1', Revision: 1, Project: 'p' });
+        const item = fixtures['/api/v1/franchises/payouts'];
+        assert.equal(item.State, 'reserved');
+        item.State = 'paid';
+        return r.fulfill({ json: { project: 'p', accepted: true } });
       }
       if (nativeFranchises && k === '/api/v1/franchises/merchant') {
         const { ID, Token, Provider, Enabled, Shop, Project, Revision } = r.request().postDataJSON();
@@ -413,6 +430,10 @@ const fixtures = {
           Reference: 'tg-test',
         },
       ];
+      fixtures['/api/v1/franchises/payouts'] = {
+        ...fixtures['/api/v1/franchises/business'].summary.Payouts[0],
+        Name: 'Nordline', Bot: 'nord_bot', Service: 'studio', Revision: 1,
+      };
       const country = async () => {
         await btn('Страна', modal).click();
         const search = page.getByPlaceholder('Название или код');
@@ -457,6 +478,29 @@ const fixtures = {
         } else if (route === 'new/statuspage' || route === 'new/subscription-page') {
           await page.waitForFunction((tag) => !!customElements.get(tag), selector.split('[')[0]);
         } else if (route === 'new/franchises') {
+          const payouts = page.locator('[data-payouts]');
+          await btn('Оплачено', payouts).waitFor();
+          await capture('payout-queue');
+          unavailable = '/api/v1/franchises/payouts';
+          await btn('Обновить заявки', payouts).click();
+          await payouts.getByRole('alert').waitFor();
+          assert.equal(await btn('Оплачено', payouts).count(), 0);
+          unavailable = '';
+          await btn('Обновить заявки', payouts).click();
+          await btn('Оплачено', payouts).click();
+          await btn('Назад', payouts).click();
+          assert.equal(fixtures['/api/v1/franchises/payouts'].State, 'reserved');
+          await page.setViewportSize({ width: 320, height: 800 });
+          await btn('Оплачено', payouts).click();
+          await btn('Подтвердить оплату', payouts).scrollIntoViewIfNeeded();
+          await payouts.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+          assert(await payouts.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'payout confirmation at 320px');
+          await capture('payout-queue-mobile');
+          await btn('Подтвердить оплату', payouts).click();
+          await payouts.getByText('Нет заявок на рассмотрении').waitFor();
+          await btn('Оплаченные', payouts).click();
+          await payouts.getByText('@example_user').waitFor();
+          await page.setViewportSize({ width: 1440, height: 960 });
           await btn('Заявки на вывод').click();
           await btn('Оплачено').waitFor();
           await page.waitForURL(/section=payouts/);
@@ -666,9 +710,22 @@ const fixtures = {
           await page.getByRole('tab', { name: 'Обновления' }).click();
           await page.getByText('Тестовая сборка').waitFor();
           await page.reload();
-          await btn('Проверить обновления').waitFor();
-          assert(await btn('Проверить обновления').isDisabled());
+          await page.getByText('Тестовая сборка').waitFor();
+          assert.equal(await btn('Установить').count(), 0);
           await capture('updates-dev');
+          for (const width of [320,390]) {
+            await page.setViewportSize({ width, height: 820 });
+            assert(await page.locator('[data-updates]').evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'update card width');
+            await capture('updates-dev-' + width);
+          }
+          await page.setViewportSize({ width: 1440, height: 960 });
+          unavailable = '/api/v1/panel/version';
+          await page.reload();
+          await btn('Повторить').first().waitFor();
+          assert.equal(await btn('Установить').count(), 0);
+          unavailable = '';
+          await btn('Повторить').first().click();
+          await page.getByText('Тестовая сборка').waitFor();
           fixtures['/api/v1/panel/version'] = {
             current: {
               current_version: '1.0.0',
@@ -681,6 +738,7 @@ const fixtures = {
           fixtures['/api/v1/panel/upgrade/status'] = { can_trigger: true, status: '' };
           await page.reload();
           await page.getByText('Доступно обновление').waitFor();
+          await capture('updates-ready');
           await btn('Установить').click();
           assert(!writes.length, 'dismissed confirmation sent an upgrade request');
         } else if (route === 'new/nodes') {

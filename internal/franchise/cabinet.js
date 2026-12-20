@@ -452,10 +452,10 @@
       html += `<div class="bill"><b>${amount(p.Amount, p.Currency)} · ${states[p.State]}</b><small>${date(p.Created)} · ${esc(p.Contact || p.Reference)}</small></div>`;
     html += "<h3>Промокоды</h3>";
     if (v.MaxDiscount)
-      html += `<form id="partner-code"><p>До ${v.MaxDiscount}%. Общий лимит — ${v.PromoUses} активаций в месяц. Скидка ограничена также долей тарифа и бюджетом.</p><label>Код<input name="code" maxlength="32" required placeholder="SUMMER" autocomplete="off"></label><label>Скидка, %<input name="percent" type="number" min="1" max="${v.MaxDiscount}" required></label><button class="primary">Добавить промокод</button></form>`;
+      html += `<form id="partner-code"><p>До ${v.MaxDiscount}%. ${v.PromoUses ? "Активаций в месяц — " + v.PromoUses + "." : "Без лимита активаций."} Скидка вычитается из вашей доли и не может превышать долю тарифа.</p><label>Код<input name="code" maxlength="32" required placeholder="SUMMER" autocomplete="off"></label><label>Скидка, %<input name="percent" type="number" min="1" max="${v.MaxDiscount}" required></label><button class="primary">Добавить промокод</button></form>`;
     else html += "<p>Владелец пока не разрешил промокоды.</p>";
     for (const p of v.Promos || [])
-      html += `<div class="bill"><b>${esc(p.Code)} · ${p.Percent}%${p.Percent > v.MaxDiscount ? " · недоступен" : ""}</b>${btn("promoRemove:" + esc(p.Code), "Удалить", "soft")}</div>`;
+      html += `<div class="bill"><b>${esc(p.Code)} · ${p.Percent}%${p.Enabled === false ? " · на паузе" : p.Percent > v.MaxDiscount ? " · недоступен" : ""}</b>${btn("promoRemove:" + esc(p.Code), "Удалить", "soft")}</div>`;
     show("Кабинет партнёра", html, "partner");
   }
   function historyView() {

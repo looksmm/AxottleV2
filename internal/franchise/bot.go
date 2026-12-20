@@ -268,8 +268,10 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	fallback := func(t string) reply {
 		return keyboard(message(chat, t), [][]obj{{c.key("Назад", "home")}})
 	}
-	if action == "partner" {
-		return partnerReport(ctx, tx, id, chat, c)
+	if action == "partner" || strings.HasPrefix(action, "fp:") || chat == partnerID(c.Business.Partner) {
+		if r, handled, err := partnerChat(ctx, tx, id, c, from, action, u); handled || err != nil {
+			return r, err
+		}
 	}
 	if action == "trial" {
 		if c.cabinet() {

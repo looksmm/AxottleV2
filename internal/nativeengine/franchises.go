@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -99,6 +100,26 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 			result["icons"] = franchise.ButtonIcons()
 			result["zones"] = franchise.ManagedZones(pid)
 			result["items"], result["connections"], result["nodes"] = services, connections, nodes
+		case "payouts":
+			if !op.IsBootstrapSuperuser {
+				fail(403, "Заявки доступны владельцу платформы.")
+				return
+			}
+			page, err := strconv.Atoi(r.URL.Query().Get("page"))
+			if err != nil {
+				fail(400, "Проверьте номер страницы.")
+				return
+			}
+			out, err := s.ProjectPayouts(ctx, pid, r.URL.Query().Get("state"), page)
+			if errors.Is(err, franchise.ErrAccess) {
+				fail(400, "Проверьте фильтр и страницу.")
+				return
+			}
+			if err != nil {
+				fail(503, "Не удалось загрузить заявки.")
+				return
+			}
+			result["payouts"] = out
 		case "business":
 			if !op.IsBootstrapSuperuser {
 				fail(403, "Расчёты доступны главному администратору.")

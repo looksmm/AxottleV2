@@ -167,3 +167,10 @@ CREATE TABLE IF NOT EXISTS franchise_promos (
  created_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(service,beneficiary,code)
 );
+
+ALTER TABLE franchise_promos ADD COLUMN IF NOT EXISTS enabled boolean NOT NULL DEFAULT true;
+CREATE TABLE IF NOT EXISTS franchise_partner_dialogs (
+ service text PRIMARY KEY, chat bigint NOT NULL, epoch bigint NOT NULL,
+ draft jsonb NOT NULL, expires timestamptz NOT NULL,
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);

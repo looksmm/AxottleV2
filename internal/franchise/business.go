@@ -57,12 +57,12 @@ func (v Business) valid() error {
 	}
 	seen := map[string]bool{}
 	for _, d := range v.Personal {
-		if _, err := time.Parse(time.DateOnly, d.Until); err != nil || partnerID(d.Chat) == 0 || seen[d.Chat] || d.Percent <= 0 || d.Percent > v.MaxDiscount || v.Budget == 0 {
-			return errors.New("Для личной скидки нужны уникальный Telegram ID, дата окончания, бюджет и процент в пределах лимита.")
+		if _, err := time.Parse(time.DateOnly, d.Until); err != nil || partnerID(d.Chat) == 0 || seen[d.Chat] || d.Percent <= 0 || d.Percent > v.MaxDiscount {
+			return errors.New("Для личной скидки нужны уникальный Telegram ID, дата окончания и процент в пределах лимита.")
 		}
 		seen[d.Chat] = true
 	}
-	if v.MaxDiscount < 0 || v.MaxDiscount > 99 || v.Floor < 0 || v.Floor > 100000000 || v.Budget < 0 || v.Budget > 10000000000 || v.PromoUses < 0 || v.PromoUses > 100000 || v.PromoPercent < 0 || v.PromoPercent > v.MaxDiscount || v.Promo != "" && (!idRE.MatchString(v.Promo) || len(v.Promo) > 32 || v.PromoPercent == 0 || v.PromoUses == 0 || v.Budget == 0) {
+	if v.MaxDiscount < 0 || v.MaxDiscount > 99 || v.Floor < 0 || v.Floor > 100000000 || v.Budget < 0 || v.Budget > 10000000000 || v.PromoUses < 0 || v.PromoUses > 100000 || v.PromoPercent < 0 || v.PromoPercent > v.MaxDiscount || v.Promo != "" && (!idRE.MatchString(v.Promo) || len(v.Promo) > 32 || v.PromoPercent == 0) {
 		return errors.New("Проверьте промокод, потолок скидки, число активаций и бюджет на месяц.")
 	}
 	return nil
@@ -392,9 +392,10 @@ func partnerReport(ctx context.Context, tx *sql.Tx, id string, chat int64, c Con
 	if rows.Err() != nil {
 		return reply{}, ErrUnavailable
 	}
-	rowsUI := [][]obj{{c.key("Обновить", "partner")}, {c.key("Назад", "home")}}
-	if c.cabinet() && domainRE.MatchString(c.Domain) {
-		rowsUI = append([][]obj{{c.url("Промокоды и выплаты", "partner", "https://"+c.Domain+"/")}}, rowsUI...)
+	text += fmt.Sprintf("\n\nСрок ожидания новых начислений · %d дн. с оплаты. Скидка вычитается из вашей доли.", c.Business.Hold)
+	rowsUI := [][]obj{
+		{c.key("Промокоды", "fp:codes"), c.key("Выплаты", "fp:funds")},
+		{c.key("Обновить", "partner"), c.key("Главное меню", "home")},
 	}
 	return keyboard(message(chat, text), rowsUI), nil
 }

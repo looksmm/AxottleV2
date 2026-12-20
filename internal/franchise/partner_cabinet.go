@@ -11,6 +11,7 @@ import (
 type partnerPromo struct {
 	Code    string
 	Percent int
+	Enabled bool
 }
 
 var telegramContact = regexp.MustCompile(`^@[a-zA-Z][a-zA-Z0-9_]{4,31}$`)
@@ -23,7 +24,7 @@ func (b Business) rate(p Plan) int {
 }
 
 func (b Business) partnerPromos() bool {
-	return partnerID(b.Partner) > 0 && b.MaxDiscount > 0 && b.Budget > 0 && b.PromoUses > 0
+	return partnerID(b.Partner) > 0 && b.MaxDiscount > 0
 }
 
 // Discounts for a franchise must never consume the platform's part of a plan.
@@ -51,62 +52,15 @@ func (s Service) partnerCabinet(ctx context.Context, o owner, q accountRequest) 
 		return nil, ErrAccess
 	}
 	b := o.Live.Business
-	switch q.Action {
-	case "partner":
-	case "promoAdd", "promoRemove":
-		code := strings.ToUpper(strings.TrimSpace(q.Code))
-		if len(code) > 32 || !idRE.MatchString(code) {
-			return nil, errors.New("Укажите до 32 латинских букв, цифр, дефисов или подчёркиваний.")
-		}
-		if q.Action == "promoRemove" {
-			_, e = tx.ExecContext(ctx, "DELETE FROM franchise_promos WHERE service=$1 AND beneficiary=$2 AND code=$3", o.Service, o.Chat, code)
-		} else {
-			if !b.partnerPromos() || !b.allowsDiscount(Plan{}, q.Percent) || strings.EqualFold(b.Promo, code) {
-				return nil, errLimit
-			}
-			var r sql.Result
-			r, e = tx.ExecContext(ctx, `INSERT INTO franchise_promos(service,beneficiary,code,percent)
-    SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM franchise_promos WHERE service=$1 AND beneficiary=$2)<100
-    ON CONFLICT DO NOTHING`, o.Service, o.Chat, code, q.Percent)
-			if e == nil {
-				if n, _ := r.RowsAffected(); n != 1 {
-					return nil, errors.New("Такой промокод уже есть или достигнут лимит в 100 кодов.")
-				}
-			}
-		}
-	case "withdraw":
-		contact := strings.TrimSpace(q.Contact)
-		if !telegramContact.MatchString(contact) || (q.Currency != "RUB" && q.Currency != "XTR") || len(q.Request) != 32 || !idRE.MatchString(q.Request) {
-			return nil, errors.New("Укажите валюту и контакт Telegram в формате @username.")
-		}
-		list, err := balances(ctx, tx, o.Service, o.Chat)
-		if err != nil {
-			return nil, err
-		}
-		var amount int64
-		for _, v := range list {
-			if v.Currency == q.Currency {
-				amount = v.Available
-			}
-		}
-		if amount <= 0 || amount != q.Amount {
-			return nil, ErrConflict
-		}
-		r, err := tx.ExecContext(ctx, `INSERT INTO franchise_payouts(id,service,beneficiary,currency,reference,amount,actor,state,contact)
-   SELECT $1,$2,$3,$4,$5,$6,$7,'reserved',$8 WHERE NOT EXISTS(
-   SELECT FROM franchise_payouts WHERE service=$2 AND beneficiary=$3 AND currency=$4 AND state='reserved')
-   ON CONFLICT DO NOTHING`, uid(), o.Service, o.Chat, q.Currency, "tg-"+q.Request, amount, "telegram:"+b.Partner, contact)
-		if err != nil {
+	if err := changePartner(ctx, tx, o.Service, o.Chat, b, q); err != nil {
+		return nil, err
+	}
+	// A browser can replace a code between the preview and confirmation in
+	// Telegram. Never apply that old confirmation to a newly created code.
+	if q.Action != "partner" {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_partner_dialogs WHERE service=$1 AND chat=$2", o.Service, o.Chat); e != nil {
 			return nil, ErrUnavailable
 		}
-		if n, _ := r.RowsAffected(); n != 1 {
-			return nil, ErrConflict
-		}
-	default:
-		return nil, ErrAccess
-	}
-	if e != nil {
-		return nil, ErrUnavailable
 	}
 	list, e := balances(ctx, tx, o.Service, o.Chat)
 	if e != nil {
@@ -116,7 +70,7 @@ func (s Service) partnerCabinet(ctx context.Context, o owner, q accountRequest) 
 	if e != nil {
 		return nil, e
 	}
-	rows, e := tx.QueryContext(ctx, "SELECT code,percent FROM franchise_promos WHERE service=$1 AND beneficiary=$2 ORDER BY created_at DESC", o.Service, o.Chat)
+	rows, e := tx.QueryContext(ctx, "SELECT code,percent,enabled FROM franchise_promos WHERE service=$1 AND beneficiary=$2 ORDER BY created_at DESC", o.Service, o.Chat)
 	if e != nil {
 		return nil, ErrUnavailable
 	}
@@ -124,7 +78,7 @@ func (s Service) partnerCabinet(ctx context.Context, o owner, q accountRequest) 
 	var promos []partnerPromo
 	for rows.Next() {
 		var p partnerPromo
-		if rows.Scan(&p.Code, &p.Percent) != nil {
+		if rows.Scan(&p.Code, &p.Percent, &p.Enabled) != nil {
 			return nil, ErrUnavailable
 		}
 		promos = append(promos, p)
@@ -158,4 +112,81 @@ func listPayouts(ctx context.Context, tx *sql.Tx, id string, who int64) ([]Payou
 		return nil, ErrUnavailable
 	}
 	return list, nil
+}
+
+// Both callers hold the service row lock and verify their respective identity
+// and publication before changing codes or reserving funds.
+func changePartner(ctx context.Context, tx *sql.Tx, service string, chat int64, b Business, q accountRequest) error {
+	if chat <= 0 || chat != partnerID(b.Partner) {
+		return ErrAccess
+	}
+	var e error
+	switch q.Action {
+	case "partner":
+	case "promoAdd", "promoRemove", "promoEdit", "promoPause", "promoResume":
+		code := strings.ToUpper(strings.TrimSpace(q.Code))
+		if len(code) > 32 || !idRE.MatchString(code) {
+			return errors.New("Укажите до 32 латинских букв, цифр, дефисов или подчёркиваний.")
+		}
+		if q.Action != "promoRemove" && q.Action != "promoPause" && (!b.partnerPromos() || !b.allowsDiscount(Plan{}, q.Percent) || strings.EqualFold(b.Promo, code)) {
+			return errLimit
+		}
+		var r sql.Result
+		switch q.Action {
+		case "promoRemove":
+			r, e = tx.ExecContext(ctx, "DELETE FROM franchise_promos WHERE service=$1 AND beneficiary=$2 AND code=$3", service, chat, code)
+		case "promoEdit":
+			r, e = tx.ExecContext(ctx, "UPDATE franchise_promos SET percent=$4 WHERE service=$1 AND beneficiary=$2 AND code=$3", service, chat, code, q.Percent)
+		case "promoPause", "promoResume":
+			r, e = tx.ExecContext(ctx, "UPDATE franchise_promos SET enabled=$4 WHERE service=$1 AND beneficiary=$2 AND code=$3 AND enabled<>$4 AND percent=$5", service, chat, code, q.Action == "promoResume", q.Percent)
+		case "promoAdd":
+			r, e = tx.ExecContext(ctx, `INSERT INTO franchise_promos(service,beneficiary,code,percent)
+    SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM franchise_promos WHERE service=$1 AND beneficiary=$2)<100
+    ON CONFLICT DO NOTHING`, service, chat, code, q.Percent)
+			if e == nil {
+				if n, _ := r.RowsAffected(); n != 1 {
+					return errors.New("Такой промокод уже есть или достигнут лимит в 100 кодов.")
+				}
+			}
+		}
+		if e == nil {
+			if n, _ := r.RowsAffected(); n != 1 {
+				return ErrConflict
+			}
+		}
+	case "withdraw":
+		contact := strings.TrimSpace(q.Contact)
+		if !telegramContact.MatchString(contact) || (q.Currency != "RUB" && q.Currency != "XTR") || len(q.Request) != 32 || !idRE.MatchString(q.Request) {
+			return errors.New("Укажите валюту и контакт Telegram в формате @username.")
+		}
+		list, err := balances(ctx, tx, service, chat)
+		if err != nil {
+			return err
+		}
+		var amount int64
+		for _, v := range list {
+			if v.Currency == q.Currency {
+				amount = v.Available
+			}
+		}
+		if amount <= 0 || amount != q.Amount {
+			return ErrConflict
+		}
+		r, err := tx.ExecContext(ctx, `INSERT INTO franchise_payouts(id,service,beneficiary,currency,reference,amount,actor,state,contact)
+   SELECT $1,$2,$3,$4,$5,$6,$7,'reserved',$8 WHERE NOT EXISTS(
+   SELECT FROM franchise_payouts WHERE service=$2 AND beneficiary=$3 AND currency=$4 AND state='reserved')
+   ON CONFLICT DO NOTHING`, uid(), service, chat, q.Currency, "tg-"+q.Request, amount, "telegram:"+b.Partner, contact)
+		if err != nil {
+			return ErrUnavailable
+		}
+		if n, _ := r.RowsAffected(); n != 1 {
+			return ErrConflict
+		}
+	default:
+		return ErrAccess
+	}
+	if e != nil {
+		return ErrUnavailable
+	}
+	return nil
 }
