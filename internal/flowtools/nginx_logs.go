@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 //go:embed nginx_logs.py

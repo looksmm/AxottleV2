@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/looksmm/AxottleV2-agent/siterecovery"
 	"github.com/looksmm/AxottleV2/packaging/agentupdates"
 	"github.com/looksmm/AxottleV2/packaging/nativeagent"
-	"github.com/looksmm/AxottleV2/packaging/siterecovery"
 )
 
 func main() {

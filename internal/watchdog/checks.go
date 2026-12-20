@@ -4,7 +4,7 @@ package watchdog
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"net"
 	"net/netip"
 	"path/filepath"

@@ -2,7 +2,7 @@ package nativeengine
 
 import (
 	"encoding/json"
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"strings"
 	"testing"
 )

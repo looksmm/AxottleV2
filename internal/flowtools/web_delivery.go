@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 // Public authority, CDN hostname and the receiving node are independent.

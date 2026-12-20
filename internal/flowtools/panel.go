@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/version"
+	"github.com/looksmm/AxottleV2-sdk/version"
 )
 
 const Repository = "looksmm/axottle"

@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
 type relaySiteRequest struct {

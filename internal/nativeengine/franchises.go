@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/botpoll"
+	"github.com/looksmm/AxottleV2-sdk/botpoll"
 	"github.com/looksmm/AxottleV2/internal/franchise"
 )
 

@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
-	"github.com/looksmm/AxottleV2/internal/nodediag"
-	"github.com/looksmm/AxottleV2/internal/selfsteal"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/nodediag"
+	"github.com/looksmm/AxottleV2-sdk/selfsteal"
 )
 
 type siteReadiness struct {

@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/bridgecompile"
+	"github.com/looksmm/AxottleV2-engine/bridgecompile"
 )
 
 // Raw legacy graphs store a generated short ID outside the revision. Reuse the

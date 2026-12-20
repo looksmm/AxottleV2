@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 func TestWebSocketManagedProbe(t *testing.T) {

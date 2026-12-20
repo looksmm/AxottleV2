@@ -18,12 +18,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/enginerun"
+	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/internal/core"
 	"github.com/looksmm/AxottleV2/internal/coreapi"
 	"github.com/looksmm/AxottleV2/internal/coreui"
-	"github.com/looksmm/AxottleV2/internal/enginerun"
 	"github.com/looksmm/AxottleV2/internal/remnacache"
-	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 func main() {

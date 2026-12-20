@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/enginebridge"
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
+	"github.com/looksmm/AxottleV2-engine/enginebridge"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
 // All dial parameters come from the current Engine plan. The browser only

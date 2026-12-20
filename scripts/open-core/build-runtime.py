@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a test distribution of Core, Engine and Agent from a single Git commit."""
+"""Build a test distribution of Core, Engine and Agent from the pinned component versions."""
 import argparse
 import hashlib
 import json
@@ -87,13 +87,14 @@ with tempfile.TemporaryDirectory(prefix="axottle-src-") as work, tempfile.Tempor
         subprocess.run([xgo, "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", str(target / "xray"),
                         "github.com/xtls/xray-core/main"], cwd=xray, env=dict(xenv, GOOS="linux", GOARCH=arch), check=True)
         for cmd in ("axottle-core", "axottle-engine", "axottle-agent"):
-            pkg = "github.com/looksmm/AxottleV2/internal/version."
+            pkg = "github.com/looksmm/AxottleV2-sdk/version."
             flags = f"-X {pkg}Version={label} -X {pkg}Commit={revision}"
             if cmd == "axottle-core":
                 flags += f" -X {pkg}EngineRequired=source"
+            package = "github.com/looksmm/AxottleV2-agent/cmd/axottle-agent" if cmd == "axottle-agent" else "./cmd/" + cmd
             binary = target / cmd
             subprocess.run(
-                ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags, "-o", str(binary), "./cmd/" + cmd],
+                ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags, "-o", str(binary), package],
                 cwd=source, env=dict(env, GOOS="linux", GOARCH=arch), check=True,
             )
         for binary in sorted(target.iterdir()):

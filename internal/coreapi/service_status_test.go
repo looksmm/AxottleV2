@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/servicestatus"
+	"github.com/looksmm/AxottleV2-sdk/servicestatus"
 )
 
 func TestLatestServicesAreBoundToEnrolledNode(t *testing.T) {

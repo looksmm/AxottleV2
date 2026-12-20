@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/agenttasks"
+	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 	"github.com/looksmm/AxottleV2/internal/auth"
 	"github.com/looksmm/AxottleV2/internal/coredata"
 	"github.com/looksmm/AxottleV2/internal/statuspage"

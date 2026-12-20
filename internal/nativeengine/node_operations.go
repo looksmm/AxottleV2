@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/agenttasks"
+	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 )
 
 // handleNodeOperations serves real operational actions on nodes, domains,

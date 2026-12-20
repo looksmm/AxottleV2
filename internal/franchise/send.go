@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/looksmm/AxottleV2/internal/botpoll"
+	"github.com/looksmm/AxottleV2-sdk/botpoll"
 )
 
 type photoSize struct {

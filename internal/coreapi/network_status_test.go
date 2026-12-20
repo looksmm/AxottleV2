@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/networkstatus"
+	"github.com/looksmm/AxottleV2-sdk/networkstatus"
 )
 
 func TestNetworkReportProjectAndTime(t *testing.T) {

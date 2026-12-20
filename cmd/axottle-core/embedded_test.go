@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2/internal/version"
+	"github.com/looksmm/AxottleV2-sdk/version"
 )
 
 func TestEmbeddedIgnoresLegacyEngineAndRequiresDSN(t *testing.T) {

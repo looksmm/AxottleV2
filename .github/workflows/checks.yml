@@ -39,27 +39,14 @@ jobs:
           cache-dependency-path: |
             go.sum
             cmd/axottle-reality-probe/go.sum
+      - name: Fetch the pinned Web module
+        run: python3 scripts/open-core/web_source.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: web/admin/.nvmrc
           cache: npm
           cache-dependency-path: web/admin/package-lock.json
-      - name: Build and verify the embedded UI
-        run: python3 scripts/open-core/build-ui.py
-      - name: Test UI and API client
-        run: node --test scripts/open-core/*.test.mjs scripts/open-core/request.test.cjs
-      - name: Test Go packages with disposable PostgreSQL
+      - name: Build components and run checks with disposable PostgreSQL
         env:
           TEST_DATABASE_URL: postgres://postgres:local_test_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/axottle_test?sslmode=disable
-        run: go test -mod=readonly ./...
-      - name: Test the nested Go module
-        run: go test -mod=readonly ./...
-        working-directory: cmd/axottle-reality-probe
-      - name: Check concurrency in authentication and UI handlers
-        run: go test -mod=readonly -race ./internal/auth ./internal/authhttp ./internal/coreapi ./internal/coreui
-      - name: Vet and build the panel
-        run: |
-          go vet -mod=readonly ./...
-          go build -mod=readonly -trimpath -buildvcs=false \
-            -ldflags="-X github.com/looksmm/AxottleV2/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/AxottleV2/internal/version.EngineRequired=embedded" \
-            -o axottle ./cmd/axottle-core
+        run: make check

@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/looksmm/AxottleV2-engine/bridgecompile"
 	"github.com/looksmm/AxottleV2/internal/auth"
-	"github.com/looksmm/AxottleV2/internal/bridgecompile"
 	"github.com/looksmm/AxottleV2/internal/pointjson"
 )
 

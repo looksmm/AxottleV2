@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/contracttest"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
@@ -106,15 +106,11 @@ func TestPaletteIngress(t *testing.T) {
 	readPalette(t, in, "failed")
 }
 func TestPaletteHAAgentWireHash(t *testing.T) {
-	raw, err := os.ReadFile("../../cmd/axottle-agent/testdata/haproxy-v1-request.json")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var req struct {
 		Desired       string           `json:"desired_hash"`
 		Contributions []haContribution `json:"contributions"`
 	}
-	if err = json.Unmarshal(raw, &req); err != nil || len(req.Contributions) == 0 || haDigest(req.Contributions) != req.Desired {
+	if err := json.Unmarshal(contracttest.HAProxyV1Request, &req); err != nil || len(req.Contributions) == 0 || haDigest(req.Contributions) != req.Desired {
 		t.Fatal("HAProxy v1 payload mismatch", err)
 	}
 }

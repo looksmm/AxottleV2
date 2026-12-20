@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/cdnsite"
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
-	"github.com/looksmm/AxottleV2/internal/selfsteal"
+	"github.com/looksmm/AxottleV2-sdk/cdnsite"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/selfsteal"
 )
 
 //go:embed node_install_cdn.sh

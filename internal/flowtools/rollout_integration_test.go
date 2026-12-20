@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 func TestForkRolloutUsesPairedSchedule(t *testing.T) {

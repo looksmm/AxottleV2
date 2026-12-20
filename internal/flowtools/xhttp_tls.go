@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 func isXHTTPTLS(in map[string]any) bool {

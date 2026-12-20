@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/availability"
+	"github.com/looksmm/AxottleV2-sdk/availability"
 )
 
 type checkTransit func(context.Context, string, string, []availability.TransitExit) ([]availability.TransitResult, error)

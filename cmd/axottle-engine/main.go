@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,10 +15,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/bridgecli"
+	"github.com/looksmm/AxottleV2-engine/enginebridge"
+	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/internal/coreapi"
 	"github.com/looksmm/AxottleV2/internal/coreui"
-	"github.com/looksmm/AxottleV2/internal/enginebridge"
-	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 func main() {
@@ -44,13 +44,13 @@ func main() {
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "prepare-bridge-transit" {
-		if err := prepareTransit(); err != nil {
+		if err := bridgecli.PrepareTransit(); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "preview-bridge" {
-		if err := previewBridge(os.Args[2:]); err != nil {
+		if err := bridgecli.Preview(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -77,47 +77,10 @@ func serve(ctx context.Context) error {
 	if !filepath.IsAbs(socket) || !filepath.IsAbs(data) || dsn == "" || len(key) < 32 {
 		return errors.New("set an absolute AXOTTLE_DATA_DIR, private AXOTTLE_ENGINE_SOCKET, AXOTTLE_DB_URL and a persistent AXOTTLE_SECRET_KEY of at least 32 characters")
 	}
-	// Only the service account may replace the listener, including after a crash.
-	dir := filepath.Dir(socket)
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(owner.Uid) != os.Geteuid() || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return errors.New("engine socket directory must be private and owned by the service account")
-	}
-	listener, err := enginebridge.ListenUnix(socket)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	app, err := coreapi.Open(ctx, coreapi.Config{SourceEngine: true, DatabaseURL: dsn, DataDir: data, SecretKey: key, PublicURL: os.Getenv("AXOTTLE_PUBLIC_URL"), UI: coreui.Handler()})
-	if err != nil {
-		return err
-	}
-	defer app.Close()
-	mux := http.NewServeMux()
-	identity := enginebridge.IdentityHandler(version.Current())
-	mux.HandleFunc(enginebridge.IdentityPath, func(w http.ResponseWriter, r *http.Request) {
-		probe, cancel := context.WithTimeout(r.Context(), time.Second)
-		defer cancel()
-		if err := app.Ready(probe); err != nil {
-			http.Error(w, "database unavailable", 503)
-			return
-		}
-		identity.ServeHTTP(w, r)
+	return enginebridge.Serve(ctx, socket, version.Current(), func(ctx context.Context) (enginebridge.Application, error) {
+		return coreapi.Open(ctx, coreapi.Config{
+			SourceEngine: true, DatabaseURL: dsn, DataDir: data, SecretKey: key,
+			PublicURL: os.Getenv("AXOTTLE_PUBLIC_URL"), UI: coreui.Handler(),
+		})
 	})
-	mux.Handle("/", enginebridge.RestorePeer(app))
-	srv := http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(listener) }()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-	}
-	shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdown)
 }

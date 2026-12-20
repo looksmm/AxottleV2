@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/version"
+	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/packaging/agentupdates"
 )
 

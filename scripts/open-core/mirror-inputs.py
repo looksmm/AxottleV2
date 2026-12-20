@@ -13,6 +13,8 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+from web_source import module_source
+
 root = Path(__file__).resolve().parents[2]
 
 
@@ -69,7 +71,7 @@ def main():
         stage = work / "inputs"
         (stage / "npm").mkdir(parents=True)
         cache = Path(subprocess.check_output(["npm", "config", "get", "cache"], text=True).strip())
-        entries = json.loads((root / "web/admin/package-lock.json").read_text())["packages"]
+        entries = json.loads((module_source(root) / "package-lock.json").read_text())["packages"]
         packages = {v["integrity"]: v for k,v in entries.items() if k and not v.get("inBundle")}
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda entry: npm_asset(entry, stage / "npm", cache), packages.values()))

@@ -21,7 +21,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"golang.org/x/crypto/ssh"
 )
 

@@ -7,8 +7,8 @@ import (
 	_ "embed"
 	"fmt"
 
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"github.com/looksmm/AxottleV2/internal/db"
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 //go:embed schema.sql

@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import sys
 
+from web_source import prepare_web, source_digest
+
 
 NOTICE = re.compile(r'(?i)(?:licen[cs]e|copying|notice|copyright)(?:[._-].*)?')
 
@@ -67,29 +69,6 @@ def public_notices(root, ui, output, env):
     (destination / 'inventory.json').write_text(json.dumps({'npm': npm, 'go': inventory}, indent=2) + '\n')
 
 
-def source_digest(ui):
-    digest = hashlib.sha256()
-    ignored = {'node_modules', '.next', 'out', 'generated', '_assets'}
-    sources = []
-    for directory, directories, filenames in os.walk(ui):
-        directories[:] = [name for name in directories if name not in ignored]
-        root = Path(directory)
-        for name in directories:
-            if (root / name).is_symlink():
-                raise ValueError('UI source symlinks are not allowed.')
-        for name in filenames:
-            if name in ignored or name in {'next-env.d.ts', 'tsconfig.tsbuildinfo'}:
-                continue
-            file = root / name
-            if file.is_symlink():
-                raise ValueError('UI source symlinks are not allowed.')
-            if file.is_file():
-                sources.append(file)
-    for file in sorted(sources):
-        digest.update(str(file.relative_to(ui)).encode() + b'\0' + file.read_bytes())
-    return digest.hexdigest()
-
-
 def install_dependencies(ui, env):
     command = ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund']
     if not env.get('AXOTTLE_BUILD_INPUTS'):
@@ -139,13 +118,13 @@ def compact_images(ui, staged):
 
 def main():
     root = Path(__file__).resolve().parents[2]
-    ui = root / 'web/admin'
+    ui = prepare_web(root)
     static = root / 'internal/coreui/static'
     if not (root / 'internal/coreui/ui.go').is_file() or not (ui / 'package-lock.json').is_file():
         raise SystemExit('Run this command inside the exported open core source tree.')
     package = json.loads((ui / 'package.json').read_text())
-    if package.get('name') != 'axottle-core-ui':
-        raise SystemExit('Refusing to embed the private module UI into the public core.')
+    if package.get('name') != 'axottlev2-web':
+        raise SystemExit('Expected the AxottleV2 Web package.')
     if static.is_symlink():
         raise SystemExit('The core UI destination must not be a symlink.')
     actual = subprocess.check_output(['node', '--version'], text=True).strip().removeprefix('v')

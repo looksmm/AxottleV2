@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
 // IPv6SourceNode describes one upstream source node feeding a cascade bridge.

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 // Serialize changes to instances and pools, including concurrent additions

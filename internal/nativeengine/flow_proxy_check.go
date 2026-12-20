@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 // Test only a saved, project-owned proxy against a fixed HTTPS endpoint.

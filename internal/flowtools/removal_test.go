@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 

@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/agenttasks"
+	"github.com/looksmm/AxottleV2-sdk/agenttasks"
+	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"github.com/looksmm/AxottleV2/internal/enrollment"
-	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 	"golang.org/x/crypto/bcrypt"
 )
 

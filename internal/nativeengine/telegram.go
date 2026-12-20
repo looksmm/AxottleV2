@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"github.com/looksmm/AxottleV2/internal/regionprobe"
 	tg "github.com/looksmm/AxottleV2/internal/telegram"
 )

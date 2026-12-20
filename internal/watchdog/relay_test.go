@@ -1,7 +1,7 @@
 package watchdog
 
 import (
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"strings"
 	"testing"
 	"time"

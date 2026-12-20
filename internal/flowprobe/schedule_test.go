@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/AxottleV2/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"os"
 	"testing"
 	"time"

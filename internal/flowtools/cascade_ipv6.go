@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 func cascadeIPv6(raw string) string { return flowconfig.CascadeIPv6(raw) }

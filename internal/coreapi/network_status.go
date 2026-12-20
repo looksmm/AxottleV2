@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/networkstatus"
+	"github.com/looksmm/AxottleV2-sdk/networkstatus"
 )
 
 const networkSchema = `CREATE TABLE IF NOT EXISTS fork_node_network (

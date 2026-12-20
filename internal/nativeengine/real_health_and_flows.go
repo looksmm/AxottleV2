@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 // handleRealHealthAndFlows serves real Postgres-backed health actions (list/get/

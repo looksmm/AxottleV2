@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/applyreceipt"
+	"github.com/looksmm/AxottleV2-engine/applyreceipt"
 )
 
 // Read a single version's final checks when a browser loses the original

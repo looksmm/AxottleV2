@@ -1,13 +1,10 @@
 /axottle
 *.test
 __pycache__/
-/web/admin/node_modules/
-/web/admin/.next/
-/web/admin/out/
-/web/admin/*.tsbuildinfo
-/web/admin/next-env.d.ts
-/web/admin/lib/generated/
-/web/admin/public/_assets/
+# Generated from the AxottleV2-web version pinned in go.mod.
+/web/admin/
+/web/.admin-source
 /internal/coreui/static/*
 !/internal/coreui/static/.gitkeep
 /internal/subpage/horizon/web/node_modules/
+/bin/

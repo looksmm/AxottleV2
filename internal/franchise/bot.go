@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/botpoll"
+	"github.com/looksmm/AxottleV2-sdk/botpoll"
 )
 
 var callBot = botpoll.Call

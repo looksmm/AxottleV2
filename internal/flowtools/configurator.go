@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 const (

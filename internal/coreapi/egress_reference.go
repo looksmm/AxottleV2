@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/networkstatus"
+	"github.com/looksmm/AxottleV2-sdk/networkstatus"
 )
 
 const referenceSchema = `CREATE TABLE IF NOT EXISTS fork_node_egress_reference(

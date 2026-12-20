@@ -8,22 +8,31 @@ This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) c
 
 > **Development build.** AxottleV2 has no signed releases yet. Existing installations should stay on their current update channel. The inherited deployment guides, agent downloads and scripts under `packaging/` refer to the earlier distribution. Use a separate test environment for this version.
 
-The [terminal installer interface](https://github.com/looksmm/AxottleV2-installer) builds and runs its tests independently. You can build the panel without cloning it.
+## Components
+
+| Repository | Responsibility |
+| --- | --- |
+| [Main project](https://github.com/looksmm/AxottleV2) | API, accounts, migrations, embedded panel and integration builds |
+| [Web](https://github.com/looksmm/AxottleV2-web) | Next.js, static export and assets shared with Go |
+| [SDK](https://github.com/looksmm/AxottleV2-sdk) | Task types, wire formats and compatibility fixtures |
+| [Agent](https://github.com/looksmm/AxottleV2-agent) | Node service, local tasks and recovery |
+| [Engine](https://github.com/looksmm/AxottleV2-engine) | Compilation, Unix socket transport, process supervision and apply receipts |
+| [Installer](https://github.com/looksmm/AxottleV2-installer) | Independent terminal interface for installation |
+
+Clone just this repository to build the panel. [go.mod](go.mod) pins the Web, SDK, Agent and Engine revisions. [go.sum](go.sum) records their checksums. The embedded engine API and the standalone engine entry point stay in the main project. [Component maintenance guide in Russian](docs/components.ru.md).
 
 ## Build from source
 
-Use the Go version in [go.mod](go.mod), the exact Node.js version in [web/admin/.nvmrc](web/admin/.nvmrc), npm and Python 3. Build the web interface first so Go can embed the generated files in the panel binary.
+Use Make, Python 3.11+, Go from [go.mod](go.mod), npm and the exact [Node.js version for Web](https://github.com/looksmm/AxottleV2-web/blob/main/.nvmrc). Run from the repository root.
 
 ```sh
-python3 scripts/open-core/build-ui.py
-go build -trimpath -buildvcs=false \
-  -ldflags="-X github.com/looksmm/AxottleV2/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/AxottleV2/internal/version.EngineRequired=embedded" \
-  -o axottle ./cmd/axottle-core
-go test ./...
-(cd cmd/axottle-reality-probe && go test ./...)
+make check
+make linux
 ```
 
-The build produces `./axottle`. It keeps the existing executable name, service paths and API headers for compatibility. The [runtime guide](docs/source-runtime.md) describes the inherited server components. The feature overview below reflects the previous distribution.
+`make check` builds the UI and native binaries, runs the test suites and verifies dependencies. For a build without tests, run `make build`. The embedded panel is written to `./axottle`, the engine and agent to `bin/`. The optional `make linux` target builds amd64 and arm64 binaries under `bin/linux-amd64` and `bin/linux-arm64`.
+
+The build generates `web/admin`. Make UI changes in the Web repository. Existing executable names, service paths and API headers are preserved. The [runtime guide](docs/source-runtime.md) and feature overview below describe the previous distribution.
 
 ## Flow Studio in action
 

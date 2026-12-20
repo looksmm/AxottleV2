@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 func TestRelayDoesNotChangeBridgeProfile(t *testing.T) {

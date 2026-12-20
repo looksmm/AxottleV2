@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/internal/audit"
 	"github.com/looksmm/AxottleV2/internal/auth"
 	"github.com/looksmm/AxottleV2/internal/authhttp"
@@ -19,7 +20,6 @@ import (
 	"github.com/looksmm/AxottleV2/internal/projects"
 	"github.com/looksmm/AxottleV2/internal/secretstore"
 	"github.com/looksmm/AxottleV2/internal/setup"
-	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 type Config struct {

@@ -9,7 +9,7 @@ import (
 
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 // Unwired blocks are valid drafts. Identity, references and data shape must

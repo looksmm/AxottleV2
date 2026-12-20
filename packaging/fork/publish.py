@@ -37,7 +37,7 @@ package="github.com/looksmm/AxottleV2/internal/"
 for arch in ("amd64","arm64"):
     name="axottle-core-linux-"+arch
     binary=args.output/name
-    flags=f"-s -w -X {package}version.Version={version} -X {package}version.Release=axottle@{version} -X {package}version.EngineBase={base} -X {package}version.EngineRequired=embedded -X {package}version.Commit={rev} -X {package}flowtools.Build={args.sequence}"
+    flags=f"-s -w -X github.com/looksmm/AxottleV2-sdk/version.Version={version} -X github.com/looksmm/AxottleV2-sdk/version.Release=axottle@{version} -X github.com/looksmm/AxottleV2-sdk/version.EngineBase={base} -X github.com/looksmm/AxottleV2-sdk/version.EngineRequired=embedded -X github.com/looksmm/AxottleV2-sdk/version.Commit={rev} -X {package}flowtools.Build={args.sequence}"
     if args.agent_from is not None:
         flags += f" -X {package}flowtools.agentBuild={args.agent_from} -X {package}flowtools.agentCommit={commit}"
     if args.sequence == 1:
@@ -49,8 +49,8 @@ native_version='looksmm-'+rev[:12]
 native=dict(version=native_version)
 for arch in ('amd64','arm64'):
     binary=args.output/('looksmm-agent-linux-'+arch)
-    flags=f"-s -w -X {package}version.Version={native_version} -X {package}version.Commit={rev}"
-    subprocess.run(['go','build','-mod=readonly','-trimpath','-ldflags',flags,'-o',str(binary),'./cmd/axottle-agent'],
+    flags=f"-s -w -X github.com/looksmm/AxottleV2-sdk/version.Version={native_version} -X github.com/looksmm/AxottleV2-sdk/version.Commit={rev}"
+    subprocess.run(['go','build','-mod=readonly','-trimpath','-ldflags',flags,'-o',str(binary),'github.com/looksmm/AxottleV2-agent/cmd/axottle-agent'],
                    env={**os.environ,'CGO_ENABLED':'0','GOOS':'linux','GOARCH':arch},check=True)
     native[arch]=hashlib.sha256(binary.read_bytes()).hexdigest()
 tools=subprocess.check_output(['go','run','./cmd/axottle-agent-package','node-tools'])

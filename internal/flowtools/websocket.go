@@ -6,7 +6,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 func wsStream(in map[string]any) (map[string]any, bool) {

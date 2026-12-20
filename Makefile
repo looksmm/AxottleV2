@@ -1,0 +1,37 @@
+# The main module pins Web, SDK, Engine and Agent together.
+export GOWORK := off
+GO_BUILD = go build -mod=readonly -trimpath -buildvcs=false
+VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
+EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
+AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
+
+.PHONY: build web test check linux linux-amd64 linux-arm64
+
+build: web
+	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
+	$(GO_BUILD) -o bin/axottle-engine ./cmd/axottle-engine
+	$(GO_BUILD) -o bin/axottle-agent $(AGENT)
+
+web:
+	python3 scripts/open-core/build-ui.py
+
+test: web
+	python3 -m unittest discover -s scripts/open-core -p test_web_source.py
+	npm --prefix web/admin test
+	go test -mod=readonly ./...
+	go -C cmd/axottle-reality-probe test -mod=readonly ./...
+	go test -mod=readonly -race ./internal/auth ./internal/authhttp ./internal/coreapi ./internal/coreui
+
+check: test build
+	go mod verify
+	go vet -mod=readonly ./...
+	./axottle version
+	./bin/axottle-engine version
+	./bin/axottle-agent version
+
+linux: linux-amd64 linux-arm64
+
+linux-amd64 linux-arm64: web
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w $(EMBEDDED)" -o bin/$@/axottle ./cmd/axottle-core
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w" -o bin/$@/axottle-engine ./cmd/axottle-engine
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w" -o bin/$@/axottle-agent $(AGENT)

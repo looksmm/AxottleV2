@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/enginebridge"
+	"github.com/looksmm/AxottleV2-engine/enginebridge"
 )
 
 // Use a short path: Darwin's sockaddr_un is shorter than a typical t.TempDir.

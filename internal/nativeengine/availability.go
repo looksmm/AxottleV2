@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/availability"
-	"github.com/looksmm/AxottleV2/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2-sdk/availability"
+	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
 
 func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
