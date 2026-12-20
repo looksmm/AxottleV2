@@ -50,7 +50,7 @@ const Path = "/api/v1/panel/traffic"
 
 func classify(path string) group {
 	switch path {
-	case Path:
+	case Path, SecurityPath:
 		return monitor
 	case "/health", "/api/v1/core/status":
 		return health
@@ -127,11 +127,14 @@ type source struct {
 }
 
 type Monitor struct {
-	mu      sync.Mutex
-	key     [32]byte
-	start   time.Time
-	now     func() time.Time
-	sources map[sourceID]*source
+	mu       sync.Mutex
+	settings Settings
+	pending  [2]period
+	logins   [60]period
+	key      [32]byte
+	start    time.Time
+	now      func() time.Time
+	sources  map[sourceID]*source
 	// Shared fallback buckets bound memory and work on a burst of new addresses.
 	overflow      [128]source
 	overflowUntil int64
@@ -144,7 +147,7 @@ type Monitor struct {
 }
 
 func New() *Monitor {
-	m := &Monitor{sources: make(map[sourceID]*source), now: time.Now, start: time.Now()}
+	m := &Monitor{sources: make(map[sourceID]*source), now: time.Now, start: time.Now(), settings: Defaults()}
 	rand.Read(m.key[:])
 	return m
 }
@@ -195,7 +198,7 @@ func (m *Monitor) begin(id sourceID, g group) (*source, bool) {
 	defer m.mu.Unlock()
 	now := m.now()
 	s := m.lookup(id, now.Unix())
-	p := policies[g]
+	p := m.settings.limit(g)
 	if g != service {
 		local, global := &s.budgets[g], &m.totals[g]
 		if m.active[g] >= p.concurrent || !local.ready(now, p.perSecond, p.burst) || !global.ready(now, p.totalPerSecond, p.totalBurst) {
@@ -212,6 +215,10 @@ func (m *Monitor) record(s *source, g group, sec int64, v Counters) {
 	minute := sec - sec%60
 	i := (sec / 60) % minutes
 	m.seconds[sec%60].record(sec, v)
+	m.pending[sec/3600%2].record(sec-sec%3600, v)
+	if g == login {
+		m.logins[sec%60].record(sec, v)
+	}
 	m.history[i][g].record(minute, v)
 	s.history[i].record(minute, v)
 }
@@ -283,7 +290,8 @@ func (m *Monitor) Snapshot() Report {
 			r.Peak = max(r.Peak, sec.Requests)
 		}
 	}
-	for g, p := range policies {
+	for g := range policies {
+		p := m.settings.limit(group(g))
 		r.Active += m.active[g]
 		r.Groups[g] = GroupStats{Name: p.name, Active: m.active[g], PerSecond: p.perSecond, Burst: p.burst, MaxActive: p.concurrent}
 	}
@@ -334,10 +342,10 @@ func (m *Monitor) Snapshot() Report {
 		r.Sources = append(r.Sources, SourceStats{ID: hex.EncodeToString(v.id[:6]), Counters: v.Counters})
 	}
 	c := r.LastMinute
-	if c.Limited > 0 {
+	if c.Limited >= m.settings.Limited {
 		r.Signals = append(r.Signals, "limited")
 	}
-	if c.Denied >= 20 && c.Denied*5 >= c.Requests {
+	if c.Denied >= m.settings.Denied && c.Denied*5 >= c.Requests {
 		r.Signals = append(r.Signals, "denied")
 	}
 	if c.NotFound >= 30 && c.NotFound*3 >= c.Requests {

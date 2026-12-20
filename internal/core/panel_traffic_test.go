@@ -28,7 +28,7 @@ func TestPanelTrafficOwnerScope(t *testing.T) {
 		}
 	}))
 	for _, source := range []bool{false, true} {
-		srv, err := New(Config{Version: "v1", SourceEngine: source, EngineSocket: socket, SourceUI: http.NotFoundHandler()})
+		srv, err := New(Config{Version: "v1", SourceEngine: source, EngineSocket: socket, SourceUI: http.NotFoundHandler(), SecurityDir: t.TempDir()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -58,6 +58,42 @@ func TestPanelTrafficOwnerScope(t *testing.T) {
 			}
 			if strings.Contains(w.Body.String(), "example-private") || strings.Contains(w.Body.String(), "test-owner") {
 				t.Fatal("private fields in response")
+			}
+		}
+		settings := paneltraffic.Defaults()
+		settings.Login = 3
+		body, _ := json.Marshal(settings)
+		for _, tc := range []struct {
+			method, cookie, origin string
+			code                   int
+		}{
+			{"GET", "", "", 403},
+			{"GET", "session=test-project", "", 403},
+			{"PUT", "session=test-project", "https://panel.example", 403},
+			{"PUT", "session=test-owner", "https://other.example", 403},
+			{"PUT", "session=test-owner", "https://panel.example", 200},
+			{"GET", "session=test-owner", "", 200},
+		} {
+			r := httptest.NewRequest(tc.method, "https://panel.example"+paneltraffic.SecurityPath, strings.NewReader(string(body)))
+			// Give the policy checks a fresh monitoring budget, independent
+			// of the previous traffic API checks.
+			r.RemoteAddr = "192.0.2.41:1234"
+			r.Header.Set("Cookie", tc.cookie)
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			if w.Code != tc.code || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+				t.Fatal(tc.method, tc.code, w.Code)
+			}
+			if tc.code != 200 && w.Body.Len() != 0 {
+				t.Fatal("data in denied response")
+			}
+			if tc.code == 200 {
+				var v paneltraffic.Overview
+				if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Settings.Revision != 2 || v.Settings.Login != 3 {
+					t.Fatal("saved settings unavailable")
+				}
 			}
 		}
 	}

@@ -45,6 +45,7 @@ import (
 )
 
 type Config struct {
+	SecurityDir    string
 	Secrets        *secretstore.Service
 	SourceEngine   bool
 	SourceUI       http.Handler
@@ -58,6 +59,9 @@ type Config struct {
 }
 
 type Server struct {
+	security          *paneltraffic.Center
+	stopSecurity      context.CancelFunc
+	securityDone      chan struct{}
 	traffic           *paneltraffic.Monitor
 	sourceBoundary    *auth.CredentialBoundaryFile
 	healthPolls       healthPolls
@@ -176,10 +180,23 @@ func New(cfg Config) (*Server, error) {
 			s.staticUI.geoDirect = s.engine == nil && s.apiPlane != nil
 		}
 	}
+	if cfg.SecurityDir != "" {
+		s.security = paneltraffic.OpenCenter(s.traffic, cfg.SecurityDir, os.Getenv("AXOTTLE_SECURITY_BOT_TOKEN"), os.Getenv("AXOTTLE_SECURITY_CHAT_ID"))
+		ctx, cancel := context.WithCancel(context.Background())
+		s.stopSecurity, s.securityDone = cancel, make(chan struct{})
+		go func() {
+			defer close(s.securityDone)
+			s.security.Run(ctx)
+		}()
+	}
 	return s, nil
 }
 
 func (s *Server) Close() {
+	if s.stopSecurity != nil {
+		s.stopSecurity()
+		<-s.securityDone
+	}
 	if s.maintenanceCancel != nil {
 		s.maintenanceCancel()
 	}
@@ -374,10 +391,15 @@ func (s *Server) serveRequest(w http.ResponseWriter, r, request *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.URL.Path == paneltraffic.Path {
+	if r.URL.Path == paneltraffic.Path || r.URL.Path == paneltraffic.SecurityPath {
 		w.Header().Set("Cache-Control", "private, no-store")
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
+		security := r.URL.Path == paneltraffic.SecurityPath
+		if r.Method != http.MethodGet && !(security && r.Method == http.MethodPut) {
+			allow := "GET"
+			if security {
+				allow = "GET, PUT"
+			}
+			w.Header().Set("Allow", allow)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
@@ -393,6 +415,10 @@ func (s *Server) serveRequest(w http.ResponseWriter, r, request *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		if security {
+			s.security.ServeHTTP(w, request)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(s.traffic.Snapshot())
 		return
 	}

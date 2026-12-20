@@ -50,6 +50,12 @@ jobs:
             scripts/browser/package-lock.json
       - name: Build components and test the embedded panel
         run: make check browser package-dev
+      - name: Validate the optional SSH reader units without starting them
+        run: |
+          units="$(mktemp -d)"
+          sed "s|/usr/local/bin/axottle |$GITHUB_WORKSPACE/axottle |" packaging/security/axottle-ssh.service > "$units/axottle-ssh.service"
+          cp packaging/security/axottle-ssh.timer "$units/"
+          systemd-analyze verify --man=no "$units/axottle-ssh.service" "$units/axottle-ssh.timer"
       - name: Exercise engine fixtures, migrations and restore retries in disposable databases
         env:
           NODE_PATH: ${{ github.workspace }}/scripts/browser/node_modules

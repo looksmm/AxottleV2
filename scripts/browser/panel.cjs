@@ -86,6 +86,15 @@ const traffic = {
   ],
 };
 const fixtures = {
+  '/api/v1/panel/security': {
+    at: minute, storage_ok: true, notification: 'ready',
+    ssh: { at: minute, failed: 31, accepted: 2, sources: 7, peak: 12, fail2ban: true, crowdsec: false },
+    metrics: { cpu_percent: 28, ram_percent: 48, disk_percent: 35, rx_bytes_sec: 1530000, tx_bytes_sec: 921600 },
+    settings: { revision: 1, login_rps: 1, api_rps: 60, web_rps: 100, ssh_threshold: 10,
+      login_threshold: 10, denied_threshold: 20, limited_threshold: 1, telegram: false },
+    events: [{ kind: 'ssh', start: minute - 120, last: minute, active: true, peak: 31, delivered: false }],
+    history: [{at: minute, requests: 2300, limited: 10, denied: 25, errors: 3}],
+  },
   '/api/v1/panel/traffic': traffic,
   '/api/v1/security/overview': {
     project: 'p',
@@ -311,6 +320,13 @@ const fixtures = {
         k = u.pathname;
       if (u.origin !== base) return r.abort();
       if (!k.startsWith('/api/')) return r.continue();
+      if (k === '/api/v1/panel/security' && r.request().method() === 'PUT') {
+        const next = r.request().postDataJSON();
+        assert.equal(next.ssh_threshold, 12);
+        assert.equal(next.revision, 1);
+        fixtures[k].settings = { ...next, revision: 2 };
+        return r.fulfill({ json: fixtures[k] });
+      }
       if (nativeFranchises && k === '/api/v1/franchises/merchant') {
         const { ID, Token, Provider, Enabled, Shop, Project, Revision } = r.request().postDataJSON();
         const ok =
@@ -518,6 +534,35 @@ const fixtures = {
           await page.reload();
           await btn('Открыть').waitFor();
         } else if (route === 'new/security') {
+          const server = page.getByRole('tab', { name: 'Сервер и SSH' });
+          await server.click();
+          await page.waitForURL(/tab=server/);
+          await page.reload();
+          const defense = page.locator('[data-defense]');
+          await defense.getByText('Fail2Ban · работает').waitFor();
+          const chart = defense.getByRole('group', { name: 'Динамика запросов' });
+          assert.equal(await chart.getByRole('button').count(), 24);
+          await defense.getByText(/Частые отказы SSH/).waitFor();
+          await capture('server');
+          await btn('30 дней', defense).click();
+          await defense.getByText(/1 \/ 720/).waitFor();
+          assert.equal(await chart.getByRole('button').count(), 30);
+          await page.setViewportSize({ width: 320, height: 780 });
+          await page.evaluate(() => document.fonts.ready);
+          await capture('server-mobile');
+          await defense.getByText('Лимиты и оповещения').click();
+          assert(await defense.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'server at 320px');
+          const threshold = defense.getByRole('spinbutton', { name: 'Отказы SSH за 5 минут' });
+          await threshold.fill('12');
+          await btn('Сохранить', defense).click();
+          await defense.getByText('Настройки сохранены').waitFor();
+          await page.setViewportSize({ width: 1440, height: 960 });
+          await page.reload();
+          await defense.getByText('Лимиты и оповещения').click();
+          assert.equal(await threshold.inputValue(), '12');
+          fixtures['/api/v1/panel/security'].ssh = null;
+          await btn('Обновить сервер', defense).click();
+          await defense.getByText('Нет свежих данных').waitFor();
           const tab = page.getByRole('tab', { name: 'Трафик панели' });
           await tab.click();
           await page.getByText('Стоит проверить активность').waitFor();
@@ -545,6 +590,8 @@ const fixtures = {
           await page.reload();
           await page.getByRole('tab', { name: 'Ноды', exact: true }).waitFor();
           assert.equal(await tab.count(), 0);
+          assert.equal(await server.count(), 0);
+          assert.equal(await defense.count(), 0);
           assert.equal(await report.count(), 0);
           fixtures['/api/v1/auth/me'] = me;
           await page.reload();

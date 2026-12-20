@@ -1,0 +1,47 @@
+package paneltraffic
+
+import (
+	"encoding/json"
+	"io"
+	"mime"
+	"net/http"
+	"strconv"
+)
+
+// Core has already checked the installation owner's session. Changing
+// installation-wide limits additionally requires the browser's exact origin.
+func (c *Center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if c == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
+	switch r.Method {
+	case http.MethodGet:
+	case http.MethodPut:
+		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != r.URL.Scheme+"://"+r.Host {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || typ != "application/json" {
+			w.WriteHeader(http.StatusUnsupportedMediaType)
+			return
+		}
+		var v Settings
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+		d.DisallowUnknownFields()
+		if d.Decode(&v) != nil || d.Decode(&struct{}{}) != io.EOF {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if code := c.Update(v); code != http.StatusOK {
+			w.WriteHeader(code)
+			return
+		}
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(c.Overview(days))
+}

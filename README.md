@@ -84,6 +84,8 @@ Investigate abuse signals, configure QoS and node protection profiles, and manag
 
 The installation owner can open **Security → Panel traffic** to see request rates, estimated HTTP volume, errors and automatic throttling across all projects on this Core process. Review [limits and trusted proxy settings](docs/security.ru.md) before deployment.
 
+**Security → Server and SSH** shows host resource usage, HTTP history and security events for up to 30 days. The installation owner can adjust request rates and notification thresholds. [SSH summaries, the optional Fail2Ban profile and Telegram alerts](docs/server-security.ru.md) require separate setup.
+
 ### Backups and recovery
 
 Schedule backups for Axottle and Remnawave, configure retention and store archives locally or in S3-compatible storage, including R2 and MinIO. Encrypt archives, verify their integrity and restore data through the available recovery tools.

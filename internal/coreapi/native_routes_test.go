@@ -33,7 +33,7 @@ type nativeTestPanel struct {
 func openNativePanel(t *testing.T) nativeTestPanel {
 	t.Helper()
 	app, cfg, db, token := panelDB(t, false)
-	h, err := core.New(core.Config{Version: "test", DatabaseURL: cfg.DatabaseURL, Application: app, Secrets: app.SecretStore()})
+	h, err := core.New(core.Config{Version: "test", DatabaseURL: cfg.DatabaseURL, Application: app, Secrets: app.SecretStore(), SecurityDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,11 +78,29 @@ func TestNativeTrafficOwnerSessionDB(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &report) != nil || report.LastMinute.Requests < 2 {
 		t.Fatal("expected setup and login in the owner's report", w.Code)
 	}
+	update := func() int {
+		settings := paneltraffic.Defaults()
+		settings.SSH = 14
+		body, _ := json.Marshal(settings)
+		r := httptest.NewRequest(http.MethodPut, "http://core.example"+paneltraffic.SecurityPath, strings.NewReader(string(body)))
+		r.AddCookie(&http.Cookie{Name: "axo_session", Value: p.owner})
+		r.Header.Set("Origin", "http://core.example")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		p.http.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := update(); code != http.StatusOK {
+		t.Fatal("owner could not update thresholds", code)
+	}
 	if w = call(p.http, "POST", "/api/v1/auth/logout", "", p.owner, ""); w.Code != 200 {
 		t.Fatal("logout", w.Code)
 	}
 	if w = read(); w.Code != 403 || w.Body.Len() != 0 {
 		t.Fatal("revoked session should not receive any counters", w.Code)
+	}
+	if code := update(); code != http.StatusForbidden {
+		t.Fatal("revoked session must not reach policy update", code)
 	}
 }
 

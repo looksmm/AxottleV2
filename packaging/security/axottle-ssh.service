@@ -1,0 +1,28 @@
+[Unit]
+Description=Publish aggregate SSH authentication counts for AxottleV2
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+Group=axottle-monitor
+SupplementaryGroups=systemd-journal
+RuntimeDirectory=axottle-ssh
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/local/bin/axottle ssh-summary
+TimeoutStartSec=20
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+LimitCORE=0
+RestrictSUIDSGID=yes
+MemoryMax=128M
+UMask=0027

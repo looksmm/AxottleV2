@@ -1,0 +1,9 @@
+# Optional /etc/fail2ban/jail.d/axottle-sshd.local for a systemd host.
+# Confirm the SSH port and recovery access before enabling this profile.
+[sshd]
+enabled = true
+backend = systemd
+port = ssh
+findtime = 10m
+maxretry = 5
+bantime = 15m

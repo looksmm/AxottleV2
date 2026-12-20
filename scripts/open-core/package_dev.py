@@ -48,7 +48,11 @@ def build(folder, arch, commit):
                                                 mtime=0, compresslevel=6) as stream:
         with tarfile.open(fileobj=stream, mode='w') as archive:
             sums = add(archive, 'BUILD.txt', notice)
-            for name in ('LICENSE', 'go.mod', 'go.sum', 'docs/components.ru.md'):
+            for name in ('LICENSE', 'go.mod', 'go.sum', 'docs/components.ru.md',
+                         'docs/security.ru.md', 'docs/server-security.ru.md',
+                         'packaging/security/axottle-ssh.service',
+                         'packaging/security/axottle-ssh.timer',
+                         'packaging/security/axottle-sshd.local'):
                 sums += add(archive, name, (ROOT / name).read_bytes())
             for name in PROGRAMS:
                 data = (ROOT / 'bin' / ('linux-' + arch) / name).read_bytes()
