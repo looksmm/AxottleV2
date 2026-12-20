@@ -21,6 +21,8 @@ const (
 type LoginGuard struct {
 	mu      sync.Mutex
 	m       map[string]*loginAttempts
+	pending map[string]int
+	nextGC  time.Time
 	max     int
 	window  time.Duration
 	lockout time.Duration
@@ -47,10 +49,46 @@ func NewLoginGuard(max int, window, lockout time.Duration) *LoginGuard {
 	}
 	return &LoginGuard{
 		m:       map[string]*loginAttempts{},
+		pending: map[string]int{},
 		max:     max,
 		window:  window,
 		lockout: lockout,
 		now:     time.Now,
+	}
+}
+
+// Begin reserves one of the remaining attempts while a login is being checked.
+// A nil result means the caller must reject this request. Otherwise defer the
+// returned function and call Fail or Reset only for a definitive outcome.
+// A second-factor prompt releases its slot without recording a failure.
+func (g *LoginGuard) Begin(key string) (release func()) {
+	if g == nil {
+		return func() {}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := g.now()
+	used := g.pending[key]
+	if w := g.m[key]; w != nil {
+		if now.Before(w.lockedUntil) {
+			return nil
+		}
+		if now.Sub(w.windowStart) <= g.window {
+			used += w.count
+		}
+	}
+	if used >= g.max {
+		return nil
+	}
+	// Reset clears completed failures only. Concurrent checks still own slots.
+	g.pending[key]++
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.pending[key]--
+		if g.pending[key] == 0 {
+			delete(g.pending, key)
+		}
 	}
 }
 
@@ -102,9 +140,11 @@ func (g *LoginGuard) Reset(key string) {
 
 // gcLocked drops cold entries to bound memory. Caller must hold the lock.
 func (g *LoginGuard) gcLocked(now time.Time) {
-	if len(g.m) < 50_000 {
+	if len(g.m) < 50_000 || now.Before(g.nextGC) {
 		return
 	}
+	// Amortize full scans while a large set of active entries is retained.
+	g.nextGC = now.Add(time.Minute)
 	for k, w := range g.m {
 		if now.After(w.lockedUntil) && now.Sub(w.windowStart) > g.window {
 			delete(g.m, k)

@@ -72,13 +72,15 @@ func (s *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	// single origin without letting an attacker lock a victim out from every
 	// IP. The lockout window expires on its own, so a legitimate user recovers.
 	guardKey := req.Username + "|" + s.clientIP(r)
-	if s.LoginGuard.Locked(guardKey) {
+	release := s.LoginGuard.Begin(guardKey)
+	if release == nil {
 		s.log(r, "auth.login.throttled", req.Username, "failed")
 		writeError(w, http.StatusTooManyRequests,
 			"too many failed login attempts; please try again later")
 		return
 	}
 
+	defer release()
 	session, err := s.Auth.Login(r.Context(), req.Username, req.Password, req.TOTPCode)
 	if err != nil {
 		if errors.Is(err, auth.ErrTOTPRequired) {

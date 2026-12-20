@@ -118,3 +118,64 @@ func TestDummyBcryptHashRunsRealCompare(t *testing.T) {
 		t.Fatal("dummy hash must be stable across calls")
 	}
 }
+
+func TestLoginGuardConcurrentReservations(t *testing.T) {
+	g := NewLoginGuard(3, time.Minute, time.Minute)
+	const key = "test"
+	g.Fail(key)
+	// Keep every granted slot occupied until all callers have finished Begin.
+	releases := make(chan func(), 16)
+	for range cap(releases) {
+		go func() { releases <- g.Begin(key) }()
+	}
+	var granted []func()
+	for range cap(releases) {
+		if release := <-releases; release != nil {
+			granted = append(granted, release)
+		}
+	}
+	if len(granted) != 2 {
+		t.Fatalf("got %d reservations, want 2", len(granted))
+	}
+	if other := g.Begin("other"); other == nil {
+		t.Fatal("unrelated key was throttled")
+	} else {
+		other()
+	}
+	g.Fail(key)
+	granted[0]()
+	if g.Begin(key) != nil {
+		t.Fatal("a completed failure must still count toward the limit")
+	}
+	g.Fail(key)
+	granted[1]()
+	if g.Begin(key) != nil || len(g.pending) != 0 {
+		t.Fatal("expected a lockout with no outstanding reservations")
+	}
+}
+
+func TestLoginGuardSecondFactorAndReset(t *testing.T) {
+	g := NewLoginGuard(2, time.Minute, time.Minute)
+	g.Fail("key")
+	for range 3 {
+		release := g.Begin("key")
+		if release == nil {
+			t.Fatal("request for a second factor consumed the remaining attempt")
+		}
+		if g.Begin("key") != nil {
+			t.Fatal("previous failure was lost")
+		}
+		release()
+	}
+	first := g.Begin("key")
+	g.Reset("key")
+	second := g.Begin("key")
+	if first == nil || second == nil || g.Begin("key") != nil {
+		t.Fatal("reset should only clear completed failures")
+	}
+	first()
+	second()
+	if len(g.pending) != 0 {
+		t.Fatal("idle key retained")
+	}
+}

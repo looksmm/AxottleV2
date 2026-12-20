@@ -300,10 +300,12 @@ func (s *Server) telegramFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	guard := "telegram:" + id
-	if s.sessions.LoginGuard.Locked(guard) {
+	release := s.sessions.LoginGuard.Begin(guard)
+	if release == nil {
 		failure(w, 429, "Повторите вход позднее")
 		return
 	}
+	defer release()
 	if err := s.auth.CheckSecondFactor(ctx, id, input.TOTP); err != nil {
 		if errors.Is(err, auth.ErrTOTPRequired) {
 			ticket := s.workspace.remember(c, time.Until(c.Expires))
