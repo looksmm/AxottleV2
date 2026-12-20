@@ -25,7 +25,7 @@ func Pinned(build, revision string) bool {
 func render(build, revision string) string {
 	return strings.NewReplacer(
 		"@SEQUENCE@", build, "@REVISION@", revision,
-		"@REPOSITORY@", releasechannel.Repository,
+		"@REPOSITORY@", releasechannel.AgentRepository(build, revision),
 		"@PUBLIC_KEY@", strings.TrimSpace(fork.PublicKey),
 	).Replace(template)
 }

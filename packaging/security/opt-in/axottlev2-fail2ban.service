@@ -1,0 +1,30 @@
+[Unit]
+Description=AxottleV2 optional SSH protection
+After=network.target systemd-journald.service
+ConditionPathExists=/etc/axottlev2/managed-ssh
+StartLimitIntervalSec=5min
+StartLimitBurst=3
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/usr/local/lib/axottlev2/fail2ban/usr/lib/python3/dist-packages
+ExecStartPre=/usr/bin/python3 -BP /usr/local/lib/axottlev2/fail2ban/usr/bin/fail2ban-client -c /usr/local/lib/axottlev2/fail2ban/etc/fail2ban -t
+ExecStart=/usr/bin/python3 -BP /usr/local/lib/axottlev2/fail2ban/usr/bin/fail2ban-server -xf -c /usr/local/lib/axottlev2/fail2ban/etc/fail2ban -s /run/axottlev2-fail2ban/control.sock -p /run/axottlev2-fail2ban/server.pid start
+RuntimeDirectory=axottlev2-fail2ban
+RuntimeDirectoryMode=0700
+StateDirectory=axottlev2-fail2ban
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+RestrictSUIDSGID=yes
+MemoryMax=128M
+LimitCORE=0
+UMask=0077

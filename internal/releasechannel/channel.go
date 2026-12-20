@@ -8,3 +8,13 @@ const (
 	Repository = Owner + "/" + Name
 	URL        = "https://github.com/" + Repository
 )
+
+// AgentRepository keeps the signed agent paired with 1.9.5 available during
+// a panel-only migration. Both values are pinned at build time. Never fall
+// back to the old channel on a network or verification error.
+func AgentRepository(build, revision string) string {
+	if build == "229" && revision == "391911a7c1b0d347cc82393686d273e30e1d4171" {
+		return Owner + "/axottle"
+	}
+	return Repository
+}

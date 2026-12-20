@@ -35,12 +35,13 @@ func (c *Center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var change struct {
 				Revision int64 `json:"revision"`
 				Enabled  *bool `json:"enabled"`
+				Fail2Ban *bool `json:"fail2ban_enabled"`
 			}
-			if d.Decode(&change) != nil || d.Decode(&struct{}{}) != io.EOF || change.Enabled == nil || change.Revision <= 0 {
+			if d.Decode(&change) != nil || d.Decode(&struct{}{}) != io.EOF || (change.Enabled == nil) == (change.Fail2Ban == nil) || change.Revision <= 0 {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			code = c.setProtection(change.Revision, *change.Enabled)
+			code = c.setProtection(change.Revision, change.Enabled, change.Fail2Ban)
 		} else {
 			var v Settings
 			if d.Decode(&v) != nil || d.Decode(&struct{}{}) != io.EOF {

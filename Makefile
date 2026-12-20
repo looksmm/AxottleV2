@@ -6,7 +6,7 @@ EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
 ENGINE = github.com/looksmm/AxottleV2-engine
 
-.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev
+.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev migrate-1.9.5-amd64
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
@@ -43,6 +43,14 @@ linux: linux-amd64 linux-arm64
 
 package-dev: linux
 	python3 scripts/open-core/package_dev.py
+
+# Preserve the signed Agent paired with the former 1.9.5 Core. This only
+# builds a standalone migration binary. The panel stays on the dev channel.
+migrate-1.9.5-amd64: web
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO_BUILD) -ldflags="-s -w $(EMBEDDED) \
+		-X github.com/looksmm/AxottleV2/internal/flowtools.agentBuild=229 \
+		-X github.com/looksmm/AxottleV2/internal/flowtools.agentCommit=391911a7c1b0d347cc82393686d273e30e1d4171" \
+		-o bin/migration-1.9.5/linux-amd64/axottle ./cmd/axottle-core
 
 linux-amd64 linux-arm64: web
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w $(EMBEDDED)" -o bin/$@/axottle ./cmd/axottle-core

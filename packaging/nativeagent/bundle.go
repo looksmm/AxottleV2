@@ -25,7 +25,10 @@ import (
 // SSHBundle returns a reader for a verified release. The cache is private to
 // this Core build, contains no invitations, and can hold only two architectures.
 func SSHBundle(build, revision string) func(context.Context, string) (io.Reader, error) {
-	return bundleSource(build, revision, fork.PublicKey, download)
+	repository := releasechannel.AgentRepository(build, revision)
+	return bundleSource(build, revision, fork.PublicKey, func(ctx context.Context, path string, limit int64) ([]byte, error) {
+		return download(ctx, repository, path, limit)
+	})
 }
 
 type fetchFile func(context.Context, string, int64) ([]byte, error)
@@ -60,7 +63,7 @@ func bundleSource(build, revision, public string, fetch fetchFile) func(context.
 	}
 }
 
-func download(ctx context.Context, path string, limit int64) ([]byte, error) {
+func download(ctx context.Context, repository, path string, limit int64) ([]byte, error) {
 	client := http.Client{Timeout: 80 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) > 4 || r.URL.Scheme != "https" || r.URL.User != nil {
 			return http.ErrUseLastResponse
@@ -72,7 +75,7 @@ func download(ctx context.Context, path string, limit int64) ([]byte, error) {
 		return http.ErrUseLastResponse
 	}}
 	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasechannel.URL+"/releases/download/"+path, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/"+repository+"/releases/download/"+path, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -131,7 +134,7 @@ func buildArchive(ctx context.Context, build, revision, arch, public, script str
 		Sequence           int
 		Agent              map[string]string `json:"native_agent"`
 	}
-	if !signed(public, raw, sig) || json.Unmarshal(raw, &m) != nil || m.Repository != releasechannel.Repository || strconv.Itoa(m.Sequence) != build || m.Commit != revision || m.Agent["version"] != "looksmm-"+revision[:12] {
+	if !signed(public, raw, sig) || json.Unmarshal(raw, &m) != nil || m.Repository != releasechannel.AgentRepository(build, revision) || strconv.Itoa(m.Sequence) != build || m.Commit != revision || m.Agent["version"] != "looksmm-"+revision[:12] {
 		return nil, errors.New("Core отклонил подпись или версию манифеста агента. Установка остановлена.")
 	}
 	for _, file := range []struct {

@@ -1,0 +1,14 @@
+# Private configuration tree for the optional service only.
+[sshd]
+enabled = false
+
+[axottlev2-sshd]
+enabled = true
+filter = sshd
+backend = systemd
+port = 22
+usedns = no
+findtime = 10m
+maxretry = 5
+bantime = 15m
+action = nftables[table=axottlev2,chain=axottlev2-ssh,port="%(port)s",protocol=tcp]

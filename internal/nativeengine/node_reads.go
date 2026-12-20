@@ -169,7 +169,11 @@ func (a *APIPlane) handleAgentReleaseLatest(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, 200, map[string]any{"version": target, "tag_name": tag, "repository": releasechannel.Repository, "source": "paired", "checked_at": time.Now().UTC()})
+	repository := releasechannel.Repository
+	if a.install != nil && a.install.repository != "" {
+		repository = a.install.repository
+	}
+	writeJSON(w, 200, map[string]any{"version": target, "tag_name": tag, "repository": repository, "source": "paired", "checked_at": time.Now().UTC()})
 }
 
 func (a *APIPlane) handleGetNodeEvents(w http.ResponseWriter, r *http.Request, nodeID string) {

@@ -131,6 +131,28 @@ func TestSSHBundle(t *testing.T) {
 	if _, err := bundleSource("146", rev, "bad key", fetch)(t.Context(), "amd64"); err == nil {
 		t.Fatal("invalid public key")
 	}
+	// A valid signature for the other repository is insufficient, even when
+	// the release sequence, commit, version and file hashes all match.
+	const legacy = "391911a7c1b0d347cc82393686d273e30e1d4171"
+	for _, repo := range []string{"looksmm/AxottleV2", "looksmm/axottle"} {
+		manifest, err := json.Marshal(map[string]any{"sequence": 229, "commit": legacy, "repository": repo,
+			"native_agent": map[string]string{"version": "looksmm-" + legacy[:12], "amd64": digest("looksmm-agent-linux-amd64"), "tools": digest("looksmm-node-tools.sh")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256(manifest)
+		signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["fork-manifest.json"], files["fork-manifest.sig"] = manifest, signature
+		load := bundleSource("229", legacy, pub, func(ctx context.Context, path string, limit int64) ([]byte, error) {
+			return fetch(ctx, strings.Replace(path, "flow-229/", "flow-146/", 1), limit)
+		})
+		if _, err = load(t.Context(), "amd64"); (err == nil) != (repo == "looksmm/axottle") {
+			t.Fatalf("unexpected migration verification for %s: %v", repo, err)
+		}
+	}
 	delete(files, "fork-manifest.json")
 	if _, err := bundleSource("146", rev, pub, fetch)(t.Context(), "amd64"); err == nil || strings.Contains(err.Error(), "private") || !strings.Contains(err.Error(), "fork-manifest.json") {
 		t.Fatal(err)

@@ -46,6 +46,11 @@ class InstallerTest(unittest.TestCase):
 
     def test_default_and_reinstall(self):
         self.assertEqual(self.setup.install(), "managed")
+        self.assertIn(("useradd", "--system", "--gid", "axottle-monitor", "--no-create-home",
+                       "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "axottlev2-metrics"), self.calls)
+        collector = self.setup.path("/etc/systemd/system/axottle-ssh.service").read_text()
+        self.assertIn("User=axottlev2-metrics", collector)
+        self.assertNotIn("DynamicUser=yes", collector)
         self.assertIn(("systemctl", "enable", "--now", "axottlev2.service",
                        "axottle-ssh.timer", "axottlev2-guard.timer"), self.calls)
         jail = self.setup.path(setup.PROFILE)

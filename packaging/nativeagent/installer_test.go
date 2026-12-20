@@ -9,6 +9,22 @@ import (
 	"testing"
 )
 
+func TestMigrationInstallerRequiresExactAgentPin(t *testing.T) {
+	const revision = "391911a7c1b0d347cc82393686d273e30e1d4171"
+	for _, tc := range []struct{ build, rev, repo string }{
+		{"229", revision, "looksmm/axottle"},
+		{"229", revision[:39] + "2", "looksmm/AxottleV2"},
+		{"230", revision, "looksmm/AxottleV2"},
+	} {
+		script := Script(tc.build, tc.rev)
+		if !strings.Contains(script, "repo=https://github.com/"+tc.repo+"/releases") ||
+			!strings.Contains(script, "m['repository']!='"+tc.repo+"'") ||
+			!strings.Contains(script, tc.rev) {
+			t.Fatal("wrong signed agent origin", tc.build, tc.rev)
+		}
+	}
+}
+
 func TestUpdateDriverMirror(t *testing.T) {
 	driver := UpdateDriver()
 	if strings.Contains(driver, "@SEQUENCE@") || !strings.Contains(driver, "BEGIN PUBLIC KEY") {

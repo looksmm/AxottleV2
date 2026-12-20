@@ -4,7 +4,7 @@ After=systemd-journald.service
 
 [Service]
 Type=oneshot
-DynamicUser=yes
+User=axottlev2-metrics
 Group=axottle-monitor
 SupplementaryGroups=systemd-journal
 RuntimeDirectory=axottle-ssh

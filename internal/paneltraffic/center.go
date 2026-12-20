@@ -26,6 +26,7 @@ type Settings struct {
 	Revision int64 `json:"revision"`
 	// Older policies omit this field. Their existing limits stay active.
 	Paused   bool  `json:"protection_paused"`
+	Fail2Ban bool  `json:"fail2ban_enabled"`
 	Login    int   `json:"login_rps"`
 	API      int   `json:"api_rps"`
 	Web      int   `json:"web_rps"`
@@ -99,6 +100,7 @@ type Center struct {
 	mu                            sync.Mutex
 	monitor                       *Monitor
 	dir                           string
+	guardPath                     string
 	store                         archive
 	settings                      Settings
 	storageOK                     bool
@@ -150,7 +152,7 @@ func writeFile(path string, data any) error {
 }
 
 func OpenCenter(m *Monitor, dir, token, chat string) *Center {
-	c := &Center{monitor: m, dir: dir, settings: Defaults(), notification: "unconfigured"}
+	c := &Center{monitor: m, dir: dir, guardPath: guardStatusFile, settings: Defaults(), notification: "unconfigured"}
 	r := telegram.Recipient{Chat: chat}
 	if token != "" && r.Valid() {
 		c.notification = "ready"
@@ -193,18 +195,26 @@ func (c *Center) Update(next Settings) int {
 	defer c.mu.Unlock()
 	// A threshold editor from a prior release cannot change the switch.
 	next.Paused = c.settings.Paused
+	next.Fail2Ban = c.settings.Fail2Ban
 	if !next.valid() || next.Telegram && c.send == nil {
 		return http.StatusBadRequest
 	}
 	return c.save(next)
 }
 
-func (c *Center) setProtection(revision int64, enabled bool) int {
+func (c *Center) setProtection(revision int64, enabled, fail2ban *bool) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	next := c.settings
 	next.Revision = revision
-	next.Paused = !enabled
+	if fail2ban != nil {
+		if *fail2ban && readGuardStatus(c.guardPath, time.Now().Unix()) != "optin_off" {
+			return http.StatusConflict
+		}
+		next.Fail2Ban = *fail2ban
+	} else {
+		next.Paused = !*enabled
+	}
 	return c.save(next)
 }
 
@@ -221,7 +231,7 @@ func (c *Center) save(next Settings) int {
 	c.monitor.mu.Lock()
 	c.monitor.settings = next
 	c.monitor.mu.Unlock()
-	log.Printf("panel_security policy updated revision=%d protection=%t login_rps=%d api_rps=%d web_rps=%d telegram=%t", next.Revision, !next.Paused, next.Login, next.API, next.Web, next.Telegram)
+	log.Printf("panel_security policy updated revision=%d protection=%t fail2ban_opt_in=%t login_rps=%d api_rps=%d web_rps=%d telegram=%t", next.Revision, !next.Paused, next.Fail2Ban, next.Login, next.API, next.Web, next.Telegram)
 	return http.StatusOK
 }
 
@@ -238,7 +248,7 @@ type Overview struct {
 }
 
 func (c *Center) Overview(days int) Overview {
-	guard := readGuardStatus(guardStatusFile, time.Now().Unix())
+	guard := readGuardStatus(c.guardPath, time.Now().Unix())
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := Overview{At: c.at, SSH: c.ssh, Metrics: c.metrics, Settings: c.settings, Storage: c.storageOK && !c.invalidPolicy && !c.invalidHistory, Notification: c.notification, Events: []event{}}

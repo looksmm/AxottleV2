@@ -57,6 +57,7 @@ jobs:
             sed -E "s|^ExecStart=[^ ]+ |ExecStart=$GITHUB_WORKSPACE/axottle |" "$unit" > "$units/$(basename "$unit")"
           done
           cp packaging/security/*.timer "$units/"
+          cp packaging/security/opt-in/axottlev2-fail2ban.service "$units/"
           systemd-analyze verify --man=no "$units/"*.service "$units/"*.timer
       - name: Exercise engine fixtures, migrations and restore retries in disposable databases
         env:

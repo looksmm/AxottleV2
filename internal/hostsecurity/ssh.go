@@ -119,6 +119,11 @@ func CollectSSH(ctx context.Context) error {
 	}
 	v.At = at
 	v.Fail2ban = active(ctx, "fail2ban.service")
+	if v.Fail2ban == nil || !*v.Fail2ban {
+		if local := active(ctx, "axottlev2-fail2ban.service"); local != nil {
+			v.Fail2ban = local
+		}
+	}
 	v.CrowdSec = active(ctx, "crowdsec.service")
 	if ctx.Err() != nil {
 		return ctx.Err()

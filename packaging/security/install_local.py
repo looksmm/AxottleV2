@@ -144,6 +144,16 @@ class Setup:
         run = self.run
         if run("getent", "group", "axottle-monitor", required=False) is None:
             run("groupadd", "--system", "axottle-monitor")
+        metrics = run("getent", "passwd", "axottlev2-metrics", required=False)
+        if metrics is None:
+            run("useradd", "--system", "--gid", "axottle-monitor", "--no-create-home",
+                "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "axottlev2-metrics")
+        else:
+            fields = metrics.strip().split(":")
+            group = run("getent", "group", "axottle-monitor").strip().split(":")
+            if (len(fields) != 7 or fields[2] == "0" or len(group) != 4 or fields[3] != group[2]
+                    or fields[5:] != ["/nonexistent", "/usr/sbin/nologin"]):
+                raise RuntimeError("Unrelated account named axottlev2-metrics")
         user = run("getent", "passwd", "axottlev2", required=False)
         if user is None:
             run("useradd", "--system", "--user-group", "--no-create-home",

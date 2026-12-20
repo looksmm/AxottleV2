@@ -321,9 +321,15 @@ const fixtures = {
       if (u.origin !== base) return r.abort();
       if (!k.startsWith('/api/')) return r.continue();
       if (k === '/api/v1/panel/security' && r.request().method() === 'PATCH') {
-        const { revision, enabled } = r.request().postDataJSON();
+        const { revision, enabled, fail2ban_enabled } = r.request().postDataJSON();
         const v = fixtures[k];
         assert.equal(revision, v.settings.revision);
+        if (typeof fail2ban_enabled === 'boolean') {
+          assert.equal(enabled, undefined);
+          v.settings = { ...v.settings, revision: revision + 1, fail2ban_enabled };
+          v.ssh_guard = fail2ban_enabled ? 'optin_on' : 'optin_off';
+          return r.fulfill({ json: v });
+        }
         assert.equal(typeof enabled, 'boolean');
         v.settings = { ...v.settings, revision: revision + 1, protection_paused: !enabled };
         v.ssh_guard = enabled ? 'active' : 'paused';
@@ -630,6 +636,24 @@ const fixtures = {
           await protection.click();
           await card.getByText('Правило включено').waitFor();
           assert.equal(security.settings.ssh_threshold, 12);
+          security.ssh_guard = 'optin_off';
+          await page.reload();
+          const sshToggle = card.getByRole('switch', { name: 'Fail2Ban · SSH' });
+          await sshToggle.waitFor();
+          assert.equal(await sshToggle.getAttribute('aria-checked'), 'false');
+          await sshToggle.click();
+          await btn('Включить Fail2Ban',card).waitFor();
+          assert(await card.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'SSH switch at 320px');
+          await btn('Отмена',card).click();
+          assert.equal(await sshToggle.getAttribute('aria-checked'), 'false');
+          await sshToggle.click();
+          await btn('Включить Fail2Ban',card).click();
+          await card.getByText('Правило включено').waitFor();
+          await sshToggle.click();
+          await btn('Выключить Fail2Ban',card).click();
+          await card.locator('[aria-label="Fail2Ban · SSH"][aria-checked="false"]').waitFor();
+          assert.equal(await protection.getAttribute('aria-checked'), 'true');
+          await capture('fail2ban-mobile');
           await page.setViewportSize({ width: 1440, height: 960 });
           const owner = fixtures['/api/v1/auth/me'];
           fixtures['/api/v1/auth/me'] = { ...owner, is_bootstrap_superuser: false };

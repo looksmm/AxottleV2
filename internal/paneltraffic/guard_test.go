@@ -8,9 +8,52 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/looksmm/AxottleV2/internal/hostsecurity"
 )
+
+func TestOptInSSHIndependentOfPanel(t *testing.T) {
+	dir := t.TempDir()
+	c := OpenCenter(New(), filepath.Join(dir, "panel-security"), "", "")
+	c.guardPath = filepath.Join(dir, "guard-status.json")
+	const site = "https://owner.example"
+	patch := func(body string) int {
+		r := httptest.NewRequest("PATCH", site+SecurityPath, strings.NewReader(body))
+		r.Header.Set("Origin", site)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		c.ServeHTTP(w, r)
+		return w.Code
+	}
+	var actions []string
+	control := func(action string) bool { actions = append(actions, action); return true }
+	ready := func() bool { return true }
+	enable := `{"revision":1,"fail2ban_enabled":true}`
+	if syncOptIn(dir, "inactive", control, ready) != "optin_off" || len(actions) != 0 ||
+		patch(enable) != 409 || patch(`{"revision":1,"enabled":false,"fail2ban_enabled":true}`) != 400 {
+		t.Fatal("unprepared host or ambiguous request")
+	}
+	if err := writeFile(c.guardPath, guardStatus{At: time.Now().Unix(), State: "optin_off"}); err != nil {
+		t.Fatal(err)
+	}
+	if patch(enable) != 200 || patch(enable) != 409 || c.settings.Paused ||
+		syncOptIn(dir, "inactive", control, ready) != "optin_on" {
+		t.Fatal("independent opt-in")
+	}
+	next := Defaults()
+	next.Revision = 2
+	if c.Update(next) != 200 || patch(`{"revision":3,"enabled":false}`) != 200 ||
+		syncOptIn(dir, "active", control, ready) != "optin_on" ||
+		syncOptIn(dir, "active", control, func() bool { return false }) != "optin_error" {
+		t.Fatal("panel switch or older threshold editor changed SSH preference")
+	}
+	if patch(`{"revision":4,"fail2ban_enabled":false}`) != 200 || !c.settings.Paused ||
+		syncOptIn(dir, "active", control, ready) != "optin_off" ||
+		syncOptIn(dir, "inactive", control, ready) != "optin_off" || strings.Join(actions, ",") != "start,stop" {
+		t.Fatal("stop or restart", actions)
+	}
+}
 
 func TestAutomaticProtectionAndPersistedPause(t *testing.T) {
 	m, now := fixedClock()

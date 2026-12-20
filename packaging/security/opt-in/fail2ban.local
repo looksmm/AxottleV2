@@ -1,0 +1,5 @@
+[Definition]
+logtarget = STDOUT
+socket = /run/axottlev2-fail2ban/control.sock
+pidfile = /run/axottlev2-fail2ban/server.pid
+dbfile = /var/lib/axottlev2-fail2ban/bans.sqlite3
