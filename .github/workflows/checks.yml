@@ -1,0 +1,65 @@
+name: AxottleV2 checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local_test_only
+          POSTGRES_DB: axottle_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres -d axottle_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            cmd/axottle-reality-probe/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/admin/.nvmrc
+          cache: npm
+          cache-dependency-path: web/admin/package-lock.json
+      - name: Build and verify the embedded UI
+        run: python3 scripts/open-core/build-ui.py
+      - name: Test UI and API client
+        run: node --test scripts/open-core/*.test.mjs scripts/open-core/request.test.cjs
+      - name: Test Go packages with disposable PostgreSQL
+        env:
+          TEST_DATABASE_URL: postgres://postgres:local_test_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/axottle_test?sslmode=disable
+        run: go test -mod=readonly ./...
+      - name: Test the nested Go module
+        run: go test -mod=readonly ./...
+        working-directory: cmd/axottle-reality-probe
+      - name: Check concurrency in authentication and UI handlers
+        run: go test -mod=readonly -race ./internal/auth ./internal/authhttp ./internal/coreapi ./internal/coreui
+      - name: Vet and build the panel
+        run: |
+          go vet -mod=readonly ./...
+          go build -mod=readonly -trimpath -buildvcs=false \
+            -ldflags="-X github.com/looksmm/AxottleV2/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/AxottleV2/internal/version.EngineRequired=embedded" \
+            -o axottle ./cmd/axottle-core
