@@ -306,6 +306,8 @@ const statuses: Record<string, string> = {
   creating: "Создаётся",
   review: "Нужна сверка",
   invoiced: "Выставлен",
+  closed: "Закрыт · сверка",
+  cancelled: "Отменён",
   failed: "Закрыт",
 };
 export function Finance({

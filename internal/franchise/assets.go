@@ -9,6 +9,7 @@ import (
 	"github.com/looksmm/axottle/internal/adminui"
 	"github.com/looksmm/axottle/internal/statuspage"
 	"github.com/looksmm/axottle/internal/subpage/horizon"
+	"github.com/looksmm/axottle/web/admin/components/new/franchise-art"
 )
 
 //go:embed admin.js
@@ -69,6 +70,9 @@ func Asset(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Write([]byte(artHTML))
+	case "/assets/franchise/renderer.js":
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write(franchiseart.Renderer)
 	case "/assets/franchise/art.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Write([]byte(artJS))

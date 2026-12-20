@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Palette,
   ChartColumn,
   CreditCard,
   Globe,
@@ -39,6 +40,7 @@ import {
 } from "./model";
 import { Finance, Registers, Rules, Stat, Tariff } from "./business";
 import s from "./panel.module.css";
+import { Artwork } from "./artwork";
 import { CabinetSettings, CatalogPreset, ArtTools } from "./cabinet";
 
 export default function Page() {
@@ -72,6 +74,7 @@ const tabs = [
   "Telegram",
   "Ноды",
   "История",
+  "Оформление",
 ];
 const glyphs = [
   ChartColumn,
@@ -82,6 +85,7 @@ const glyphs = [
   Send,
   Server,
   History,
+  Palette,
 ];
 const empty: Catalog = { Internal: [], External: [] };
 const errMsg = (e: unknown) =>
@@ -482,7 +486,53 @@ function Workspace({ pid }: { pid: string }) {
   const days = report?.Days?.slice(-30) || [],
     values = days.map((d) => (metric === "RUB" ? d.RUB : d.New) || 0),
     max = Math.max(1, ...values);
-  const tabLabels = [...tabs];
+  const canUpload = !!(
+    id &&
+    item?.Published &&
+    editable &&
+    config.Domain &&
+    item.Draft.Domain === config.Domain
+  );
+  async function applyArt(
+    make: (upload: (file: Blob) => Promise<string>) => Promise<Partial<Config>>,
+  ) {
+    if (!id || !item || !canUpload || active.current)
+      throw Error("Проверьте домен и версию франшизы.");
+    const scope = ++bannerScope.current;
+    active.current = true;
+    lock(true);
+    try {
+      const patch = await make(async (file) => {
+        if (file.size > 2 * 1024 * 1024) throw Error("Баннер больше 2 МБ.");
+        const res = await fetch(
+          "/api/v1/franchises/banner?id=" +
+            encodeURIComponent(id) +
+            "&revision=" +
+            item.Revision,
+          {
+            method: "POST",
+            headers: { "X-Axottle-Project": pid, "Content-Type": "image/jpeg" },
+            body: file,
+            signal: AbortSignal.timeout(32000),
+          },
+        );
+        const result = await res.json();
+        if (
+          !res.ok ||
+          result.project !== pid ||
+          !result.url ||
+          new URL(result.url).hostname !== config.Domain
+        )
+          throw Error(result.error || "Проверьте домен и версию франшизы.");
+        return result.url as string;
+      });
+      if (bannerScope.current !== scope) throw Error("Сменился черновик");
+      update(patch);
+    } finally {
+      active.current = false;
+      lock(false);
+    }
+  }
   return (
     <PanelEditor project={pid} tag="div" hasChanges={dirty || busy}>
       <div className={s.root} data-franchises>
@@ -547,7 +597,8 @@ function Workspace({ pid }: { pid: string }) {
         </div>
         {item?.Fault && <div className={s.warn}>{item.Fault}</div>}
         <SectionNav>
-          {tabLabels.map((t, i) => {
+          {[0, 1, 2, 3, 4, 5, 8, 6, 7].map((i) => {
+            const t = tabs[i];
             const Icon = glyphs[i];
             return (
               <button
@@ -959,7 +1010,13 @@ function Workspace({ pid }: { pid: string }) {
                 </div>
                 <div className={s.card}>
                   <h2>Оформление</h2>
-                  <ArtTools config={config} />
+                  <Button
+                    variant="outline"
+                    leftIcon={<Palette size={16} />}
+                    onClick={() => show(8)}
+                  >
+                    Генератор оформления
+                  </Button>
                   <label>
                     Страница
                     <Select
@@ -1050,6 +1107,14 @@ function Workspace({ pid }: { pid: string }) {
             </div>
           )}
 
+          {tab === 8 && (
+            <Artwork
+              key={id || "new"}
+              config={config}
+              ready={canUpload}
+              apply={applyArt}
+            />
+          )}
           {tab === 5 && (
             <div className={s.split}>
               <div className={s.stack}>
@@ -1136,57 +1201,27 @@ function Workspace({ pid }: { pid: string }) {
                 </div>
                 <div className={s.card}>
                   <h2>Меню и сообщения</h2>
+                  <Button
+                    variant="outline"
+                    leftIcon={<Palette size={16} />}
+                    onClick={() => show(8)}
+                  >
+                    Генератор оформления
+                  </Button>
                   <ArtTools
-                    config={config}
                     upload={
-                      id && item?.Published && editable
-                        ? async (file: File) => {
-                            const uploadId = ++bannerScope.current;
-                            const target = screen;
-                            const res = await fetch(
-                              "/api/v1/franchises/banner?id=" +
-                                encodeURIComponent(id) +
-                                "&revision=" +
-                                item.Revision,
-                              {
-                                method: "POST",
-                                headers: {
-                                  "X-Axottle-Project": pid,
-                                  "Content-Type": "image/jpeg",
-                                },
-                                body: file,
-                              },
-                            );
-                            const result = await res.json();
-                            if (
-                              !res.ok ||
-                              result.project !== pid ||
-                              !result.url
-                            )
-                              throw Error(
-                                result.error || "Не удалось сохранить баннер",
-                              );
-                            if (
-                              active.current ||
-                              bannerScope.current !== uploadId
-                            )
-                              throw Error("Сменился черновик");
-                            set((old) => ({
-                              ...old,
+                      canUpload
+                        ? async (file) =>
+                            applyArt(async (upload) => ({
                               Screens: {
-                                ...old.Screens,
-                                [target]: {
-                                  ...(old.Screens[target] || {
-                                    Text: "",
-                                    Buttons: [],
-                                  }),
-                                  Image: result.url,
+                                ...config.Screens,
+                                [screen]: {
+                                  ...view,
+                                  Image: await upload(file),
                                   ImageVersion: String(Date.now()),
                                 },
                               },
-                            }));
-                            mark(true);
-                          }
+                            }))
                         : undefined
                     }
                   />

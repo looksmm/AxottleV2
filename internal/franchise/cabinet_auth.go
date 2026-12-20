@@ -21,14 +21,15 @@ type owner struct {
 	order
 	Epoch                         int64
 	Session                       string
+	ownerPayment                  bool
 	Username                      string
 	Guest                         bool
 	Access, Opened, Gift, Request string
 }
 type accountRequest struct {
-	Action, Code, Slot, Device, Current string
-	Access, Gift, Request               string
-	Selection                           selection
+	Action, Code, Slot, Device, Current, Order string
+	Access, Gift, Request                      string
+	Selection                                  selection
 }
 
 func browserCookie(w http.ResponseWriter, value string) {

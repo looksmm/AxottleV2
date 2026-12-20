@@ -212,6 +212,9 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	if strings.Contains(string(Encode(bot("help"))), "Кабинет партнёра") || !strings.Contains(string(Encode(bot("/start"))), "Кабинет партнёра") {
 		t.Error("partner navigation")
 	}
+	if !bot("/start account").Account {
+		t.Fatal("missing account deeplink")
+	}
 	code := strings.Split(bot("/start cabinet").Text, "\n\n")[1]
 	must(tx.Commit())
 	o, e := s.identify(ctx, host, external)
@@ -436,6 +439,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	if len(bills) != 3 {
 		t.Fatal("history")
 	}
+	t.Run("cancel", func(t *testing.T) { testCancellation(t, ctx, s, o, token, a, browserURL) })
 	t.Run("private bot device controls and revocation", func(t *testing.T) {
 		callback := func(from int64, chatType, action string) reply {
 			t.Helper()

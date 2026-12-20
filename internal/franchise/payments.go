@@ -164,6 +164,7 @@ func (m merchant) check(ctx context.Context, b bill) (string, error) {
 		var v struct {
 			Success          json.RawMessage
 			ID, Status, Type string
+			Activity         json.RawMessage
 			Amount           json.Number
 			Currency         string `json:"currency_in"`
 			Order            string `json:"order_id"`
@@ -174,7 +175,12 @@ func (m merchant) check(ctx context.Context, b bill) (string, error) {
 		switch v.Status {
 		case "SUCCESS":
 			return "paid", nil
-		case "NEW", "PROCESS", "UNDERPAID":
+		case "PROCESS", "UNDERPAID":
+			return "processing", nil
+		case "NEW":
+			if string(v.Activity) == "false" || string(v.Activity) == `"false"` {
+				return "closed", nil
+			}
 			return "pending", nil
 		case "FAIL":
 			return "failed", nil
@@ -195,7 +201,9 @@ func (m merchant) check(ctx context.Context, b bill) (string, error) {
 		switch v.Status {
 		case "paid":
 			return "paid", nil
-		case "created", "pending", "processing", "waiting":
+		case "processing", "pending", "waiting":
+			return "processing", nil
+		case "created":
 			return "pending", nil
 		case "failed", "expired", "cancelled", "canceled":
 			return "failed", nil
@@ -212,7 +220,13 @@ func (m merchant) check(ctx context.Context, b bill) (string, error) {
 				}
 			}
 		}
-		if m.request(ctx, "getInvoices?invoice_ids="+url.QueryEscape(b.External), nil, &v) != nil || !v.OK || len(v.Result.Items) != 1 {
+		if m.request(ctx, "getInvoices?invoice_ids="+url.QueryEscape(b.External), nil, &v) != nil || !v.OK || v.Result.Items == nil {
+			return "", errProvider
+		}
+		if len(v.Result.Items) == 0 {
+			return "", errInvoiceGone
+		}
+		if len(v.Result.Items) != 1 {
 			return "", errProvider
 		}
 		i := v.Result.Items[0]

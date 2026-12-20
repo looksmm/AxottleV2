@@ -217,6 +217,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		if strings.HasPrefix(m.Text, "/start ") {
 			ref, _ = strconv.ParseInt(strings.TrimPrefix(m.Text, "/start ref_"), 10, 64)
 			action = "home"
+			if c.cabinet() && m.Text == "/start account" {
+				action = "account"
+			}
 		}
 	} else if q := u.Callback; q != nil && q.Message.Chat.Type == "private" && q.From.ID == q.Message.Chat.ID {
 		from = q.From

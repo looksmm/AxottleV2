@@ -19,6 +19,8 @@ type PersonalDiscount struct {
 	Percent     int
 }
 type Business struct {
+	BrandMark                                        string             `json:",omitempty"`
+	ArtVariation                                     int                `json:",omitempty"`
 	Personal                                         []PersonalDiscount `json:",omitempty"`
 	Partner                                          string
 	Rate, Hold, MaxDiscount, PromoPercent, PromoUses int
@@ -27,6 +29,7 @@ type Business struct {
 	PageTitle                                        string `json:",omitempty"`
 }
 
+var brandMarkRE = regexp.MustCompile(`^[\p{L}\p{N}]$`)
 var colorRE = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 func partnerID(value string) int64 {
@@ -39,6 +42,9 @@ func partnerID(value string) int64 {
 func (v Business) valid() error {
 	if (v.Partner != "" || v.Rate != 0) && partnerID(v.Partner) == 0 || v.Rate < 0 || v.Rate > 10000 || v.Hold < 0 || v.Hold > 365 {
 		return errors.New("Укажите числовой Telegram ID партнёра, долю 0–100% и срок ожидания до 365 дней.")
+	}
+	if (v.BrandMark != "" && !brandMarkRE.MatchString(v.BrandMark)) || v.ArtVariation < 0 || v.ArtVariation > 9999 {
+		return errors.New("Проверьте знак и номер пейзажа.")
 	}
 	if len([]rune(v.PageTitle)) > 60 || strings.ContainsAny(v.PageTitle, "\r\n") {
 		return errors.New("Название страницы должно быть в одну строку до 60 символов.")
@@ -245,7 +251,7 @@ func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, 
 				return errors.New("Проверьте формат токена и идентификатор магазина Cardlink.")
 			}
 			var pending bool
-			if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND provider=$2 AND status IN ('invoiced','creating','review'))`, in.ID, in.Provider).Scan(&pending) != nil {
+			if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND provider=$2 AND status IN ('closed','invoiced','creating','review'))`, in.ID, in.Provider).Scan(&pending) != nil {
 				return ErrUnavailable
 			}
 			if pending {

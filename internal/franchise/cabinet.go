@@ -16,6 +16,7 @@ type keyInfo struct {
 	Limit                   int64
 }
 type billInfo struct {
+	Cancel                                          string `json:",omitempty"`
 	ID, Name, Status, Currency, Provider, URL, Kind string
 	Amount                                          int64
 	Created                                         time.Time
@@ -24,9 +25,9 @@ type billInfo struct {
 }
 
 func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
-	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',status,currency,coalesce(provider,''),amount,created_at,coalesce(purchase->>'Kind','subscription'),
- CASE WHEN status='invoiced' AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
- (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id)
+	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',CASE WHEN cancel_requested AND status='invoiced' THEN 'cancelling' ELSE status END,currency,coalesce(provider,''),amount,created_at,coalesce(purchase->>'Kind','subscription'),
+ CASE WHEN status='invoiced' AND NOT cancel_requested AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
+ (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id), coalesce(client_request,'')
  FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY (status IN ('creating','review','invoiced','paid','verify')) DESC,created_at DESC LIMIT 50`, o.Service, o.Chat, o.Gift != "", o.digestOf(o.Request))
 	if e != nil {
 		return nil, ErrUnavailable
@@ -35,8 +36,12 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 	bills := []billInfo{}
 	for rows.Next() {
 		var v billInfo
-		if rows.Scan(&v.ID, &v.Name, &v.Status, &v.Currency, &v.Provider, &v.Amount, &v.Created, &v.Kind, &v.URL, &v.Expires, &v.Returned) != nil {
+		var digest string
+		if rows.Scan(&v.ID, &v.Name, &v.Status, &v.Currency, &v.Provider, &v.Amount, &v.Created, &v.Kind, &v.URL, &v.Expires, &v.Returned, &digest) != nil {
 			return nil, ErrUnavailable
+		}
+		if v.Status == "invoiced" && v.URL != "" && providerName(v.Provider) && o.canCancel(digest) {
+			v.Cancel = hash("cancel/" + v.ID)
 		}
 		if o.Guest && len(v.ID) > 8 {
 			v.ID = hash(v.ID)[:16] + v.ID[len(v.ID)-8:]
@@ -66,6 +71,8 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 		return obj{}, nil
 	case "share", "unshare":
 		return s.share(ctx, o, q.Action == "unshare")
+	case "cancelInvoice":
+		return s.requestCancellation(ctx, o, q.Order)
 	case "poll":
 		return s.history(ctx, o)
 	case "trial":
@@ -180,7 +187,7 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 	var trial any
 	if c.Trial != nil && len(keys) == 0 {
 		var used bool
-		if e = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND (currency='TRIAL' OR paid IS NOT NULL OR status NOT IN ('failed','pending')))`, o.Service, o.Chat).Scan(&used); e != nil {
+		if e = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND (currency='TRIAL' OR paid IS NOT NULL OR status NOT IN ('failed','pending','cancelled')))`, o.Service, o.Chat).Scan(&used); e != nil {
 			return nil, ErrUnavailable
 		}
 		if !used {
@@ -210,7 +217,7 @@ func (s Service) startTrial(ctx context.Context, o owner) (any, error) {
 		return nil, ErrConflict
 	}
 	res, e := tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid)
- SELECT $1,$2,$3,$4,0,'TRIAL','paid',now() WHERE NOT EXISTS(SELECT FROM franchise_orders WHERE service=$2 AND chat=$3 AND (currency='TRIAL' OR paid IS NOT NULL OR status NOT IN ('failed','pending')))
+ SELECT $1,$2,$3,$4,0,'TRIAL','paid',now() WHERE NOT EXISTS(SELECT FROM franchise_orders WHERE service=$2 AND chat=$3 AND (currency='TRIAL' OR paid IS NOT NULL OR status NOT IN ('failed','pending','cancelled')))
  AND NOT EXISTS(SELECT FROM franchise_access WHERE service=$2 AND chat=$3) ON CONFLICT DO NOTHING`, uid(), o.Service, o.Chat, Encode(o.Live.Trial))
 	if e != nil {
 		return nil, ErrUnavailable
@@ -272,7 +279,7 @@ func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create 
 	}
 	var result checkout
 	var raw []byte
-	e = tx.QueryRowContext(ctx, `SELECT id,status,amount,CASE WHEN expires_at IS NULL OR expires_at>now() THEN coalesce(invoice_url,'') ELSE '' END,purchase FROM franchise_orders WHERE service=$1 AND chat=$2 AND client_request=$3`, o.Service, o.Chat, digest).Scan(&result.Order, &result.Status, &result.Amount, &result.URL, &raw)
+	e = tx.QueryRowContext(ctx, `SELECT id,status,amount,CASE WHEN NOT cancel_requested AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,purchase FROM franchise_orders WHERE service=$1 AND chat=$2 AND client_request=$3`, o.Service, o.Chat, digest).Scan(&result.Order, &result.Status, &result.Amount, &result.URL, &raw)
 	if e == nil {
 		var old purchase
 		if json.Unmarshal(raw, &old) != nil || old.Selection != pick.Selection || create && q.Amount != result.Amount {

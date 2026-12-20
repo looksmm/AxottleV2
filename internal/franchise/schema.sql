@@ -148,3 +148,7 @@ CREATE TABLE IF NOT EXISTS franchise_key_confirmations(
  PRIMARY KEY(service,chat,slot),
  FOREIGN KEY(service,chat,slot) REFERENCES franchise_access ON DELETE CASCADE
 );
+
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS cancel_requested boolean NOT NULL DEFAULT false;
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS closed_at timestamptz;
+CREATE INDEX IF NOT EXISTS franchise_closed_due ON franchise_orders(retry) WHERE status='closed';

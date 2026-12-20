@@ -61,7 +61,7 @@ func quote(ctx context.Context, tx *sql.Tx, id string, chat int64, v Business, p
 	}
 	var uses, spent int64
 	if tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE x.used_promo),coalesce(sum(x.discount),0) FROM franchise_splits x
- JOIN franchise_orders o ON o.id=x.order_id WHERE x.service=$1 AND x.discount>0 AND o.status NOT IN ('failed','refunded')
+ JOIN franchise_orders o ON o.id=x.order_id WHERE x.service=$1 AND x.discount>0 AND o.status NOT IN ('failed','refunded','cancelled')
  AND x.created_at >= date_trunc('month',now(),'Europe/Moscow')`, id).Scan(&uses, &spent) != nil {
 		return 0, false, ErrUnavailable
 	}
@@ -112,7 +112,7 @@ func (s Service) checkout(ctx context.Context, domain, squad string, in storeInp
 	}
 	var prior []byte
 	var provider string
-	e = tx.QueryRowContext(ctx, `SELECT id,coalesce(invoice_url,''),status,amount,plan,provider FROM franchise_orders WHERE service=$1 AND chat=$2 AND client_request=$3`, id, chat, digest).Scan(&result.Order, &result.URL, &result.Status, &result.Amount, &prior, &provider)
+	e = tx.QueryRowContext(ctx, `SELECT id,CASE WHEN NOT cancel_requested THEN coalesce(invoice_url,'') ELSE '' END,status,amount,plan,provider FROM franchise_orders WHERE service=$1 AND chat=$2 AND client_request=$3`, id, chat, digest).Scan(&result.Order, &result.URL, &result.Status, &result.Amount, &prior, &provider)
 	if e == nil {
 		var existing Plan
 		if json.Unmarshal(prior, &existing) != nil || planID(existing) != in.Plan || provider != in.Provider || create && in.Amount != result.Amount {
@@ -232,9 +232,10 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 	var b bill
 	var id, provider string
 	var attempt int
+	var cancel, closed, final bool
 	e := s.DB.QueryRowContext(ctx, `UPDATE franchise_orders o SET retry=now()+interval '50 seconds',poll_until=now()+interval '50 seconds',attempt=attempt+1 WHERE id=(
- SELECT id FROM franchise_orders WHERE status='invoiced' AND retry<=now()
- ORDER BY retry LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING service,provider,id,amount,external_id,attempt`).Scan(&id, &provider, &b.ID, &b.Amount, &b.External, &attempt)
+ SELECT id FROM franchise_orders WHERE status IN ('invoiced','closed') AND retry<=now()
+ ORDER BY retry LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING service,provider,id,amount,external_id,attempt,cancel_requested,status='closed',coalesce(closed_at<=now()-interval '72 hours',false)`).Scan(&id, &provider, &b.ID, &b.Amount, &b.External, &attempt, &cancel, &closed, &final)
 	if e == sql.ErrNoRows {
 		return false, nil
 	}
@@ -247,7 +248,29 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 		state, e = m.check(ctx, b)
 	}
 	detail := ""
-	if e != nil || state == "pending" {
+	if cancel && e == nil && state == "pending" {
+		state, e = m.cancelPending(ctx, b)
+	}
+	switch {
+	case e == nil && state == "paid":
+		// Confirmed money always wins, including late settlement.
+	case closed:
+		stateBeforeClose := state
+		state = "closed"
+		detail = "Счёт закрыт в кабинете. Проверяем позднее зачисление."
+		if final {
+			if e == nil && (stateBeforeClose == "failed" || stateBeforeClose == "closed") {
+				state = "cancelled"
+				detail = ""
+			} else {
+				state = "review"
+				detail = "Проверьте закрытый счёт в кассе."
+			}
+		}
+	case e == nil && state == "closed":
+		detail = "Счёт закрыт в кабинете. Проверяем позднее зачисление."
+	case e == nil && (state == "failed" || state == "cancelled"):
+	default:
 		state = "invoiced"
 		if e != nil {
 			detail = "Повторяем сверку с кассой."
@@ -262,10 +285,13 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 		charge = fmt.Sprintf("%s:%s", provider, b.External)
 	}
 	_, e = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status=$2,detail=$3,checked_at=now(),poll_until=NULL,
+ closed_at=CASE WHEN $2='closed' THEN coalesce(closed_at,now()) ELSE closed_at END,
+ cancel_requested=cancel_requested AND NOT $7 AND $2='invoiced',
  charge=nullif($4,''),paid=CASE WHEN $2='paid' THEN now() END,attempt=CASE WHEN $2='invoiced' THEN attempt ELSE 0 END,
- retry=CASE WHEN $2='invoiced' THEN now()+least(120,10+attempt*3)*interval '1 second' ELSE now() END,
+ retry=CASE WHEN $2='closed' THEN now()+CASE WHEN closed_at>now()-interval '30 minutes' OR closed_at IS NULL THEN interval '60 seconds' ELSE interval '30 minutes' END
+ WHEN cancel_requested AND NOT $7 THEN now() WHEN $2='invoiced' THEN now()+least(120,10+attempt*3)*interval '1 second' ELSE now() END,
  invoice_url=CASE WHEN $2='invoiced' THEN invoice_url END
- WHERE id=$1 AND status='invoiced' AND attempt=$5 AND external_id=$6`, b.ID, state, detail, charge, attempt, b.External)
+ WHERE id=$1 AND status IN ('invoiced','closed') AND paid IS NULL AND attempt=$5 AND external_id=$6`, b.ID, state, detail, charge, attempt, b.External, cancel)
 	return true, e
 }
 func (s Service) billingLoop(ctx context.Context) {

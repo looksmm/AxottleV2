@@ -36,9 +36,14 @@
   const gb = (x) =>
     (x / 1073741824).toLocaleString("ru-RU", { maximumFractionDigits: 2 });
   const pending = (b) =>
-    ["invoiced", "creating", "review", "verify", "paid"].includes(b.Status);
+    ["invoiced", "cancelling", "creating", "review", "verify", "paid"].includes(
+      b.Status,
+    );
   const states = {
     invoiced: "Ожидает оплаты",
+    cancelling: "Проверяем оплату перед отменой",
+    closed: "Закрыт в кабинете",
+    cancelled: "Отменён",
     creating: "Создаём счёт",
     review: "На сверке",
     verify: "Проверяем платёж",
@@ -59,8 +64,14 @@
       window[store].setItem(key, value);
     } catch {}
   }
-  const requestKey = "last-checkout";
-  let request = remember("sessionStorage", requestKey) || "",
+  const requestKey =
+    "last-checkout-" +
+    (access ? access.split(".")[0] : gift ? "gift" : "owner");
+  let request =
+      remember("localStorage", requestKey) ||
+      remember("sessionStorage", requestKey) ||
+      remember("sessionStorage", "last-checkout") ||
+      "",
     initial = true;
   const extra = () => data.Keys.find((k) => k.Slot === "wl");
   const trafficReady = () =>
@@ -213,6 +224,23 @@
       list[0]?.ID ||
       "";
   }
+  function botLink() {
+    return branding.bot
+      ? href(
+          "https://t.me/" + encodeURIComponent(branding.bot) + "?start=account",
+          "Моя подписка в боте",
+          "soft",
+        )
+      : "";
+  }
+  function cancelButton(b) {
+    if (!b.Cancel || b.Status !== "invoiced") return "";
+    return btn(
+      "cancel:" + b.Cancel,
+      b.Provider === "rollypay" ? "Закрыть в кабинете" : "Отменить счёт",
+      "link",
+    );
+  }
   function keyPanel(k) {
     const tabs = data.HasExtra
       ? `<nav class="tabs">${[
@@ -238,9 +266,9 @@
       ? `<div class="dev">${icon("monitor-smartphone")}${k?.URL ? btn("devices", "Устройства", "link") : "Устройства"}<b>${k?.Devices || limits.Devices ? "до " + (k?.Devices || limits.Devices) : "без лимита"}</b>${active(main()) && canAdd() && data.Options.SeatPrice && data.Keys.every((x) => x.Devices > 0 && x.Devices < data.Options.MaxDevices) ? btn("seats", "Добавить", "link", "plus") : ""}</div>`
       : "";
     if (!k)
-      return `<section class="key card">${tabs}${desc("Второй ключ ещё не создан", trafficReady() ? "После покупки пакета у владельца появятся отдельная ссылка и QR-код. Срок до " + date(main().Until) : "Выберите тариф со вторым ключом, чтобы подключить трафик.")}${seats}</section>`;
+      return `<section class="key card">${tabs}${desc("Второй ключ ещё не создан", trafficReady() ? "После покупки ссылка появится в боте в разделе «Моя подписка». Срок до " + date(main().Until) : "Выберите тариф со вторым ключом, чтобы подключить трафик.")}${botLink()}${seats}</section>`;
     if (data.Guest && !k.URL)
-      return `<section class="key card">${tabs}${desc(esc(k.Name), "Можно оплатить подписку за владельца. Ссылка подключения и QR-код доступны ему.")}${seats}</section>`;
+      return `<section class="key card">${tabs}${desc(esc(k.Name), "Ссылка для подключения доступна владельцу в боте. Откройте «Моя подписка» и выберите нужный ключ.")}${botLink()}${seats}</section>`;
     const left = Math.max(0, k.Limit - k.Used);
     const quota = !k.Limit
       ? `<div class="quota"><span>Трафик</span><b>${icon("infinity", 25)} Безлимит</b></div>`
@@ -275,7 +303,8 @@
             esc(open.ID.slice(-8)) +
             ". Повторно платить не нужно.</p>"
           : "") +
-        btn("refresh", "Проверить оплату", "soft")
+        btn("refresh", "Проверить оплату", "soft") +
+        cancelButton(open)
       );
     }
     const trial = data.Trial
@@ -405,7 +434,7 @@
       btn("refresh", "Обновить", "link") +
         data.Orders.map(
           (b) =>
-            `<div class="bill"><div class="line"><strong>${esc(b.Name)}</strong><b>${b.Currency === "TRIAL" ? "Бесплатно" : b.Currency === "RUB" ? money(b.Amount) : b.Amount + " ★"}</b></div><small>${date(b.Created)} · ${esc(b.Provider || "")} · № ${esc(b.ID.slice(-8))}</small><div>${esc(states[b.Status] || "Уточняем статус")}${b.Returned ? " · возвращено " + money(b.Returned) : ""}</div>${b.URL ? href(b.URL, "К оплате") : ""}${b.Status === "invoiced" && b.Expires ? `<small data-until="${esc(b.Expires)}"></small>` : ""}</div>`,
+            `<div class="bill"><div class="line"><strong>${esc(b.Name)}</strong><b>${b.Currency === "TRIAL" ? "Бесплатно" : b.Currency === "RUB" ? money(b.Amount) : b.Amount + " ★"}</b></div><small>${date(b.Created)} · ${esc(b.Provider || "")} · № ${esc(b.ID.slice(-8))}</small><div>${esc(states[b.Status] || "Уточняем статус")}${b.Returned ? " · возвращено " + money(b.Returned) : ""}</div>${b.URL ? href(b.URL, "К оплате") : ""}${cancelButton(b)}${b.Status === "invoiced" && b.Expires ? `<small data-until="${esc(b.Expires)}"></small>` : ""}</div>`,
         ).join("") +
         (data.Orders.length ? "" : "<p>Здесь появятся ваши покупки.</p>"),
       "history",
@@ -427,6 +456,7 @@
         : "Сверяем состояние счёта";
       if (!left) {
         x.parentNode.querySelector("a")?.remove();
+        x.parentNode.querySelector('[data-a^="cancel:"]')?.remove();
         if (!x.dataset.requested && !busy && !document.hidden) {
           x.dataset.requested = "yes";
           if (Date.now() - lastExpiryCheck > 30000) {
@@ -441,6 +471,10 @@
   async function load(touch = false) {
     const v = await api(touch ? "refresh" : "state");
     data = v;
+    // Keep an acknowledged checkout after a lost response or a return
+    // from a pre-upgrade tab that only had session storage.
+    if (request && v.Orders.some((b) => b.Cancel))
+      remember("localStorage", requestKey, request);
     const target = initial
       ? location.hash === "#renew"
         ? "main"
@@ -484,7 +518,19 @@
               v.Status === "delivered" &&
               data.Orders.find((x) => x.ID === v.ID && pending(x)),
           );
+          const cancelling = previous.Orders.find(
+            (v) => v.Status === "cancelling",
+          );
+          if (screen === "cancel") close();
           await load();
+          if (cancelling) {
+            const after = data.Orders.find((v) => v.ID === cancelling.ID);
+            if (after?.Status === "invoiced")
+              hint(
+                "Отмена не подтверждена. Если уже платили, дождитесь результата или напишите в поддержку.",
+              );
+            else if (after) hint(states[after.Status] || "Статус обновлён.");
+          }
           if (paid) hint("Готово. Подписка обновлена.");
         }
       } catch (e) {
@@ -534,6 +580,32 @@
       case "close":
         close();
         return;
+      case "cancel": {
+        const bill = data.Orders.find((x) => x.Cancel === v);
+        if (!bill) return;
+        const local = bill.Provider === "rollypay";
+        show(
+          local ? "Закрыть счёт в кабинете?" : "Отменить счёт?",
+          `<b>${esc(bill.Name)} · ${money(bill.Amount)}</b><p>${local ? "Ссылка кассы может остаться активной. Не оплачивайте её после закрытия. " : ""}Проверим статус в кассе. Если деньги поступили, покупка будет зачислена. Возврата средств не будет.</p>` +
+            btn(
+              "confirmCancel:" + v,
+              local ? "Закрыть счёт" : "Да, отменить счёт",
+              "primary",
+            ) +
+            btn("close", "Оставить счёт", "link"),
+          "cancel",
+        );
+        return;
+      }
+      case "confirmCancel": {
+        try {
+          await api("cancelInvoice", { Order: v });
+        } finally {
+          close();
+          await load();
+        }
+        return;
+      }
       case "refresh": {
         const was = data?.Orders.find(pending);
         await load(true);
@@ -642,6 +714,7 @@
           }
           throw e;
         }
+        remember("localStorage", requestKey, request);
         remember("localStorage", "method-" + order.Kind, order.Provider);
         order = null;
         close();

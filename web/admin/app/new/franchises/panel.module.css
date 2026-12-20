@@ -306,3 +306,58 @@
 .pack label {
   min-width: 0;
 }
+
+.artFields,
+.artGallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.artGallery {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 272px), 1fr));
+}
+.artGallery canvas {
+  width: 100%;
+  height: auto;
+  border-radius: var(--axo-radius-md);
+}
+.artFields .card,
+.artGallery .card {
+  padding: 16px;
+  align-content: start;
+}
+.artFields input[type="file"] {
+  display: none;
+}
+.artTint {
+  width: 100%;
+  height: 40px;
+  padding: 4px;
+  background: var(--axo-surface-2);
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-md);
+  cursor: pointer;
+}
+.artIdentity {
+  display: grid;
+  grid-template-columns: minmax(0, 170px) minmax(132px, 1fr);
+  align-items: center;
+  gap: 14px;
+}
+.artIdentity > canvas {
+  width: 100%;
+  height: auto;
+  border-radius: 50%;
+}
+.artIdentity .row canvas {
+  width: 42px;
+  border-radius: var(--axo-radius-md);
+}
+.artFields a {
+  color: var(--axo-accent);
+  font-size: 14px;
+}

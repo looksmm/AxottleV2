@@ -44,9 +44,15 @@ func cabinetPage(o owner) string {
 	if title == "" {
 		title = "Моя подписка"
 	}
-	logo := `<i id="mark">` + html.EscapeString(strings.ToUpper(string([]rune(c.Name + " ")[0]))) + `</i>`
+	mark := b.BrandMark
+	if mark == "" {
+		mark = strings.ToUpper(string([]rune(c.Name + " ")[0]))
+	}
+	favicon := horizon.Mark
+	logo := `<i id="mark">` + html.EscapeString(mark) + `</i>`
 	if goodURL(c.Logo) {
+		favicon = html.EscapeString(c.Logo)
 		logo = `<img alt="" src="` + html.EscapeString(c.Logo) + `">`
 	}
-	return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><link rel="icon" href="` + horizon.Mark + `"><link rel="stylesheet" href="/assets/franchise/cabinet.css?v=190"><title>` + html.EscapeString(c.Name+" · "+title) + `</title><script defer src="/assets/franchise/cabinet.js?v=190"></script></head><body style="--blue:` + color + `" data-access="` + html.EscapeString(o.Access) + `" data-title="` + html.EscapeString(title) + `" data-bot="` + html.EscapeString(o.Username) + `" data-support="` + html.EscapeString(c.Support) + `">` + cabinetIcons + `<main><div class="panorama"><canvas id="sky"></canvas></div><div class="wrap"><header><strong>` + logo + `<span>` + html.EscapeString(c.Name) + `</span></strong><div id="actions"></div></header><div id="view" aria-live="polite"><div class="hero"><h1>` + html.EscapeString(title) + `</h1><p>Загружаем кабинет…</p></div></div></div></main><dialog id="pop"></dialog><div class="notice" role="status" hidden></div></body></html>`
+	return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><link rel="icon" href="` + favicon + `"><link rel="stylesheet" href="/assets/franchise/cabinet.css?v=190"><title>` + html.EscapeString(c.Name+" · "+title) + `</title><script defer src="/assets/franchise/cabinet.js?v=193"></script></head><body style="--blue:` + color + `" data-access="` + html.EscapeString(o.Access) + `" data-title="` + html.EscapeString(title) + `" data-bot="` + html.EscapeString(o.Username) + `" data-support="` + html.EscapeString(c.Support) + `">` + cabinetIcons + `<main><div class="panorama"><canvas id="sky"></canvas></div><div class="wrap"><header><strong>` + logo + `<span>` + html.EscapeString(c.Name) + `</span></strong><div id="actions"></div></header><div id="view" aria-live="polite"><div class="hero"><h1>` + html.EscapeString(title) + `</h1><p>Загружаем кабинет…</p></div></div></div></main><dialog id="pop"></dialog><div class="notice" role="status" hidden></div></body></html>`
 }

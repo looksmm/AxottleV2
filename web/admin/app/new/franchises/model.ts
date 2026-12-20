@@ -37,6 +37,8 @@ export type Business = {
   Promo: string;
   Theme: string;
   PageTitle?: string;
+  BrandMark?: string;
+  ArtVariation?: number;
   Accent: string;
 };
 export type Cabinet = {

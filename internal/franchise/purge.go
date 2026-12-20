@@ -86,7 +86,7 @@ func (s Service) Delete(ctx context.Context, pid string, in DeleteInput, confirm
 			return p, ErrUnavailable
 		}
 		var ledger bool
-		if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_payouts WHERE service=$1) OR EXISTS(SELECT FROM franchise_orders o JOIN franchise_splits x ON x.order_id=o.id WHERE o.service=$1 AND (o.status IN ('invoiced','creating','review','paid','verify','refund_check') OR o.delivered IS NOT NULL AND (o.currency='RUB' OR x.beneficiary>0)))`, in.ID).Scan(&ledger) != nil {
+		if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_payouts WHERE service=$1) OR EXISTS(SELECT FROM franchise_orders o JOIN franchise_splits x ON x.order_id=o.id WHERE o.service=$1 AND (o.status IN ('closed','invoiced','creating','review','paid','verify','refund_check') OR o.delivered IS NOT NULL AND (o.currency='RUB' OR x.beneficiary>0)))`, in.ID).Scan(&ledger) != nil {
 			return p, ErrUnavailable
 		}
 		if ledger {

@@ -120,9 +120,9 @@ export function CabinetSettings({
             </a>
           )}
           <small>
-            По ссылке доступны оплата, история платежей и список устройств
-            этого ключа. Удалить устройство или заменить ссылку владелец
-            может в личном чате с ботом.
+            По ссылке доступны оплата, история платежей и список устройств этого
+            ключа. Удалить устройство или заменить ссылку владелец может в
+            личном чате с ботом.
           </small>
           <label>
             Название второго ключа
@@ -266,27 +266,13 @@ export function CabinetSettings({
   );
 }
 export function ArtTools({
-  config,
   upload,
 }: {
-  config: Config;
   upload?: (file: File) => Promise<void>;
 }) {
   const [result, set] = useState("");
-  const args = new URLSearchParams({
-    brand: config.Name,
-    theme: config.Business.Theme,
-    color: config.Business.Accent,
-  });
   return (
     <div className={s.stack}>
-      <a
-        href={"/axottle-assets/franchise-art.html#" + args}
-        rel="noreferrer"
-        target="_blank"
-      >
-        Генератор аватара, значка и баннеров ↗
-      </a>
       {upload && (
         <label>
           Загрузить JPEG для этого экрана

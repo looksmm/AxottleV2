@@ -53,14 +53,19 @@ func (s Service) authorize(ctx context.Context, o *owner, token string, q accoun
 		}
 		o.Access = q.Access
 	}
-	// An import link has the same scope even with a browser session.
+	// A matching owner session can additionally cancel this subscriber's
+	// invoice. Never grant device management or access to a second key.
+	if token != "" && o.Access != "" {
+		auth := *o
+		o.ownerPayment = s.session(ctx, &auth, token, "poll") == nil && auth.Chat == o.Chat
+	}
 	o.Guest = true
 	o.Request = q.Request
 	if q.Action == "devices" && o.Opened != "" && q.Slot == o.Opened {
 		return nil
 	}
 	switch q.Action {
-	case "state", "refresh", "poll", "quote", "invoice":
+	case "state", "refresh", "poll", "quote", "invoice", "cancelInvoice":
 		return nil
 	default:
 		return ErrAccess
