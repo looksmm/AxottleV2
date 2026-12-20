@@ -57,9 +57,9 @@ const securityInventory = `SELECT n.id,n.name,coalesce(a.id,''),coalesce(a.onlin
  SELECT id,capabilities_json,status='online' AND last_heartbeat_at BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds' online
  FROM agents WHERE node_id=n.id AND role='node' ORDER BY last_heartbeat_at DESC NULLS LAST,id LIMIT 1
  ) a ON true
- LEFT JOIN LATERAL (SELECT status,created_at,finished_at,result_json,agent_id FROM agent_tasks WHERE node_id=n.id AND kind='security.check'
+ LEFT JOIN LATERAL (SELECT status,created_at,finished_at,result_json,agent_id FROM agent_tasks WHERE node_id=n.id AND status<>'canceled' AND kind='security.check'
  ORDER BY created_at DESC,id DESC LIMIT 1)c ON true
- LEFT JOIN LATERAL (SELECT status,created_at,finished_at,result_json,agent_id,payload_json FROM agent_tasks WHERE node_id=n.id AND kind IN ('egress_guard.status','egress_guard.apply')
+ LEFT JOIN LATERAL (SELECT status,created_at,finished_at,result_json,agent_id,payload_json FROM agent_tasks WHERE node_id=n.id AND status<>'canceled' AND kind IN ('egress_guard.status','egress_guard.apply')
  ORDER BY created_at DESC,id DESC LIMIT 1)g ON true
  WHERE n.project_id=$1 AND n.status='active' AND n.management_mode='axottle_managed' AND ($2='' OR n.id=$2) ORDER BY n.name,n.id`
 

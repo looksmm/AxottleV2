@@ -73,7 +73,7 @@ func (a *APIPlane) queueDomainSwitch(ctx context.Context, op *Operator, project,
 	e = tx.QueryRowContext(ctx, `SELECT lower(n.domain),d.domain,d.managed,d.dns_ready,
  NOT EXISTS(SELECT FROM node_domains WHERE node_id=n.id AND id<>d.id)
  FROM nodes n JOIN node_domains d ON d.node_id=n.id
- WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND d.id=$3 FOR UPDATE OF n,d`, node, project, id).Scan(&q.From, &q.Domain, &managed, &ready, &single)
+ WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless' AND d.id=$3 FOR UPDATE OF n,d`, node, project, id).Scan(&q.From, &q.Domain, &managed, &ready, &single)
 	if e != nil {
 		return "", "", errDomainChanged
 	}

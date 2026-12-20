@@ -220,6 +220,8 @@ func TestStorageAndSchedule(t *testing.T) {
 	if e := svc.Update(ctx, "a", "test", u); e != ErrConflict {
 		t.Fatal("conflict")
 	}
+	// External probes retain the owner's saved consent after the agent is retired.
+	exec(`UPDATE nodes SET management_mode='agentless' WHERE id='n'`)
 	tick := func(want bool) {
 		t.Helper()
 		ok, e := svc.tick(ctx, Lab)

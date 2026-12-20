@@ -22,6 +22,7 @@ func (s *Server) listenerWorkerIdentity(ctx context.Context, agent, token string
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var hash string
-	e := s.database.QueryRowContext(ctx, `SELECT a.auth_token_hash FROM agents a JOIN nodes n ON n.id=a.node_id WHERE a.id=$1 AND a.auth_token_prefix=$2`, agent, token[:12]).Scan(&hash)
+	e := s.database.QueryRowContext(ctx, `SELECT a.auth_token_hash FROM agents a JOIN nodes n ON n.id=a.node_id
+ WHERE a.id=$1 AND a.auth_token_prefix=$2 AND n.status<>'removed' AND n.management_mode<>'agentless'`, agent, token[:12]).Scan(&hash)
 	return e == nil && bcrypt.CompareHashAndPassword([]byte(hash), []byte(token)) == nil
 }

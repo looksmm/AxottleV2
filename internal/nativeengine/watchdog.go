@@ -20,7 +20,8 @@ func (a *APIPlane) workloadJoin(ctx context.Context) string {
  ) w ON w.node_id=n.id AND w.project_id=n.project_id AND n.status='active' AND n.management_mode='axottle_managed' `
 }
 
-const agentStatusSQL = `CASE WHEN a.last_heartbeat_at < now()-interval '2 minutes' THEN 'offline'
+const agentStatusSQL = `CASE WHEN n.management_mode='agentless' THEN 'agentless'
+ WHEN a.last_heartbeat_at < now()-interval '2 minutes' THEN 'offline'
  ELSE coalesce(a.status,ncs.agent_status,'offline') END`
 
 // Core already computes live connectivity. Do not duplicate that incident
@@ -35,7 +36,8 @@ func (a *APIPlane) incidentScope(ctx context.Context) string {
     SELECT i.key,i.title,i.since FROM jsonb_to_recordset(w.incidents) AS i(key text,title text,since timestamptz)
     WHERE i.key<>'agent_offline'
  ) issue
- WHERE n.status <> 'removed' AND (n.status<>'imported' OR a.id IS NOT NULL) AND ($1 = '' OR n.project_id = $1)
+ WHERE n.status <> 'removed' AND n.management_mode IS DISTINCT FROM 'agentless'
+ AND (n.status<>'imported' OR a.id IS NOT NULL) AND ($1 = '' OR n.project_id = $1)
  AND NOT EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND ns.suppress_health AND (ns.expires_at IS NULL OR ns.expires_at > now()))
  AND NOT EXISTS(SELECT 1 FROM health_incident_mutes m WHERE m.node_id=n.id AND m.problem_key=issue.key)` + healthNodeFilter
 }

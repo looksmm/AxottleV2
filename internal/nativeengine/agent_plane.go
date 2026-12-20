@@ -40,6 +40,7 @@ type AgentIdentity struct {
 	Role                  string
 	RemnawaveConnectionID string
 	VerifiedAt            time.Time
+	credentialHash        string // Bind the cache entry to this enrollment even if the agent ID is reused.
 }
 
 // AgentPlane natively serves all /agent/v1/* endpoints directly against Postgres,
@@ -236,10 +237,17 @@ func (p *AgentPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (p *AgentPlane) authenticate(r *http.Request) (AgentIdentity, bool) {
+	ident, status := p.authenticateStatus(r)
+	return ident, status == http.StatusOK
+}
+
+// Preserve the terminal response for a late task result from a previously
+// authenticated agent. Removal must never authorize the cached identity.
+func (p *AgentPlane) authenticateStatus(r *http.Request) (AgentIdentity, int) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	token = strings.TrimSpace(token)
 	if !ok || len(token) < 16 || len(token) > 256 {
-		return AgentIdentity{}, false
+		return AgentIdentity{}, http.StatusUnauthorized
 	}
 	sum := sha256.Sum256([]byte(token))
 	now := time.Now()
@@ -247,7 +255,21 @@ func (p *AgentPlane) authenticate(r *http.Request) (AgentIdentity, bool) {
 	cached, found := p.authCache[sum]
 	p.mu.RUnlock()
 	if found && now.Sub(cached.VerifiedAt) < 90*time.Second {
-		return cached, true
+		// Cache the bcrypt check, not the operator's current choice. Another
+		// process may have changed the mode since the last request.
+		if cached.NodeID != "" {
+			var removed, agentless bool
+			err := p.db.QueryRowContext(r.Context(), `SELECT n.status='removed', n.management_mode='agentless'
+				FROM nodes n JOIN agents a ON a.node_id=n.id
+				WHERE n.id=$1 AND a.id=$2 AND a.auth_token_hash=$3`, cached.NodeID, cached.ID, cached.credentialHash).Scan(&removed, &agentless)
+			if err != nil || agentless {
+				return AgentIdentity{}, http.StatusUnauthorized
+			}
+			if removed {
+				return AgentIdentity{}, http.StatusGone
+			}
+		}
+		return cached, http.StatusOK
 	}
 
 	prefix := token[:12]
@@ -255,9 +277,10 @@ func (p *AgentPlane) authenticate(r *http.Request) (AgentIdentity, bool) {
 		SELECT id, coalesce(node_id,''), coalesce(role,'node'), coalesce(remnawave_connection_id,''), auth_token_hash
 		FROM agents
 		WHERE auth_token_prefix = $1
-		  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agents.node_id AND n.status='removed')`, prefix)
+		  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agents.node_id
+		                       AND (n.status='removed' OR n.management_mode='agentless'))`, prefix)
 	if err != nil {
-		return AgentIdentity{}, false
+		return AgentIdentity{}, http.StatusUnauthorized
 	}
 	defer rows.Close()
 
@@ -273,6 +296,7 @@ func (p *AgentPlane) authenticate(r *http.Request) (AgentIdentity, bool) {
 				Role:                  role,
 				RemnawaveConnectionID: connID,
 				VerifiedAt:            now,
+				credentialHash:        hash,
 			}
 			p.mu.Lock()
 			if len(p.authCache) > 2048 {
@@ -280,10 +304,10 @@ func (p *AgentPlane) authenticate(r *http.Request) (AgentIdentity, bool) {
 			}
 			p.authCache[sum] = ident
 			p.mu.Unlock()
-			return ident, true
+			return ident, http.StatusOK
 		}
 	}
-	return AgentIdentity{}, false
+	return AgentIdentity{}, http.StatusUnauthorized
 }
 
 func (p *AgentPlane) handleIdentity(w http.ResponseWriter, r *http.Request) {
@@ -327,16 +351,16 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = tx.Rollback() }()
 
 	var tokenID, role, tokenKind string
-	var nodeID, connID sql.NullString
+	var nodeID, connID, invitationProject sql.NullString
 	var expiresAt time.Time
 	var usedAt, revokedAt sql.NullTime
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, node_id, coalesce(role,'node'), remnawave_connection_id, coalesce(token_kind,'single'),
-		       expires_at, used_at, revoked_at
+		       expires_at, used_at, revoked_at, project_id
 		FROM agent_enrollment_tokens
 		WHERE token_hash = $1
 		FOR UPDATE`, tokHash,
-	).Scan(&tokenID, &nodeID, &role, &connID, &tokenKind, &expiresAt, &usedAt, &revokedAt)
+	).Scan(&tokenID, &nodeID, &role, &connID, &tokenKind, &expiresAt, &usedAt, &revokedAt, &invitationProject)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "enrollment token not found"})
 		return
@@ -353,13 +377,13 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "enrollment token has no target node"})
 		return
 	}
-	if role == "node" {
+	if nodeID.String != "" {
 		// Old installations could leave unused invitations behind after removal.
 		// Removal locks the node before revoking tokens, so don't wait on it
 		// while holding the invitation lock in the opposite order.
 		var target string
-		err = tx.QueryRowContext(ctx, `SELECT id FROM nodes WHERE id=$1 AND status<>'removed'
-			FOR UPDATE SKIP LOCKED`, nodeID.String).Scan(&target)
+		err = tx.QueryRowContext(ctx, `SELECT id FROM nodes WHERE id=$1 AND status<>'removed' AND management_mode<>'agentless'
+			AND project_id IS NOT DISTINCT FROM $2 FOR UPDATE SKIP LOCKED`, nodeID.String, invitationProject).Scan(&target)
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "enrollment target unavailable"})
 			return
@@ -592,6 +616,9 @@ func (p *AgentPlane) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if !lockAgentReport(w, ctx, tx, ident.NodeID, false) {
+		return
+	}
 	res, err := tx.ExecContext(ctx, `
 		UPDATE agents
 		SET status = 'online',
@@ -664,6 +691,19 @@ func (p *AgentPlane) handleTaskPoll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// An idle poll still proves that the worker is in contact. Bound the
+	// write rate for short polls and leave the heartbeat timestamp untouched.
+	if ident.NodeID != "" {
+		_, err := p.db.ExecContext(r.Context(), `UPDATE nodes SET last_seen_at=clock_timestamp()
+			WHERE id=$1 AND status<>'removed' AND management_mode<>'agentless'
+			AND (last_seen_at IS NULL OR last_seen_at < statement_timestamp()-interval '30 seconds')
+			AND EXISTS (SELECT FROM agents WHERE id=$2 AND node_id=$1 AND auth_token_hash=$3)`,
+			ident.NodeID, ident.ID, ident.credentialHash)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+	}
 	targetKey := ident.NodeID
 	if ident.Role == "remnawave" && ident.RemnawaveConnectionID != "" {
 		targetKey = ident.RemnawaveConnectionID
@@ -760,10 +800,11 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 	var args []any
 	if ident.Role == "remnawave" && ident.RemnawaveConnectionID != "" {
 		query = `
-			SELECT id, kind, payload_json::text
+			SELECT id, kind, payload_json::text, coalesce(node_id,'')
 			FROM agent_tasks
 			WHERE remnawave_connection_id = $1
-			  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agent_tasks.node_id AND n.status='removed')
+			  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agent_tasks.node_id
+			                       AND (n.status='removed' OR n.management_mode='agentless'))
 			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install'))
 			ORDER BY created_at ASC
 			LIMIT 1
@@ -771,7 +812,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		args = []any{ident.RemnawaveConnectionID}
 	} else {
 		query = `
-			SELECT id, kind, payload_json::text
+			SELECT id, kind, payload_json::text, coalesce(node_id,'')
 			FROM agent_tasks
 			WHERE node_id = $1
 			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install')
@@ -783,8 +824,8 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		args = []any{ident.NodeID, replay, ident.ID}
 	}
 
-	var id, kind, payloadRaw string
-	err = tx.QueryRowContext(ctx, query, args...).Scan(&id, &kind, &payloadRaw)
+	var id, kind, payloadRaw, taskNode string
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&id, &kind, &payloadRaw, &taskNode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -792,21 +833,34 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		return nil, err
 	}
 
-	// Bot polling runs on a separate lease. Never deliver a queued VPN or
-	// web-server task to a dedicated bot node, even from a legacy client.
-	if ident.NodeID != "" && ident.Role != "remnawave" {
-		// Check only after finding work. An idle long poll should not lock a
-		// node row. Removal takes the node first, so skip a conflicting lock.
-		var botOnly bool
-		err := tx.QueryRowContext(ctx, `SELECT node_type='bot_runner' FROM nodes
-			WHERE id=$1 AND status<>'removed' FOR SHARE SKIP LOCKED`, ident.NodeID).Scan(&botOnly)
+	// An in-flight long poll can outlive a new enrollment on another Core.
+	if ident.credentialHash != "" {
+		var current string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM agents WHERE id=$1 AND auth_token_hash=$2 FOR SHARE SKIP LOCKED`, ident.ID, ident.credentialHash).Scan(&current)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		if botOnly && !botHostTask(kind) {
+	}
+
+	// Bot polling runs on a separate lease. Never deliver a queued VPN or
+	// web-server task to a dedicated bot node, even from a legacy client.
+	if taskNode != "" {
+		// Check only after finding work. An idle long poll should not lock a
+		// node row. Removal and mode changes take the node first.
+		var botOnly bool
+		err := tx.QueryRowContext(ctx, `SELECT node_type='bot_runner' FROM nodes
+			WHERE id=$1 AND status<>'removed' AND management_mode<>'agentless'
+			FOR SHARE SKIP LOCKED`, taskNode).Scan(&botOnly)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if botOnly && ident.Role != "remnawave" && !botHostTask(kind) {
 			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',agent_id=$2,finished_at=now(),updated_at=now(),lease_expires_at=NULL,error_message='Для ноды «Только боты» эта задача недоступна.' WHERE id=$1`, id, ident.ID); err != nil {
 				return nil, err
 			}
@@ -893,8 +947,12 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 }
 
 func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, taskID string) {
-	ident, ok := p.authenticate(r)
-	if !ok {
+	ident, authStatus := p.authenticateStatus(r)
+	if authStatus == http.StatusGone {
+		writeJSON(w, http.StatusGone, map[string]string{"error": "node no longer accepts task results"})
+		return
+	}
+	if authStatus != http.StatusOK {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
@@ -971,6 +1029,9 @@ func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, ta
 		return
 	}
 	defer tx.Rollback()
+	if !lockAgentReport(w, ctx, tx, taskNodeID.String, taskNodeID.String == ident.NodeID) {
+		return
+	}
 	updated, err := tx.ExecContext(ctx, `
 		UPDATE agent_tasks
 		SET status = $2,
@@ -1204,6 +1265,9 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if !lockAgentReport(w, ctx, tx, ident.NodeID, false) {
+		return
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE agents SET last_metrics_at = now(), updated_at = now() WHERE id = $1`, ident.ID)
 	if err != nil {
 		storageFailure(w)
@@ -1306,6 +1370,9 @@ func (p *AgentPlane) handleServices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	if !lockAgentReport(w, ctx, tx, ident.NodeID, true) {
+		return
+	}
 	summary := map[string]string{}
 	for _, svc := range body.Services {
 		name := strings.TrimSpace(svc.Name)

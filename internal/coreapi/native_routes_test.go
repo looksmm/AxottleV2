@@ -560,8 +560,8 @@ func TestAgentInventoryAndExpiredTaskDB(t *testing.T) {
 	p := openNativePanel(t)
 	_, err := p.db.Exec(`CREATE TABLE agents(id text,node_id text,role text,remnawave_connection_id text,auth_token_hash text,auth_token_prefix text);
 	CREATE TABLE agent_tasks(id text primary key,kind text,status text,node_id text,remnawave_connection_id text,agent_id text,result_json jsonb,error_message text,finished_at timestamptz,updated_at timestamptz);
-	CREATE TABLE nodes(id text,project_id text,status text,ip text);
-	INSERT INTO nodes VALUES ('n','pa','active','192.0.2.1');
+	CREATE TABLE nodes(id text,project_id text,status text,ip text,management_mode text,last_seen_at timestamptz);
+	INSERT INTO nodes VALUES ('n','pa','active','192.0.2.1','axottle_managed',NULL);
 	CREATE TABLE node_ips(node_id text,ip text,family text,iface text,is_primary boolean NOT NULL DEFAULT false,present boolean,last_seen_at timestamptz,updated_at timestamptz,
 	prefix_len integer NOT NULL DEFAULT 0,managed boolean NOT NULL DEFAULT false,standby boolean DEFAULT false,gateway text,source text,role text,primary key(node_id,ip));
 	CREATE TABLE node_network_state(node_id text PRIMARY KEY,status text,reason text,interfaces_json jsonb,routes_json jsonb,rules_json jsonb,checked_at timestamptz);
@@ -679,7 +679,7 @@ func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 	('draft','pa','Draft','active','standby','online','{"provider":"QWINS","provider_id":"qwins-hoster"}'),
 	('bound','pa','Bound','active','standby','offline','{}');
 	INSERT INTO remnawave_connections VALUES ('rw','pa');
-	UPDATE nodes SET remnawave_node_id='bound-rw', connection_id='rw' WHERE id='bound';
+	UPDATE nodes SET remnawave_node_id='bound-rw', connection_id='rw', management_mode='agentless' WHERE id='bound';
 	INSERT INTO remnawave_nodes_snapshot VALUES ('rw','bound-rw','disconnected',
 	'{"isConnected":false,"configProfile":{"activeConfigProfileUuid":"p1","activeInbounds":[{"uuid":"in1"}]}}',now());
 	INSERT INTO connection_bundles VALUES ('flow','Flow','pa'),('other-flow','Other','pb');
@@ -689,9 +689,12 @@ func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 	}
 	type node struct {
 		ID       string
-		Traffic  string `json:"traffic_status"`
-		InUse    bool   `json:"in_use"`
-		Remna    string `json:"remnawave_status"`
+		Traffic  string         `json:"traffic_status"`
+		InUse    bool           `json:"in_use"`
+		Remna    string         `json:"remnawave_status"`
+		Agent    string         `json:"agent_status"`
+		CPU      *float64       `json:"cpu_percent"`
+		Score    map[string]any `json:"score"`
 		Location map[string]any
 	}
 	w := call(p.http, "GET", "/api/v1/nodes?project_id=pa", "", p.owner, "")
@@ -717,6 +720,10 @@ func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 		}
 		if n.ID == "bound" && (n.Remna != "disconnected" || detail.Remna != n.Remna) {
 			t.Fatal("bound node connectivity", n.Remna, detail.Remna)
+		}
+		if n.ID == "bound" && (n.Agent != "agentless" || detail.Agent != n.Agent ||
+			n.CPU != nil || detail.CPU != nil || n.Score != nil || detail.Score != nil) {
+			t.Fatal("agentless node shows agent observations", n, detail)
 		}
 		if want.domain != "" && detail.Location["provider_logo_url"] != "/axottle-assets/provider-icon?domain="+want.domain {
 			t.Fatal(n.ID, detail.Location)

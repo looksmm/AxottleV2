@@ -19,6 +19,11 @@ type flowEvidence struct {
 	days                sql.NullInt64
 }
 
+// Keep the member, configuration and certificate in the Flow. Only managed
+// observations may contribute to current load and service checks.
+const flowAgentJoins = ` LEFT JOIN agents a ON a.node_id=n.id AND n.management_mode IS DISTINCT FROM 'agentless'
+ LEFT JOIN node_current_status s ON s.node_id=n.id AND n.management_mode IS DISTINCT FROM 'agentless' `
+
 func (a *APIPlane) flowEvidence(ctx context.Context, pid, filter string) (map[string]*flowEvidence, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT b.id,n.name,c.profile_role,c.body_fragment_json,c.inbound_tags_json,
  coalesce(st.value_json#>>'{signal,status}'='incident',false),n.id,
@@ -32,7 +37,7 @@ func (a *APIPlane) flowEvidence(ctx context.Context, pid, filter string) (map[st
  AND st.value_json->>'host'=lower(trim(trailing '.' from coalesce(n.domain,'')))
  AND n.management_mode='axottle_managed' AND n.status='active'
  AND NOT EXISTS(SELECT FROM node_suppressions su WHERE su.node_id=n.id AND su.state='active' AND su.revoked_at IS NULL AND (su.expires_at IS NULL OR su.expires_at>now()) AND su.suppress_health)
- LEFT JOIN node_current_status s ON s.node_id=n.id LEFT JOIN agents a ON a.node_id=n.id
+ `+flowAgentJoins+`
  WHERE b.project_id=$1 AND ($2='' OR b.id=$2) ORDER BY b.id,c.profile_role,n.name`, pid, filter)
 	if err != nil {
 		return nil, err

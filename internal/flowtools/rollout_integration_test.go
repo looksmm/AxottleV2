@@ -22,7 +22,7 @@ func TestForkRolloutUsesPairedSchedule(t *testing.T) {
 	const target = "looksmm-aaaaaaaaaaaa"
 	dir := t.TempDir()
 	api := nativeengine.NewAPIPlane(db, nil)
-	policies := &AgentPolicies{Dir: dir, Rollout: api.PollRollout}
+	policies := &AgentPolicies{Dir: dir, Database: db, Rollout: api.PollRollout}
 	api.RolloutPolicy = policies
 	const base = "agent/update-rollouts"
 	request := func(method, path, body string, want int) map[string]any {
@@ -88,8 +88,13 @@ func TestForkRolloutUsesPairedSchedule(t *testing.T) {
 	if first == "" || request("GET", path, "", 200)["status"] != "canary" {
 		t.Fatal("dispatch is not confirmation")
 	}
-	policies = &AgentPolicies{Dir: dir, Rollout: api.PollRollout}
+	policies = &AgentPolicies{Dir: dir, Database: db, Rollout: api.PollRollout}
 	api.RolloutPolicy = policies
+	fixtureSQL(t, db, "UPDATE nodes SET management_mode='agentless' WHERE id='one'")
+	if poll("one", "checking") != "" {
+		t.Fatal("sent a group update to a node without an agent")
+	}
+	fixtureSQL(t, db, "UPDATE nodes SET management_mode='axottle_managed' WHERE id='one'")
 	if poll("one", "checking") != first {
 		t.Fatal("lost order across restart")
 	}

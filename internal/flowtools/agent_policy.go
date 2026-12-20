@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,7 @@ type nodePolicy struct {
 	Changed       time.Time  `json:"changed_at"`
 }
 type AgentPolicies struct {
+	Database *sql.DB
 	// Rollout is consulted only after validating the existing enrollment proof.
 	Rollout func(ctx context.Context, project, key, state string) (string, error)
 	Dir     string
@@ -266,6 +268,22 @@ func (p *nodePolicy) recordUpdate(now time.Time, manager, state string) bool {
 	return true
 }
 
+// A policy file can outlive an enrollment. In native mode the current node
+// and the enrollment that created this file must still match.
+func (s *AgentPolicies) current(ctx context.Context, project, node, key string) bool {
+	if s.Database == nil {
+		return true // Standalone Engine, without the native node directory.
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var agent, prefix string
+	err := s.Database.QueryRowContext(ctx, `SELECT a.id,a.auth_token_prefix
+ FROM nodes n JOIN agents a ON a.node_id=n.id
+ WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND n.management_mode<>'agentless'`,
+		node, project).Scan(&agent, &prefix)
+	return err == nil && enrollmentHandle(agent, node, prefix) == key
+}
+
 func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reader) {
 	if key, ok := strings.CutPrefix(r.URL.Path, "/agent-policy/v1/"); ok {
 		if r.Method != "GET" || !policyHandle.MatchString(key) {
@@ -286,7 +304,8 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 		if proof == "" {
 			proof = previous.Proof
 		}
-		if proof == "" || subtle.ConstantTimeCompare([]byte(proof), []byte(r.Header.Get("X-Axottle-Update-Proof"))) != 1 {
+		if proof == "" || subtle.ConstantTimeCompare([]byte(proof), []byte(r.Header.Get("X-Axottle-Update-Proof"))) != 1 ||
+			!s.current(r.Context(), p.Project, p.Node, key) {
 			response(w, 200, map[string]any{"enabled": false})
 			return
 		}
@@ -393,6 +412,10 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 	key := enrollmentHandle(n.Agent.ID, node, n.Agent.Prefix)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.current(r.Context(), project, node, key) {
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
 	p, err := s.load(key)
 	if err != nil {
 		w.WriteHeader(503)

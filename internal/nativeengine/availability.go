@@ -1,12 +1,50 @@
 package nativeengine
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/availability"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
+
+// Read historical, independent observations on explicit detail requests.
+// Do not add these nodes to the scheduler's inventory or resume peer jobs.
+func (a *APIPlane) independentAvailability(ctx context.Context, pid, id string) (availability.Node, error) {
+	var n availability.Node
+	var raw []byte
+	var relay bool
+	err := a.db.QueryRowContext(ctx, `SELECT n.id,n.name,coalesce(n.ip::text,''),
+		lower(trim(trailing '.' from coalesce(n.domain,''))), n.node_type='relay',
+		EXISTS(SELECT FROM node_suppressions su WHERE su.node_id=n.id AND su.state='active' AND su.revoked_at IS NULL
+			AND (su.expires_at IS NULL OR su.expires_at>now()) AND su.suppress_health),
+		coalesce(s.value_json,'{}'),coalesce(s.updated_at,'epoch')
+		FROM nodes n LEFT JOIN system_settings s ON s.key='availability.v1.'||n.id
+		WHERE n.id=$1 AND n.project_id=$2 AND n.status='active' AND n.management_mode='agentless'`,
+		id, pid).Scan(&n.ID, &n.Name, &n.IP, &n.Host, &relay, &n.Paused, &raw, &n.Updated)
+	if err != nil {
+		return n, err
+	}
+	var saved availability.State
+	n.State.Sources = map[string]availability.Reading{}
+	n.State.Signal.Status = "unknown"
+	if json.Unmarshal(raw, &saved) == nil && saved.Project == pid && saved.Target == n.Target {
+		for key, r := range saved.Sources {
+			if key == "xray" || (key == "core" && !relay && saved.Relay == nil) {
+				if time.Since(time.Unix(r.At, 0)) > 3*time.Minute {
+					r.Stale = true
+				}
+				n.State.Sources[key] = r
+			}
+		}
+	}
+	return n, nil
+}
 
 func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 	op, ok := a.requireOperator(w, r)
@@ -39,6 +77,17 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 		storageFailure(w)
 		return
 	}
+	independent := false
+	if id != "" && !slices.ContainsFunc(list, func(n availability.Node) bool { return n.ID == id }) {
+		n, err := a.independentAvailability(ctx, pid, id)
+		if err == nil {
+			list = append(list, n)
+			independent = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			storageFailure(w)
+			return
+		}
+	}
 	now := time.Now().UTC()
 	names := map[string]string{}
 	for _, n := range list {
@@ -59,11 +108,17 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 				storageFailure(w)
 				return
 			}
+			if independent {
+				events = slices.DeleteFunc(events, func(e availability.Event) bool { return e.Source != "xray" && e.Source != "core" })
+			}
 			item["history"] = events
 			daily, e := availability.Daily(ctx, a.db, pid, id, p.History)
 			if e != nil {
 				storageFailure(w)
 				return
+			}
+			if independent {
+				daily = slices.DeleteFunc(daily, func(b availability.Bucket) bool { return b.Source != "xray" && b.Source != "core" })
 			}
 			item["daily"] = daily
 		}

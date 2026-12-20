@@ -141,6 +141,17 @@ func TestFlowOverview(t *testing.T) {
 	fixtureSQL(t, db, `UPDATE agent_tasks SET result_json=jsonb_set(result_json,'{targets,0,free}','true');
  UPDATE health_unit_status SET components_json='{"active_revision":"old"}' WHERE connection_unit_id='second'`)
 	call("GET", path, 200, `"status":"missing"`)
+	fixtureSQL(t, db, `UPDATE nodes SET management_mode='agentless' WHERE id='n';
+ UPDATE node_current_status SET cpu_percent=98,updated_at=now() WHERE node_id='n'`)
+	withoutAgent := call("GET", path, 200, `"management_mode":"agentless"`, `"online":false`)
+	if strings.Contains(withoutAgent, `"status":"missing"`) {
+		t.Fatal("agentless member retained a listener warning")
+	}
+	call("POST", path, 200, `"queued":0`)
+	withoutAgent = call("GET", "health/connection-units/analytics?flow_id=first", 200)
+	if strings.Contains(withoutAgent, "capacity_critical") || strings.Contains(withoutAgent, `"cpu":98`) {
+		t.Fatal("agentless member retained a load warning")
+	}
 	call("GET", "connection-units/second", 200, `"freshness":"stale"`, `"routes_healthy":false`)
 	fixtureSQL(t, db, `UPDATE admins SET permissions='["connection_units.view"]' WHERE id='operator'`)
 	call("GET", path, 200, `"can_check":false`)

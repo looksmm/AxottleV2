@@ -160,6 +160,25 @@ func agentTaskError(status, message string) error {
 	return errors.New(message)
 }
 
+var errAgentUnavailable = errors.New("Для этой ноды задания агенту недоступны.")
+
+// Lock against the mode change until insertion completes. A later transition
+// will see and cancel the pending task in the same transaction as the change.
+func enqueueAgentTask(ctx context.Context, db healthExecutor, id, node, kind, payload, actor string) error {
+	res, err := db.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by,created_at,updated_at)
+ SELECT $1,n.id,$3,$4::jsonb,'pending',$5,now(),now() FROM nodes n
+ WHERE n.id=$2 AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless' FOR SHARE OF n`,
+		id, node, kind, payload, actor)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return errAgentUnavailable
+	}
+	return err
+}
+
 func (a *APIPlane) runAgentTaskSync(ctx context.Context, nodeID, kind string, payload any, actor string, timeout time.Duration) (string, map[string]any, string, error) {
 	if payload == nil {
 		payload = map[string]any{}
@@ -175,10 +194,7 @@ func (a *APIPlane) runAgentTaskSync(ctx context.Context, nodeID, kind string, pa
 	if actor == "" {
 		actor = "admin"
 	}
-	_, err = a.db.ExecContext(ctx, `
-        INSERT INTO agent_tasks (id, node_id, kind, payload_json, status, created_by, created_at, updated_at)
-        VALUES ($1, $2, $3, $4::jsonb, 'pending', $5, now(), now())`,
-		taskID, nodeID, kind, string(payloadBytes), actor)
+	err = enqueueAgentTask(ctx, a.db, taskID, nodeID, kind, string(payloadBytes), actor)
 	if err != nil {
 		return "", nil, err.Error(), err
 	}
@@ -1046,7 +1062,7 @@ func queueSiteRenewal(ctx context.Context, tx *sql.Tx, node, task, agent string,
 	_, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by,created_at,updated_at)
  SELECT $1,n.id,'cert.renewal',jsonb_build_object('domain',n.domain,'axottle_expected_agent_id',$4::text),'pending',t.created_by,now(),now()
  FROM nodes n JOIN agent_tasks t ON t.id=$2 AND t.node_id=n.id AND t.agent_id=$4
- WHERE n.id=$3 AND n.domain=$5 AND n.status='active' AND t.kind='webserver.config' AND t.payload_json->>'action'='apply'
+ WHERE n.id=$3 AND n.domain=$5 AND n.status='active' AND n.management_mode IS DISTINCT FROM 'agentless' AND t.kind='webserver.config' AND t.payload_json->>'action'='apply'
  AND EXISTS(SELECT 1 FROM agent_tasks a WHERE a.node_id=n.id AND a.agent_id=$4 AND a.kind='cert.issue' AND a.status='succeeded' AND a.result_json->>'domain'=n.domain AND a.result_json->>'test'='false')
  AND NOT EXISTS(SELECT 1 FROM agent_tasks r WHERE r.node_id=n.id AND r.kind='cert.renewal' AND r.payload_json->>'domain'=n.domain AND r.created_at>now()-interval '10 minutes')`,
 		"tk_"+randomHex(12), task, node, agent, report.Domain)

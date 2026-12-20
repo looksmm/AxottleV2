@@ -70,16 +70,16 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 	}
 	rows, err := a.db.QueryContext(ctx, `
  WITH members AS (
- SELECT c.bundle_id,c.node_id,c.profile_role,c.applied_at,c.version_id=b.active_version_id AND n.status<>'removed' AS matches,
+ SELECT c.bundle_id,c.node_id,c.profile_role,c.applied_at,n.management_mode<>'agentless' AS expects_metrics,c.version_id=b.active_version_id AND n.status<>'removed' AS matches,
  coalesce(a.last_metrics_at,s.updated_at) AS updated_at,s.cpu_percent,s.mem_percent,s.disk_percent,
  coalesce(a.last_metrics_at,s.updated_at) BETWEEN now()-interval '15 minutes' AND now()+interval '1 minute' AND coalesce(a.last_metrics_at,s.updated_at)>=coalesce(c.applied_at,'-infinity') AND (s.cpu_percent IS NOT NULL OR s.mem_percent IS NOT NULL OR s.disk_percent IS NOT NULL) AS recent
  FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.status='active'
  JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id
- LEFT JOIN agents a ON a.node_id=n.id LEFT JOIN node_current_status s ON s.node_id=n.id
+ `+flowAgentJoins+`
  WHERE b.project_id=$1 AND ($2='' OR b.id=$2)
  ), stats AS (
  SELECT bundle_id,count(distinct node_id) AS applied,count(distinct node_id) FILTER(WHERE matches) AS matched,max(applied_at) AS since,
- count(distinct node_id) FILTER(WHERE recent) AS measured,max(updated_at) AS measured_at,
+ count(distinct node_id) FILTER(WHERE expects_metrics) AS expected, count(distinct node_id) FILTER(WHERE recent) AS measured,max(updated_at) AS measured_at,
  max(cpu_percent) FILTER(WHERE recent) AS cpu,max(mem_percent) FILTER(WHERE recent) AS mem,max(disk_percent) FILTER(WHERE recent) AS disk
  FROM members GROUP BY bundle_id
  ), topology AS (
@@ -87,7 +87,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
  (SELECT bundle_id,profile_role,count(distinct node_id) AS n FROM members WHERE matches GROUP BY bundle_id,profile_role) grouped GROUP BY bundle_id
  )
  SELECT cb.id,cb.name,cb.status,cb.work_state,coalesce(cb.active_version_id,''),coalesce(cb.draft_version_id,''),`+observedUnitSQL+`,
- coalesce(s.applied,0),coalesce(s.matched,0),s.since,coalesce(s.measured,0),s.measured_at,s.cpu,s.mem,s.disk,v.version_number,v.applied_at,v.status,hus.components_json,hus.last_checked_at,
+ coalesce(s.applied,0),coalesce(s.matched,0),s.since,coalesce(s.expected,0),coalesce(s.measured,0),s.measured_at,s.cpu,s.mem,s.disk,v.version_number,v.applied_at,v.status,hus.components_json,hus.last_checked_at,
  coalesce(t.stages,0),coalesce(t.singles,0),p.samples,p.latency,p.last_at,
  EXISTS(SELECT FROM core_flow_apply_operations o WHERE o.project_id=cb.project_id AND o.flow_id=cb.id AND o.status='reconciliation_required')
  FROM connection_bundles cb LEFT JOIN health_unit_status hus ON hus.connection_unit_id=cb.id
@@ -107,14 +107,14 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 	total, healthy, catalogHealthy := 0, 0, 0
 	for rows.Next() {
 		var id, name, status, work, active, draft, overall string
-		var applied, matched, measured, stages, singles, samples int
+		var applied, matched, expected, measured, stages, singles, samples int
 		var since, measuredAt, appliedAt, checkedAt, last sql.NullTime
 		var cpu, mem, disk, latency sql.NullFloat64
 		var version sql.NullInt64
 		var versionStatus sql.NullString
 		var components []byte
 		var pending bool
-		if err := rows.Scan(&id, &name, &status, &work, &active, &draft, &overall, &applied, &matched, &since, &measured, &measuredAt, &cpu, &mem, &disk, &version, &appliedAt, &versionStatus, &components, &checkedAt, &stages, &singles, &samples, &latency, &last, &pending); err != nil {
+		if err := rows.Scan(&id, &name, &status, &work, &active, &draft, &overall, &applied, &matched, &since, &expected, &measured, &measuredAt, &cpu, &mem, &disk, &version, &appliedAt, &versionStatus, &components, &checkedAt, &stages, &singles, &samples, &latency, &last, &pending); err != nil {
 			storageFailure(w)
 			return
 		}
@@ -129,7 +129,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 		case "degraded", "warning":
 			state = "warning"
 		}
-		capacity := cell("unknown", "capacity_unavailable", measuredAt, measured, applied)
+		capacity := cell("unknown", "capacity_unavailable", measuredAt, measured, expected)
 		if measured > 0 {
 			load, resource := cpu.Float64, "cpu"
 			if mem.Float64 > load {
@@ -146,7 +146,7 @@ func (a *APIPlane) writeFlowAnalytics(w http.ResponseWriter, ctx context.Context
 			}
 			capacity["status"], capacity["code"] = level, "capacity_"+level
 			capacity["max_utilization_percent"], capacity["max_utilization_resource"] = load, resource
-			if measured < applied && level == "ok" {
+			if measured < expected && level == "ok" {
 				capacity["code"] = "capacity_partial"
 			}
 		} else if measuredAt.Valid {

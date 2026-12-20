@@ -33,7 +33,7 @@ func (a *APIPlane) poolCoverage(ctx context.Context, pid, filter string) (map[st
  LEFT JOIN node_group_members m ON m.group_id=g.id
  LEFT JOIN nodes n ON n.id=m.node_id AND n.project_id=$1
  LEFT JOIN node_config_contributions c ON c.node_id=n.id AND c.bundle_id=r.flow AND c.version_id=r.version AND c.status='active' AND c.profile_role='transit'
- LEFT JOIN agents a ON a.node_id=n.id LEFT JOIN node_current_status s ON s.node_id=n.id
+ LEFT JOIN agents a ON a.node_id=n.id AND n.management_mode<>'agentless' LEFT JOIN node_current_status s ON s.node_id=a.node_id
  WHERE ($2='' OR r.flow=$2)
  )
  SELECT flow,block,gid,coalesce(name,''),minimum,

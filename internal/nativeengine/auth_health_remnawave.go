@@ -358,7 +358,7 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	var warpOK, warpBad, warpUnknown int
-	var totalNodes, onlineNodes, offlineNodes, healthyNodes, degradedNodes int
+	var totalNodes, agentlessNodes, onlineNodes, offlineNodes, healthyNodes, degradedNodes int
 	rows, err := a.db.QueryContext(ctx, `
 		SELECT `+agentStatusSQL+` AS agent_st,
 		       coalesce(w.health,ncs.health_status,n.health_status,'unknown') AS health_st,w.health IS NOT NULL, coalesce(w.warp,''),
@@ -379,6 +379,10 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		if err := rows.Scan(&agSt, &hSt, &watched, &warp, &sup); err != nil {
 			storageFailure(w)
 			return
+		}
+		if agSt == "agentless" {
+			agentlessNodes++
+			continue
 		}
 		totalNodes++
 		switch warp {
@@ -461,13 +465,14 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nodesSummary := map[string]any{
-		"total":    totalNodes,
-		"online":   onlineNodes,
-		"offline":  offlineNodes,
-		"healthy":  healthyNodes,
-		"degraded": degradedNodes,
-		"critical": 0,
-		"unknown":  max(0, totalNodes-healthyNodes-degradedNodes),
+		"agentless": agentlessNodes,
+		"total":     totalNodes,
+		"online":    onlineNodes,
+		"offline":   offlineNodes,
+		"healthy":   healthyNodes,
+		"degraded":  degradedNodes,
+		"critical":  0,
+		"unknown":   max(0, totalNodes-healthyNodes-degradedNodes),
 	}
 	agentsSummary := map[string]any{
 		"total":    totalNodes,
@@ -642,6 +647,10 @@ func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
 			storageFailure(w)
 			return
 		}
+		if agSt == "agentless" {
+			list = append(list, agentlessHealth(nid, name, reach))
+			continue
+		}
 		item := map[string]any{
 			"node_id":             nid,
 			"name":                name,
@@ -670,6 +679,15 @@ func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": list, "items": list})
+}
+
+// A historical heartbeat or resource sample says nothing about an intentionally
+// unmonitored agent. The external reachability check remains independent.
+func agentlessHealth(id, name, reach string) map[string]any {
+	return map[string]any{
+		"node_id": id, "name": name, "management_mode": "agentless", "agent_status": "agentless",
+		"health_status": "unknown", "status": "unknown", "reachability_status": reach,
+	}
 }
 
 func (a *APIPlane) handleHealthNodeOne(w http.ResponseWriter, r *http.Request, nodeID string) {
@@ -702,6 +720,11 @@ func (a *APIPlane) handleHealthNodeOne(w http.ResponseWriter, r *http.Request, n
 	).Scan(&name, &agSt, &hSt, &cpu, &mem, &disk, &l1, &up, &servicesJSON, &reach, &svcSt, &warpSt, &cause, &lastHB)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
+		return
+	}
+	if agSt == "agentless" {
+		w.Header().Set("X-Axottle-Engine", "native-go")
+		writeJSON(w, http.StatusOK, agentlessHealth(nodeID, name, reach))
 		return
 	}
 	svcs := map[string]any{}
@@ -754,6 +777,7 @@ func (a *APIPlane) handleHealthConnectionUnitOne(w http.ResponseWriter, r *http.
  FROM node_config_contributions c JOIN nodes n ON n.id=c.node_id AND n.project_id=cb.project_id
  LEFT JOIN agents a ON a.node_id=n.id
  WHERE c.bundle_id=cb.id AND c.status='active' AND c.version_id=cb.active_version_id
+ AND n.management_mode IS DISTINCT FROM 'agentless'
  ) stats
  WHERE cb.project_id=$1 AND ($2='' OR cb.id=$2) ORDER BY cb.name,cb.id`, pid, unitID)
 	if err != nil {

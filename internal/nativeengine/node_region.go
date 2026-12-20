@@ -224,47 +224,53 @@ func (a *APIPlane) expirePendingRegionsLocked(now time.Time) {
 	}
 }
 
-func (a *APIPlane) persistRegionJobState(nodeID, agentID, projectID, jobID, state string, rows []RegionRow, startedAt, finishedAt *time.Time) {
+func (a *APIPlane) persistRegionJobState(nodeID, agentID, projectID, jobID, state string, rows []RegionRow, startedAt, finishedAt *time.Time) bool {
 	if a == nil || a.db == nil || nodeID == "" {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := a.ensureRegionTable(ctx); err != nil {
-		return
+		return false
 	}
 	rowsBytes, _ := json.Marshal(rows)
 	if len(rows) == 0 {
 		rowsBytes = []byte("[]")
 	}
-	_, _ = a.db.ExecContext(ctx, `
+	result, err := a.db.ExecContext(ctx, `
 		INSERT INTO node_egress_region_checks (node_id, agent_id, project_id, job_id, state, rows_json, started_at, finished_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, now())
+		SELECT n.id,a.id,n.project_id,$4,$5,$6::jsonb,$7,$8,now()
+		FROM nodes n JOIN agents a ON a.node_id=n.id
+		WHERE n.id=$1 AND a.id=$2 AND n.project_id=$3 AND n.status<>'removed'
+		AND n.management_mode<>'agentless' FOR SHARE OF n
 		ON CONFLICT (node_id) DO UPDATE SET
 			agent_id = EXCLUDED.agent_id,
-			project_id = CASE WHEN EXCLUDED.project_id <> '' THEN EXCLUDED.project_id ELSE node_egress_region_checks.project_id END,
+			project_id = EXCLUDED.project_id,
 			job_id = EXCLUDED.job_id,
 			state = EXCLUDED.state,
-			rows_json = CASE WHEN jsonb_array_length(EXCLUDED.rows_json) > 0 THEN EXCLUDED.rows_json ELSE node_egress_region_checks.rows_json END,
-			started_at = COALESCE(EXCLUDED.started_at, node_egress_region_checks.started_at),
-			finished_at = COALESCE(EXCLUDED.finished_at, node_egress_region_checks.finished_at),
+			rows_json = EXCLUDED.rows_json,
+			started_at = EXCLUDED.started_at,
+			finished_at = EXCLUDED.finished_at,
 			updated_at = now()
- WHERE node_egress_region_checks.started_at IS NULL
-    OR EXCLUDED.started_at > node_egress_region_checks.started_at
-    OR (EXCLUDED.job_id = node_egress_region_checks.job_id AND
-        (node_egress_region_checks.state = 'pending' OR EXCLUDED.state = 'done'))`,
+ WHERE (EXCLUDED.state='pending' AND (node_egress_region_checks.started_at IS NULL
+    OR EXCLUDED.started_at > node_egress_region_checks.started_at))
+    OR (EXCLUDED.job_id = node_egress_region_checks.job_id AND node_egress_region_checks.state='pending'
+        AND node_egress_region_checks.project_id=EXCLUDED.project_id AND node_egress_region_checks.agent_id=EXCLUDED.agent_id)`,
 		nodeID, agentID, projectID, jobID, state, string(rowsBytes), startedAt, finishedAt,
 	)
+	return err == nil && oneSetupRow(result)
 }
 
-func (a *APIPlane) loadNodeRegionCheck(ctx context.Context, nodeID string) RegionCheckJob {
+func (a *APIPlane) loadNodeRegionCheck(ctx context.Context, nodeID, projectID string) RegionCheckJob {
 	out := RegionCheckJob{NodeID: nodeID, State: "idle"}
 	if a == nil || a.db == nil {
 		return out
 	}
 
 	var agentID, agentStatus string
-	err := a.db.QueryRowContext(ctx, `SELECT id, coalesce(status,'offline') FROM agents WHERE node_id = $1`, nodeID).Scan(&agentID, &agentStatus)
+	err := a.db.QueryRowContext(ctx, `SELECT a.id, coalesce(a.status,'offline') FROM agents a
+ JOIN nodes n ON n.id=a.node_id WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed'
+ AND n.management_mode<>'agentless'`, nodeID, projectID).Scan(&agentID, &agentStatus)
 	if errors.Is(err, sql.ErrNoRows) || agentID == "" {
 		out.State = "no_agent"
 		return out
@@ -275,20 +281,11 @@ func (a *APIPlane) loadNodeRegionCheck(ctx context.Context, nodeID string) Regio
 	now := time.Now().UTC()
 	a.regionMu.Lock()
 	a.expirePendingRegionsLocked(now)
-	pending := a.pendingRegions[agentID]
 	if seen, ok := a.regionLastPoll[agentID]; ok {
 		t := seen
 		out.WorkerSeen = &t
 	}
-	if pending != nil && pending.NodeID == nodeID && pending.State == "pending" {
-		out.ID = pending.ID
-		out.State = "pending"
-		out.StartedAt = pending.StartedAt
-		out.FinishedAt = pending.FinishedAt
-		out.Rows = enrichRegionRows(pending.Rows)
-		a.regionMu.Unlock()
-		return out
-	}
+
 	a.regionMu.Unlock()
 
 	if err := a.ensureRegionTable(ctx); err != nil {
@@ -298,7 +295,7 @@ func (a *APIPlane) loadNodeRegionCheck(ctx context.Context, nodeID string) Regio
 	var started, finished sql.NullTime
 	err = a.db.QueryRowContext(ctx, `
 		SELECT coalesce(job_id,''), coalesce(state,'idle'), coalesce(rows_json::text,'[]'), started_at, finished_at
-		FROM node_egress_region_checks WHERE node_id = $1`, nodeID,
+		FROM node_egress_region_checks WHERE node_id=$1 AND project_id=$2 AND agent_id=$3`, nodeID, projectID, agentID,
 	).Scan(&jobID, &state, &rowsRaw, &started, &finished)
 	if err != nil {
 		return out
@@ -325,20 +322,24 @@ func (a *APIPlane) loadNodeRegionCheck(ctx context.Context, nodeID string) Regio
 }
 
 func (a *APIPlane) startNodeRegionCheck(ctx context.Context, nodeID, projectID string) (RegionCheckJob, error) {
-	current := a.loadNodeRegionCheck(ctx, nodeID)
+	current := a.loadNodeRegionCheck(ctx, nodeID, projectID)
 	if current.State == "no_agent" || current.AgentID == "" {
 		return current, nil
 	}
 	now := time.Now().UTC()
 	a.regionMu.Lock()
 	a.expirePendingRegionsLocked(now)
-	if existing := a.pendingRegions[current.AgentID]; existing != nil && existing.State == "pending" && existing.NodeID == nodeID {
-		res := *existing
-		res.AgentState = current.AgentState
-		res.WorkerSeen = current.WorkerSeen
-		res.Rows = enrichRegionRows(existing.Rows)
+	// The database is authoritative across replicas. A locally cached
+	// job may have been canceled by another Core during a mode switch.
+	if current.State == "pending" {
+		current.projectID = projectID
+		if a.pendingRegions == nil {
+			a.pendingRegions = make(map[string]*RegionCheckJob)
+		}
+		cached := current
+		a.pendingRegions[current.AgentID] = &cached
 		a.regionMu.Unlock()
-		return res, nil
+		return current, nil
 	}
 	// Rate-limit restarts to once every 10 seconds per node.
 	if current.StartedAt != nil && current.State != "timeout" && now.Sub(*current.StartedAt) < 10*time.Second && current.State == "done" {
@@ -370,7 +371,14 @@ func (a *APIPlane) startNodeRegionCheck(ctx context.Context, nodeID, projectID s
 	res := *job
 	a.regionMu.Unlock()
 
-	a.persistRegionJobState(nodeID, current.AgentID, projectID, res.ID, "pending", current.Rows, &started, current.FinishedAt)
+	if !a.persistRegionJobState(nodeID, current.AgentID, projectID, res.ID, "pending", current.Rows, &started, current.FinishedAt) {
+		a.regionMu.Lock()
+		if a.pendingRegions[current.AgentID] == job {
+			delete(a.pendingRegions, current.AgentID)
+		}
+		a.regionMu.Unlock()
+		return RegionCheckJob{}, errors.New("region check unavailable")
+	}
 	res.Rows = enrichRegionRows(res.Rows)
 	return res, nil
 }
@@ -411,7 +419,7 @@ func (a *APIPlane) HandleNodeEgressRegion(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, job)
 		return
 	}
-	job := a.loadNodeRegionCheck(r.Context(), nodeID)
+	job := a.loadNodeRegionCheck(r.Context(), nodeID, projID)
 	writeJSON(w, http.StatusOK, job)
 }
 
@@ -450,6 +458,18 @@ func (a *APIPlane) HandleRegionAgent(w http.ResponseWriter, r *http.Request) boo
 	jobID, nodeID, projID := job.ID, job.NodeID, job.projectID
 	a.regionMu.Unlock()
 
+	var payload struct {
+		ID   string      `json:"id"`
+		Rows []RegionRow `json:"rows"`
+	}
+	if r.Method == http.MethodPost {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&payload) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || !validRegionRows(payload.Rows) {
+			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+	}
 	select {
 	case regionWorkerSem <- struct{}{}:
 		defer func() { <-regionWorkerSem }()
@@ -463,8 +483,11 @@ func (a *APIPlane) HandleRegionAgent(w http.ResponseWriter, r *http.Request) boo
 		SELECT a.auth_token_hash
 		FROM agents a
 		JOIN nodes n ON n.id = a.node_id
-		WHERE a.id = $1 AND n.id = $2 AND a.auth_token_prefix = $3`,
-		agentID, nodeID, token[:12],
+		JOIN node_egress_region_checks j ON j.node_id=n.id AND j.agent_id=a.id AND j.project_id=n.project_id
+		WHERE a.id=$1 AND n.id=$2 AND a.auth_token_prefix=$3 AND n.project_id=$4
+		AND j.job_id=$5 AND j.state='pending'
+		AND n.status<>'removed' AND n.management_mode<>'agentless'`,
+		agentID, nodeID, token[:12], projID, jobID,
 	).Scan(&hash)
 	if err != nil || bcrypt.CompareHashAndPassword([]byte(hash), []byte(token)) != nil {
 		w.WriteHeader(http.StatusUnauthorized)
@@ -476,32 +499,58 @@ func (a *APIPlane) HandleRegionAgent(w http.ResponseWriter, r *http.Request) boo
 		return true
 	}
 
-	var payload struct {
-		ID   string      `json:"id"`
-		Rows []RegionRow `json:"rows"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&payload) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || !validRegionRows(payload.Rows) {
-		w.WriteHeader(http.StatusBadRequest)
-		return true
-	}
-
-	finished := time.Now().UTC()
-	var startedAt *time.Time
-	a.regionMu.Lock()
-	cur := a.pendingRegions[agentID]
-	if payload.ID != jobID || cur == nil || cur.ID != jobID || cur.State != "pending" {
-		a.regionMu.Unlock()
+	if payload.ID != jobID {
 		w.WriteHeader(http.StatusConflict)
 		return true
 	}
-	startedAt = cur.StartedAt
-	delete(a.pendingRegions, agentID)
-	a.regionMu.Unlock()
 
-	enriched := enrichRegionRows(payload.Rows)
-	a.persistRegionJobState(nodeID, agentID, projID, jobID, "done", enriched, startedAt, &finished)
+	// Serialize the accepted report and its receipt timestamp with mode
+	// changes. Never recreate or acknowledge an already canceled check.
+	ctx := r.Context()
+	tx, err := a.db.BeginTx(ctx, nil)
+	if err != nil {
+		storageFailure(w)
+		return true
+	}
+	defer tx.Rollback()
+	contact, err := tx.ExecContext(ctx, `UPDATE nodes SET last_seen_at=clock_timestamp()
+		WHERE id=$1 AND project_id=$2 AND status<>'removed' AND management_mode<>'agentless'`, nodeID, projID)
+	if err != nil {
+		storageFailure(w)
+		return true
+	}
+	if !oneSetupRow(contact) {
+		w.WriteHeader(http.StatusConflict)
+		return true
+	}
+	rows, err := json.Marshal(enrichRegionRows(payload.Rows))
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return true
+	}
+	saved, err := tx.ExecContext(ctx, `UPDATE node_egress_region_checks SET state='done',
+		rows_json=$5::jsonb,finished_at=clock_timestamp(),updated_at=clock_timestamp()
+		WHERE node_id=$1 AND project_id=$2 AND agent_id=$3 AND job_id=$4 AND state='pending'
+		AND started_at>=clock_timestamp()-interval '95 seconds'
+		AND EXISTS (SELECT FROM agents WHERE id=$3 AND node_id=$1 AND auth_token_hash=$6)`,
+		nodeID, projID, agentID, jobID, string(rows), hash)
+	if err != nil {
+		storageFailure(w)
+		return true
+	}
+	if !oneSetupRow(saved) {
+		w.WriteHeader(http.StatusConflict)
+		return true
+	}
+	if tx.Commit() != nil {
+		storageFailure(w)
+		return true
+	}
+	a.regionMu.Lock()
+	if cur := a.pendingRegions[agentID]; cur != nil && cur.ID == jobID {
+		delete(a.pendingRegions, agentID)
+	}
+	a.regionMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 	return true
 }

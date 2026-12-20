@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
 
 type Service struct {
@@ -165,7 +165,7 @@ func validHost(host string) bool {
 	return len(host) <= 253 && hostname.MatchString(host) && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".internal")
 }
 
-const eligible = `(status='active' AND management_mode='axottle_managed' OR status='imported' AND remnawave_node_id IS NOT NULL)`
+const eligible = `(status='active' AND management_mode IN ('axottle_managed','agentless') OR status='imported' AND remnawave_node_id IS NOT NULL)`
 
 func inventory(ctx context.Context, db reader, pid string) ([]Node, error) {
 	rows, err := db.QueryContext(ctx, "SELECT id,name,ip,status='imported' FROM nodes WHERE project_id=$1 AND "+eligible+" ORDER BY status,lower(name),id", pid)

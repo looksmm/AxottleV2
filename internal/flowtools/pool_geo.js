@@ -306,7 +306,10 @@ function renderPoolGeo(box,poolID,live) {
       pills.append(element('span', stateLabel, 'axo-geo-pill ' + (m.enabled && !m.drained ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted')));
       const egress = m.egress_mode || 'Напрямую';
       pills.append(element('span', egress, 'axo-geo-pill ' + (egress === 'Напрямую' ? 'axo-geo-pill-muted' : 'axo-geo-pill-accent')));
-      if (m.agent_status && m.agent_status !== 'online') {
+      const agentless = m.agent_status === 'agentless';
+      if (agentless) {
+        pills.append(element('span', 'Без агента', 'axo-geo-pill axo-geo-pill-muted'));
+      } else if (m.agent_status && m.agent_status !== 'online') {
         pills.append(element('span', 'Агент: ' + m.agent_status, 'axo-geo-pill axo-geo-pill-crit'));
       }
       meta.append(pills);
@@ -314,14 +317,16 @@ function renderPoolGeo(box,poolID,live) {
       const job = m.region_check || {state: 'idle'};
       const btn = flowButton(job.state === 'pending' ? 'Проверяется…' : 'Проверить регион');
       btn.type = 'button';
-      btn.disabled = loading || job.state === 'pending' || job.state === 'no_agent';
+      btn.disabled = loading || agentless || job.state === 'pending' || job.state === 'no_agent';
       btn.onclick = () => void triggerCheck(m.node_id);
       top.append(meta, btn);
 
       const note = element('p', '', 'xj-muted');
       note.setAttribute('role', 'status');
       const hasRows = Array.isArray(job.rows) && job.rows.length > 0;
-      if (job.state === 'pending') {
+      if (agentless) {
+        note.textContent = 'Для этой ноды выбран режим «Без агента». Замер с ноды отключён.';
+      } else if (job.state === 'pending') {
         note.textContent = hasRows ? 'Обновляем замер с ноды… (ниже показан предыдущий результат)' : 'Ожидаем замер с ноды…';
       } else if (job.state === 'no_agent') {
         note.textContent = 'Агент не подключён — установите агент во вкладке «Установка» ноды.';

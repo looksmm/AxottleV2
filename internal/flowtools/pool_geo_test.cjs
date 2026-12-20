@@ -45,3 +45,33 @@ test('poolGeoApi calls native GET /api/v1/node-groups/{id}/geo and POST /geo/che
   assert.equal(calls[1].opt.method, 'POST');
   assert.equal(calls[1].opt.body, JSON.stringify({node_id: 'n1'}));
 });
+
+test('Geo respects the agentless choice and keeps the individual region check disabled', async () => {
+  const members = [{
+    name: 'Stub', node_id: 'n', enabled: true, agent_status: 'agentless',
+    region_check: {state: 'no_agent', rows: []}
+  }];
+  const elements = [];
+  function element(tag, textContent = '', className = '') {
+    const node = {
+      tag, textContent, className, children: [], dataset: {},
+      setAttribute() {},
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+      querySelector(selector) { return elements.find(e => e.className === selector.slice(1)); }
+    };
+    elements.push(node);
+    return node;
+  }
+  const ui = loadGeoContext({
+    element, flowButton: label => element('button', label),
+    document: {createTextNode: text => element('text', text), createElement: element},
+    fetch: async () => ({ok: true, json: async () => ({pool_id: 'pool', members, summary: {}})}),
+    clearTimeout, setTimeout
+  });
+  ui.renderPoolGeo(element('section'), 'pool', () => true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(elements.some(el => el.textContent === 'Без агента' && el.className.includes('muted')));
+  assert.ok(elements.some(el => el.textContent === 'Проверить регион' && el.disabled));
+  assert.ok(!elements.some(el => /установите агент|Агент: agentless/i.test(el.textContent)));
+});

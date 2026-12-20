@@ -131,7 +131,7 @@ func TestSiteRemovalPostgres(t *testing.T) {
  INSERT INTO decoy_site_deployments(id,node_id,template_id,domain,deploy_status,metadata_json)VALUES('site','n','i','site.example.org','deployed','{"last_task_id":"previous","last_task_status":"succeeded","local_tls":true}')`, sha256.Sum256([]byte("remove-test"))))
 	agents := NewAgentPlane(db, nil)
 	const token = "test-agent-for-removal"
-	agents.authCache[sha256.Sum256([]byte(token))] = AgentIdentity{ID: "a", NodeID: "n", Role: "node", VerifiedAt: time.Now()}
+	agents.authCache[sha256.Sum256([]byte(token))] = AgentIdentity{ID: "a", NodeID: "n", Role: "node", credentialHash: "hash", VerifiedAt: time.Now()}
 	api := NewAPIPlane(db, agents)
 	request := func(project string, want int) map[string]any {
 		req := httptest.NewRequest("DELETE", "/api/v1/decoy/deployments/site", nil)

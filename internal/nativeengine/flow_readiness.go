@@ -91,6 +91,7 @@ type inletCheck struct {
 	Checked *time.Time `json:"checked_at,omitempty"`
 }
 type readinessMember struct {
+	Mode      string       `json:"management_mode,omitempty"`
 	RelayName string       `json:"relay_name,omitempty"`
 	ID        string       `json:"node_id"`
 	Name      string       `json:"node_name"`
@@ -187,7 +188,7 @@ func (a *APIPlane) readReadiness(ctx context.Context, pid, id string) (readiness
  WHERE cb.project_id=$1 AND ($2='' OR cb.id=$2) AND coalesce(cb.active_version_id,'')<>''
  AND cb.status<>'archived' AND cb.work_state<>'archived'
  )
- SELECT b.id,b.name,b.active_version_id,b.observed,b.pending,n.id,n.name,c.profile_role,
+ SELECT b.id,b.name,b.active_version_id,b.observed,b.pending,n.id,n.name,c.profile_role,coalesce(n.management_mode,''),
  coalesce(a.status='online' AND a.last_heartbeat_at>=now()-interval '120 seconds',false),
  CASE WHEN s.updated_at>=now()-interval '3 minutes' THEN
  CASE WHEN 'active' IN (s.services_json->>'docker:remnanode',s.services_json->>'remnanode.service') THEN 'active'
@@ -204,8 +205,7 @@ func (a *APIPlane) readReadiness(ctx context.Context, pid, id string) (readiness
  FROM applied b
  LEFT JOIN node_config_contributions c ON c.bundle_id=b.id AND c.status='active' AND c.version_id=b.active_version_id
  LEFT JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id AND n.status<>'removed'
- LEFT JOIN agents a ON a.node_id=n.id
- LEFT JOIN node_current_status s ON s.node_id=n.id
+ `+flowAgentJoins+`
  LEFT JOIN LATERAL (
   SELECT jsonb_agg(latest) AS results FROM (
    SELECT DISTINCT ON (req->>'port',req->>'protocol')
@@ -236,7 +236,7 @@ func (a *APIPlane) readReadiness(ctx context.Context, pid, id string) (readiness
 		var m readinessMember
 		var fragment, tags, result []byte
 
-		if err := rows.Scan(&f.ID, &f.Name, &f.Version, &f.Status, &f.Pending, &node, &name, &role, &m.Online, &m.Service, &fragment, &tags, &result, &m.RelayName); err != nil {
+		if err := rows.Scan(&f.ID, &f.Name, &f.Version, &f.Status, &f.Pending, &node, &name, &role, &m.Mode, &m.Online, &m.Service, &fragment, &tags, &result, &m.RelayName); err != nil {
 			return report, err
 		}
 		if len(report.Flows) == 0 || report.Flows[len(report.Flows)-1].ID != f.ID {
@@ -366,9 +366,10 @@ func (a *APIPlane) inspectInlets(ctx context.Context, pid string, report readine
 			res, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,status,created_by)
      SELECT $1,n.id,a.id,'listener.inspect',$2::jsonb,'pending','flow-readiness'
      FROM nodes n JOIN agents a ON a.node_id=n.id
-     WHERE n.id=$3 AND n.project_id=$4 AND n.status<>'removed' AND a.status='online' AND a.last_heartbeat_at>=now()-interval '120 seconds'
+     WHERE n.id=$3 AND n.project_id=$4 AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless' AND a.status='online' AND a.last_heartbeat_at>=now()-interval '120 seconds'
      AND NOT EXISTS(SELECT FROM agent_tasks t WHERE t.node_id=n.id AND t.agent_id=a.id AND t.kind='listener.inspect'
-      AND t.created_by='flow-readiness' AND t.created_at>now()-interval '20 seconds' AND t.payload_json=$2::jsonb)`, taskID, payload, node, pid)
+      AND t.created_by='flow-readiness' AND t.created_at>now()-interval '20 seconds' AND t.payload_json=$2::jsonb)
+     FOR SHARE OF n`, taskID, payload, node, pid)
 			if err != nil {
 				return 0, 0, err
 			}

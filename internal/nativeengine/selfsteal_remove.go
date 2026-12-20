@@ -45,7 +45,7 @@ func (a *APIPlane) scheduleSiteRemoval(ctx context.Context, project, node, id, a
 	var agent, slug string
 	var cdn bool
 	err = tx.QueryRowContext(ctx, `SELECT a.id, n.domain_config_json->>'yandex_cdn' IS NOT NULL FROM nodes n JOIN agents a ON a.node_id=n.id
- WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND a.status='online'
+ WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless' AND a.status='online'
  AND a.last_heartbeat_at>now()-interval '2 minutes' FOR UPDATE OF n`, node, project).Scan(&agent, &cdn)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errSiteAgent

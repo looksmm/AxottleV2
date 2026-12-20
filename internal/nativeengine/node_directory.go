@@ -4,6 +4,13 @@ package nativeengine
 // and identifiers are scoped to readers of the project's Flow directory.
 func redactNodeSummary(op *Operator, item map[string]any) {
 	redactSecurity(op, item)
+	if item["management_mode"] == "agentless" {
+		item["health_status"] = "unknown"
+		for _, k := range []string{"agent_version", "capabilities", "services", "last_heartbeat_at", "last_seen_at",
+			"cpu_percent", "mem_percent", "disk_percent", "load_avg_1", "uptime_seconds"} {
+			delete(item, k)
+		}
+	}
 	if !op.Can("connection_units.view") {
 		delete(item, "flows")
 		delete(item, "connection_units")
@@ -17,8 +24,9 @@ func redactNodeSummary(op *Operator, item map[string]any) {
 // that column cannot establish the age of either observation.
 const nodeDirectoryQuery = nodeColumns + `
  jsonb_build_object(
-   'as_of',now(),'has_agent',a.id IS NOT NULL,'heartbeat_at',a.last_heartbeat_at,
-   'metrics',(
+   'as_of',now(),'has_agent',a.id IS NOT NULL AND n.management_mode IS DISTINCT FROM 'agentless',
+   'heartbeat_at',CASE WHEN n.management_mode IS DISTINCT FROM 'agentless' THEN a.last_heartbeat_at END,
+   'metrics',CASE WHEN n.management_mode IS DISTINCT FROM 'agentless' THEN (
      SELECT jsonb_build_object(
        'measured_at',m.ts, 'received_at',coalesce(m.extra_json->'received_at',to_jsonb(a.last_metrics_at)),
        'cpu',` + validCPU + `, 'memory',` + validMemory + `, 'disk',` + validDisk + `,
@@ -27,13 +35,13 @@ const nodeDirectoryQuery = nodeColumns + `
      FROM node_metrics m
      WHERE m.node_id=n.id AND ` + currentMetric + `
      ORDER BY m.ts DESC,m.id DESC LIMIT 1
-   ),
-   'remnanode',(
+   ) END,
+   'remnanode',CASE WHEN n.management_mode IS DISTINCT FROM 'agentless' THEN (
      SELECT jsonb_build_object('state',s.state,'at',s.ts)
      FROM node_services s WHERE s.node_id=n.id AND s.agent_id=a.id AND s.ts>=a.enrolled_at
        AND s.name IN ('docker:remnanode','remnanode.service') AND s.ts<=now()+interval '1 minute'
      ORDER BY s.ts DESC,(s.state='active') DESC,(s.name='docker:remnanode') DESC LIMIT 1
-   ),
+   ) END,
    'relay',(
      SELECT jsonb_build_object('backend',r.backend,'state',r.state,'port',r.port,'target',target.name,
        'checked_at',w.finished_at,'observation',obs.state,'verified',

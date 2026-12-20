@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/selfsteal"
-	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
 	"net/http"
 	"strings"
 	"time"
@@ -399,6 +399,12 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		}
 	}
 
+	// Keep historical observations, but don't present the old registration
+	// as a live connection or score a missing agent against this node.
+	if mgmtMode == "agentless" {
+		agStatus = "agentless"
+	}
+
 	// Active and standby can predate the current configuration. Reconcile them
 	// on read while preserving explicit traffic overrides.
 	switch trafficSt {
@@ -481,7 +487,10 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 	}
 	normalizeProviderIcon(loc)
 
-	scoreObj := computeNodeScore(status, agStatus, rwStatus, healthSt, trafficSt, hasFlow, isSuppressed, cpu, mem, disk)
+	var scoreObj map[string]any
+	if mgmtMode != "agentless" {
+		scoreObj = computeNodeScore(status, agStatus, rwStatus, healthSt, trafficSt, hasFlow, isSuppressed, cpu, mem, disk)
+	}
 
 	item := map[string]any{
 		"id":                             id,
@@ -585,7 +594,8 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
+	project, code := a.verifyNodeAccess(r.Context(), op, r, nodeID)
+	if code != http.StatusOK {
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
 	}
@@ -679,15 +689,15 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		    uplink_mbps = CASE WHEN $21 THEN $22 ELSE uplink_mbps END,
 		    weight = CASE WHEN $23 THEN $24 ELSE weight END,
 		    priority = CASE WHEN $25 THEN $26 ELSE priority END,
-		    management_mode = CASE WHEN $27 <> '' THEN $27 ELSE management_mode END,
 		    dns_mode = CASE WHEN $28 <> '' THEN $28 ELSE dns_mode END,
 		    cert_mode = CASE WHEN $29 <> '' THEN $29 ELSE cert_mode END,
 		    tags_json = CASE WHEN $30 <> '' THEN $30::jsonb ELSE tags_json END,
 		    location_json = CASE WHEN $31 <> '' THEN $31::jsonb ELSE location_json END,
 		    traffic_status = CASE WHEN $32 THEN $33 ELSE traffic_status END,
 		    updated_at = now()
-		WHERE id = $1 AND (node_type<>'relay' OR
-   ((NOT $19 OR $20=node_port) AND (NOT $15 OR $16<>node_port) AND ($27='' OR $27=management_mode)))`,
+		WHERE id=$1 AND coalesce(project_id,'')=$34 AND status<>'removed'
+		  AND ($27='' OR $27=management_mode)
+		  AND (node_type<>'relay' OR ((NOT $19 OR $20=node_port) AND (NOT $15 OR $16<>node_port)))`,
 		nodeID,
 		strField(body, "name"),
 		hasKey(body, "display_name"), strField(body, "display_name"),
@@ -707,13 +717,17 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		strField(body, "dns_mode"),
 		strField(body, "cert_mode"),
 		tagsRaw, locRaw,
-		hasKey(body, "traffic_status"), strField(body, "traffic_status"),
+		hasKey(body, "traffic_status"), strField(body, "traffic_status"), project,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "update failed"})
 		return
 	}
 	if !oneSetupRow(changed) {
+		if strField(body, "management_mode") != "" {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Для смены режима используйте отдельное действие в карточке ноды."})
+			return
+		}
 		writeJSON(w, 409, map[string]string{"error": "Настройте порт TCP-ретранслятора в разделе «Сервисы». Порт SSH должен отличаться."})
 		return
 	}
@@ -886,6 +900,10 @@ func (a *APIPlane) handleRefreshNodeNetwork(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	taskID, _, message, err := a.runAgentTaskSync(r.Context(), nodeID, "netaddr.inventory", map[string]any{"reason": "network_refresh"}, op.Username, 15*time.Second)
+	if errors.Is(err, errAgentUnavailable) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": message})
+		return
+	}
 	if errors.Is(err, context.DeadlineExceeded) && taskID != "" {
 		writeJSON(w, http.StatusAccepted, map[string]any{"status": "pending", "task_id": taskID})
 		return
@@ -1277,8 +1295,8 @@ const poolColumns = `SELECT g.id,g.name,coalesce(g.description,''),coalesce(g.ty
 const poolTables = `
  FROM node_groups g
  LEFT JOIN (
- SELECT m.group_id,jsonb_agg(jsonb_build_object('node_id',m.node_id,'enabled',m.enabled,'drained',m.drained,'priority',m.priority,'weight',m.weight,'node_name',coalesce(n.name,''),'ip',coalesce(n.ip,''),'domain',coalesce(n.domain,''),'agent_status',coalesce(a.status,'offline')) ORDER BY m.priority,n.name,m.node_id) AS items,
- count(*) FILTER(WHERE m.enabled AND NOT m.drained) AS eligible,count(*) FILTER(WHERE m.enabled AND NOT m.drained AND a.status='online') AS healthy
+ SELECT m.group_id,jsonb_agg(jsonb_build_object('node_id',m.node_id,'enabled',m.enabled,'drained',m.drained,'priority',m.priority,'weight',m.weight,'node_name',coalesce(n.name,''),'ip',coalesce(n.ip,''),'domain',coalesce(n.domain,''),'agent_status',CASE WHEN n.management_mode='agentless' THEN 'agentless' ELSE coalesce(a.status,'offline') END) ORDER BY m.priority,n.name,m.node_id) AS items,
+ count(*) FILTER(WHERE m.enabled AND NOT m.drained) AS eligible,count(*) FILTER(WHERE m.enabled AND NOT m.drained AND n.management_mode IS DISTINCT FROM 'agentless' AND a.status='online') AS healthy
  FROM node_group_members m LEFT JOIN nodes n ON n.id=m.node_id LEFT JOIN LATERAL (
      SELECT CASE WHEN status='online' AND (last_heartbeat_at IS NULL OR
         last_heartbeat_at NOT BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds')
@@ -1907,6 +1925,10 @@ func (a *APIPlane) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "node name is required"})
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(req.ManagementMode), "agentless") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Режим «Без агента» можно выбрать только в карточке активной ноды."})
+		return
+	}
 	nodeID := randomHex(16)
 	if req.SSHPassword != "" || req.SSHKey != "" {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Обновите страницу и подтвердите ключ SSH в мастере установки."})
@@ -2065,13 +2087,19 @@ func (a *APIPlane) handleCreateNodeEnrollmentToken(w http.ResponseWriter, r *htt
 	tokHash := hex.EncodeToString(sum[:])
 	tokID := "ae_" + randomHex(12)
 	expires := time.Now().UTC().Add(24 * time.Hour)
-	_, err := a.db.ExecContext(r.Context(), `
+	issued, err := a.db.ExecContext(r.Context(), `
 		INSERT INTO agent_enrollment_tokens (id, node_id, token_hash, token_prefix, expires_at, created_by, role, token_kind, project_id, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, 'node', 'single', NULLIF($7,''), now())`,
+		SELECT $1, n.id, $3, $4, $5, $6, 'node', 'single', n.project_id, now()
+		FROM nodes n WHERE n.id=$2 AND coalesce(n.project_id,'')=$7 AND n.status<>'removed'
+		  AND n.management_mode<>'agentless' FOR SHARE OF n`,
 		tokID, nodeID, tokHash, rawTok[:12], expires, op.Username, projID,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to issue enrollment token"})
+		return
+	}
+	if !oneSetupRow(issued) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Для этой ноды регистрация агента недоступна."})
 		return
 	}
 	cmd := nodeInstallCommand(r, nodeID, rawTok)

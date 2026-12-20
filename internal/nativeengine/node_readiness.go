@@ -107,7 +107,7 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 				total += v.Total
 				bad += v.Total - v.OK
 			}
-			info := map[string]any{"node": n, "settings": d, "bad": bad, "total": total, "history": historyErr == nil, "region": regionSummary(a.loadNodeRegionCheck(ctx, n.ID), d.Country)}
+			info := map[string]any{"node": n, "settings": d, "bad": bad, "total": total, "history": historyErr == nil, "region": regionSummary(a.loadNodeRegionCheck(ctx, n.ID, pid), d.Country)}
 			if reading, ok := iw[n.ID]; ok && err == nil {
 				info["iw"] = reading
 			}

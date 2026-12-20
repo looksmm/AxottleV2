@@ -160,6 +160,7 @@ func New(cfg Config) (*Server, error) {
 			availability.Worker{DB: s.database, Wake: s.agentPlane.NotifyTarget}.Start(mCtx)
 		}
 		s.apiPlane.RolloutPolicy = &s.agentPolicies
+		s.agentPolicies.Database = s.database
 		s.agentPolicies.Rollout = s.apiPlane.PollRollout
 		s.localReality.ReadTask = s.readJSON
 		s.localReality.PostTask = s.postJSON

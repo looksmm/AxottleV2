@@ -25,7 +25,7 @@ func TestDomainSwitchPostgres(t *testing.T) {
  CREATE TRIGGER primary_node_domain_sync AFTER UPDATE OF domain ON nodes FOR EACH ROW EXECUTE FUNCTION public.sync_primary_node_domain();`, sha256.Sum256([]byte("domain-test"))))
 	agents := NewAgentPlane(db, nil)
 	const token = "test-domain-agent"
-	agents.authCache[sha256.Sum256([]byte(token))] = AgentIdentity{ID: "a", NodeID: "n", Role: "node", VerifiedAt: time.Now()}
+	agents.authCache[sha256.Sum256([]byte(token))] = AgentIdentity{ID: "a", NodeID: "n", Role: "node", credentialHash: "hash", VerifiedAt: time.Now()}
 	api := NewAPIPlane(db, agents)
 	call := func(method, path string) int {
 		req := httptest.NewRequest(method, "/api/v1/nodes/n/domains/"+path, nil)

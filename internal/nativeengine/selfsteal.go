@@ -210,7 +210,7 @@ func (a *APIPlane) scheduleRecipeSite(ctx context.Context, v siteReadiness, temp
 		return "", err
 	}
 	var locked string
-	err = tx.QueryRowContext(ctx, `SELECT n.id FROM nodes n JOIN agents a ON a.node_id=n.id WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND lower(n.domain)=$3 AND n.ip=$4
+	err = tx.QueryRowContext(ctx, `SELECT n.id FROM nodes n JOIN agents a ON a.node_id=n.id WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless' AND lower(n.domain)=$3 AND n.ip=$4
  AND coalesce(n.domain_config_json->'yandex_cdn','null'::jsonb)=$6::jsonb
  AND ($6::jsonb='null'::jsonb OR a.capabilities_json->>'can_site_cdn'='true')
  AND a.id=$5 AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' FOR UPDATE OF n`, v.Node, v.project, v.Domain, v.IP, v.agent, string(cdn)).Scan(&locked)

@@ -151,6 +151,7 @@ func scanHealthAction(s taskScanner) (map[string]any, error) {
 
 const healthActionInProject = `EXISTS (
 	SELECT 1 FROM nodes n WHERE health_actions.target_type='node' AND n.id=health_actions.target_id AND n.project_id=$1
+ AND (health_actions.status<>'proposed' OR n.management_mode IS DISTINCT FROM 'agentless')
 	UNION ALL SELECT 1 FROM connection_bundles b WHERE health_actions.target_type IN ('flow','connection_unit','bundle') AND b.id=health_actions.target_id AND b.project_id=$1
 )`
 
@@ -331,8 +332,11 @@ func (a *APIPlane) handleExecuteHealthAction(w http.ResponseWriter, r *http.Requ
 			timeout = 30 * time.Second
 		}
 		taskID = "tk_" + randomHex(12)
-		_, err = tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by,created_at,updated_at)
-            VALUES($1,$2,$3,$4::jsonb,'pending',$5,now(),now())`, taskID, targetID, kind, payload, op.Username)
+		err = enqueueAgentTask(ctx, tx, taskID, targetID, kind, payload, op.Username)
+		if err == errAgentUnavailable {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
 		status = "running"
 	case "drain_node":
 		if targetType != "node" {
@@ -419,7 +423,7 @@ func refreshAgentFreshness(ctx context.Context, db healthExecutor, pid string) e
 	_, err := db.ExecContext(ctx, `
 		UPDATE node_current_status ncs
 		SET agent_status = coalesce(ag.status, 'offline')
-		FROM agents ag WHERE ag.node_id = ncs.node_id AND ag.node_id IN (SELECT id FROM nodes WHERE project_id=$1)`, pid)
+		FROM agents ag WHERE ag.node_id = ncs.node_id AND ag.node_id IN (SELECT id FROM nodes WHERE project_id=$1 AND management_mode IS DISTINCT FROM 'agentless')`, pid)
 	return err
 }
 

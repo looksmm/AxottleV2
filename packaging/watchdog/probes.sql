@@ -19,7 +19,7 @@ CREATE OR REPLACE VIEW axottle_watch.probe_alerts WITH (security_barrier=true) A
  CROSS JOIN LATERAL (SELECT p.metadata_json->'readings'->(n.id||':'||(t->>'port'))) s(r)
  WHERE p.status='enabled' AND p.id LIKE 'probe-v1-%' AND p.type IN ('iwtsy','latencylab')
  AND p.metadata_json->'policy' @> '{"enabled":true,"consent":true,"telegram":true}'
- AND (n.status='active' AND n.management_mode='axottle_managed' OR n.status='imported' AND n.remnawave_node_id IS NOT NULL)
+ AND (n.status='active' AND n.management_mode IN ('axottle_managed','agentless') OR n.status='imported' AND n.remnawave_node_id IS NOT NULL)
  AND r->>'status' IS NOT NULL;
 GRANT SELECT ON axottle_watch.probe_alerts TO axottle_watch;
 COMMIT;

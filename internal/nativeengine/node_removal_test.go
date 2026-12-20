@@ -177,7 +177,7 @@ func TestRemovedNodeTasksPostgres(t *testing.T) {
 	ctx := t.Context()
 	p := NewAgentPlane(db, nil)
 	a := NewAPIPlane(db, p)
-	ident := AgentIdentity{ID: "a", NodeID: "n", Role: "node", VerifiedAt: time.Now()}
+	ident := AgentIdentity{ID: "a", NodeID: "n", Role: "node", credentialHash: "hash", VerifiedAt: time.Now()}
 	if task, err := p.leaseNextTask(ctx, ident, ""); err != nil || task != nil {
 		t.Fatalf("leased removed node task %v, %v", task, err)
 	}

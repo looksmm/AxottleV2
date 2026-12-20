@@ -222,9 +222,10 @@ func (a *APIPlane) buildPoolGeoDoc(r *http.Request, gid string) (map[string]any,
 		_ = a.db.QueryRowContext(ctx, `
 			SELECT coalesce(n.name,''), coalesce(n.ip,''), coalesce(n.domain,''),
 			       coalesce(n.country_code,''), coalesce(n.country_name,''),
-			       coalesce(n.location_json::text,'{}'), coalesce(a.status,'offline')
+			       coalesce(n.location_json::text,'{}'),
+			       CASE WHEN n.management_mode='agentless' THEN 'agentless' ELSE coalesce(a.status,'offline') END
 			FROM nodes n LEFT JOIN agents a ON a.node_id = n.id
-			WHERE n.id = $1`, nid,
+			WHERE n.id=$1 AND n.project_id=$2`, nid, projID,
 		).Scan(&dbName, &dbIP, &dbDomain, &cc, &cn, &locRaw, &dbAgStatus)
 		if m.name == "" {
 			m.name = dbName
@@ -260,7 +261,7 @@ func (a *APIPlane) buildPoolGeoDoc(r *http.Request, gid string) (map[string]any,
 		if egress == "" {
 			egress = "Напрямую"
 		}
-		reg := a.loadNodeRegionCheck(ctx, nid)
+		reg := a.loadNodeRegionCheck(ctx, nid, projID)
 		if m.enabled && !m.drained {
 			activeCount++
 		}

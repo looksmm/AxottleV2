@@ -223,11 +223,12 @@ func (p *AgentPlane) abuseCycle(ctx context.Context) error {
 			// Only our own snapshot can satisfy this check. Expired leases
 			// are picked up by leaseNextTask, so don't enqueue a duplicate.
 			res, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,created_by)
- SELECT $1,$2,$3,'conntrack.snapshot','{"reason":"anti-abuse"}','axottle-abuse'
- WHERE NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND kind='conntrack.snapshot'
+ SELECT $1,n.id,$3,'conntrack.snapshot','{"reason":"anti-abuse"}','axottle-abuse' FROM nodes n
+ WHERE n.id=$2 AND n.status='active' AND n.management_mode='axottle_managed'
+ AND NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND kind='conntrack.snapshot'
  AND created_by='axottle-abuse' AND (status IN ('pending','leased')
  OR (status='running' AND coalesce(lease_expires_at,updated_at+interval '15 minutes')>now())
- OR created_at>=now()-make_interval(secs=>$4-1)))`, randomHex(16), n.ID, n.Agent, policy.Interval)
+ OR created_at>=now()-make_interval(secs=>$4-1))) FOR SHARE OF n`, randomHex(16), n.ID, n.Agent, policy.Interval)
 			if err != nil {
 				return err
 			}

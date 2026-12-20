@@ -259,7 +259,8 @@ func (a *APIPlane) refreshRollout(ctx context.Context, project, id, key, state s
 			ids = append(ids, n.ID)
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT n.id,g.id,g.agent_version FROM nodes n JOIN agents g ON g.node_id=n.id WHERE n.id=ANY($1::text[]) AND n.project_id=$2 AND n.status<>'removed'`, ids, project)
+	rows, err := tx.QueryContext(ctx, `SELECT n.id,g.id,g.agent_version FROM nodes n JOIN agents g ON g.node_id=n.id
+ WHERE n.id=ANY($1::text[]) AND n.project_id=$2 AND n.status<>'removed' AND n.management_mode<>'agentless'`, ids, project)
 	if err != nil {
 		return nil, "", err
 	}
@@ -376,7 +377,8 @@ func (a *APIPlane) rolloutCandidates(ctx context.Context, pid string, ids []stri
 	rows, err := a.db.QueryContext(ctx, `SELECT n.id,n.name,coalesce(g.id,''),coalesce(g.auth_token_prefix,''),coalesce(g.agent_version,''),
     coalesce(g.status,''),g.last_heartbeat_at,coalesce(g.last_heartbeat_at>now()-interval '3 minutes',false)
     FROM nodes n LEFT JOIN agents g ON g.node_id=n.id AND g.role='node'
-    WHERE n.project_id=$1 AND n.status<>'removed' AND ($2::text[] IS NULL OR n.id=ANY($2::text[]))`, pid, ids)
+    WHERE n.project_id=$1 AND n.status<>'removed' AND n.management_mode<>'agentless'
+    AND ($2::text[] IS NULL OR n.id=ANY($2::text[]))`, pid, ids)
 	if err != nil {
 		return nil, err
 	}

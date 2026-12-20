@@ -727,8 +727,7 @@ func (j *setupJob) task(ctx context.Context, kind string, payload map[string]any
 	}
 	payload["axottle_expected_agent_id"] = j.agent
 	raw, _ := json.Marshal(payload)
-	_, err := j.api.db.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by,created_at,updated_at)
- VALUES($1,$2,$3,$4::jsonb,'pending','axottle-install',now(),now())`, id, j.node, kind, string(raw))
+	err := enqueueAgentTask(ctx, j.api.db, id, j.node, kind, string(raw), "axottle-install")
 	if err != nil {
 		return nil, errors.New("Не удалось поставить задачу агенту.")
 	}

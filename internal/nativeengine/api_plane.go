@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"log"
@@ -21,9 +20,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 	"github.com/looksmm/AxottleV2-engine/runtime/coredata"
+	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 
@@ -263,6 +262,9 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		if len(parts) >= 2 && agentIDPattern.MatchString(parts[0]) {
 			nodeID := parts[0]
 			switch {
+			case len(parts) == 2 && parts[1] == "agent-mode" && r.Method == http.MethodPost:
+				a.handleNodeAgentMode(w, r, nodeID)
+				return true
 			case len(parts) == 2 && parts[1] == "egress-region":
 				a.HandleNodeEgressRegion(w, r, nodeID)
 				return true
@@ -388,6 +390,12 @@ func sameOriginWrite(r *http.Request) bool {
 
 // AuthenticateOperator validates the session token against Postgres.
 func (a *APIPlane) AuthenticateOperator(r *http.Request) (*Operator, bool, bool) {
+	return a.authenticateOperator(r, nil)
+}
+
+// With a transaction, keep the session, grants and project memberships
+// stable until the caller commits its authorized change.
+func (a *APIPlane) authenticateOperator(r *http.Request, tx *sql.Tx) (*Operator, bool, bool) {
 	token, viaCookie := extractOperatorToken(r)
 	if token == "" {
 		return nil, false, false
@@ -395,11 +403,17 @@ func (a *APIPlane) AuthenticateOperator(r *http.Request) (*Operator, bool, bool)
 	sum := sha256.Sum256([]byte(token))
 	tokHash := hex.EncodeToString(sum[:])
 	ctx := r.Context()
+	queryRow, query := a.db.QueryRowContext, a.db.QueryContext
+	lock := ""
+	if tx != nil {
+		queryRow, query = tx.QueryRowContext, tx.QueryContext
+		lock = " FOR SHARE"
+	}
 	var op Operator
 	var expiresAt time.Time
 	var permsRaw, pwdHash string
 	var lastLogin sql.NullTime
-	err := a.db.QueryRowContext(ctx, `
+	err := queryRow(ctx, `
 		SELECT a.id, a.username, coalesce(a.display_name,''), coalesce(a.role,'admin'),
 		       coalesce(a.status,'active'), coalesce(a.is_bootstrap_superuser,false),
 		       coalesce(a.global_projects,false), coalesce(a.permissions::text,'[]'),
@@ -407,7 +421,7 @@ func (a *APIPlane) AuthenticateOperator(r *http.Request) (*Operator, bool, bool)
 		       EXISTS(SELECT 1 FROM admin_totp t WHERE t.admin_id = a.id AND t.confirmed_at IS NOT NULL)
 		FROM sessions s
 		JOIN admins a ON a.id = s.admin_id
-		WHERE s.token_hash = $1 AND s.expires_at > now()`,
+		WHERE s.token_hash = $1 AND s.expires_at > statement_timestamp()`+lock,
 		tokHash,
 	).Scan(
 		&op.ID, &op.Username, &op.DisplayName, &op.Role,
@@ -433,7 +447,7 @@ func (a *APIPlane) AuthenticateOperator(r *http.Request) (*Operator, bool, bool)
 	op.IsAdmin = (&auth.Admin{Permissions: op.Permissions, IsBootstrapSuperuser: op.IsBootstrapSuperuser}).FullAccess()
 
 	op.ProjectIDs = []string{}
-	rows, err := a.db.QueryContext(ctx, `SELECT project_id FROM admin_projects WHERE admin_id = $1 ORDER BY project_id`, op.ID)
+	rows, err := query(ctx, `SELECT project_id FROM admin_projects WHERE admin_id = $1 ORDER BY project_id`+lock, op.ID)
 	if err != nil {
 		return nil, viaCookie, false
 	} else {
@@ -713,7 +727,8 @@ func (a *APIPlane) handleGetNodeAgent(w http.ResponseWriter, r *http.Request, no
 		       coalesce(kernel_version,''), coalesce(arch,''), coalesce(status,'offline'),
 		       coalesce(last_remote_addr,''), coalesce(capabilities_json::text,'{}'), coalesce(role,'node'),
 		       last_heartbeat_at, last_metrics_at, enrolled_at, created_at, updated_at
-		FROM agents WHERE node_id = $1`, nodeID,
+		FROM agents WHERE node_id = $1
+		AND EXISTS (SELECT FROM nodes n WHERE n.id=$1 AND n.status<>'removed' AND n.management_mode<>'agentless')`, nodeID,
 	).Scan(
 		&id, &prefix, &hostname, &version, &osFam, &osDistro, &osVer,
 		&kernel, &arch, &status, &remoteAddr, &capsRaw, &role,
@@ -933,14 +948,14 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 		defer unsub()
 	}
 
-	_, err := a.db.ExecContext(r.Context(), `
-		INSERT INTO agent_tasks (id, node_id, kind, payload_json, status, created_by, created_at, updated_at)
-		VALUES ($1, $2, $3, $4::jsonb, 'pending', $5, now(), now())`,
-		taskID, nodeID, kind, payloadRaw, actor,
-	)
+	err := enqueueAgentTask(r.Context(), a.db, taskID, nodeID, kind, payloadRaw, actor)
+	if errors.Is(err, errAgentUnavailable) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		log.Printf("native-api create task failed node=%s kind=%s: %v", nodeID, kind, err)
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("enqueue task failed: %v", err)})
+		storageFailure(w)
 		return
 	}
 
@@ -1177,6 +1192,9 @@ func taskSummary(item map[string]any) map[string]any {
 	reason := strings.ToLower(msg)
 	if item["status"] == "canceled" {
 		out["error_message"] = "Задача отменена. Проверьте состояние ноды перед повтором."
+		if msg == agentlessTaskReason {
+			out["error_message"] = agentlessTaskReason
+		}
 	}
 	if item["status"] == "failed" {
 		switch {

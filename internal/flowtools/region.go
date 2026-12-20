@@ -158,11 +158,13 @@ type verifyRegionAgent func(context.Context, string, string, string, string) boo
 
 func RegionVerifier(db *sql.DB) verifyRegionAgent {
 	return func(ctx context.Context, agent, node, project, token string) bool {
-		if db == nil {
+		if db == nil || len(token) < 12 {
 			return false
 		}
 		var hash string
-		err := db.QueryRowContext(ctx, `SELECT a.auth_token_hash FROM agents a JOIN nodes n ON n.id=a.node_id WHERE a.id=$1 AND n.id=$2 AND n.project_id=$3 AND a.auth_token_prefix=$4`, agent, node, project, token[:12]).Scan(&hash)
+		err := db.QueryRowContext(ctx, `SELECT a.auth_token_hash FROM agents a JOIN nodes n ON n.id=a.node_id
+ WHERE a.id=$1 AND n.id=$2 AND n.project_id=$3 AND a.auth_token_prefix=$4
+ AND n.status<>'removed' AND n.management_mode<>'agentless'`, agent, node, project, token[:12]).Scan(&hash)
 		return err == nil && bcrypt.CompareHashAndPassword([]byte(hash), []byte(token)) == nil
 	}
 }
@@ -190,6 +192,20 @@ func (s *RegionChecks) Agent(w http.ResponseWriter, r *http.Request, verify veri
 	}
 	jobID, node, project := j.ID, j.node, j.project
 	s.mu.Unlock()
+	// Verify the enrollment after the upload, since the node's mode can
+	// change while reading the body. Do not tie up a verifier slot meanwhile.
+	var result struct {
+		ID   string
+		Rows []regionRow
+	}
+	if r.Method == http.MethodPost {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&result) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || !validRegionRows(result.Rows) {
+			w.WriteHeader(400)
+			return
+		}
+	}
 	select {
 	case regionWorkers <- struct{}{}:
 		defer func() { <-regionWorkers }()
@@ -203,16 +219,6 @@ func (s *RegionChecks) Agent(w http.ResponseWriter, r *http.Request, verify veri
 	}
 	if r.Method == "GET" {
 		response(w, 200, map[string]any{"id": jobID, "report_issues": true})
-		return
-	}
-	var result struct {
-		ID   string
-		Rows []regionRow
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&result) != nil || !errors.Is(dec.Decode(new(any)), io.EOF) || !validRegionRows(result.Rows) {
-		w.WriteHeader(400)
 		return
 	}
 	s.mu.Lock()

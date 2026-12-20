@@ -183,7 +183,8 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 				rs, e := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,created_by)
      SELECT $1,n.id,$3,$4,$5::jsonb,$6 FROM nodes n WHERE n.id=$2 AND n.project_id=$7 AND n.status='active' AND n.management_mode='axottle_managed'
      AND NOT EXISTS(SELECT FROM agent_tasks WHERE node_id=n.id AND kind=$4 AND
-      (status='pending' OR status='leased' OR (status='running' AND coalesce(lease_expires_at,updated_at+interval '5 minutes')>now())))`,
+      (status='pending' OR status='leased' OR (status='running' AND coalesce(lease_expires_at,updated_at+interval '5 minutes')>now())))
+     FOR SHARE OF n`,
 					id, n.ID, n.agent, kind, payload, actor, req.Project)
 				if e != nil {
 					return e

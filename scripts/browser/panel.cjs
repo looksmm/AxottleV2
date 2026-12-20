@@ -1,6 +1,7 @@
 'use strict';
 const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
+const { nodeScenarios } = require('./node-scenarios.cjs');
 const base = process.argv[2];
 const op = {
   username: 'root',
@@ -296,6 +297,7 @@ const fixtures = {
     const errors = [],
       writes = [],
       merchantPosts = [];
+    const nodes = nodeScenarios(page, fixtures, node);
     page.on('pageerror', (e) => {
       errors.push(e.message);
       console.error(e.message, e.stack?.slice(0, 450));
@@ -389,6 +391,7 @@ const fixtures = {
         fixtures['/api/v1/franchises'].items[0].Revision++;
         return r.fulfill({ json: { project: 'p', accepted: true } });
       }
+      if (k === '/api/v1/nodes/wl/agent-mode') return nodes.changeMode(r);
       if (k === '/api/v1/nodes/install/standby') {
         assert.deepEqual(r.request().postDataJSON(), {});
         return r.fulfill({ json: { nodes: [], resumable: [] } });
@@ -864,7 +867,7 @@ const fixtures = {
         '/api/v1/projects/p/bridge-hosts': { hosts: [] },
       });
       fixtures['/api/v1/core/presentation'].flow_archives = 'enabled';
-      fixtures['/api/v1/security/overview'].abuse = true;
+      nodes.prepare();
       Object.assign(fixtures, {
         '/api/v1/security/readiness': { project: 'p', nodes: [] },
         '/api/v1/abuse/incidents': { items: [] },
@@ -886,14 +889,17 @@ const fixtures = {
             const issues = [];
             if (document.documentElement.scrollWidth > innerWidth + 1) issues.push('page overflow');
             for (const el of document.querySelectorAll(
-              '[data-section-art], [data-section-art] button, main nav button, main nav a',
+              '[data-section-art], [data-section-art] button, main nav button, main nav a, ' +
+                '#node-details, #node-details button, .sc-nodes, .sc-node, .sc-result, .sc-finding, .sc-nodes button',
             )) {
               if (el.clientWidth && el.scrollWidth > el.clientWidth + 2)
                 issues.push(
                   el.textContent.slice(0, 40) + ' overflows by ' + (el.scrollWidth - el.clientWidth),
                 );
             }
-            const containers = document.querySelectorAll('[data-section-art], main nav');
+            const containers = document.querySelectorAll(
+              '[data-section-art], main nav, #node-details, .sc-nodes',
+            );
             for (const group of containers) {
               const targets = [...group.querySelectorAll('button,a')].filter(
                 (el) => el.offsetWidth && el.offsetHeight,
@@ -913,6 +919,7 @@ const fixtures = {
             return issues;
           });
           if (label === 'sessions') await page.locator(selector).scrollIntoViewIfNeeded();
+          await nodes.checkLayout(label, selector, width);
           await capture('design-' + label + '-' + width);
           assert.deepEqual(defects, [], label + ' at ' + width);
           assert.deepEqual(errors, [], label + ' script errors');
@@ -1011,8 +1018,10 @@ const fixtures = {
           await btn('Повторить').first().click();
           await page.locator('[data-updates]').waitFor();
         }
+        if (route === 'nodes') await nodes.checkList(navigate, checkWidths);
         if (route === 'nodes/wl') {
           const key = '/api/v1/nodes/wl';
+          await nodes.checkDetail(key, navigate, checkWidths);
           fixtures[key] = { ...node, management_mode: 'axottle_managed', agent_status: 'offline' };
           fixtures[key + '/recipes/latest'] = {
             recipe: {
@@ -1056,6 +1065,7 @@ const fixtures = {
           }
         }
         if (route === 'security') {
+          await nodes.checkSecurity(checkWidths);
           for (const [tab, name] of [
             ['server', 'Сервер и SSH'],
             ['traffic', 'Трафик панели'],
