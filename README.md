@@ -8,6 +8,8 @@ This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) c
 
 > **Development build.** AxottleV2 has no signed releases yet. Existing installations should stay on their current update channel. The inherited deployment guides, agent downloads and scripts under `packaging/` refer to the earlier distribution. Use a separate test environment for this version.
 
+The [terminal installer interface](https://github.com/looksmm/AxottleV2-installer) builds and runs its tests independently. You can build the panel without cloning it.
+
 ## Build from source
 
 Use the Go version in [go.mod](go.mod), the exact Node.js version in [web/admin/.nvmrc](web/admin/.nvmrc), npm and Python 3. Build the web interface first so Go can embed the generated files in the panel binary.
