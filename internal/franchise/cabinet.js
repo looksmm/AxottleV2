@@ -93,6 +93,7 @@
     pollTimer,
     screen = "",
     generation = 0,
+    cancelStarted = 0,
     method = "";
   const current = () => data?.Keys.find((k) => k.Slot === slot);
   const main = () => data.Keys.find((k) => k.Slot === "main");
@@ -500,6 +501,10 @@
   function schedule() {
     clearTimeout(pollTimer);
     if (!data?.Orders.some(pending)) return;
+    const cancelling = data.Orders.find((v) => v.Status === "cancelling");
+    if (!cancelling) cancelStarted = 0;
+    else if (!cancelStarted) cancelStarted = Date.now();
+    const delay = cancelling && Date.now() - cancelStarted < 15000 ? 900 : 8000;
     pollTimer = setTimeout(async () => {
       if (document.hidden || busy) {
         schedule();
@@ -518,13 +523,30 @@
               v.Status === "delivered" &&
               data.Orders.find((x) => x.ID === v.ID && pending(x)),
           );
-          const cancelling = previous.Orders.find(
-            (v) => v.Status === "cancelling",
-          );
           if (screen === "cancel") close();
+          // A closed invoice changes no subscription details. The confirmed
+          // orders already have everything needed to restore the checkout.
+          const after =
+            cancelling && orders.find((v) => v.ID === cancelling.ID);
+          if (
+            !paid &&
+            after &&
+            ["closed", "cancelled", "failed"].includes(after.Status)
+          ) {
+            data = { ...previous, Orders: orders };
+            order = null;
+            view();
+            if (screen === "history") historyView();
+            hint(
+              after.Status === "closed"
+                ? "Счёт закрыт в кабинете."
+                : "Счёт отменён. Можно создать новый.",
+            );
+            schedule();
+            return;
+          }
           await load();
           if (cancelling) {
-            const after = data.Orders.find((v) => v.ID === cancelling.ID);
             if (after?.Status === "invoiced")
               hint(
                 "Отмена не подтверждена. Если уже платили, дождитесь результата или напишите в поддержку.",
@@ -537,7 +559,7 @@
         if (e.message) hint(e.message);
       }
       schedule();
-    }, 8000);
+    }, delay);
   }
   async function preview() {
     const p = options()[idx];
@@ -598,12 +620,27 @@
         return;
       }
       case "confirmCancel": {
+        const bill = data.Orders.find((x) => x.Cancel === v);
+        if (!bill) return;
         try {
           await api("cancelInvoice", { Order: v });
-        } finally {
+        } catch (e) {
           close();
-          await load();
+          if (data) await load();
+          throw e;
         }
+        close();
+        order = null;
+        data = {
+          ...data,
+          Orders: data.Orders.map((x) =>
+            x !== bill
+              ? x
+              : { ...x, Status: "cancelling", URL: "", Cancel: "" },
+          ),
+        };
+        view();
+        schedule();
         return;
       }
       case "refresh": {

@@ -1,11 +1,14 @@
 package franchise
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -162,7 +165,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		}
 	}))
 	defer remoteAPI.Close()
-	s := Service{DB: db, Vault: vault, Resolve: func(context.Context, string, string) (string, string, string, error) {
+	s := Service{DB: db, Billing: make(chan struct{}, 1), Vault: vault, Resolve: func(context.Context, string, string) (string, string, string, error) {
 		return "rw", remoteAPI.URL, "fixture", nil
 	}}
 	must(s.Init(ctx))
@@ -178,6 +181,29 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	c := Config{Name: "Проверка", Connection: "rw", External: external, Domain: host, Support: "https://support.example", Plans: []Plan{p}, Business: Business{Theme: "orbit", Partner: "45"}, Cabinet: &Cabinet{Enabled: true, ExtraName: "Мобильная сеть", MaxDevices: 15, SeatPrice: 5000, Packs: []TrafficPack{{20, 7900}}}, Screens: map[string]Screen{"help": {Text: "Help", Buttons: []Button{{Action: "support", Label: "Поддержка"}}}}}
 	run("INSERT INTO franchise_services(id,project_id,revision,draft,live,published,running,username) VALUES($1,$2,1,$3,$3,1,true,'testbot')", id, pid, Encode(c))
 	run("INSERT INTO franchise_claims(resource,service) VALUES ($1,$2),($3,$2)", "host:"+host, id, "external:"+external)
+	t.Run("banner revision", func(t *testing.T) {
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, image.NewGray(image.Rect(0, 0, 24, 24)), nil); err != nil {
+			t.Fatal(err)
+		}
+		put := func(rev string) (string, error) { return s.SaveBanner(ctx, pid, id, rev, bytes.NewReader(b.Bytes())) }
+		if _, err := put("0"); err != ErrConflict {
+			t.Fatal("stale revision uploaded", err)
+		}
+		url, err := put("1")
+		if err != nil || !strings.HasPrefix(url, "https://"+host+bannerPath) {
+			t.Fatal("banner upload", err)
+		}
+		other, err := put("1")
+		if err != nil || url != other {
+			t.Fatal("duplicate upload", err)
+		}
+		run("UPDATE franchise_services SET live=NULL,published=NULL,running=false WHERE id=$1", id)
+		if _, err := put("1"); err != nil {
+			t.Fatal("claimed draft", err)
+		}
+		run("UPDATE franchise_services SET live=draft,published=1,running=true WHERE id=$1", id)
+	})
 	testEdge(t, s, id, host)
 	run("INSERT INTO franchise_clients(service,chat) VALUES($1,45),($1,46)", id)
 	run("INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,45,'main',11,$2),($1,45,'wl',12,$2)", id, start)

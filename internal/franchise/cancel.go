@@ -52,6 +52,10 @@ func (s Service) requestCancellation(ctx context.Context, o owner, ref string) (
 	if e != nil || tx.Commit() != nil {
 		return nil, ErrUnavailable
 	}
+	select {
+	case s.Billing <- struct{}{}:
+	default:
+	}
 	return obj{}, nil
 }
 

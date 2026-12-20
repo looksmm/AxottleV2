@@ -309,10 +309,11 @@ func (s Service) billingLoop(ctx context.Context) {
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_sessions WHERE issued<now()-interval '30 days' OR touched<now()-interval '7 days'`)
 		case <-ticker.C:
 			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status='review',detail='Сверьте заказ в кассе.' WHERE status='creating' AND retry<now()`)
-			for i := 0; i < 12; i++ {
-				if more, e := s.pollAmount(ctx); !more || e != nil {
-					break
-				}
+		case <-s.Billing:
+		}
+		for i := 0; i < 12; i++ {
+			if more, e := s.pollAmount(ctx); !more || e != nil {
+				break
 			}
 		}
 	}

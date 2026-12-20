@@ -208,6 +208,21 @@ func checkMenus(t *testing.T, s Service, x Record, node, otherID string) {
 	if s.flush(ctx, x.ID) {
 		t.Fatal("ambiguous response replayed")
 	}
+	// In production the transport returns as soon as the event and reply are
+	// durable. A full notification channel must not drop or reorder a message.
+	check("")
+	s.Replies = make(chan string, 1)
+	act(118, "support", false)
+	act(119, "about", false)
+	check("answerCallbackQuery,answerCallbackQuery")
+	if len(s.Replies) != 1 || <-s.Replies != x.ID {
+		t.Fatal("outbox not signalled")
+	}
+	if !s.flush(ctx, x.ID) || !s.flush(ctx, x.ID) || s.flush(ctx, x.ID) {
+		t.Fatal("async delivery count")
+	}
+	check("editMessageText,editMessageMedia")
+
 }
 
 func TestPythonMessageEmoji(t *testing.T) {

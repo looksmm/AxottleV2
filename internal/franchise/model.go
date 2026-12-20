@@ -30,6 +30,9 @@ var catalogJSON []byte
 func Defaults() json.RawMessage { return json.RawMessage(catalogJSON) }
 
 type Service struct {
+	// Hints only. The durable tables remain authoritative across restarts.
+	Replies chan string
+	Billing chan struct{}
 	DB      *sql.DB
 	Vault   *secretstore.Service
 	Resolve func(context.Context, string, string) (string, string, string, error)
@@ -62,6 +65,7 @@ type Plan struct {
 	ExtraGB                  int
 }
 type Screen struct {
+	ArtScene                  string `json:",omitempty"`
 	Text, Image, ImageVersion string
 	Buttons                   []Button
 }
@@ -192,7 +196,7 @@ func (c Config) validate(publish bool) error {
 		return errors.New("Слишком много экранов.")
 	}
 	for k, v := range c.Screens {
-		if v.ImageVersion != "" && !idRE.MatchString(v.ImageVersion) || !idRE.MatchString(k) || len(v.Buttons) > 18 || utf8.RuneCountInString(v.Text) > 640 || v.Image != "" && !goodURL(v.Image) {
+		if v.ArtScene != "" && (len(v.ArtScene) > 32 || !idRE.MatchString(v.ArtScene)) || v.ImageVersion != "" && !idRE.MatchString(v.ImageVersion) || !idRE.MatchString(k) || len(v.Buttons) > 18 || utf8.RuneCountInString(v.Text) > 640 || v.Image != "" && !goodURL(v.Image) {
 			return errors.New("Проверьте текст, кнопки и HTTPS-баннер экрана.")
 		}
 		for _, b := range v.Buttons {

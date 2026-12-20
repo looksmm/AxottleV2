@@ -19,6 +19,7 @@ export type ButtonItem = {
   Pair: boolean;
 };
 export type Screen = {
+  ArtScene?: string;
   Text: string;
   Image: string;
   ImageVersion: string;

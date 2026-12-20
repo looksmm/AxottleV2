@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/looksmm/axottle/internal/botpoll"
@@ -109,6 +110,23 @@ func (s Service) flush(parent context.Context, service string) bool {
 }
 
 func (s Service) drain(ctx context.Context) {
+	// Do not hold an agent poll open while looking up subscriptions or
+	// editing media. SQL orders deliveries even when two workers wake together.
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	for range 4 {
+		workers.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case id := <-s.Replies:
+					for i := 0; i < 16 && ctx.Err() == nil && s.flush(ctx, id); i++ {
+					}
+				}
+			}
+		})
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {

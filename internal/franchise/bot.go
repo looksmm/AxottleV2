@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/looksmm/axottle/internal/botpoll"
@@ -184,6 +185,12 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 	if e = tx.Commit(); e != nil {
 		return e
 	}
+	if result.Chat > 0 && result.Check == nil && s.Replies != nil {
+		select {
+		case s.Replies <- req.ID:
+		default:
+		} // the periodic drain covers a full channel
+	}
 	if cb != "" {
 		ack, cancel := context.WithTimeout(ctx, 2*time.Second)
 		_ = callBot(ack, key, "answerCallbackQuery", obj{"callback_query_id": cb}, nil)
@@ -191,9 +198,8 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 	}
 	if result.Check != nil {
 		_ = callBot(ctx, key, "answerPreCheckoutQuery", result.Check, nil)
-	} else if result.Chat > 0 {
-		// Acknowledge the button before any Remnawave calls. The committed
-		// reply survives a short agent request or a Telegram retry_after.
+	} else if result.Chat > 0 && s.Replies == nil {
+		// Synchronous mode for a service used without background workers.
 		s.flush(context.WithoutCancel(ctx), req.ID)
 	}
 	return nil
@@ -405,18 +411,43 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 	rows := [][]obj{}
 	renewURL := ""
 	activeKeys := 0
-	for _, slot := range []string{"main", "wl"} {
-		var remoteID int64
-		var current bool
-		e = s.DB.QueryRowContext(ctx, "SELECT remote_id,expires>now() FROM franchise_access WHERE service=$1 AND chat=$2 AND slot=$3", id, chat, slot).Scan(&remoteID, &current)
+	// Fetch only this subscriber's two provisioned keys. Keep the display
+	// order stable even when the second request finishes first.
+	var keys [2]struct {
+		id      int64
+		current bool
+		user    account
+		err     error
+	}
+	slots := [2]string{"main", "wl"}
+	var reads sync.WaitGroup
+	for i, slot := range slots {
+		k := &keys[i]
+		e = s.DB.QueryRowContext(ctx, "SELECT remote_id,expires>now() FROM franchise_access WHERE service=$1 AND chat=$2 AND slot=$3", id, chat, slot).Scan(&k.id, &k.current)
 		if errors.Is(e, sql.ErrNoRows) {
 			continue
 		}
 		if e != nil {
 			return reply{}, e
 		}
-		v, e := r.lookup(ctx, id, chat, slot, c)
-		if e != nil || v.ID != remoteID || link(v, c) == "" {
+		if k.id <= 0 {
+			return reply{}, errRemote
+		}
+	}
+	for i, slot := range slots {
+		k := &keys[i]
+		if k.id != 0 {
+			reads.Go(func() { k.user, k.err = r.lookup(ctx, id, chat, slot, c) })
+		}
+	}
+	reads.Wait()
+	for i, slot := range slots {
+		k := keys[i]
+		if k.id == 0 {
+			continue
+		}
+		v, current := k.user, k.current
+		if k.err != nil || v.ID != k.id || link(v, c) == "" {
 			return reply{}, errRemote
 		}
 		if slot == "main" {

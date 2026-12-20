@@ -76,6 +76,10 @@ func Asset(w http.ResponseWriter, r *http.Request) bool {
 	case "/assets/franchise/art.js":
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Write([]byte(artJS))
+	case "/assets/franchise/typography.css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Write([]byte(generatorFonts))
 	case "/assets/franchise/art.css":
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		w.Write([]byte(generatorStyles))

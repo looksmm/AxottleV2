@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 )
 
 func testCancellation(t *testing.T, ctx context.Context, s Service, o owner, session string, a account, server string) {
@@ -68,9 +69,23 @@ func testCancellation(t *testing.T, ctx context.Context, s Service, o owner, ses
 					t.Fatal("cannot cancel own bill")
 				}
 			}
+			var result chan string
 			if scenario == "unpaid" && os.Getenv("AXOTTLE_NATIVE_FRANCHISES") == "1" {
-				if out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server, host, nonce, "cancel").CombinedOutput(); err != nil {
-					t.Fatalf("%v %s", err, out)
+				result = make(chan string, 1)
+				go func() {
+					out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server, host, nonce, "cancel").CombinedOutput()
+					if err != nil {
+						result <- fmt.Sprintf("%v %s", err, out)
+						return
+					}
+					result <- ""
+				}()
+				select {
+				case <-s.Billing:
+				case msg := <-result:
+					t.Fatal("no cancellation signal", msg)
+				case <-time.After(12 * time.Second):
+					t.Fatal("no cancellation signal")
 				}
 			} else {
 				who := creator
@@ -161,6 +176,11 @@ func testCancellation(t *testing.T, ctx context.Context, s Service, o owner, ses
 				expected = "closed"
 			}
 			poll(expected)
+			if result != nil {
+				if msg := <-result; msg != "" {
+					t.Fatal(msg)
+				}
+			}
 			if scenario == "rollypay" {
 				run("UPDATE franchise_orders SET retry=now() WHERE id=$1", oid)
 				late = true

@@ -40,7 +40,7 @@ import {
 } from "./model";
 import { Finance, Registers, Rules, Stat, Tariff } from "./business";
 import s from "./panel.module.css";
-import { Artwork } from "./artwork";
+import { Artwork, artDraft, materializeArt } from "./artwork";
 import { CabinetSettings, CatalogPreset, ArtTools } from "./cabinet";
 
 export default function Page() {
@@ -130,6 +130,9 @@ function Workspace({ pid }: { pid: string }) {
     [role, roleView] = useState(false),
     [metric, setMetric] = useState("New");
   const bannerScope = useRef(0);
+  const [art, setArt] = useState(() => artDraft(config));
+  const [pendingAction, setAction] = useState("");
+  const [generating, generate] = useState(false);
   const active = useRef(false),
     epoch = useRef(0);
   const item = list?.items.find((i) => i.ID === selected),
@@ -137,16 +140,54 @@ function Workspace({ pid }: { pid: string }) {
     summary = items[selected],
     id = item?.ID,
     editable = !!list?.canBill && !item?.Deleting;
+  useEffect(() => {
+    // Publishing clears Last until the next successful poll. Refresh only
+    // the heartbeat for this exact revision, preserving local form edits.
+    if (!item?.Running || item.Last) return;
+    const c = new AbortController();
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const result = await api<List>(pid, "", undefined, c.signal);
+        const x = result.items.find((x) => x.ID === item.ID);
+        if (c.signal.aborted || !x || x.Revision !== item.Revision) return;
+        if (x.Last) {
+          setList((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.map((old) =>
+                    old.ID === x.ID && old.Revision === x.Revision
+                      ? { ...old, Last: x.Last, Fault: x.Fault }
+                      : old,
+                  ),
+                }
+              : prev,
+          );
+          return;
+        }
+      } catch {}
+      if (!c.signal.aborted && ++tries < 12) timer = setTimeout(poll, 5000);
+    };
+    timer = setTimeout(poll, 3000);
+    return () => {
+      clearTimeout(timer);
+      c.abort();
+    };
+  }, [pid, item?.ID, item?.Revision, item?.Last, item?.Running]);
   const update = (patch: Partial<Config>) => {
     mark(true);
     set((old) => ({ ...old, ...patch }));
     tell("");
   };
   function open(x?: Item, k = 0) {
-    if (dirty && !confirm("Оставить несохранённые изменения и выйти?")) return;
+    if (dirty && !confirm("Выйти без сохранения изменений?")) return;
     bannerScope.current++;
     select(x?.ID ?? "new");
-    set(x ? normalize(x.Draft) : fresh(list?.defaults));
+    const c = x ? normalize(x.Draft) : fresh(list?.defaults);
+    set(c);
+    setArt(artDraft(c));
     mark(false);
     secret("");
     stats(undefined);
@@ -168,6 +209,7 @@ function Workspace({ pid }: { pid: string }) {
       if (current) {
         select(next);
         set(normalize(current.Draft));
+        setArt(artDraft(current.Draft));
       } else select("");
       mark(false);
       secret("");
@@ -238,14 +280,16 @@ function Workspace({ pid }: { pid: string }) {
   }, [selected, pid, config.Connection, item?.Revision]);
   async function run(action: string, data: Payload = {}) {
     if (active.current) return;
-    if (dirty && action !== "save") {
+    if (dirty && action !== "save" && action !== "publish") {
       fail("Сначала сохраните черновик.");
       return;
     }
     if (
       action === "publish" &&
       !confirm(
-        "Запустить бота с сохранёнными настройками? Изменения затронут новые заказы.",
+        dirty
+          ? "Сохранить изменения и опубликовать бота? Клиенты увидят обновлённое оформление и настройки."
+          : "Опубликовать сохранённый черновик? Изменения затронут новые заказы.",
       )
     )
       return;
@@ -257,12 +301,78 @@ function Workspace({ pid }: { pid: string }) {
     )
       return;
     active.current = true;
+    setAction(action);
     lock(true);
+    let persisted = false;
     fail("");
     tell("");
     try {
       if (action === "refresh") {
         await refresh(id);
+        return;
+      }
+      if (action === "save" || action === "publish") {
+        let current = item;
+        const accept = (v: Item) => {
+          setList((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  items: prev.items.some((x) => x.ID === v.ID)
+                    ? prev.items.map((x) => (x.ID === v.ID ? v : x))
+                    : [v, ...prev.items],
+                }
+              : prev,
+          );
+          select(v.ID);
+          set(normalize(v.Draft));
+          setArt({ ...artDraft(v.Draft), custom: art.custom });
+          mark(false);
+          secret("");
+          remove(undefined);
+        };
+        if (dirty || !current) {
+          const Draft = await materializeArt(config, art, uploadBanner);
+          const { item: saved } = await api<{ item: Item }>(pid, "save", {
+            ID: id || "",
+            Revision: current?.Revision || 0,
+            Token: botToken,
+            Draft,
+          });
+          if (
+            !saved?.ID ||
+            (id && saved.ID !== id) ||
+            saved.Revision !== (current?.Revision || 0) + 1 ||
+            !saved.Draft
+          )
+            throw Error(
+              "Панель не подтвердила редакцию. Обновите список перед повтором.",
+            );
+          current = saved;
+          accept(saved);
+          persisted = true;
+        }
+        if (action === "publish" && current) {
+          const { item: live } = await api<{ item: Item }>(pid, action, {
+            ID: current.ID,
+            Revision: current.Revision,
+          });
+          if (
+            !live ||
+            live.ID !== current.ID ||
+            !live.Running ||
+            live.Published !== live.Revision ||
+            live.Revision !== current.Revision + 1
+          )
+            throw Error(
+              "Публикация не подтверждена. Проверьте состояние бота.",
+            );
+          accept(live);
+          tell("Бот опубликован. Версия " + live.Published + ".");
+        } else
+          tell(
+            "Черновик сохранён. Чтобы клиенты увидели изменения, опубликуйте бота.",
+          );
         return;
       }
       const res = await api<{ item?: Item; preview?: Preview }>(pid, action, {
@@ -286,9 +396,7 @@ function Workspace({ pid }: { pid: string }) {
       tell(
         (
           {
-            save: "Черновик сохранён. Для запуска примените настройки.",
             merchant: "Настройки кассы сохранены.",
-            publish: "Настройки опубликованы.",
             reserve:
               "Сумма зарезервирована. Подтвердите выплату после перевода.",
             settle: "Выплата учтена.",
@@ -297,8 +405,12 @@ function Workspace({ pid }: { pid: string }) {
         )[action] || "Изменения сохранены.",
       );
     } catch (e) {
-      fail(errMsg(e));
+      fail(
+        (persisted ? "Черновик сохранён. Публикация не подтверждена. " : "") +
+          errMsg(e),
+      );
     } finally {
+      setAction("");
       active.current = false;
       lock(false);
     }
@@ -347,6 +459,7 @@ function Workspace({ pid }: { pid: string }) {
         );
     return (
       <div className={s.root} data-franchises>
+        <link rel="stylesheet" href="/assets/franchise/typography.css" />
         <div className={s.spread}>
           <h1>Франшизы</h1>
           <div className={s.row}>
@@ -488,59 +601,70 @@ function Workspace({ pid }: { pid: string }) {
     max = Math.max(1, ...values);
   const canUpload = !!(
     id &&
-    item?.Published &&
+    (item?.Published || item?.Bound) &&
     editable &&
     config.Domain &&
     item.Draft.Domain === config.Domain
   );
-  async function applyArt(
-    make: (upload: (file: Blob) => Promise<string>) => Promise<Partial<Config>>,
-  ) {
-    if (!id || !item || !canUpload || active.current)
-      throw Error("Проверьте домен и версию франшизы.");
+  async function uploadBanner(file: Blob) {
+    if (!id || !item || !canUpload)
+      throw Error("Сначала подтвердите домен для загрузки баннеров.");
+    if (file.size > 2 * 1024 * 1024) throw Error("Баннер больше 2 МБ.");
+    const res = await fetch(
+      "/api/v1/franchises/banner?id=" +
+        encodeURIComponent(id) +
+        "&revision=" +
+        item.Revision,
+      {
+        method: "POST",
+        headers: { "X-Axottle-Project": pid, "Content-Type": "image/jpeg" },
+        body: file,
+        signal: AbortSignal.timeout(32000),
+      },
+    );
+    const result = await res.json();
+    if (
+      !res.ok ||
+      result.project !== pid ||
+      !result.url ||
+      new URL(result.url).hostname !== config.Domain
+    )
+      throw Error(result.error || "Проверьте домен и версию франшизы.");
+    return result.url as string;
+  }
+  async function manualBanner(file: File) {
+    if (active.current) return;
     const scope = ++bannerScope.current;
     active.current = true;
     lock(true);
     try {
-      const patch = await make(async (file) => {
-        if (file.size > 2 * 1024 * 1024) throw Error("Баннер больше 2 МБ.");
-        const res = await fetch(
-          "/api/v1/franchises/banner?id=" +
-            encodeURIComponent(id) +
-            "&revision=" +
-            item.Revision,
-          {
-            method: "POST",
-            headers: { "X-Axottle-Project": pid, "Content-Type": "image/jpeg" },
-            body: file,
-            signal: AbortSignal.timeout(32000),
-          },
-        );
-        const result = await res.json();
-        if (
-          !res.ok ||
-          result.project !== pid ||
-          !result.url ||
-          new URL(result.url).hostname !== config.Domain
-        )
-          throw Error(result.error || "Проверьте домен и версию франшизы.");
-        return result.url as string;
+      const Image = await uploadBanner(file);
+      if (scope !== bannerScope.current) throw Error("Сменился черновик");
+      setScreen({
+        Image,
+        ImageVersion: String(Date.now()),
+        ArtScene: undefined,
       });
-      if (bannerScope.current !== scope) throw Error("Сменился черновик");
-      update(patch);
+      setArt((old) => ({
+        ...old,
+        selected: { ...old.selected, [screen]: "" },
+      }));
     } finally {
       active.current = false;
       lock(false);
     }
   }
+  const published = !!item?.Running && item.Published === item.Revision;
+  const waiting = busy || generating;
   return (
-    <PanelEditor project={pid} tag="div" hasChanges={dirty || busy}>
+    <PanelEditor project={pid} tag="div" hasChanges={dirty || waiting}>
       <div className={s.root} data-franchises>
+        <link rel="stylesheet" href="/assets/franchise/typography.css" />
         <div className={s.spread}>
           <Button
             variant="ghost"
             leftIcon={<ArrowLeft size={17} />}
-            disabled={busy}
+            disabled={waiting}
             onClick={() => {
               if (!dirty || confirm("Выйти без сохранения?")) {
                 mark(false);
@@ -554,24 +678,28 @@ function Workspace({ pid }: { pid: string }) {
             Все франшизы
           </Button>
           <div className={s.row}>
-            {item && reload}
+            {item && !dirty && tab !== 8 && reload}
             {editable && (
               <>
                 <Button
                   variant="outline"
-                  disabled={busy || !config.Name.trim()}
-                  onClick={() =>
-                    run("save", { Draft: config, Token: botToken })
+                  loading={pendingAction === "save"}
+                  disabled={
+                    waiting || (!dirty && !!item) || !config.Name.trim()
                   }
+                  onClick={() => run("save")}
                 >
                   Сохранить черновик
                 </Button>
                 {item && (
                   <Button
-                    disabled={busy || dirty}
+                    loading={pendingAction === "publish"}
+                    disabled={
+                      waiting || (!dirty && published) || !config.Name.trim()
+                    }
                     onClick={() => run("publish")}
                   >
-                    {item.Running ? "Применить" : "Опубликовать"}
+                    Опубликовать бота
                   </Button>
                 )}
               </>
@@ -583,14 +711,20 @@ function Workspace({ pid }: { pid: string }) {
             <h1>{config.Name || "Новая франшиза"}</h1>
             <small>
               {item?.Username ? "@" + item.Username + " · " : ""}
-              {dirty
-                ? "Есть несохранённые изменения"
-                : item
-                  ? "Редакция " +
-                    item.Revision +
-                    " · опубликовано " +
-                    (item.Published || "—")
-                  : "Черновик"}
+              {pendingAction === "save"
+                ? "Сохраняем черновик…"
+                : pendingAction === "publish"
+                  ? "Публикуем бота…"
+                  : dirty
+                    ? "Изменения не сохранены"
+                    : published
+                      ? "Все изменения опубликованы · версия " + item?.Published
+                      : item
+                        ? "Черновик сохранён · " +
+                          (item.Running
+                            ? "у клиентов версия " + item.Published
+                            : "бот не запущен")
+                        : "Новый черновик"}
             </small>
           </div>
           {item && <State item={item} />}
@@ -604,7 +738,7 @@ function Workspace({ pid }: { pid: string }) {
               <button
                 key={i}
                 aria-pressed={tab === i}
-                disabled={busy || (!list.canBill && [2, 3].includes(i))}
+                disabled={waiting || (!list.canBill && [2, 3].includes(i))}
                 onClick={() => show(i)}
               >
                 <Icon size={16} />
@@ -622,7 +756,7 @@ function Workspace({ pid }: { pid: string }) {
         )}
         <fieldset
           disabled={!list.canBill || (!!item?.Deleting && tab !== 7)}
-          inert={busy}
+          inert={waiting}
           className={s.stack}
           style={{ padding: 0, margin: 0, border: 0, minInlineSize: 0 }}
         >
@@ -1052,7 +1186,10 @@ function Workspace({ pid }: { pid: string }) {
                     Адрес логотипа · HTTPS
                     <Input
                       value={config.Logo}
-                      onChange={(e) => update({ Logo: e.target.value.trim() })}
+                      onChange={(e) => {
+                        update({ Logo: e.target.value.trim() });
+                        setArt((old) => ({ ...old, avatar: false }));
+                      }}
                     />
                   </label>
                   <label>
@@ -1112,7 +1249,12 @@ function Workspace({ pid }: { pid: string }) {
               key={id || "new"}
               config={config}
               ready={canUpload}
-              apply={applyArt}
+              draft={art}
+              onWork={generate}
+              change={(patch, next) => {
+                setArt(next);
+                update(patch);
+              }}
             />
           )}
           {tab === 5 && (
@@ -1208,23 +1350,7 @@ function Workspace({ pid }: { pid: string }) {
                   >
                     Генератор оформления
                   </Button>
-                  <ArtTools
-                    upload={
-                      canUpload
-                        ? async (file) =>
-                            applyArt(async (upload) => ({
-                              Screens: {
-                                ...config.Screens,
-                                [screen]: {
-                                  ...view,
-                                  Image: await upload(file),
-                                  ImageVersion: String(Date.now()),
-                                },
-                              },
-                            }))
-                        : undefined
-                    }
-                  />
+                  <ArtTools upload={canUpload ? manualBanner : undefined} />
                   <Select
                     value={screen}
                     onChange={(v) => {
@@ -1251,9 +1377,16 @@ function Workspace({ pid }: { pid: string }) {
                     Баннер · HTTPS
                     <Input
                       value={view.Image}
-                      onChange={(e) =>
-                        setScreen({ Image: e.target.value.trim() })
-                      }
+                      onChange={(e) => {
+                        setScreen({
+                          Image: e.target.value.trim(),
+                          ArtScene: undefined,
+                        });
+                        setArt((old) => ({
+                          ...old,
+                          selected: { ...old.selected, [screen]: "" },
+                        }));
+                      }}
                     />
                   </label>
                   <Button

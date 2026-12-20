@@ -64,7 +64,7 @@ function replaceLetter(v) {
   state.letter = next;
   $("#initial").value = next;
   for (const k of ["start", "avatar", "icon", "logo"])
-    renderAsset(getCanvas(k), k);
+    renderAsset(getCanvas(k), k, state, backdrop, custom);
 }
 function getPreview(key) {
   const box = $("#large");

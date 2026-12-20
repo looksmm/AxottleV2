@@ -500,7 +500,7 @@ function drawMark(state, custom, c, kind, x, y, size, flat = false) {
       c.translate(-20, -18);
       for (const d of markH) path(d);
     } else {
-      c.font = "800 116px Manrope";
+      c.font = "800 116px Manrope, system-ui, sans-serif";
       c.textBaseline = "alphabetic";
       c.textAlign = "left";
       const m = c.measureText(state.letter);

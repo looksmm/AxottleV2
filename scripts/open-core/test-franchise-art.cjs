@@ -65,7 +65,9 @@ const defaults = require("../../internal/franchise/defaults.json");
       summary: { Clients: 2, Active: 1, Merchants: [], Balances: [] },
       report: { Days: [] },
     };
-    let saved,
+    let published = 0,
+      rejectPublish = false,
+      saved,
       fail = false;
     page.on("pageerror", (e) => {
       errors.push(e.message);
@@ -76,6 +78,20 @@ const defaults = require("../../internal/franchise/defaults.json");
         url = new URL(req.url());
       if (url.origin !== origin) return r.abort();
       const p = url.pathname;
+      if (p.endsWith("/typography.css")) {
+        const dir = path.resolve(__dirname, "../../internal/statuspage/web");
+        const css = fs
+          .readFileSync(path.join(dir, "horizon.css"), "utf8")
+          .split("* {")[0]
+          .replace(
+            /url\(\.\/([a-z-]+\.woff2)\)/g,
+            (_, name) =>
+              "url(data:font/woff2;base64," +
+              fs.readFileSync(path.join(dir, name)).toString("base64") +
+              ")",
+          );
+        return r.fulfill({ contentType: "text/css", body: css });
+      }
       if (p.startsWith("/api/v1/")) {
         if (p.endsWith("/auth/me"))
           return r.fulfill({
@@ -93,7 +109,7 @@ const defaults = require("../../internal/franchise/defaults.json");
         if (p.endsWith("/banner")) {
           assert.equal(req.method(), "POST");
           assert.equal(url.searchParams.get("id"), "fr");
-          assert.equal(url.searchParams.get("revision"), "9");
+          assert.equal(url.searchParams.get("revision"), String(item.Revision));
           assert.equal(req.headers()["x-axottle-project"], "p");
           const bytes = req.postDataBuffer();
           assert.equal(bytes.readUInt16BE(0), 0xffd8);
@@ -112,12 +128,26 @@ const defaults = require("../../internal/franchise/defaults.json");
           });
         }
         if (p.endsWith("/save")) {
+          assert.equal(req.postDataJSON().Revision, item.Revision);
           saved = req.postDataJSON().Draft;
+          item.Draft = saved;
+          item.Revision++;
           return r.fulfill({
             json: { project: "p", item: { ...item, Draft: saved } },
           });
         }
-        if (p.endsWith("/publish")) throw Error("unexpected publication");
+        if (p.endsWith("/publish")) {
+          assert.equal(req.postDataJSON().Revision, item.Revision);
+          assert.equal(req.postDataJSON().ID, item.ID);
+          if (rejectPublish)
+            return r.fulfill({
+              status: 422,
+              json: { error: "Тестовый отказ публикации" },
+            });
+          item.Published = ++item.Revision;
+          published++;
+          return r.fulfill({ json: { project: "p", item } });
+        }
         return r.fulfill({
           json: p.startsWith("/api/v1/franchises") ? base : {},
         });
@@ -149,23 +179,55 @@ const defaults = require("../../internal/franchise/defaults.json");
       await page.goto(origin + "/new/franchises");
       await btn("Пример").click();
       await btn("Оформление").click();
-      const save = () =>
-        page.getByRole("button", { name: /^В черновик/ }).first();
+      const save = () => btn("Сохранить черновик");
       await page.waitForFunction(() => {
         const el = document.querySelector('[data-art="avatar"]');
         return el && el.getContext("2d").getImageData(30, 40, 1, 1).data[3] > 0;
       });
-      assert.equal(await page.locator("[data-art]").count(), 8);
+      assert.equal(await page.locator("[data-art]").count(), 12);
+      assert.equal(
+        await page.locator("a[href*='franchise-art.html']").count(),
+        0,
+      );
+      assert(
+        await page.evaluate(
+          () =>
+            document.fonts.check("800 116px Manrope", "Б") &&
+            document.fonts.check("500 15px Onest", "Я"),
+        ),
+      );
+      assert(
+        (
+          await page
+            .locator('[data-art="avatar"]')
+            .evaluate((el) => getComputedStyle(el).fontFamily)
+        ).includes("Onest"),
+      );
       await btn("Янтарь").click();
       await btn("Другой пейзаж").click();
       await page.getByLabel("Буква", { exact: true }).fill("Б");
+      await btn("Telegram").click();
+      await btn("Оформление").click();
+      assert.equal(
+        await page.getByLabel("Буква", { exact: true }).inputValue(),
+        "Б",
+      );
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[data-art="avatar"]')
+            .getContext("2d")
+            .getImageData(30, 40, 1, 1).data[3] > 0,
+      );
+      await btn("В Telegram").click();
+      await page.locator('dialog[open] [aria-label="Закрыть"]').click();
       await preview("art-panel");
       await page.setViewportSize({ width: 375, height: 840 });
       await preview("art-mobile");
       await page.setViewportSize({ width: 320, height: 800 });
       await preview("art-small");
       await page.setViewportSize({ width: 1440, height: 1040 });
-      const waiting = page.waitForEvent("download");
+      const waiting = page.waitForEvent("download", { timeout: 30000 });
       await btn("Скачать комплект").click();
       const archive = await waiting;
       assert.equal(archive.suggestedFilename(), "bot-design.zip");
@@ -181,15 +243,15 @@ const defaults = require("../../internal/franchise/defaults.json");
       fail = true;
       await save().click();
       await page.getByText("Тестовая ошибка загрузки").waitFor();
+      assert(!saved);
       fail = false;
       await save().click();
       await page
-        .getByText("Оформление перенесено", { exact: false })
+        .getByText("Черновик сохранён. Чтобы", { exact: false })
         .first()
         .waitFor();
-      assert(!saved);
-      await btn("Сохранить черновик").click();
-      await page.waitForTimeout(300);
+      assert.equal(published, 0);
+      assert(await save().isDisabled());
       assert.equal(saved.Business.Theme, "forma");
       assert.equal(saved.Business.BrandMark, "Б");
       assert.equal(saved.Business.ArtVariation, 1);
@@ -198,6 +260,38 @@ const defaults = require("../../internal/franchise/defaults.json");
       assert.equal(saved.Screens.about.Image, saved.Screens.active.Image);
       assert.match(saved.Screens.account.Image, /bot\.example\/banner/);
       assert.equal(sent.length, 5);
+      assert.equal(saved.Screens.active.ArtScene, "start");
+      page.on("dialog", (d) => d.accept());
+      const publish = () => btn("Опубликовать бота").click();
+      await publish();
+      await page
+        .getByText("Все изменения опубликованы", { exact: false })
+        .first()
+        .waitFor();
+      assert.equal(published, 1);
+      assert.equal(sent.length, 5);
+      await btn("Север").click();
+      rejectPublish = true;
+      await publish();
+      await page
+        .getByText("Тестовый отказ публикации", { exact: false })
+        .first()
+        .waitFor();
+      assert.equal(published, 1);
+      assert.equal(saved.Business.Theme, "north");
+      assert(await save().isDisabled());
+      rejectPublish = false;
+      await publish();
+      await page
+        .getByText("Все изменения опубликованы", { exact: false })
+        .first()
+        .waitFor();
+      assert.equal(published, 2);
+      assert.equal(sent.length, 9);
+      await btn("Снять выбор").click();
+      await btn("Выбрать все экраны").waitFor();
+      await btn("Выбрать все экраны").click();
+      assert.equal(await btn("Выбрать все экраны").count(), 0);
       assert.deepEqual(errors, []);
       console.log(
         "Artwork previews, upload failure, deduplication, draft mapping and preservation OK.",

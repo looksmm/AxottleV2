@@ -15,7 +15,7 @@ import (
 )
 
 func (a *APIPlane) franchises() franchise.Service {
-	return franchise.Service{DB: a.db, Vault: a.Secrets, Resolve: a.resolveRemnawaveConn}
+	return franchise.Service{Replies: a.franchiseReplies, Billing: a.franchiseBilling, DB: a.db, Vault: a.Secrets, Resolve: a.resolveRemnawaveConn}
 }
 func (a *APIPlane) FranchiseStore(w http.ResponseWriter, r *http.Request) { a.franchises().Store(w, r) }
 func (a *APIPlane) StartFranchises(ctx context.Context) {

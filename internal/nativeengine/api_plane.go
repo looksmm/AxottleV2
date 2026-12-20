@@ -73,13 +73,15 @@ func (o *Operator) CanAccessProject(projectID string) bool {
 // Postgres (auth/me, projects, node agent, task queue async/sync, metrics, services)
 // so core requests no longer depend on the closed Axottle Engine.
 type APIPlane struct {
-	Workspace     coredata.WorkspaceRuntime
-	PointJSON     *pointjson.Service
-	Commands      FlowCommands
-	FlowRemoval   func(http.ResponseWriter, *http.Request, string, string, string, bool)
-	StatusPages   *statuspage.Store
-	pageWrites    pageWriteLocks
-	RolloutPolicy interface {
+	franchiseReplies chan string
+	franchiseBilling chan struct{}
+	Workspace        coredata.WorkspaceRuntime
+	PointJSON        *pointjson.Service
+	Commands         FlowCommands
+	FlowRemoval      func(http.ResponseWriter, *http.Request, string, string, string, bool)
+	StatusPages      *statuspage.Store
+	pageWrites       pageWriteLocks
+	RolloutPolicy    interface {
 		Release() (string, string)
 		CheckRollout(project, node, agent, prefix string) string
 		RegisterRollout(project, node, agent, prefix string) (string, error)
@@ -104,6 +106,7 @@ func NewAPIPlane(db *sql.DB, agents *AgentPlane) *APIPlane {
 		return nil
 	}
 	return &APIPlane{
+		franchiseReplies: make(chan string, 128), franchiseBilling: make(chan struct{}, 1),
 		StatusPages: statuspage.New(db),
 		db:          db,
 		agents:      agents,
