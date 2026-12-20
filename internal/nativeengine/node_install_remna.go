@@ -83,6 +83,9 @@ func setupPanelURL(base, listener string) bool {
 
 func (j *setupJob) preparePanel(ctx context.Context) error {
 	q := &j.q
+	if q.Mode == "bot_runner" {
+		return nil
+	}
 	if q.Mode == "relay" {
 		var err error
 		j.relay, err = resolveRelay(ctx, j.api.db, j.project, q.Conn, q.IP, q.NodePort, q.RelayLimit, q.RelayTarget)

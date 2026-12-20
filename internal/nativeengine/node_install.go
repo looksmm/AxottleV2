@@ -148,7 +148,7 @@ func (q setupRequest) valid() bool {
 	if (q.UFW || q.Inkdown) && q.Mode != "create_new" || q.Inkdown && (q.Cert != "auto_issue" || q.Port == 443 || q.NodePort == 443) {
 		return false
 	}
-	if utf8.RuneCountInString(q.Name) < 3 || utf8.RuneCountInString(q.Name) > 30 || strings.ContainsAny(q.Name, "\r\n\x00") || !agentIDPattern.MatchString(q.Conn) {
+	if utf8.RuneCountInString(q.Name) < 3 || utf8.RuneCountInString(q.Name) > 30 || strings.ContainsAny(q.Name, "\r\n\x00") || (q.Mode != "bot_runner" && !agentIDPattern.MatchString(q.Conn)) {
 		return false
 	}
 	switch q.Cert {
@@ -170,6 +170,8 @@ func (q setupRequest) valid() bool {
 		return false
 	}
 	switch q.Mode {
+	case "bot_runner":
+		return q.Conn == "" && q.Node == "" && q.NodePort == 0 && q.Domain == "" && q.DNS == "manual" && q.Cert == "none" && q.Profile == "" && len(q.Inbounds) == 0 && q.CDN == "" && !q.Primary && !q.Standby
 	case "relay":
 		return q.RelayBackend.Valid() && agentIDPattern.MatchString(q.RelayTarget) && q.Node == "" && q.Profile == "" && len(q.Inbounds) == 0 && q.Cert == "none" && q.DNS == "manual" && !q.Primary && !q.Standby && q.NodePort != q.Port && tcprelay.Public(q.IP) && (q.NodePort == 443 || q.NodePort >= 1024 && q.NodePort <= 65535) && q.RelayLimit >= 16 && q.RelayLimit <= 4096
 	case "create_new":
@@ -453,6 +455,9 @@ func (j *setupJob) steps() []setupStep {
 	steps = append(steps,
 		setupStep{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
 		setupStep{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat})
+	if j.q.Mode == "bot_runner" {
+		return steps
+	}
 	if j.q.Mode == "relay" {
 		return append(steps, setupStep{"relay.apply", "Установка TCP-ретранслятора и проверка TLS через мост", j.installRelay})
 	}
@@ -511,7 +516,7 @@ func (j *setupJob) reserve(ctx context.Context) error {
 			return e
 		}
 		attach := q.Mode == "attach_existing" && status == "imported" && mgmt == "unmanaged"
-		retry = retry && (q.Mode == "create_new" || q.Mode == "relay") && mgmt == "managed" && status == "active"
+		retry = retry && (q.Mode == "create_new" || q.Mode == "relay" || q.Mode == "bot_runner") && mgmt == "managed" && status == "active"
 		if reuse || agent || running || !(attach || retry) || conn != q.Conn || remote != q.Node || p != j.project || !j.op.Can("nodes.edit") {
 			return errSetupConflict
 		}
@@ -523,6 +528,9 @@ func (j *setupJob) reserve(ctx context.Context) error {
 	}
 	if !reuse {
 		nodeType, runtimeMode := "worker", "remnanode_docker"
+		if q.Mode == "bot_runner" {
+			nodeType, runtimeMode = "bot_runner", "telegram"
+		}
 		if q.Mode == "relay" {
 			nodeType, runtimeMode = "relay", "systemd_relay"
 		}
@@ -530,7 +538,7 @@ func (j *setupJob) reserve(ctx context.Context) error {
 		_, e = tx.ExecContext(ctx, `INSERT INTO nodes(id,project_id,name,display_name,ip,domain,dns_mode,cert_mode,ssh_user,ssh_port,ssh_auth_mode,
     node_port,connection_id,remnawave_node_id,config_profile_uuid,status,management_mode,traffic_status,agent_status,health_status,
     country_code,country_name,city,location_json,node_type,runtime_mode,source,notes,created_at,updated_at)
-    VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,nullif($13,''),$14,'active','managed','standby','not_installed','unknown',$15,$16,$17,$18::jsonb,$20,$21,'manual',$19,now(),now())`,
+    VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,nullif($12,''),nullif($13,''),$14,'active','managed','standby','not_installed','unknown',$15,$16,$17,$18::jsonb,$20,$21,'manual',$19,now(),now())`,
 			j.node, j.project, q.Name, q.IP, q.Domain, q.DNS, q.Cert, q.User, q.Port, q.Auth, q.NodePort, q.Conn, q.Node, q.Profile, q.Location["country_code"], q.Location["country_name"], q.Location["city"], string(loc), q.Notes, nodeType, runtimeMode)
 		if e != nil {
 			return e
@@ -625,7 +633,7 @@ func (j *setupJob) run() {
    UPDATE node_install_steps SET status='running',started_at=now()
    WHERE recipe_id=$1 AND step_order=$2 AND type=$5 AND status='pending' AND EXISTS(
     SELECT 1 FROM node_install_recipes r JOIN nodes n ON n.id=r.node_id
-    WHERE r.id=$1 AND r.status='running' AND n.project_id=$3 AND n.status<>'removed' AND n.connection_id=$4)`, j.recipe, order, j.project, j.q.Conn, step.kind)
+    WHERE r.id=$1 AND r.status='running' AND n.project_id=$3 AND n.status<>'removed' AND coalesce(n.connection_id,'')=$4)`, j.recipe, order, j.project, j.q.Conn, step.kind)
 		if err != nil || !oneSetupRow(result) {
 			status, msg = "failed", "Нода удалена, изменена или журнал недоступен."
 			break

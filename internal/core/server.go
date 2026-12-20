@@ -422,6 +422,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine == nil && s.apiPlane != nil {
+		if r.URL.Path == "/franchise-store/theme" || r.URL.Path == "/franchise-store/shop" {
+			s.apiPlane.FranchiseStore(w, request)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/agent/v1/franchises/") {
 			s.apiPlane.HandleFranchiseAgent(w, request)
 			return

@@ -8,6 +8,7 @@ import (
 
 	"github.com/looksmm/axottle/internal/adminui"
 	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/axottle/internal/subpage/horizon"
 )
 
 //go:embed admin.js
@@ -27,8 +28,41 @@ var legacy = adminui.Route(editor, []byte(`
 var serveEditor = adminui.Script(editor)
 var serveRoute = adminui.Script(legacy)
 
-func Asset(w http.ResponseWriter, r *http.Request) bool {
+func franchiseAsset(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != "GET" && r.Method != "HEAD" {
+		return false
+	}
+	var kind, body string
 	switch r.URL.Path {
+	case "/assets/franchise/horizon.css":
+		kind = "text/css"
+		body = horizon.Styles
+	case "/assets/franchise/horizon.js":
+		kind = "text/javascript"
+		body = horizon.Script
+	case "/assets/franchise/fonts.txt":
+		kind = "text/plain"
+		body = horizon.FontLicenses()
+	default:
+		return false
+	}
+	w.Header().Set("Content-Type", kind+"; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=600")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write([]byte(body))
+	return true
+}
+
+func Asset(w http.ResponseWriter, r *http.Request) bool {
+	if franchiseAsset(w, r) {
+		return true
+	}
+	switch r.URL.Path {
+	case "/axottle-assets/franchise-preview.html":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: https:; font-src data:; form-action 'none'; base-uri 'none'")
+		w.Write([]byte(horizon.FranchisePage(horizon.Subscriber{Preview: true})))
 	case "/axottle-assets/franchises.js":
 		serveEditor(w, r)
 	case "/_next/static/chunks/app/new/franchises/page-axottle-franchises-141.js":

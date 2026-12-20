@@ -1,6 +1,7 @@
 'use strict';
 function installation(form, domain, fingerprint, active) {
   const attach = form.remnawave_attach_mode === 'attach_existing';
+  const bot = form.remnawave_attach_mode === 'bot_runner';
   const relay = form.remnawave_attach_mode === 'relay';
   const location = {};
   for (const k of [
@@ -25,40 +26,42 @@ function installation(form, domain, fingerprint, active) {
     ssh_fingerprint: fingerprint,
     ...(form.ssh_auth_mode === 'password' ? { ssh_password: form.ssh_password } : { ssh_key: form.ssh_key }),
     location,
-    connection_id: form.connection_id,
+    connection_id: bot ? '' : form.connection_id,
     remnawave_attach_mode: form.remnawave_attach_mode,
-    ...(relay
-      ? {
-          relay_backend: form.relay_backend || 'nginx',
-          relay_target_id: form.relay_target_id,
-          relay_limit: Number(form.relay_limit),
-          node_port: Number(form.relay_port),
-        }
-      : attach
-        ? { remnawave_node_id: form.remnawave_node_id }
-        : {
-            ...(form.config_profile_uuid === '@primary'
-              ? { use_primary: true, standby: active.length === 0 }
-              : { config_profile_uuid: form.config_profile_uuid, active_inbounds: active }),
-            node_port: Number(form.node_port),
-            setup_ufw: form.setup_ufw !== false,
-            ...(form.setup_ufw === false
-              ? {}
-              : Object.fromEntries(
-                  ['api_sources', 'ssh_sources']
-                    .filter((k) => form[k]?.trim())
-                    .map((k) => [k, form[k].trim().split(/[\s,]+/)]),
-                )),
-            ...(form.cdn
-              ? { yandex_cdn: form.cdn_domain.trim().toLowerCase(), cdn_site: form.cdn_site || 'huelab' }
-              : {}),
-            publish_inkdown: Boolean(
-              !form.cdn && domain && form.cert_mode === 'auto_issue' && form.publish_inkdown,
-            ),
-          }),
-    domain,
-    dns_mode: !relay && domain ? form.dns_mode : 'manual',
-    cert_mode: !relay && domain ? form.cert_mode : 'none',
+    ...(bot
+      ? {}
+      : relay
+        ? {
+            relay_backend: form.relay_backend || 'nginx',
+            relay_target_id: form.relay_target_id,
+            relay_limit: Number(form.relay_limit),
+            node_port: Number(form.relay_port),
+          }
+        : attach
+          ? { remnawave_node_id: form.remnawave_node_id }
+          : {
+              ...(form.config_profile_uuid === '@primary'
+                ? { use_primary: true, standby: active.length === 0 }
+                : { config_profile_uuid: form.config_profile_uuid, active_inbounds: active }),
+              node_port: Number(form.node_port),
+              setup_ufw: form.setup_ufw !== false,
+              ...(form.setup_ufw === false
+                ? {}
+                : Object.fromEntries(
+                    ['api_sources', 'ssh_sources']
+                      .filter((k) => form[k]?.trim())
+                      .map((k) => [k, form[k].trim().split(/[\s,]+/)]),
+                  )),
+              ...(form.cdn
+                ? { yandex_cdn: form.cdn_domain.trim().toLowerCase(), cdn_site: form.cdn_site || 'huelab' }
+                : {}),
+              publish_inkdown: Boolean(
+                !form.cdn && domain && form.cert_mode === 'auto_issue' && form.publish_inkdown,
+              ),
+            }),
+    domain: bot ? '' : domain,
+    dns_mode: !bot && !relay && domain ? form.dns_mode : 'manual',
+    cert_mode: !bot && !relay && domain ? form.cert_mode : 'none',
   };
 }
 
@@ -143,6 +146,7 @@ function Wizard({ onClose, onCreated, ui }) {
   }, []);
   const conn = form.connection_id,
     attach = form.remnawave_attach_mode === 'attach_existing';
+  const bot = !resume && form.remnawave_attach_mode === 'bot_runner';
   const relay = !resume && form.remnawave_attach_mode === 'relay';
   const domain = form.use_domain ? domainTools.NV(form.domain) : '',
     ip = form.ip.trim(),
@@ -155,7 +159,7 @@ function Wizard({ onClose, onCreated, ui }) {
   const profile = profiles.find((p) => p.uuid === form.config_profile_uuid),
     existing = nodes.find((n) => n.uuid === form.remnawave_node_id);
   const issue = form.use_domain && form.cert_mode === 'auto_issue';
-  const create = !resume && !attach && !relay;
+  const create = !resume && !attach && !relay && !bot;
   const cdn = create && form.cdn;
   const [sites, setSites] = useState(null);
   const [siteAttempt, retrySites] = useState(0);
@@ -303,7 +307,7 @@ function Wizard({ onClose, onCreated, ui }) {
     };
   }, [conn, create, again, sourceTry]);
   useEffect(() => {
-    if (!conn) return;
+    if (!conn || bot) return;
     let live = true;
     save(null);
     if (relay) {
@@ -354,7 +358,7 @@ function Wizard({ onClose, onCreated, ui }) {
     return () => {
       live = false;
     };
-  }, [conn, attach, relay, again]);
+  }, [conn, attach, relay, bot, again]);
   useEffect(() => {
     if (step !== 'dns' || !domain || !ip) return;
     let live = true;
@@ -550,7 +554,11 @@ function Wizard({ onClose, onCreated, ui }) {
         (!cdn && (form.setup_ufw === false || form.confirmOpenAPI === true)),
     ],
   ].filter(([id]) =>
-    relay ? !['domain', 'dns', 'profile'].includes(id) : !resume || id === 'profile' || id === 'review',
+    bot
+      ? !['panel', 'domain', 'dns', 'profile'].includes(id)
+      : relay
+        ? !['domain', 'dns', 'profile'].includes(id)
+        : !resume || id === 'profile' || id === 'review',
   );
   const index = steps.findIndex((s) => s[0] === step);
   const valid = steps.every((s) => s[3]);
@@ -749,10 +757,10 @@ function Wizard({ onClose, onCreated, ui }) {
         h(Name, input),
         h(Choice, {
           title: t('Обычная нода', 'Standard node'),
-          selected: !relay && !cdn,
+          selected: !relay && !cdn && !bot,
           hint: t('Remnanode и профили Remnawave', 'Remnanode and Remnawave profiles'),
           onSelect: () => {
-            if (relay || cdn)
+            if (relay || cdn || bot)
               setForm({
                 ...form,
                 cdn: false,
@@ -762,6 +770,16 @@ function Wizard({ onClose, onCreated, ui }) {
                 publish_inkdown: ui.defaults.publish_inkdown,
               });
           },
+        }),
+        h(Choice, {
+          title: t('Только боты', 'Bots only'),
+          selected: bot,
+          hint: t(
+            'Агент Axottle и боты франшиз. Без Docker, Remnanode и настройки VPN.',
+            'Franchise bots and Axottle agent only.',
+          ),
+          onSelect: () =>
+            setForm({ ...form, remnawave_attach_mode: 'bot_runner', cdn: false, use_domain: false }),
         }),
         h(Choice, {
           title: 'Yandex Cloud CDN',
@@ -1064,6 +1082,24 @@ function Wizard({ onClose, onCreated, ui }) {
       );
       break;
     case 'review': {
+      if (bot) {
+        body = stack(
+          h(Summary, {
+            rows: [
+              [t('Имя', 'Name'), form.name],
+              ['SSH', user + '@' + ip + ' · ' + port],
+              [t('Ключ SSH', 'Host key'), pin?.fingerprint],
+            ],
+          }),
+          note(
+            t(
+              'Установим агент и проверим связь с панелью. Назначьте ботов в разделе «Франшизы».',
+              'Install and check the agent, then assign bots in Franchises.',
+            ),
+          ),
+        );
+        break;
+      }
       if (relay) {
         body = stack(
           h(Summary, {

@@ -174,6 +174,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	return true, tx.Commit()
 }
 func (s Service) Run(ctx context.Context) {
+	go s.billingLoop(ctx)
 	go s.drain(ctx)
 	go s.purgeLoop(ctx)
 	tick := time.NewTicker(2 * time.Second)

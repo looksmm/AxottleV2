@@ -1,0 +1,42 @@
+package horizon
+
+import (
+	"encoding/json"
+	"github.com/looksmm/axottle/internal/statuspage"
+	"html"
+	"strings"
+)
+
+// The franchise gateway shares the account renderer, styles and illustration
+// with Remnawave. It has no dependency on a published network status page.
+var shell, Styles, Script, Mark = franchiseAssets()
+
+func franchiseAssets() (string, string, string, string) {
+	sky, art := statuspage.HorizonArtwork()
+	css := string(art["horizon.css"]) + "\n" + read("account.css") + "\n" + read("franchise.css")
+	for name, font := range art {
+		if strings.HasSuffix(name, ".woff2") {
+			css = strings.ReplaceAll(css, "./"+name, dataURL("font/woff2", font))
+		}
+	}
+	mark := dataURL("image/svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#204766"/><path d="M5 22l8-13 5 7 3-4 6 10" fill="white"/></svg>`))
+	shell := strings.NewReplacer(`<meta name="referrer" content="no-referrer">`, "", "@@MARK@@", mark, "<style>@@CSS@@</style>", `<link rel="stylesheet" href="/assets/franchise/horizon.css">`,
+		"@@BOOT@@", `<script defer src="/assets/franchise/horizon.js"></script>`,
+		"<script>@@SKY@@</script>", "", "<%= metaDescription %>", "Моя подписка").Replace(read("index.html"))
+	js := "(()=>{\n" + sky + "\ntry{mountain()}catch{}\n" + read("widgets.bundle.js") + "\n" + read("account.js") + "\n" + read("franchise.js") + "\n})();\n" + read("notices.txt")
+	return shell, css, js, mark
+}
+
+type Subscriber struct {
+	Brand, Logo, Support, Title, Accent, Theme, Bot, Status, Expiry, Limit, Used, Proof string
+	LimitBytes, UsedBytes                                                               int64
+	Devices                                                                             int
+	Preview                                                                             bool
+}
+
+func FranchisePage(v Subscriber) string {
+	// json.Marshal escapes HTML delimiters even for administrator-provided text.
+	data, _ := json.Marshal(v)
+	return strings.NewReplacer("<%= metaTitle %>", html.EscapeString(v.Brand), "@@DATA@@", `<script type="application/json" id="account-data">`+string(data)+"</script>").Replace(shell)
+}
+func FontLicenses() string { _, a := statuspage.HorizonArtwork(); return string(a["fonts.txt"]) }

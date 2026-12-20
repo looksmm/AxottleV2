@@ -17,6 +17,7 @@ import (
 func (a *APIPlane) franchises() franchise.Service {
 	return franchise.Service{DB: a.db, Vault: a.Secrets, Resolve: a.resolveRemnawaveConn}
 }
+func (a *APIPlane) FranchiseStore(w http.ResponseWriter, r *http.Request) { a.franchises().Store(w, r) }
 func (a *APIPlane) StartFranchises(ctx context.Context) {
 	s := a.franchises()
 	if s.Vault == nil {
@@ -48,7 +49,13 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 		fail(503, "Хранилище секретов недоступно.")
 		return
 	}
-	result := map[string]any{"project": pid}
+	result := map[string]any{"project": pid, "canBill": op.IsBootstrapSuperuser}
+	// Only the installation owner may set prices, bind partners, change
+	// payment credentials or publish an alternative configuration.
+	if r.Method == "POST" && !op.IsBootstrapSuperuser {
+		fail(403, "Управлять франшизой может только главный администратор панели.")
+		return
+	}
 	if r.Method == "GET" {
 		switch path {
 		case "":
@@ -62,20 +69,20 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 				fail(503, "Не удалось получить подключения.")
 				return
 			}
-			rows, e := a.db.QueryContext(ctx, `SELECT n.id,n.name,EXISTS(SELECT FROM agents a WHERE a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true') FROM nodes n WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' ORDER BY n.name`, pid)
+			rows, e := a.db.QueryContext(ctx, `SELECT n.id,n.name,n.node_type='bot_runner',EXISTS(SELECT FROM agents a WHERE a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true') FROM nodes n WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' ORDER BY n.name`, pid)
 			if e != nil {
 				fail(503, "Не удалось получить ноды.")
 				return
 			}
 			defer rows.Close()
 			type node struct {
-				ID, Name string
-				Ready    bool
+				ID, Name    string
+				Ready, Bots bool
 			}
 			nodes := []node{}
 			for rows.Next() {
 				var v node
-				if rows.Scan(&v.ID, &v.Name, &v.Ready) != nil {
+				if rows.Scan(&v.ID, &v.Name, &v.Bots, &v.Ready) != nil {
 					fail(503, "Ошибка чтения ноды.")
 					return
 				}
@@ -85,8 +92,20 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 				fail(503, "Не удалось получить все ноды.")
 				return
 			}
+			result["icons"] = franchise.ButtonIcons()
 			result["zones"] = franchise.ManagedZones(pid)
 			result["items"], result["connections"], result["nodes"] = services, connections, nodes
+		case "business":
+			if !op.IsBootstrapSuperuser {
+				fail(403, "Расчёты доступны главному администратору.")
+				return
+			}
+			data, e := s.Summary(ctx, pid, r.URL.Query().Get("id"))
+			if e != nil {
+				fail(404, "Не удалось получить сводку франшизы.")
+				return
+			}
+			result["summary"] = data
 		case "catalog":
 			data, e := s.Catalog(ctx, pid, r.URL.Query().Get("connection"))
 			if e != nil {
@@ -105,6 +124,24 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 			fail(404, "Неизвестный раздел.")
 			return
 		}
+	} else if r.Method == "POST" && (path == "merchant" || path == "merchant-check" || path == "reserve" || path == "settle" || path == "cancel" || path == "reverse" || path == "recheck") {
+		var in franchise.BusinessInput
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.Project != pid || in.ID == "" || in.Revision < 1 {
+			fail(400, "Проверьте параметры операции.")
+			return
+		}
+		if e := s.BusinessChange(ctx, pid, op.ID, path, in); e != nil {
+			code := 422
+			if errors.Is(e, franchise.ErrConflict) {
+				code = 409
+			}
+			fail(code, e.Error())
+			return
+		}
+		a.recordAudit(ctx, op, "franchise."+path, "franchise", in.ID, "", "Изменение расчётов франшизы", true)
+		result["accepted"] = true
 	} else if r.Method == "POST" && (path == "delete-preview" || path == "delete") {
 		var in franchise.DeleteInput
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))

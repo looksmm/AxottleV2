@@ -104,7 +104,122 @@ const fixtures = {
     routing: { allowed: true, connections: [] },
     recommended: {},
   },
-  '/api/v1/franchises': { project: 'p', items: [], connections: [], nodes: [] },
+  '/api/v1/franchises': {
+    project: 'p',
+    canBill: true,
+    zones: {},
+    icons: {},
+    nodes: [{ ID: 'dedicated', Name: 'Bots-01', Ready: true, Bots: true }],
+    connections: [{ id: 'rw', name: 'Remnawave' }],
+    items: [
+      {
+        ID: 'studio',
+        Bound: true,
+        HasToken: true,
+        Last: new Date().toISOString(),
+        Published: 1,
+        Revision: 1,
+        Running: true,
+        Username: 'nord_bot',
+        Draft: {
+          Name: 'Nordline',
+          Domain: 'sub.nordline.example',
+          Node: 'dedicated',
+          Logo: '',
+          Support: 'https://support.example',
+          External: 'members',
+          Connection: 'rw',
+          Plans: [
+            {
+              Name: 'Стандарт',
+              Stars: 0,
+              Kopecks: 50000,
+              Days: 30,
+              Devices: 3,
+              GB: 100,
+              ExtraGB: 0,
+              Squads: ['basic'],
+              Extra: [],
+            },
+          ],
+          Business: {
+            Partner: '123456789',
+            Rate: 3000,
+            Hold: 7,
+            Floor: 40000,
+            Budget: 200000,
+            MaxDiscount: 15,
+            PromoPercent: 10,
+            PromoUses: 20,
+            Promo: 'NORD',
+            Theme: 'north',
+            Accent: '',
+          },
+          Screens: {},
+          Icons: {},
+        },
+      },
+    ],
+  },
+  '/api/v1/franchises/catalog': {
+    project: 'p',
+    catalog: {
+      External: [{ uuid: 'members', name: 'Nordline' }],
+      Internal: [{ uuid: 'basic', name: 'Основной' }],
+    },
+  },
+  '/api/v1/franchises/business': {
+    project: 'p',
+    summary: {
+      ID: 'studio',
+      Merchants: [],
+      Clients: 34,
+      Active: 20,
+      NewClients: 8,
+      FirstOrders: 5,
+      RUB: 835000,
+      XTR: 210,
+      Balances: [
+        {
+          Currency: 'RUB',
+          Available: 250500,
+          Waiting: 0,
+          Earned: 250500,
+          Reserved: 0,
+          Paid: 0,
+          Beneficiary: '123456789',
+        },
+      ],
+      Payouts: [],
+    },
+  },
+  '/api/v1/franchises/report': {
+    project: 'p',
+    report: {
+      Days: Array.from({ length: 30 }, (_, i) => ({
+        Day: new Date(Date.UTC(2026, 10, 21 + i)).toISOString().slice(0, 10),
+        New: i % 4 === 0 ? 1 : 0,
+        Stars: i === 22 ? 210 : 0,
+        RUB: i % 2 === 0 ? 50000 : i === 29 ? 85000 : 0,
+        Orders: 0,
+        Trials: 0,
+      })),
+      Orders: [
+        {
+          ID: 'sample',
+          Chat: 123123,
+          Plan: 'Стандарт',
+          Amount: 45000,
+          Currency: 'RUB',
+          Provider: 'Cardlink',
+          Status: 'delivered',
+          Returned: 10000,
+          At: '2026-12-19T13:00:00Z',
+        },
+      ],
+      Clients: 34,
+    },
+  },
   '/api/v1/subscription-page/remnawave': { project_id: 'p', connections: [] },
   '/api/v1/nodes/install/relay-status': status,
 };
@@ -113,7 +228,8 @@ const fixtures = {
   try {
     const page = await browser.newPage({ locale: 'ru-RU', viewport: { width: 1440, height: 960 } });
     const errors = [],
-      writes = [];
+      writes = [],
+      merchantPosts = [];
     page.on('pageerror', (e) => {
       errors.push(e.message);
       console.error(e.message, e.stack?.slice(0, 450));
@@ -121,6 +237,7 @@ const fixtures = {
     page.setDefaultTimeout(3500);
     await page.context().addCookies([{ url: base, name: 'axo_authed', value: '1' }]);
     await page.addInitScript(() => {
+      if (window !== window.top) return;
       window.changes = [];
       let f = window.fetch;
       Object.defineProperty(window, 'fetch', {
@@ -138,6 +255,22 @@ const fixtures = {
         k = u.pathname;
       if (u.origin !== base) return r.abort();
       if (!k.startsWith('/api/')) return r.continue();
+      if (nativeFranchises && k === '/api/v1/franchises/merchant') {
+        const { ID, Token, Provider, Enabled, Shop, Project, Revision } = r.request().postDataJSON();
+        const ok =
+          Token === 'dummy-sandbox-key' &&
+          Project === 'p' &&
+          ID === 'studio' &&
+          Revision === 1 &&
+          !Enabled &&
+          !Shop &&
+          Provider === 'rollypay';
+        if (!ok) return r.fulfill({ status: 422, json: { error: 'Некорректная касса' } });
+        merchantPosts.push(Provider);
+        fixtures['/api/v1/franchises/business'].summary.Merchants = [{ Provider, Shop, Enabled }];
+        fixtures['/api/v1/franchises'].items[0].Revision++;
+        return r.fulfill({ json: { project: 'p', accepted: true } });
+      }
       if (k.includes('/install/relay-')) {
         assert.equal(r.request().headers()['x-axottle-project'], 'p');
         if (!k.endsWith('status')) {
@@ -162,32 +295,90 @@ const fixtures = {
     const modal = page.getByRole('dialog').first();
     async function capture(key) {
       if (process.env.AXOTTLE_CAPTURE)
-        await page.screenshot({ path: process.env.AXOTTLE_CAPTURE + '/' + key + '.png' });
+        await page.screenshot({
+          animations: 'disabled',
+          path: process.env.AXOTTLE_CAPTURE + '/' + key + '.png',
+        });
     }
-    for (const [route, tag] of [
-      ['statuspage', 'axottle-statuspage'],
-      ['geo-assets', 'axottle-geo-assets'],
-      ['subscription-page', 'axottle-subpage'],
-      ['franchises', 'axottle-franchises'],
-      ['nodes/wl?tab=services', '[data-relay-services]'],
-    ]) {
+    const nativeFranchises = process.env.AXOTTLE_NATIVE_FRANCHISES === '1';
+    for (const [route, tag] of nativeFranchises
+      ? [['franchises', '[data-franchises]']]
+      : [
+          ['statuspage', 'axottle-statuspage'],
+          ['geo-assets', 'axottle-geo-assets'],
+          ['subscription-page', 'axottle-subpage'],
+          ['franchises', 'axottle-franchises'],
+          ['nodes/wl?tab=services', '[data-relay-services]'],
+        ]) {
       await page.goto(base + '/new/' + route);
       await page.waitForTimeout(520);
-      assert(
-        await page.evaluate(
-          () =>
-            performance
-              .getEntriesByType('resource')
-              .filter((r) => r.name.endsWith('/axottle-assets/flow-tools.js')).length === 1,
-        ),
-        route + ' API module',
-      );
+      if (!nativeFranchises)
+        assert(
+          await page.evaluate(
+            () =>
+              performance
+                .getEntriesByType('resource')
+                .filter((r) => r.name.endsWith('/axottle-assets/flow-tools.js')).length === 1,
+          ),
+          route + ' API module',
+        );
       await page.locator(tag).waitFor();
-      // The base app has its own session guard. No fork asset may replace it.
-      assert(
-        await page.evaluate(() => window.changes.every((stack) => stack.includes('/chunks/app/layout-'))),
-      );
+      if (nativeFranchises) {
+        assert(
+          await page.evaluate(() =>
+            window.changes.every((stack) => stack.includes('/axottle-assets/flow-tools.js?')),
+          ),
+        );
+      }
+      // The legacy base app has its own session guard. No fork asset may replace it.
+      if (!nativeFranchises)
+        assert(
+          await page.evaluate(() => window.changes.every((stack) => stack.includes('/chunks/app/layout-'))),
+        );
       await capture(route.split('/')[0]);
+      if (nativeFranchises) {
+        await btn('Новая франшиза').click();
+        await page.locator('[name=franchiseName]').fill('Пример');
+        assert(
+          await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))),
+        );
+        page.once('dialog', (d) => d.accept());
+        await btn('Все франшизы').click();
+        await btn('Nordline').click();
+        await page.locator('[name=franchiseName]').waitFor();
+        await page.locator('[title*=" клиентов · "]').first().waitFor();
+        await capture('franchise-Обзор');
+        for (const name of ['Тарифы', 'Выплаты', 'Домен и сайт', 'Telegram', 'Ноды', 'История', 'Кассы']) {
+          const nav = btn(name, page.locator(tag));
+          await nav.click();
+          assert.equal(await nav.getAttribute('aria-pressed'), 'true');
+          await page.mouse.move(0, 0);
+          if (name === 'Домен и сайт') {
+            const preview = page.frameLocator('iframe[title="Предпросмотр страницы подписки"]');
+            await preview.locator('#horizon[aria-busy=false]').waitFor();
+            assert.equal(await preview.locator('#brand').textContent(), 'Nordline');
+          }
+          await capture('franchise-' + name);
+        }
+        const tokens = page.locator('[data-franchises] input[type=password][name=token]');
+        await tokens.last().waitFor();
+        assert.equal(await tokens.count(), 3);
+        await tokens.first().fill('dummy-sandbox-key');
+        await btn('Тарифы', page.locator(tag)).click();
+        await btn('Кассы', page.locator(tag)).click();
+        assert.equal(await tokens.first().inputValue(), '');
+        await tokens.nth(1).fill('dummy-sandbox-key');
+        await page.getByRole('button', { name: 'Сохранить кассу' }).nth(1).click();
+        await page.getByRole('button', { name: 'Проверить сохранённый ключ' }).waitFor();
+        assert.equal(await tokens.nth(1).inputValue(), '');
+        assert.deepEqual(merchantPosts, ['rollypay']);
+        assert(!(await page.content()).includes('dummy-sandbox-key'));
+        assert(
+          !(await page.evaluate(() =>
+            performance.getEntriesByType('resource').some((r) => r.name.endsWith('/franchises.js')),
+          )),
+        );
+      }
       if (route === 'statuspage') {
         await page.locator('.countries .country-flag svg').nth(4).waitFor({ state: 'attached' });
         assert.equal(await page.locator('.countries .country-flag svg').count(), 5);
@@ -215,6 +406,11 @@ const fixtures = {
         await modal.waitFor({ state: 'hidden' });
         assert(!writes.some((k) => String(k).includes('/statuspage/')));
       }
+    }
+    if (nativeFranchises) {
+      assert.deepEqual(errors, []);
+      assert.deepEqual(writes, []);
+      return;
     }
     const box = page.locator('[data-relay-services]');
     await box.getByText('relay.example.org:443', { exact: true }).waitFor();

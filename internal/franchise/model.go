@@ -45,7 +45,10 @@ func (s Service) Init(ctx context.Context) error {
 }
 
 type Plan struct {
+	Description              string `json:",omitempty"`
 	Name                     string
+	Kopecks                  int64 `json:",omitempty"`
+	PartnerRate              *int  `json:",omitempty"`
 	Days, Devices, GB, Stars int
 	Squads                   []string
 	Extra                    []string
@@ -61,6 +64,7 @@ type Button struct {
 }
 type Config struct {
 	Name, Node, Connection, Domain, External, Support, Logo string
+	Business                                                Business
 	Trial                                                   *Plan
 	Plans                                                   []Plan
 	Screens                                                 map[string]Screen
@@ -107,7 +111,18 @@ func reserved(n string) bool {
 	n = strings.ToLower(strings.TrimSpace(n))
 	return n == "system" || n == "axottle-health" || strings.HasPrefix(n, "axottle-cu-") || strings.HasPrefix(n, "hn-route-") || strings.HasPrefix(n, "hn-fleet-")
 }
+func (c Config) offersWeb() bool {
+	for _, p := range c.Plans {
+		if p.Kopecks > 0 && c.Domain != "" {
+			return true
+		}
+	}
+	return false
+}
 func (c Config) validate(publish bool) error {
+	if err := c.Business.valid(); err != nil {
+		return err
+	}
 	if strings.TrimSpace(c.Name) == "" || utf8.RuneCountInString(c.Name) > 48 {
 		return errors.New("Введите название до 48 символов.")
 	}
@@ -128,11 +143,20 @@ func (c Config) validate(publish bool) error {
 		plans = append(plans, *c.Trial)
 	}
 	for i, p := range plans {
+		if utf8.RuneCountInString(p.Description) > 600 {
+			return errors.New("Сократите описание тарифа до 600 символов.")
+		}
+		if p.PartnerRate != nil && (i == len(c.Plans) || *p.PartnerRate < 0 || *p.PartnerRate > 10000 || c.Business.Partner == "") {
+			return errors.New("Укажите партнёра и его долю по тарифу от 0 до 100%.")
+		}
+		if p.Kopecks < 0 || p.Kopecks > 100000000 || p.Kopecks > 0 && (i == len(c.Plans) || p.Kopecks < c.Business.Floor || publish && c.Domain == "") {
+			return errors.New("Проверьте цену на сайте, минимальную сумму и домен. Пробный тариф бесплатный.")
+		}
 		if len(p.Squads) > 48 || len(p.Extra) > 48 || utf8.RuneCountInString(p.Name) > 32 || p.Days < 1 || p.Days > 3660 || p.GB < 0 || p.GB > 100000 || p.ExtraGB < 0 || p.ExtraGB > 100000 || p.Devices < 1 || p.Devices > 100 || p.Stars < 0 || p.Stars > 10000 {
 			return errors.New("Проверьте срок, цену, трафик и число устройств в тарифах.")
 		}
-		if publish && (len(p.Squads) == 0 || strings.TrimSpace(p.Name) == "" || i < len(c.Plans) && p.Stars == 0) {
-			return errors.New("Каждому тарифу нужны название и сквад, платному также нужна цена в Stars.")
+		if publish && (len(p.Squads) == 0 || strings.TrimSpace(p.Name) == "" || i < len(c.Plans) && (c.Domain == "" || p.Kopecks == 0)) {
+			return errors.New("Каждому тарифу нужны название и сквад, платному также нужна цена в рублях и домен франшизы.")
 		}
 		seen := map[string]bool{}
 		for _, v := range append(append([]string{}, p.Squads...), p.Extra...) {

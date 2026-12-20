@@ -135,3 +135,4 @@ func simpleKeys(rows [][]obj) bool {
 	}
 	return changed
 }
+func ButtonIcons() map[string]icon { return icons }

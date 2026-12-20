@@ -1,0 +1,160 @@
+#sky {
+  filter: hue-rotate(var(--horizon-hue, 0deg));
+}
+.cloudHero h1,
+.person h2,
+.brand,
+.pay p {
+  overflow-wrap: anywhere;
+}
+.columns .primary,
+.columns .primary:hover,
+.pay .primary,
+.pay .primary:hover {
+  color: var(--button-text, #fff);
+}
+.columns .primary:hover,
+.pay .primary:hover {
+  background: var(--hot);
+}
+.columns .link,
+.apps .selected svg,
+.pay a:not(.primary) {
+  color: var(--ink-accent, var(--accent));
+}
+.pay {
+  max-width: 530px;
+  margin: clamp(35px, 8vh, 96px) auto 48px;
+  padding: clamp(21px, 5vw, 36px);
+  display: grid;
+  gap: 19px;
+}
+.pay h1 {
+  font-size: clamp(26px, 3vw, 34px);
+  line-height: 1.16;
+  overflow-wrap: anywhere;
+}
+.pay label,
+.pay form,
+.pay fieldset,
+.term {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.pay form {
+  gap: 20px;
+}
+.pay legend,
+.pay label {
+  font-weight: 550;
+}
+.pay p,
+.pay small {
+  color: var(--muted);
+  font-size: 15px;
+  white-space: pre-line;
+}
+.pay .description {
+  line-height: 1.5;
+  color: var(--ink);
+  font-weight: 400;
+}
+.pay fieldset {
+  margin: 0;
+  border: none;
+  padding: 0;
+}
+.pay legend {
+  padding: 0 0 8px;
+}
+.pay .offer {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 15px;
+  cursor: pointer;
+}
+.offer input {
+  width: 18px;
+  height: 18px;
+  margin: 3px 0;
+  accent-color: var(--accent);
+}
+.offer:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+.pay .row {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.pay select,
+.pay input[type='text'] {
+  min-width: 0;
+  width: 100%;
+  font:
+    400 16px 'Onest',
+    sans-serif;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 13px;
+}
+.pay .primary {
+  display: block;
+  width: 100%;
+  padding: 14px;
+  text-align: center;
+  border-radius: 12px;
+  background: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.pay .total {
+  font-weight: 700;
+  font-size: 25px;
+}
+.pay .minor {
+  justify-self: center;
+  color: var(--ink-accent, var(--accent));
+  padding: 4px 10px;
+}
+.pay [role='alert'] {
+  color: var(--warning);
+  line-height: 1.4;
+}
+.pay .terms {
+  font-weight: 400;
+  line-height: 1.5;
+}
+.pay details summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.pay details input {
+  margin-top: 10px;
+}
+header .tools .pay-help {
+  width: auto;
+  padding: 0 15px;
+  border-radius: 22px;
+  white-space: nowrap;
+}
+.pay .term .row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.pay .term b {
+  white-space: nowrap;
+}
+.pay .row strong {
+  min-width: 0;
+}

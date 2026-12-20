@@ -65,9 +65,11 @@ func verifyGateway(ctx context.Context, c Config, proof string) error {
 	return nil
 }
 
-// The gateway runs on a trusted subscription host. It relies on Remnawave,
-// never on Axottle's database, Telegram, or the availability of Core.
+// Remnawave authorizes subscription imports even when the optional shop is unavailable.
+type brandContext struct{}
 type gate struct {
+	store      string
+	themes     *themeCache
 	api        remote
 	domains    map[string]string
 	page       http.Handler
@@ -97,6 +99,13 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		squad, proof, ok = v.External, v.Proof, true
+	}
+	if ok && g.store != "" && franchiseAsset(w, r) {
+		return
+	}
+	if ok && g.store != "" && r.URL.Path == "/shop" && r.URL.RawPath == "" && (r.Method == "GET" || r.Method == "POST") {
+		g.shop(w, r, host, squad)
+		return
 	}
 	if !ok || r.Method != "GET" && r.Method != "HEAD" || r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, `\%`) || strings.Contains(r.URL.Path, "..") || strings.Contains(r.URL.Path, "//") {
 		http.NotFound(w, r)
@@ -128,6 +137,12 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e != nil || v.ShortUUID != parts[0] || v.ExternalSquadUUID != squad {
 		http.NotFound(w, r)
 		return
+	}
+	if g.branded(w, r, host, squad, v) {
+		return
+	}
+	if w.Header().Get("Profile-Title") != "" {
+		r = r.WithContext(context.WithValue(r.Context(), brandContext{}, true))
 	}
 	if g.prefix != "" {
 		r = r.Clone(r.Context())
@@ -182,14 +197,21 @@ func (a remote) pageLookup(ctx context.Context, path string, auth bool, dst any)
 
 func RunGate(ctx context.Context) error {
 	var cfg struct {
-		Listen, Backend, Page, TokenFile, Registry, Prefix string
-		SubscriptionPageToken, Container                   bool
-		Domains                                            map[string]string
+		Listen, Backend, Page, TokenFile, Registry, Prefix, StoreOrigin string
+		SubscriptionPageToken, Container                                bool
+		Domains                                                         map[string]string
 	}
 	invalid := errors.New("проверьте конфигурацию AXOTTLE_FRANCHISE_GATE")
 	raw, e := os.ReadFile(os.Getenv("AXOTTLE_FRANCHISE_GATE"))
 	if e != nil || json.Unmarshal(raw, &cfg) != nil || (len(cfg.Domains) == 0 && cfg.Registry == "") {
 		return invalid
+	}
+	cfg.StoreOrigin = strings.TrimSuffix(cfg.StoreOrigin, "/")
+	if cfg.StoreOrigin != "" {
+		u, err := url.Parse(cfg.StoreOrigin)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return invalid
+		}
 	}
 	for d, id := range cfg.Domains {
 		if !domainRE.MatchString(d) || !uuidRE.MatchString(id) {
@@ -224,9 +246,17 @@ func RunGate(ctx context.Context) error {
 	if e != nil {
 		return invalid
 	}
-	proxy := &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
+	proxy := &httputil.ReverseProxy{ModifyResponse: func(res *http.Response) error {
+		for _, k := range []string{"Profile-Title", "Profile-Web-Page-Url", "Support-Url"} {
+			if res.Request.Context().Value(brandContext{}) != nil {
+				res.Header.Del(k)
+			}
+		}
+		return nil
+	}, Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(page)
 		p.Out.Host = p.In.Host
+		p.Out.Header.Del("X-Axottle-Brand")
 		p.SetXForwarded()
 		if cfg.Container {
 			if ip := net.ParseIP(p.In.Header.Get("X-Real-IP")); ip != nil {
@@ -241,7 +271,7 @@ func RunGate(ctx context.Context) error {
 		http.Error(w, "Subscription service unavailable", 502)
 	}}
 	api := remote{strings.TrimSuffix(strings.TrimRight(cfg.Backend, "/"), "/api") + "/api", key}
-	return serveGate(ctx, cfg.Listen, gate{api: api, domains: cfg.Domains, page: proxy, registry: cfg.Registry, prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken})
+	return serveGate(ctx, cfg.Listen, gate{store: cfg.StoreOrigin, themes: &themeCache{}, api: api, domains: cfg.Domains, page: proxy, registry: cfg.Registry, prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken})
 }
 func serveGate(ctx context.Context, listen string, h http.Handler) error {
 	srv := http.Server{Addr: listen, Handler: h, ReadTimeout: 20 * time.Second, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}

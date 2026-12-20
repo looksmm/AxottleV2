@@ -183,11 +183,11 @@ async function test() {
     const nodesLink = a.locator('a[href="/new/nodes"]').first();
     for (const [section, selector] of [
       ['statuspage', 'axottle-statuspage input[name=brand]'],
-      ['franchises', 'axottle-franchises input[data-k=Name]'],
+      ['franchises', 'axottle-franchises input[data-k=Name], [data-franchises] input[name=franchiseName]'],
       ['subscription-page', 'axottle-subpage input[name=brand]'],
     ]) {
       await visit(section);
-      if (section === 'franchises') await button('Создать франшизу').click();
+      if (section === 'franchises') await button(/^(Создать франшизу|Новая франшиза)$/).click();
       const input = a.locator(selector).first();
       await input.fill('kept until consent');
       assert.ok(

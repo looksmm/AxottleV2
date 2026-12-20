@@ -2,7 +2,7 @@
 // the lifetime of each editor and the panel's native confirmation dialog.
 function createEditorRoute({ React, Button, Modal, Input }) {
   const h = React.createElement;
-  function Editor({ tag, project }) {
+  function Editor({ tag, project, hasChanges, children }) {
     const el = React.useRef(null);
     const pending = React.useRef(null);
     const [question, setQuestion] = React.useState(null);
@@ -13,6 +13,9 @@ function createEditorRoute({ React, Button, Modal, Input }) {
       setQuestion(null);
       done?.(yes);
     }, []);
+    React.useLayoutEffect(() => {
+      if (typeof hasChanges === 'boolean') el.current.dirty = hasChanges;
+    }, [hasChanges]);
     React.useLayoutEffect(() => {
       const host = el.current;
       host.confirmAction = (message, action, verify = '', danger = false) => {
@@ -103,7 +106,7 @@ function createEditorRoute({ React, Button, Modal, Input }) {
     return h(
       React.Fragment,
       null,
-      h(tag, { ref: el, 'data-project': project }),
+      h(tag, { ref: el, 'data-project': project }, children),
       question &&
         h(
           Modal,

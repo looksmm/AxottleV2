@@ -2164,7 +2164,7 @@ func (a *APIPlane) mutatePoolMember(w http.ResponseWriter, r *http.Request, op *
 	}
 	if action == "add" {
 		var valid bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=$1 AND project_id=$2 AND status<>'removed')`, nodeID, project).Scan(&valid); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=$1 AND project_id=$2 AND status<>'removed' AND node_type<>'bot_runner')`, nodeID, project).Scan(&valid); err != nil {
 			storageFailure(w)
 			return
 		}

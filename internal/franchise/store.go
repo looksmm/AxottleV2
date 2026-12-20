@@ -261,13 +261,14 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 }
 
 type OrderSummary struct {
-	ID, Plan, Currency, Status, Detail string
-	Amount, Chat                       int64
-	At                                 time.Time
+	ID, Plan, Currency, Status, Detail, Provider string
+	Amount, Returned, Chat                       int64
+	At                                           time.Time
 }
 type Stat struct {
 	Day                        string
 	New, Orders, Stars, Trials int
+	RUB                        int64
 }
 type History struct {
 	Revision int64
@@ -288,15 +289,18 @@ func (s Service) Report(ctx context.Context, pid, id string) (Report, error) {
 	}
 	rows, e := s.DB.QueryContext(ctx, `WITH d AS (SELECT generate_series((now() AT TIME ZONE 'Europe/Moscow')::date-89,(now() AT TIME ZONE 'Europe/Moscow')::date,'1 day'::interval)::date AS day),
  j AS (SELECT (joined AT TIME ZONE 'Europe/Moscow')::date AS day,count(*) n FROM franchise_clients WHERE service=$1 AND joined>now()-interval '91 days' GROUP BY 1),
- o AS (SELECT (paid AT TIME ZONE 'Europe/Moscow')::date AS day,count(*) filter(where currency='XTR') n,sum(amount) filter(where currency='XTR') stars,count(*) filter(where currency='TRIAL') trials FROM franchise_orders WHERE service=$1 AND paid>now()-interval '91 days' AND status<>'refunded' GROUP BY 1)
- SELECT to_char(d.day,'YYYY-MM-DD'),coalesce(j.n,0),coalesce(o.n,0),coalesce(o.stars,0),coalesce(o.trials,0) FROM d LEFT JOIN j USING(day) LEFT JOIN o USING(day) ORDER BY d.day`, id)
+ o AS (SELECT (paid AT TIME ZONE 'Europe/Moscow')::date AS day,count(*) filter(where currency='XTR') n,sum(amount) filter(where currency='XTR') stars,count(*) filter(where currency='TRIAL') trials FROM franchise_orders WHERE service=$1 AND paid>now()-interval '91 days' AND status<>'refunded' GROUP BY 1),
+ sales AS (SELECT (o.delivered AT TIME ZONE 'Europe/Moscow')::date AS day,
+ sum(o.amount-coalesce((SELECT sum(r.amount) FROM franchise_reversals r WHERE r.order_id=o.id),0))::bigint rub
+ FROM franchise_orders o WHERE o.service=$1 AND o.currency='RUB' AND o.status='delivered' AND o.delivered>now()-interval '91 days' GROUP BY 1)
+ SELECT to_char(d.day,'YYYY-MM-DD'),coalesce(j.n,0),coalesce(o.n,0),coalesce(o.stars,0),coalesce(o.trials,0),coalesce(sales.rub,0) FROM d LEFT JOIN j USING(day) LEFT JOIN o USING(day) LEFT JOIN sales USING(day) ORDER BY d.day`, id)
 	if e != nil {
 		return out, ErrUnavailable
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var v Stat
-		if e = rows.Scan(&v.Day, &v.New, &v.Orders, &v.Stars, &v.Trials); e != nil {
+		if e = rows.Scan(&v.Day, &v.New, &v.Orders, &v.Stars, &v.Trials, &v.RUB); e != nil {
 			return out, ErrUnavailable
 		}
 		out.Days = append(out.Days, v)
@@ -304,14 +308,16 @@ func (s Service) Report(ctx context.Context, pid, id string) (Report, error) {
 	if rows.Err() != nil {
 		return out, ErrUnavailable
 	}
-	rows, e = s.DB.QueryContext(ctx, `SELECT id,chat,plan->>'Name',currency,amount,status,created_at,detail FROM franchise_orders WHERE service=$1 ORDER BY created_at DESC LIMIT 50`, id)
+	rows, e = s.DB.QueryContext(ctx, `SELECT id,chat,plan->>'Name',currency,amount,status,created_at,detail,coalesce(provider,''),
+ coalesce((SELECT sum(r.amount)::bigint FROM franchise_reversals r WHERE r.order_id=o.id),0)
+ FROM franchise_orders o WHERE service=$1 ORDER BY (status='review') DESC, created_at DESC LIMIT 50`, id)
 	if e != nil {
 		return out, ErrUnavailable
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var o OrderSummary
-		if rows.Scan(&o.ID, &o.Chat, &o.Plan, &o.Currency, &o.Amount, &o.Status, &o.At, &o.Detail) != nil {
+		if rows.Scan(&o.ID, &o.Chat, &o.Plan, &o.Currency, &o.Amount, &o.Status, &o.At, &o.Detail, &o.Provider, &o.Returned) != nil {
 			return out, ErrUnavailable
 		}
 		out.Orders = append(out.Orders, o)

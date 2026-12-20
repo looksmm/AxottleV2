@@ -85,6 +85,13 @@ func (s Service) Delete(ctx context.Context, pid string, in DeleteInput, confirm
 		if e != nil {
 			return p, ErrUnavailable
 		}
+		var ledger bool
+		if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_payouts WHERE service=$1) OR EXISTS(SELECT FROM franchise_orders o JOIN franchise_splits x ON x.order_id=o.id WHERE o.service=$1 AND (o.status IN ('invoiced','creating','review','paid','verify','refund_check') OR o.delivered IS NOT NULL AND (o.currency='RUB' OR x.beneficiary>0)))`, in.ID).Scan(&ledger) != nil {
+			return p, ErrUnavailable
+		}
+		if ledger {
+			return p, errors.New("У франшизы есть счета или финансовая история. Приостановите её, чтобы сохранить расчёты.")
+		}
 		if pending {
 			return p, errPayment
 		}
@@ -280,6 +287,11 @@ func (s Service) purgeNext(parent context.Context) bool {
 	} else {
 		// All service-owned tables cascade. The token must be deleted explicitly
 		// in the same transaction. Never delete the shared vault or bot agent.
+		for _, name := range []string{"cardlink", "rollypay", "cryptobot"} {
+			if e = s.Vault.WithTx(tx).Delete(ctx, merchantKey(id, name)); e != nil {
+				return false
+			}
+		}
 		if e = s.Vault.WithTx(tx).Delete(ctx, botKey(id)); e == nil {
 			_, e = tx.ExecContext(ctx, "DELETE FROM franchise_services WHERE id=$1 AND project_id=$2 AND deletion IS NOT NULL", id, pid)
 		}

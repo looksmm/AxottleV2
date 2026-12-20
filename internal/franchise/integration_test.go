@@ -157,7 +157,10 @@ func TestStoreAndWorker(t *testing.T) {
 		return nil
 	}
 	plan := Plan{Name: "Test", Days: 3, Stars: 30, Devices: 2, Squads: []string{primary}, Extra: []string{wl}, ExtraGB: 2}
-	cfg := Config{Name: "Franchise", Support: "https://t.me/support", Connection: "rw", Node: node, External: external, Plans: []Plan{plan}, Trial: &plan}
+	trial := plan
+	trial.Stars = 0
+	plan.Kopecks = 50000
+	cfg := Config{Name: "Franchise", Support: "https://t.me/support", Connection: "rw", Node: node, External: external, Plans: []Plan{plan}, Trial: &trial}
 	isolated := cfg
 	isolated.External = ""
 	test, err := s.Change(ctx, pid, "admin", "save", Change{Project: pid, Draft: isolated})
@@ -266,9 +269,11 @@ func TestStoreAndWorker(t *testing.T) {
 		t.Fatalf("orders=%+v active=%d", rep.Orders, rep.Active)
 	}
 	act(3, "plan:"+hash(string(Encode(plan)))[:16])
-	if invoice == "" {
-		t.Fatal("missing invoice")
+	if invoice != "" {
+		t.Fatal("issued a new Stars invoice")
 	}
+	invoice = uid()
+	exec(`INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status) VALUES($1,$2,17,$3,30,'XTR','pending')`, invoice, x.ID, Encode(plan))
 	pay := obj{"currency": "XTR", "total_amount": 30, "invoice_payload": invoice, "telegram_payment_charge_id": "charge"}
 	event(4, obj{"pre_checkout_query": obj{"from": chat, "id": "pc", "currency": "XTR", "total_amount": 30, "invoice_payload": invoice}})
 	for i := 5; i < 7; i++ {

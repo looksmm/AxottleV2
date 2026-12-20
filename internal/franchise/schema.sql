@@ -57,3 +57,52 @@ CREATE TABLE IF NOT EXISTS franchise_replies(
 );
 CREATE INDEX IF NOT EXISTS franchise_reply_due ON franchise_replies(due);
 ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS deletion jsonb;
+
+-- Credentials live only in secretstore. Neither the subscription renderer
+-- nor the bot worker receives a reference to a merchant token.
+CREATE TABLE IF NOT EXISTS franchise_merchants(
+ service text REFERENCES franchise_services ON DELETE CASCADE,
+ provider text NOT NULL CHECK(provider IN ('cardlink','rollypay','cryptobot')),
+ shop text NOT NULL DEFAULT '', token_digest text NOT NULL,
+ enabled boolean NOT NULL, updated_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(service,provider)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS franchise_merchant_credential ON franchise_merchants(token_digest);
+CREATE UNIQUE INDEX IF NOT EXISTS franchise_cardlink_shop ON franchise_merchants(shop) WHERE provider='cardlink';
+CREATE TABLE IF NOT EXISTS franchise_store_sessions(
+ service text REFERENCES franchise_services ON DELETE CASCADE,
+ chat bigint NOT NULL, digest text UNIQUE NOT NULL, epoch bigint NOT NULL,
+ expires timestamptz NOT NULL, PRIMARY KEY(service,chat)
+);
+ALTER TABLE franchise_store_sessions ADD COLUMN IF NOT EXISTS plan_id text NOT NULL DEFAULT '';
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS provider text;
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS external_id text;
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS invoice_url text;
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS client_request text;
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS checked_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS franchise_ext_receipt ON franchise_orders(service,provider,external_id) WHERE provider IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS franchise_request ON franchise_orders(service,chat,client_request) WHERE client_request IS NOT NULL;
+CREATE INDEX IF NOT EXISTS franchise_invoice_due ON franchise_orders(retry) WHERE status IN ('invoiced','creating');
+CREATE TABLE IF NOT EXISTS franchise_splits(
+ order_id text PRIMARY KEY REFERENCES franchise_orders ON DELETE CASCADE,
+ service text NOT NULL REFERENCES franchise_services ON DELETE CASCADE,
+ beneficiary bigint NOT NULL, basis_points integer NOT NULL CHECK(basis_points BETWEEN 0 AND 10000),
+ gross bigint NOT NULL, discount bigint NOT NULL CHECK(discount>=0),
+ share bigint NOT NULL CHECK(share>=0), delay_days integer NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE franchise_splits ADD COLUMN IF NOT EXISTS used_promo boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS franchise_sales_by_owner ON franchise_splits(service,beneficiary,created_at);
+CREATE TABLE IF NOT EXISTS franchise_payouts(
+ id text PRIMARY KEY, service text NOT NULL REFERENCES franchise_services,
+ beneficiary bigint NOT NULL, currency text NOT NULL CHECK(currency IN ('XTR','RUB')),
+ amount bigint NOT NULL CHECK(amount>0), reference text NOT NULL, actor text NOT NULL,
+ state text NOT NULL CHECK(state IN ('reserved','paid','cancelled')),
+ created_at timestamptz NOT NULL DEFAULT now(), resolved_at timestamptz,
+ UNIQUE(service,currency,reference)
+);
+CREATE TABLE IF NOT EXISTS franchise_reversals(
+ order_id text NOT NULL REFERENCES franchise_splits,
+ reference text NOT NULL, amount bigint NOT NULL CHECK(amount>0), actor text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(order_id,reference)
+);

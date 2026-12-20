@@ -90,7 +90,7 @@ function defaults() {
     Logo: '',
     Support: '',
     Plans: [plan()],
-    Trial: { ...plan(), Name: 'Пробный период', Days: 3, GB: 10, Stars: 0 },
+    Trial: { ...plan(), Name: 'Пробный период', Days: 3, GB: 10, Kopecks: 0 },
     Screens: {
       new: screen(
         'Добро пожаловать в {service}, {name}!\n\nЗдесь можно подключить VPN, управлять подпиской и пригласить друзей.',
@@ -114,7 +114,7 @@ function defaults() {
   };
 }
 function plan() {
-  return { Name: 'Стандарт', Days: 30, Stars: 200, Devices: 3, GB: 0, Squads: [], Extra: [], ExtraGB: 0 };
+  return { Name: 'Стандарт', Days: 30, Kopecks: 0, Devices: 3, GB: 0, Squads: [], Extra: [], ExtraGB: 0 };
 }
 const tabs = ['Обзор', 'Бот', 'Подписки', 'Тарифы', 'Финансы', 'Аудитория', 'Управление'];
 const css = `
@@ -238,7 +238,7 @@ class Franchises extends HTMLElement {
     this.screen = 'new';
     this.tab = x.ID ? 0 : 1;
     this.range = 30;
-    this.metric = 'Stars';
+    this.metric = 'Orders';
     this.dirty = false;
     this.report = null;
     if (x.Deleting) return;
@@ -505,7 +505,7 @@ class Franchises extends HTMLElement {
       columns(
         heading('01 · Бот', 'Тексты, меню, поддержка и нода для запуска.'),
         heading('02 · Подписка', 'Подключение Remnawave, страница, домен и сквады.'),
-        heading('03 · Тарифы', 'Пробный доступ и платные планы в Telegram Stars.'),
+        heading('03 · Тарифы', 'Пробный доступ и платные тарифы на сайте.'),
       ),
       group(btn('Создать франшизу', 'create', 'primary', 'md')),
     );
@@ -551,7 +551,7 @@ class Franchises extends HTMLElement {
   chart() {
     let d = (this.report?.Days || []).slice(-this.range),
       metric = this.metric;
-    const labels = { Stars: 'Stars', Orders: 'Оплаты', New: 'Клиенты', Trials: 'Пробные' };
+    const labels = { RUB: 'Продажи, коп.', Orders: 'Оплаты', New: 'Клиенты', Trials: 'Пробные' };
     const max = Math.max(0, ...d.map((v) => v[metric]));
     const sum = (k) => d.reduce((s, v) => s + v[k], 0);
     return (
@@ -565,7 +565,7 @@ class Franchises extends HTMLElement {
         ['Новые клиенты', sum('New')],
         ['Пробные', sum('Trials')],
         ['Оплаты', sum('Orders')],
-        ['Telegram Stars', sum('Stars')],
+        ['Продажи, ₽', sum('RUB') / 100],
       ]) +
       card(
         row(
@@ -737,7 +737,7 @@ class Franchises extends HTMLElement {
         columns(
           field('Устройства', k + '.Devices', p.Devices, 'number'),
           field('Трафик в ГБ · 0 без лимита', k + '.GB', p.GB, 'number'),
-          i !== -1 ? field('Цена в Stars', k + '.Stars', p.Stars, 'number') : '',
+          i !== -1 ? field('Цена на сайте в копейках', k + '.Kopecks', p.Kopecks || 0, 'number') : '',
         ),
         this.squads(p, k, 'Squads', 'Основная подписка'),
         this.squads(p, k, 'Extra', 'Белые списки · отдельный ключ по желанию'),
@@ -766,17 +766,17 @@ class Franchises extends HTMLElement {
     return (
       card(
         heading(
-          'Telegram Stars',
-          'Оплата цифровой подписки внутри Telegram. Бот выставляет счёт в XTR. Выдача происходит после сверки с Telegram.',
+          'Оплата на сайте',
+          'Платные тарифы доступны по персональной ссылке через включённые кассы.',
         ),
-        row(badge('XTR'), btn('Изменить цены', 'tab:3')),
+        row(badge('RUB'), btn('Изменить цены', 'tab:3')),
       ) +
       card(
-        heading('Последние заказы', 'До 50 записей. Суммы в Stars и пробный доступ учитываются отдельно.'),
+        heading('Последние заказы', 'До 50 записей.'),
         map(
           this.report?.Orders,
           (o) =>
-            `<div class="stack fr-line">${row(heading(o.Plan + ' · ' + (o.Currency === 'TRIAL' ? 'Пробный' : fmt(o.Amount) + ' ★'), date(o.At) + ' · Telegram ' + o.Chat), badge(status[o.Status] || o.Status, o.Status === 'delivered'))}<small>${esc(o.ID)} ${esc(o.Detail)}</small></div>`,
+            `<div class="stack fr-line">${row(heading(o.Plan + ' · ' + (o.Currency === 'TRIAL' ? 'Пробный' : o.Currency === 'RUB' ? fmt(o.Amount/100) + ' ₽' : fmt(o.Amount) + ' ★'), date(o.At) + ' · Telegram ' + o.Chat), badge(status[o.Status] || o.Status, o.Status === 'delivered'))}<small>${esc(o.ID)} ${esc(o.Detail)}</small></div>`,
         ) || '<p>Заказов ещё нет.</p>',
       )
     );

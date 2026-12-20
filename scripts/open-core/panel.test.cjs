@@ -121,22 +121,90 @@ test('slow SSH login polls only the start ticket, never resubmits credentials', 
     },
   };
   const initial = { status: 'connecting', stage: 'login', ticket };
-  const res = await waitForLogin(api, '/nodes/install/', initial, (s) => steps.push(s), () => true, async () => {});
+  const res = await waitForLogin(
+    api,
+    '/nodes/install/',
+    initial,
+    (s) => steps.push(s),
+    () => true,
+    async () => {},
+  );
   assert.equal(res.recipe_id, 'recipe');
   assert.deepEqual(steps, ['login', 'login', 'check']);
   assert.equal(await waitForLogin(api, '', res), res);
-  assert.equal(await waitForLogin(api, '', initial, () => {}, () => false), null);
+  assert.equal(
+    await waitForLogin(
+      api,
+      '',
+      initial,
+      () => {},
+      () => false,
+    ),
+    null,
+  );
   assert.equal(calls, 3);
 });
 
 test('SSH authentication refusal is terminal even during a background check', async () => {
   const { waitForLogin } = require('../../web/admin/components/new/operations/wizard.cjs');
   let calls = 0;
-  const api = { post: async () => {
-    calls++;
-    throw Object.assign(Error('rejected'), { status: 422 });
-  } };
-  await assert.rejects(waitForLogin(api, '', { status: 'connecting', ticket: 'ticket' },
-    () => {}, () => true, async () => {}), /rejected/);
+  const api = {
+    post: async () => {
+      calls++;
+      throw Object.assign(Error('rejected'), { status: 422 });
+    },
+  };
+  await assert.rejects(
+    waitForLogin(
+      api,
+      '',
+      { status: 'connecting', ticket: 'ticket' },
+      () => {},
+      () => true,
+      async () => {},
+    ),
+    /rejected/,
+  );
   assert.equal(calls, 1);
+});
+
+test('bot runner ignores Remnawave, CDN and firewall values from previous wizard steps', () => {
+  const request = installation(
+    {
+      name: 'Bots',
+      ip: '192.0.2.9',
+      ssh_user: 'root',
+      ssh_port: '22',
+      ssh_auth_mode: 'password',
+      ssh_password: 'example',
+      remnawave_attach_mode: 'bot_runner',
+      connection_id: 'old',
+      config_profile_uuid: 'profile',
+      node_port: '3000',
+      publish_inkdown: true,
+      relay_target_id: 'relay',
+      setup_ufw: true,
+      cdn: true,
+      use_domain: true,
+      cert_mode: 'auto_issue',
+    },
+    'ignored.example.net',
+    'example-pin',
+    ['inbound'],
+  );
+  assert.equal(request.connection_id, '');
+  assert.equal(request.domain, '');
+  assert.equal(request.cert_mode, 'none');
+  assert.equal(request.dns_mode, 'manual');
+  for (const key of [
+    'node_port',
+    'active_inbounds',
+    'yandex_cdn',
+    'relay_target_id',
+    'setup_ufw',
+    'publish_inkdown',
+    'config_profile_uuid',
+  ]) {
+    assert.equal(request[key], undefined, key);
+  }
 });

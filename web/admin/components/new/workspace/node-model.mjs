@@ -202,7 +202,7 @@ export function nodeRow(row, canViewFlows, lang = 'ru') {
     supplied ||
     code.toUpperCase() ||
     (lang === 'ru' ? 'Страна неизвестна' : 'Unknown country');
-  const role = isRelay
+  const role = row.node_type === 'bot_runner' ? (lang === 'en' ? 'Bots only' : 'Только боты') : isRelay
     ? 'Ретранслятор'
     : roles.join(' / ') ||
       (standby ? 'Резерв' : roleNames[row.node_type] || (routed ? 'В трафике' : 'Не назначена'));

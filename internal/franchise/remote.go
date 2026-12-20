@@ -92,6 +92,7 @@ func (r remote) catalog(ctx context.Context) (Catalog, error) {
 }
 
 type account struct {
+	UserTraffic                                                     *struct{ UsedTrafficBytes int64 }
 	ID, TelegramID, TrafficLimitBytes                               int64
 	Username, ShortUUID, SubscriptionURL, ExternalSquadUUID, Status string
 	ActiveInternalSquads                                            []Option

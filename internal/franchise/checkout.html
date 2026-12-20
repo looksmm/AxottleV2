@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow,noarchive"><title>{{.Name}} · Оплата подписки</title>
+<link rel="stylesheet" href="/assets/franchise/horizon.css"><script defer src="/assets/franchise/horizon.js"></script>
+</head>
+<body data-theme="{{.Theme}}" data-accent="{{.Accent}}">
+<div class="scenery"><canvas id="sky" aria-hidden="true"></canvas></div>
+<div class="wrap"><header><div class="brand">{{if .Logo}}<img class="logo" src="{{.Logo}}" alt="">{{end}}<span>{{.Name}}</span></div><div class="tools"><a class="help bell pay-help" href="{{.Support}}" rel="noreferrer">Поддержка</a></div></header>
+<main class="pay cloudCard">
+{{define "details"}}
+<div class="term">
+<div class="row"><strong>{{.Name}}</strong><b>{{.Price}}</b></div>
+{{if .Description}}<p class="description">{{.Description}}</p>{{end}}
+<small class="terms">{{.Days}} дн. · Устройств до {{.Devices}} · {{if .GB}}{{.GB}} ГБ{{else}}Без лимита трафика{{end}}{{if .Extra}} · Второй ключ{{if .ExtraGB}} до {{.ExtraGB}} ГБ{{end}}{{end}}</small>
+</div>
+{{end}}
+{{if eq .State "entry"}}
+<h1>Оплата подписки</h1><p id="message">Проверяем ссылку…</p>
+<noscript>Для открытия ссылки включите JavaScript.</noscript>
+<form id="payment-entry" method="post" action="/shop"><input type="hidden" name="action" value="open"><input type="hidden" name="code"></form>
+{{else if .Payment}}
+<h1>Счёт готов</h1>{{if .Selected}}{{template "details" .Selected}}{{end}}
+<div class="row"><span>К оплате</span><strong class="total">{{.Price}}</strong></div>
+<a class="primary" rel="noreferrer" href="{{.Payment}}">Перейти к оплате</a><p>После подтверждения подписка придёт в Telegram.</p>
+{{else if eq .State "quote"}}
+<h1>Подтвердите оплату</h1>{{template "details" .Selected}}
+<div class="row"><span>{{.Method}}</span><strong class="total">{{.Price}}</strong></div>
+<form method="post" action="/shop"><input type="hidden" name="provider" value="{{.Provider}}"><input type="hidden" name="amount" value="{{.Amount}}"><input type="hidden" name="plan" value="{{.Plan}}"><input type="hidden" name="code" value="{{.Code}}"><input type="hidden" name="promo" value="{{.Promo}}"><button class="primary" name="action" value="invoice">Выставить счёт</button><button class="minor" name="action" value="open">Изменить выбор</button></form>
+{{else if eq .State "invalid"}}<h1>Ссылка недоступна</h1><p role="alert">{{.Error}}</p>
+{{else if .State}}<h1>Заказ уже принят</h1><p>Сверьте статус в боте. Повторно оплачивать заказ не нужно.</p>
+{{else}}
+<h1>Оплата подписки</h1>{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/shop" autocomplete="off">
+<input type="hidden" name="code" value="{{.Code}}">
+{{if eq (len .Plans) 1}}{{$p:=index .Plans 0}}{{template "details" $p}}<input type="hidden" name="plan" value="{{$p.ID}}">
+{{else}}<fieldset><legend>Тариф</legend>{{range $i, $p := .Plans}}<label class="offer"><input type="radio" name="plan" value="{{.ID}}" {{if or (eq $.Plan .ID) (and (not $.Plan) (not $i))}}checked{{end}} required>{{template "details" .}}</label>{{end}}</fieldset>{{end}}
+<label>Способ оплаты<select name="provider">{{range .Methods}}<option value="{{.ID}}" {{if eq $.Provider .ID}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>
+{{if .Promos}}<details {{if .Promo}}open{{end}}><summary>Есть промокод</summary><input type="text" name="promo" value="{{.Promo}}" maxlength="32" aria-label="Промокод"></details>{{end}}
+<button class="primary" name="action" value="quote">Продолжить</button>
+</form>
+{{end}}</main></div></body></html>

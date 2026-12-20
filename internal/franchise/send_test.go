@@ -57,7 +57,7 @@ func checkMenus(t *testing.T, s Service, x Record, node, otherID string) {
 	must(err)
 	const banner = "https://example.org/main.jpg"
 	const second = "https://example.org/about.jpg"
-	home := Screen{Text: "Home", Image: banner, Buttons: []Button{{Label: "Купить", Action: "buy"}}}
+	home := Screen{Text: "Home", Image: banner, Buttons: []Button{{Label: "Поддержка", Action: "support"}}}
 	screens := map[string]Screen{"active": home, "new": home, "about": {Text: "About", Image: second}}
 	save := func() {
 		exec(`UPDATE franchise_services SET live=jsonb_set(live,'{Screens}',$2::jsonb) WHERE id=$1`, x.ID, Encode(screens))
@@ -112,7 +112,7 @@ func checkMenus(t *testing.T, s Service, x Record, node, otherID string) {
 		must(s.Event(ctx, x.Project, node, "owner", botpoll.Request{ID: x.ID, Epoch: x.Published, Update: Encode(v)}))
 	}
 	act(100, "", false)
-	if b := check("sendPhoto")[0]; b["photo"] != banner || !strings.Contains(string(Encode(b)), "5134483443584861960") {
+	if b := check("sendPhoto")[0]; b["photo"] != banner || !strings.Contains(string(Encode(b)), "5134642413209390485") {
 		t.Fatal(b)
 	}
 	must(s.Init(ctx))

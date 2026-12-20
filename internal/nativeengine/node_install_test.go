@@ -157,12 +157,14 @@ func TestInstallSSHKeyMismatch(t *testing.T) {
 }
 
 func TestNodeInstallPostgres(t *testing.T) {
+	t.Run("bot_runner", func(t *testing.T) { checkNodeInstall(t, "bot_runner") })
 	t.Run("relay", func(t *testing.T) { checkNodeInstall(t, "relay") })
 	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, "immediate") })
 	t.Run("standby", func(t *testing.T) { checkNodeInstall(t, "standby") })
 	t.Run("attach", func(t *testing.T) { checkNodeInstall(t, "attach") })
 }
 func checkNodeInstall(t *testing.T, mode string) {
+	bots := mode == "bot_runner"
 	standby, attach, relay := mode == "standby", mode == "attach", mode == "relay"
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("node_install_recipes node_install_steps node_domains node_current_status remnawave_connections agent_enrollment_tokens admins admin_projects admin_totp sessions") {
@@ -180,8 +182,8 @@ func checkNodeInstall(t *testing.T, mode string) {
  CREATE TRIGGER primary_setup_domain AFTER INSERT ON nodes FOR EACH ROW EXECUTE FUNCTION init_install_domain();`)
 	var created atomic.Int32
 	rw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if relay {
-			t.Error("relay installation contacted Remnawave")
+		if relay || bots {
+			t.Error("agent only installation contacted Remnawave")
 			w.WriteHeader(403)
 			return
 		}
@@ -322,23 +324,36 @@ func checkNodeInstall(t *testing.T, mode string) {
 			t.Fatal("missing relay target")
 		}
 	}
-	if !attach && !standby && !relay {
+	if bots {
+		q.Mode, q.Domain, q.Cert, q.Conn, q.Profile, q.Inbounds, q.NodePort = "bot_runner", "", "none", "", "", nil, 0
+		q.Profile = "forbidden"
+		call("POST", base+"start", q, 400)
+		q.Profile = ""
+	}
+	if !attach && !standby && !relay && !bots {
 		q.UFW = true
 		call("POST", base+"start", q, 403)
 		exec(`UPDATE admins SET permissions='["nodes.create","nodes.operate","nodes.edit","nodes.view","remnawave.manage","security.manage"]' WHERE id='admin'`)
 	}
-	if call("POST", base+"dns", q, 200)["dns_ready"] != true {
-		t.Fatal("dns")
-	}
-	if !attach {
-		addrs = []string{"1.2.3.5"}
-		call("POST", base+"start", q, 422)
-		addrs = []string{"1.2.3.4"}
+	if !bots {
+		if call("POST", base+"dns", q, 200)["dns_ready"] != true {
+			t.Fatal("dns")
+		}
+		if !attach {
+			addrs = []string{"1.2.3.5"}
+			call("POST", base+"start", q, 422)
+			addrs = []string{"1.2.3.4"}
+		}
 	}
 	q.Conn = "other"
-	call("POST", base+"start", q, 422)
-	q.Conn = "c"
-	call("POST", "/api/v1/nodes", q, 409)
+	if bots {
+		call("POST", base+"start", q, 400)
+		q.Conn = ""
+	} else {
+		call("POST", base+"start", q, 422)
+		q.Conn = "c"
+		call("POST", "/api/v1/nodes", q, 409)
+	}
 	if calls.Load() != 0 {
 		t.Fatal("unexpected SSH login")
 	}
@@ -424,6 +439,9 @@ func checkNodeInstall(t *testing.T, mode string) {
 	}
 	call("POST", "/agent/v1/heartbeat", map[string]string{"version": "test"}, 200)
 	tasks := []string{"cert.issue", "remnanode.install"}
+	if bots {
+		tasks = nil
+	}
 	if relay {
 		tasks = []string{"relay.apply"}
 	}
@@ -546,6 +564,22 @@ func checkNodeInstall(t *testing.T, mode string) {
 		}
 	}
 	waitRecipe(start["recipe_id"])
+	if bots {
+		var ok bool
+		if err := db.QueryRow(`select node_type='bot_runner' and runtime_mode='telegram' and connection_id IS NULL and remnawave_node_id IS NULL and status='active' and management_mode='axottle_managed' and NOT EXISTS(select 1 from agent_tasks where node_id=n.id) from nodes n where id=$1`, node).Scan(&ok); err != nil || !ok {
+			t.Fatal("bot runner was not ready or queued an unexpected task", err)
+		}
+		if _, err := db.Exec(`INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by) VALUES ('foreign',$1,'warp.install','{}','pending','legacy')`, node); err != nil {
+			t.Fatal(err)
+		}
+		if task, err := agent.leaseNextTask(t.Context(), AgentIdentity{ID: registeredID, NodeID: node, Role: "node"}, ""); err != nil || task != nil {
+			t.Fatal("bot runner received a VPN task", err)
+		}
+		if err := db.QueryRow("SELECT status='failed' FROM agent_tasks WHERE id='foreign'").Scan(&ok); err != nil || !ok {
+			t.Fatal("task should fail closed", err)
+		}
+		return
+	}
 	if relay {
 		if item := call("POST", base+"relay-status", map[string]string{"node_id": node}, 200); item["state"] != "verified" || item["target_id"] != "bridge" {
 			t.Fatal(item)

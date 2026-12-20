@@ -8,5 +8,7 @@ import { createEditorRoute } from './route';
 
 export const PanelEditor = createEditorRoute({ React, Button, Modal: Dialog, Input }) as React.ComponentType<{
   tag: string;
+  hasChanges?: boolean;
+  children?: React.ReactNode;
   project: string;
 }>;

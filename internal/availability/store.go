@@ -16,7 +16,7 @@ const schema = `CREATE TABLE IF NOT EXISTS axottle_path_history(
 );
 CREATE INDEX IF NOT EXISTS axottle_path_age ON axottle_path_history(ts)`
 
-const managed = ` n.status='active' AND n.management_mode='axottle_managed' `
+const managed = ` n.node_type<>'bot_runner' AND n.status='active' AND n.management_mode='axottle_managed' `
 
 // null denotes a regular website. An unverified or detached relay gets an
 // empty object so it cannot silently fall back to probing a website on 443.

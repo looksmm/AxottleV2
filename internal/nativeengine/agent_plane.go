@@ -715,6 +715,14 @@ func validateTaskSize(id, kind string, payload json.RawMessage) error {
 	return nil
 }
 
+func botHostTask(kind string) bool {
+	switch kind {
+	case "capabilities.recheck", "metrics.collect_now", "netaddr.inventory", "security.check", "security_services.detect", "security_services.install", "ufw.status", "ufw.preview", "ufw.apply_rule", "ufw.management.inspect", "ufw.management.apply", "crowdsec.status", "scanner_guard.status", "smtp_policy.apply", "egress_guard.status", "egress_guard.apply", "conntrack.snapshot", "abuse.log_excerpt", "security.apply", "logs.tail", "service.status", "systemd.inspect", "systemd.journal", "performance.check":
+		return true
+	}
+	return false
+}
+
 func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pollID string) (*leasedTaskEnvelope, error) {
 	// Only replay a lost response to the same poll of the enrolled agent.
 	// The secret and the poll binding expire with the live setup job.
@@ -770,6 +778,24 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		return nil, err
 	}
 
+	// Bot polling runs on a separate lease. Never deliver a queued VPN or
+	// web-server task to a dedicated bot node, even from a legacy client.
+	if ident.Role == "node" && !botHostTask(kind) {
+		var botOnly bool
+		if err := tx.QueryRowContext(ctx, "SELECT node_type='bot_runner' FROM nodes WHERE id=$1", ident.NodeID).Scan(&botOnly); err != nil {
+			return nil, err
+		}
+		if botOnly {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',agent_id=$2,finished_at=now(),updated_at=now(),lease_expires_at=NULL,error_message='Для ноды «Только боты» эта задача недоступна.' WHERE id=$1`, id, ident.ID); err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			p.notifyTaskDone(id)
+			return nil, nil
+		}
+	}
 	var resume bool
 	if kind == "remnanode.install" {
 		if key, ok := p.installKeys.Load(id); ok {

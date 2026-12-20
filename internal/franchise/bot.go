@@ -239,11 +239,14 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	var used, active bool
 	var expires sql.NullTime
-	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND currency IN ('TRIAL','XTR') AND status<>'pending'),coalesce(max(expires)>now(),false),max(expires) FROM franchise_access WHERE service=$1 AND chat=$2 AND slot='main'`, id, chat).Scan(&used, &active, &expires); e != nil {
+	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND (currency='TRIAL' OR currency='XTR' AND status<>'pending' OR currency='RUB' AND paid IS NOT NULL)),coalesce(max(expires)>now(),false),max(expires) FROM franchise_access WHERE service=$1 AND chat=$2 AND slot='main'`, id, chat).Scan(&used, &active, &expires); e != nil {
 		return reply{}, e
 	}
 	fallback := func(t string) reply {
 		return keyboard(message(chat, t), [][]obj{{c.key("Назад", "home")}})
+	}
+	if action == "partner" {
+		return partnerReport(ctx, tx, id, chat, c)
 	}
 	if action == "trial" {
 		if used || c.Trial == nil {
@@ -265,30 +268,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		refURL := fmt.Sprintf("https://t.me/%s?start=ref_%d", username, chat)
 		return keyboard(message(chat, "Ваша ссылка для приглашения\n"+refURL), [][]obj{{c.url("Поделиться с другом", "share", "https://t.me/share/url?url="+url.QueryEscape(refURL))}, {c.key("Назад", "home")}}), nil
 	}
-	if action == "buy" {
-		var rows [][]obj
-		for _, p := range c.Plans {
-			rows = append(rows, []obj{c.key(fmt.Sprintf("%s · %d дн. · %d ★", p.Name, p.Days, p.Stars), "plan:"+hash(string(Encode(p)))[:16])})
-		}
-		if len(rows) == 0 {
-			return fallback("Сейчас нет доступных тарифов."), nil
-		}
-		return keyboard(message(chat, "Выберите тариф"), append(rows, []obj{c.key("Назад", "home")})), nil
-	}
-	if strings.HasPrefix(action, "plan:") {
-		for _, p := range c.Plans {
-			if action != "plan:"+hash(string(Encode(p)))[:16] {
-				continue
-			}
-			var repeat bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND currency='XTR' AND status='pending' AND plan=$3::jsonb AND created_at>now()-interval '3 seconds')`, id, chat, Encode(p)).Scan(&repeat); err != nil || repeat {
-				return reply{}, err
-			}
-			order := uid()
-			_, e = tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status) VALUES($1,$2,$3,$4,$5,'XTR','pending')`, order, id, chat, Encode(p), p.Stars)
-			return reply{Chat: chat, Invoice: obj{"title": p.Name, "description": fmt.Sprintf("%s · %d дн. · до %d устройств", c.Name, p.Days, p.Devices), "payload": order, "currency": "XTR", "prices": []obj{{"label": p.Name, "amount": p.Stars}}}}, e
-		}
-		return fallback("Тариф изменился. Откройте покупку заново."), nil
+	// Old inline keyboards now refresh the menu and cannot create an invoice.
+	if action == "buy" || strings.HasPrefix(action, "plan:") {
+		action = "home"
 	}
 	state := "new"
 	if active {
@@ -315,7 +297,7 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	var rows [][]obj
 	for _, b := range screen.Buttons {
-		if b.Action == "trial" && (used || c.Trial == nil) || b.Action == "buy" && len(c.Plans) == 0 || b.Action == "account" && !expires.Valid {
+		if b.Action == "trial" && (used || c.Trial == nil) || b.Action == "buy" && !c.offersWeb() || b.Action == "account" && !expires.Valid {
 			continue
 		}
 		button := c.decorate(obj{"text": b.Label, "callback_data": b.Action}, b.Action, b.Icon)
@@ -332,12 +314,15 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		if expires.Valid {
 			rows = append(rows, []obj{c.key("Моя подписка", "account")})
 		}
-		if len(c.Plans) > 0 {
+		if c.offersWeb() {
 			rows = append(rows, []obj{c.key("Купить подписку", "buy")})
 		}
 		rows = append(rows, []obj{c.key("Поддержка", "support")})
 	}
-	return keyboard(msg, rows), nil
+	if partnerID(c.Business.Partner) == chat {
+		rows = append(rows, []obj{c.key("Кабинет партнёра", "partner")})
+	}
+	return keyboard(msg, s.paymentButtons(ctx, tx, id, chat, c, rows)), nil
 }
 func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c Config) (reply, error) {
 	r, e := s.remna(ctx, pid, c.Connection)
@@ -371,8 +356,9 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 	}
 	msg := message(chat, text)
 
-	if len(c.Plans) > 0 {
-		rows = append(rows, []obj{c.key("Управление подпиской", "buy")})
+	if c.offersWeb() {
+		rows = append(rows, []obj{c.key("Продлить подписку", "buy")})
+		rows = s.paymentButtons(ctx, s.DB, id, chat, c, rows)
 	}
 	return keyboard(msg, append(rows, []obj{c.key("Назад", "home")})), nil
 }

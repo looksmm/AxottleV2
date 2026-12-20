@@ -94,12 +94,7 @@ func (s Service) remember(ctx context.Context, id, source string, p photoSize) {
 
 func (r reply) request(cached photoSize) (string, obj) {
 	body := obj{"chat_id": r.Chat}
-	if r.Invoice != nil {
-		for k, v := range r.Invoice {
-			body[k] = v
-		}
-		return "sendInvoice", body
-	}
+
 	if len(r.Rows) > 0 {
 		body["reply_markup"] = obj{"inline_keyboard": r.Rows}
 	}
@@ -132,6 +127,9 @@ func (r reply) request(cached photoSize) (string, obj) {
 }
 
 func (s Service) send(ctx context.Context, id, token string, r reply) error {
+	if r.Invoice != nil {
+		return nil
+	} // Never dispatch legacy queued Stars invoices.
 	item, _ := lanes.LoadOrStore(id, &sendingLane{})
 	lane := item.(*sendingLane)
 	lane.mu.Lock()

@@ -107,7 +107,7 @@ function action(item) {
   if (labels.includes('Статус сети') || labels.includes('Network status')) return 'network';
   return '';
 }
-function account(cfg, response, url, previewOS) {
+function account(cfg, response, url, previewOS, partner) {
   const preview = previewOS !== undefined;
   const { user } = response;
   const raw = cfg.platforms;
@@ -163,7 +163,8 @@ function account(cfg, response, url, previewOS) {
   const qr = () =>
     `<div class="qr" role="img" aria-label="QR-код подписки">${widgets.qr(url, { border: 4, ecc: 'M', blackColor: '#142d50' })}</div>`;
   const traffic = () => {
-    if (user.trafficUsed == null || user.trafficLimit == null) return '';
+    if (user.trafficLimit == null) return '';
+    if (user.trafficUsed == null) return `<div class="stat row"><small>${ico('traffic')}Трафик</small><b>${html(user.trafficLimit)}</b></div>`;
     const used = Number(user.trafficUsedBytes),
       limit = Number(user.trafficLimitBytes);
     const pct = Number.isFinite(used) && limit > 0 ? Math.max(0, Math.min(100, (100 * used) / limit)) : null;
@@ -215,7 +216,7 @@ function account(cfg, response, url, previewOS) {
   function summary() {
     const feature = (role) => https(buttons().find((b) => action(b) === role)?.link);
     const network = feature('network'),
-      renew = feature('renew');
+      renew = partner?.Proof ? '#renew' : feature('renew');
     el('header .network')?.remove();
     el('header .help')?.remove();
     el('.tools').insertAdjacentHTML(
@@ -231,6 +232,8 @@ function account(cfg, response, url, previewOS) {
     const details =
       traffic() +
       deviceRows() +
+      (partner?.Devices > 0 ? `<div class="stat row"><small>${ico('phone')}Устройств по тарифу</small><b>${Number(partner.Devices)}</b></div>` : '') +
+      (partner?.Bot ? `<div class="stat">${external('https://t.me/'+encodeURIComponent(partner.Bot), 'Открыть бота'+ico('arrow'),'link')}</div>` : '') +
       (remaining || renew
         ? `<div class="stat row"><small>${remaining}</small>${external(renew, 'Продлить' + ico('arrow'), 'link')}</div>`
         : '');
@@ -355,6 +358,15 @@ function account(cfg, response, url, previewOS) {
       e.preventDefault();
       show('Предпросмотр', '<p>В предпросмотре переходы и копирование отключены.</p>');
       return;
+    }
+    if (partner?.Proof && target.getAttribute("href")==="#renew") {
+      e.preventDefault();
+      const f=document.createElement('form');
+      f.method="post"; f.action="/shop";
+      for (const [name,value] of Object.entries({action:"renew",proof:partner.Proof})){
+        const field=document.createElement('input'); field.type='hidden';field.name=name;field.value=value;f.append(field);
+      }
+      document.body.append(f);f.submit();return;
     }
     if (!act) return;
     if (act === 'close') {
