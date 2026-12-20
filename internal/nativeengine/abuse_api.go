@@ -92,11 +92,13 @@ func (a *APIPlane) handleAbuseRuntime(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"now": time.Now().UTC(), "at": run.At, "revision": run.Revision, "nodes": out, "telegram_ready": telegram})
 }
 
-const caseData = `jsonb_build_object('id',i.id,'status',i.status,'severity',i.severity,'user_uuid',coalesce(i.user_uuid,''),'user_username',i.user_username,
+// The list view does not read the potentially large action and note histories.
+const caseFields = `'id',i.id,'status',i.status,'severity',i.severity,'user_uuid',coalesce(i.user_uuid,''),'user_username',i.user_username,
  'node_id',coalesce(i.node_id,''),'node_name',coalesce((SELECT name FROM nodes WHERE id=i.node_id),''),'connection_unit_id',coalesce(i.connection_unit_id,''),
  'title',i.title,'summary',i.summary,'trigger_type',i.trigger_type,'detected_by',i.detected_by,
- 'evidence',i.evidence_json,'suggested_actions',i.suggested_actions_json,'executed_actions',i.executed_actions_json,'notes',i.notes_json,
- 'closed_reason',i.closed_reason,'closed_by',i.closed_by,'opened_at',i.opened_at,'resolved_at',i.resolved_at,'updated_at',i.updated_at)`
+ 'evidence',i.evidence_json,'closed_reason',i.closed_reason,'closed_by',i.closed_by,'opened_at',i.opened_at,'resolved_at',i.resolved_at,'updated_at',i.updated_at`
+const caseData = `jsonb_build_object(` + caseFields + `,
+ 'suggested_actions',i.suggested_actions_json,'executed_actions',i.executed_actions_json,'notes',i.notes_json)`
 
 func (a *APIPlane) handleGetAbuseIncident(w http.ResponseWriter, r *http.Request, id string) {
 	op, pid, ok := a.abuseProject(w, r)
@@ -126,22 +128,29 @@ func (a *APIPlane) abuseList(w http.ResponseWriter, r *http.Request, signals boo
 	if !ok {
 		return
 	}
-	node := r.URL.Query().Get("node_id")
+	params := r.URL.Query()
+	compact := params.Get("view") == "items"
+	node := params.Get("node_id")
 	if node == "" {
-		node = r.URL.Query().Get("node")
+		node = params.Get("node")
 	}
 	args := []any{pid, op.GlobalProjects || op.IsBootstrapSuperuser, node}
 	name := "incidents"
-	query := `SELECT ` + caseData + `,count(*) over() FROM abuse_incidents i WHERE ` + abuseScope + ` AND ($3='' OR i.node_id=$3)
- AND ($4 IN ('','all') OR i.status=$4) ORDER BY (i.status='open') DESC,i.opened_at DESC LIMIT 100`
+	var query string
 	if signals {
 		name = "signals"
 		query = `SELECT jsonb_build_object('id',i.id,'detected_at',i.detected_at,'source',i.source,'node_id',coalesce(i.node_id,''),
   'node_name',coalesce((SELECT name FROM nodes WHERE id=i.node_id),''),'user_username',i.user_username,'signal_type',i.signal_type,'severity',i.severity,'metric',i.metric_json,'threshold',i.threshold_json,
   'incident_id',coalesce(i.incident_id,'')),count(*) OVER() FROM abuse_signals i WHERE ` + abuseScope + ` AND ($3='' OR i.node_id=$3)
-  ORDER BY detected_at DESC LIMIT 100`
+  ORDER BY i.detected_at DESC,i.id DESC LIMIT 100`
 	} else {
-		args = append(args, r.URL.Query().Get("status"))
+		data := caseData
+		if compact {
+			data = `jsonb_build_object(` + caseFields + `)`
+		}
+		query = `SELECT ` + data + `,count(*) over() FROM abuse_incidents i WHERE ` + abuseScope + ` AND ($3='' OR i.node_id=$3)
+ AND ($4 IN ('','all') OR i.status=$4) ORDER BY (i.status='open') DESC,i.opened_at DESC,i.id DESC LIMIT 100`
+		args = append(args, params.Get("status"))
 	}
 	rows, err := a.db.QueryContext(r.Context(), query, args...)
 	if err != nil {
@@ -163,7 +172,13 @@ func (a *APIPlane) abuseList(w http.ResponseWriter, r *http.Request, signals boo
 		storageFailure(w)
 		return
 	}
-	writeJSON(w, 200, map[string]any{name: list, "items": list, "total": total, "can_manage": op.Can("abuse.manage")})
+	response := map[string]any{"items": list, "total": total, "can_manage": op.Can("abuse.manage")}
+	if compact {
+		response["project"] = pid
+	} else {
+		response[name] = list
+	}
+	writeJSON(w, 200, response)
 }
 func (a *APIPlane) handleCloseAbuseIncident(w http.ResponseWriter, r *http.Request, id string) {
 	op, pid, ok := a.abuseProject(w, r)

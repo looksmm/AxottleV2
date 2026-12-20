@@ -2,6 +2,7 @@
 const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const { protectionScenarios } = require('./protection-scenarios.cjs');
+const { eventScenarios } = require('./event-scenarios.cjs');
 const { securityScenarios } = require('./security-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
 const base = process.argv[2];
@@ -301,6 +302,7 @@ const fixtures = {
       merchantPosts = [];
     const nodes = nodeScenarios(page, fixtures, node);
     const protectionChecks = protectionScenarios(page, fixtures, traffic);
+    const eventChecks = eventScenarios(page, fixtures);
     const securityChecks = securityScenarios(page, fixtures);
     page.on('pageerror', (e) => {
       errors.push(e.message);
@@ -406,6 +408,7 @@ const fixtures = {
         return r.fulfill({ json: { project: 'p', accepted: true } });
       }
       if (k === '/api/v1/panel/traffic') return r.fulfill({ json: protectionChecks.traffic() });
+      if (k === '/api/v1/abuse/incidents/case-1/close') return eventChecks.close(r);
       if (k === '/api/v1/security/recovery') return protectionChecks.save(r);
       if (k === '/api/v1/security/readiness' && r.request().method() === 'POST') return protectionChecks.inspect(r);
       if (k === '/api/v1/security/schedule') return securityChecks.save(r);
@@ -993,6 +996,7 @@ const fixtures = {
           if (label === 'sessions') await page.locator(selector).scrollIntoViewIfNeeded();
           await nodes.checkLayout(label, selector, width);
           await securityChecks.checkLayout(label, width);
+          await eventChecks.layout(label, selector, width);
           await protectionChecks.layout(label, selector, width);
           await capture('design-' + label + '-' + width);
           assert.deepEqual(defects, [], label + ' at ' + width);
@@ -1142,6 +1146,8 @@ const fixtures = {
           await nodes.checkSecurity(checkWidths);
           await securityChecks.checkRecovery(navigate, checkWidths);
           await protectionChecks.checkRepair(navigate, checkWidths);
+          eventChecks.prepare();
+          await navigate();
           for (const [tab, name] of [
             ['server', 'Сервер и SSH'],
             ['traffic', 'Трафик панели'],
@@ -1152,9 +1158,10 @@ const fixtures = {
             ['infra', 'Инфраструктура'],
             ['policy', 'Настройки'],
           ]) {
-            await page.getByRole('tab', { name, exact: true }).click();
+            await page.getByRole('tab', { name, exact: !['egress', 'cases'].includes(tab) }).click();
             await page.waitForURL(new RegExp('tab=' + tab));
             await checkWidths('security-' + tab);
+            await eventChecks.check(tab, checkWidths, navigate);
             if (tab === 'traffic') await protectionChecks.checkTraffic(navigate, checkWidths);
             if (tab === 'readiness') await protectionChecks.checkReadiness(checkWidths);
             if (tab === 'server') await securityChecks.checkPausedServer(navigate, checkWidths);

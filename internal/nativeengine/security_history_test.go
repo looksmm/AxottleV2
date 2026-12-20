@@ -171,6 +171,12 @@ func TestSecurityHistoryScopePostgres(t *testing.T) {
 	f.exec(`UPDATE admins SET permissions='["abuse.view"]'`)
 	if got := get("overview"); strings.Contains(got, `"nodes"`) || strings.Contains(got, `"last_report"`) || strings.Contains(got, `"schedule"`) {
 		t.Fatalf("abuse-only user received node details: %s", got)
+	} else if !strings.Contains(got, `"can_manage_incidents":false`) {
+		t.Fatal("read-only access was not explicit")
+	}
+	f.exec(`UPDATE admins SET permissions='["abuse.manage"]'`)
+	if got := get("overview"); !strings.Contains(got, `"can_manage_incidents":true`) || strings.Contains(got, `"nodes"`) {
+		t.Fatalf("unexpected incident management scope: %s", got)
 	}
 }
 

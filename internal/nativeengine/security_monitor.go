@@ -68,6 +68,10 @@ func (a *APIPlane) securityPanel(w http.ResponseWriter, r *http.Request) {
 	manage := canCheckSecurity(op)
 	if r.Method == "GET" && r.URL.Path == "/api/v1/security/overview" && (view || abuse) {
 		reply := map[string]any{"project": pid, "can_check": manage, "can_view": view, "abuse": abuse, "now": time.Now().UTC()}
+		if abuse {
+			// A fast overview can revoke a decision before the incident list refreshes.
+			reply["can_manage_incidents"] = op.Can("abuse.manage")
+		}
 		if view {
 			cfg, err := readSchedule(ctx, a.db, pid)
 			if err != nil {
