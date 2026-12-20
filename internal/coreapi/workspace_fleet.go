@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/enrollment"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/enrollment"
 )
 
 // Keep the eligibility predicate identical for the picker and the locked write.

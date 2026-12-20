@@ -11,15 +11,15 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/audit"
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/authhttp"
-	"github.com/looksmm/axottle/internal/coredata"
-	"github.com/looksmm/axottle/internal/db"
-	"github.com/looksmm/axottle/internal/projects"
-	"github.com/looksmm/axottle/internal/secretstore"
-	"github.com/looksmm/axottle/internal/setup"
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/audit"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/authhttp"
+	"github.com/looksmm/AxottleV2/internal/coredata"
+	"github.com/looksmm/AxottleV2/internal/db"
+	"github.com/looksmm/AxottleV2/internal/projects"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/setup"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 type Config struct {

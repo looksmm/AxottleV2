@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 func (s *Server) workspaceKeys(w http.ResponseWriter, r *http.Request) {

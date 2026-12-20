@@ -2,7 +2,7 @@ package horizon
 
 import (
 	"encoding/json"
-	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/AxottleV2/internal/statuspage"
 	"html"
 	"strings"
 )

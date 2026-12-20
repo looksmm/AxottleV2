@@ -12,9 +12,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/coredata"
-	"github.com/looksmm/axottle/internal/db"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/coredata"
+	"github.com/looksmm/AxottleV2/internal/db"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 var restoreDB = regexp.MustCompile("^axottle_source_[0-9a-f]{16}$")

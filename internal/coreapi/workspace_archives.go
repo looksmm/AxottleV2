@@ -21,8 +21,8 @@ import (
 	"filippo.io/age"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/coredata"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/coredata"
 )
 
 var archiveID = regexp.MustCompile(`^[a-f0-9]{32}$`)

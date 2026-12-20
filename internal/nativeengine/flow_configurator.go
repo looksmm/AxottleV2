@@ -6,7 +6,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 func (a *APIPlane) ensureConfiguratorTable(ctx context.Context) error {

@@ -5,8 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/looksmm/axottle/internal/flowtools"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/flowtools"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 	"slices"
 )
 

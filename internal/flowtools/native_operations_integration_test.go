@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 
 	"golang.org/x/crypto/bcrypt"
 )

@@ -8,8 +8,8 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/axottle/internal/flowprobe"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/flowprobe"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 // The timer uses a separate, bounded process. Never bootstrap or migrate the

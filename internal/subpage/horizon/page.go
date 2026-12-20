@@ -16,7 +16,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 
 //go:embed web/*.css web/*.html web/account.js web/franchise.js web/start.js web/public.js web/preview.js web/widgets.bundle.js web/notices.txt

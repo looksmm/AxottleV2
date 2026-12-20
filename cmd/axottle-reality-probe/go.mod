@@ -1,4 +1,4 @@
-module github.com/looksmm/axottle/cmd/axottle-reality-probe
+module github.com/looksmm/AxottleV2/cmd/axottle-reality-probe
 
 go 1.26.12
 

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/httpencoding"
+	"github.com/looksmm/AxottleV2/internal/httpencoding"
 )
 
 // Asset stores only static content. Never cache a project response here.

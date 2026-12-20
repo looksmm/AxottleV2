@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/nativeengine"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 func simplePalette() dcCompileInput {

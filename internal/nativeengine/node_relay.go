@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 // The directory and the card use the same observation. A pending probe

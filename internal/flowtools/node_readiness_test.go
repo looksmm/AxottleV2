@@ -1,8 +1,8 @@
 package flowtools
 
 import (
-	"github.com/looksmm/axottle/internal/nativeengine"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 	"net/http/httptest"
 	"strings"
 	"testing"

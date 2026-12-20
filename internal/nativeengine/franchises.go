@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/botpoll"
-	"github.com/looksmm/axottle/internal/franchise"
+	"github.com/looksmm/AxottleV2/internal/botpoll"
+	"github.com/looksmm/AxottleV2/internal/franchise"
 )
 
 func (a *APIPlane) franchises() franchise.Service {

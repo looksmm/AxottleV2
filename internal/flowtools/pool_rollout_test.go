@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
 func TestPoolPublicationGuards(t *testing.T) {

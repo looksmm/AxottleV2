@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/db"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/db"
 )
 
 // engineOnly leaves the body and headers intact for the paired Engine.

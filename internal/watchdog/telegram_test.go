@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/axottle/internal/telegram"
+	"github.com/looksmm/AxottleV2/internal/telegram"
 )
 
 // Use a disposable installation with packaging/watchdog/install.sql and a fake project.

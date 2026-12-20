@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 )
 
 type cascadeFirewallPlan struct {

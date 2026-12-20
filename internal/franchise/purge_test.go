@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 func TestPurge(t *testing.T) {

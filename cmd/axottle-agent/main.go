@@ -23,7 +23,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 type state struct {

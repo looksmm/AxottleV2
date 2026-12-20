@@ -16,8 +16,8 @@ import (
 
 	"time"
 
-	"github.com/looksmm/axottle/internal/remnabackup"
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/remnabackup"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 var nativeTaskID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)

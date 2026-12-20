@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/db"
+	"github.com/looksmm/AxottleV2/internal/db"
 	"golang.org/x/crypto/bcrypt"
 )
 

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
 func TestAbuseAccessAndActions(t *testing.T) {

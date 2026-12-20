@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 // CDNProbe checks the HTTP part of the path. The larger probe exercises

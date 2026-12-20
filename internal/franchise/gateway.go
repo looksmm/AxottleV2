@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/geoassets"
+	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
 
 const challenge = "/.well-known/axottle-franchise"

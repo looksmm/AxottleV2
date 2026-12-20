@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
 // All data live in an isolated test schema created by the project's engineFixture.

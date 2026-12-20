@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/remnabackup"
+	"github.com/looksmm/AxottleV2/internal/remnabackup"
 )
 
 type nodeUpdateRequest struct {

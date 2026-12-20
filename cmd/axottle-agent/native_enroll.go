@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/version"
 	"golang.org/x/sys/unix"
 )
 

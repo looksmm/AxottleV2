@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/selfsteal"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/selfsteal"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 	"golang.org/x/crypto/acme"
 	"golang.org/x/crypto/acme/autocert"
 )

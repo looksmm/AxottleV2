@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/looksmm/axottle/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/auth"
 )
 
 type workspace struct {

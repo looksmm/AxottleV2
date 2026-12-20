@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/servicestatus"
+	"github.com/looksmm/AxottleV2/internal/servicestatus"
 )
 
 const serviceFile = "/run/axottle-source-health/services.json"

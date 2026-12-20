@@ -13,8 +13,8 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/axottle/internal/telegram"
-	"github.com/looksmm/axottle/internal/watchdog"
+	"github.com/looksmm/AxottleV2/internal/telegram"
+	"github.com/looksmm/AxottleV2/internal/watchdog"
 )
 
 func credential(name string) string {

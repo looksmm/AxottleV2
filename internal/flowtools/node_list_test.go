@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/nativeengine"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 func TestNodeListEvidence(t *testing.T) {

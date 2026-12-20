@@ -11,7 +11,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 )
 
 // Each provider has an independent serial queue. Durable leases protect

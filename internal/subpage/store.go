@@ -11,7 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/looksmm/axottle/internal/remnapage"
+	"github.com/looksmm/AxottleV2/internal/remnapage"
 )
 
 type object = remnapage.Object

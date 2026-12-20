@@ -1,6 +1,6 @@
 package authhttp
 
-import "github.com/looksmm/axottle/internal/auth"
+import "github.com/looksmm/AxottleV2/internal/auth"
 
 // AccountView is shared by the standalone API and module composition. Login
 // secrets and provider-specific identities are deliberately absent.

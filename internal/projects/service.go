@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/looksmm/axottle/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/auth"
 )
 
 var ErrNotFound = errors.New("project not found")

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 func TestCabinetLimits(t *testing.T) {

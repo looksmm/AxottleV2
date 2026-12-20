@@ -17,7 +17,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/looksmm/axottle/packaging/fork"
+	"github.com/looksmm/AxottleV2/packaging/fork"
 )
 
 var sourceLabel = regexp.MustCompile("^source-[0-9a-f]{12}$")

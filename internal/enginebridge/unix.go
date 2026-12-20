@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/looksmm/axottle/internal/applyreceipt"
+	"github.com/looksmm/AxottleV2/internal/applyreceipt"
 )
 
 type lockedListener struct {

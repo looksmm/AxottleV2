@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 // FlowCommands runs only after the native API has resolved the operator,

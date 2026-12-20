@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/looksmm/axottle/internal/bridgecompile"
+	"github.com/looksmm/AxottleV2/internal/bridgecompile"
 )
 
 // Read a migration fixture on stdin so operator secrets need not be command

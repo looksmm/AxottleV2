@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 func TestMerchantScopePostgres(t *testing.T) {

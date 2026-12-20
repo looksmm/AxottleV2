@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
-	"github.com/looksmm/axottle/internal/regionprobe"
-	tg "github.com/looksmm/axottle/internal/telegram"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/regionprobe"
+	tg "github.com/looksmm/AxottleV2/internal/telegram"
 )
 
 var telegramConflict = errors.New("telegram settings changed")

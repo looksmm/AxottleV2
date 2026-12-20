@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/looksmm/axottle/internal/nodediag"
+	"github.com/looksmm/AxottleV2/internal/nodediag"
 	"io"
 	"net"
 	"net/netip"

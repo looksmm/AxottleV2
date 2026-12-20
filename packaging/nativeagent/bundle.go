@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/packaging/fork"
+	"github.com/looksmm/AxottleV2/packaging/fork"
 )
 
 // SSHBundle returns a reader for a verified release. The cache is private to

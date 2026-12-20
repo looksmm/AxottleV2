@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/looksmm/axottle/internal/coreapi"
-	"github.com/looksmm/axottle/internal/coreui"
-	"github.com/looksmm/axottle/internal/enginebridge"
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/coreapi"
+	"github.com/looksmm/AxottleV2/internal/coreui"
+	"github.com/looksmm/AxottleV2/internal/enginebridge"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 func main() {

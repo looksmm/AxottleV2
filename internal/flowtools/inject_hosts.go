@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/looksmm/axottle/internal/geoassets"
+	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"net/http"
 	"net/url"
 	"slices"

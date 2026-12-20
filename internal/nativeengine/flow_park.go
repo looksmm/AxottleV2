@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 func parkWriteFailure(w http.ResponseWriter, err error, duplicate string) {

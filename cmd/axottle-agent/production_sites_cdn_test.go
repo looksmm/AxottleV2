@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/cdnsite"
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/selfsteal"
+	"github.com/looksmm/AxottleV2/internal/cdnsite"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/selfsteal"
 )
 
 func TestCDNSiteInstallSwitchAndRollback(t *testing.T) {

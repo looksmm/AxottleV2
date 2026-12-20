@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/selfsteal"
+	"github.com/looksmm/AxottleV2/internal/selfsteal"
 )
 
 // Requires an isolated Ubuntu container, Nginx with HTTP/2, Python, ACL

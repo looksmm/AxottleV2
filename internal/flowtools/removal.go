@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 // Journal only public resource identifiers and hashes. Never persist remote

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/looksmm/axottle/internal/availability"
-	"github.com/looksmm/axottle/internal/healthpolicy"
-	"github.com/looksmm/axottle/internal/regionprobe"
+	"github.com/looksmm/AxottleV2/internal/availability"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/regionprobe"
 )
 
 type readinessChange struct {

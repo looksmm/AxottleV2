@@ -7,7 +7,7 @@ import (
 
 	"regexp"
 
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 // Canonical JSON keeps settings comparable when verifying cached plans.

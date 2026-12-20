@@ -2,8 +2,8 @@ package main
 
 import (
 	"errors"
-	"github.com/looksmm/axottle/internal/cdnsite"
-	"github.com/looksmm/axottle/internal/selfsteal"
+	"github.com/looksmm/AxottleV2/internal/cdnsite"
+	"github.com/looksmm/AxottleV2/internal/selfsteal"
 	"maps"
 	"os"
 	"path/filepath"

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/audit"
-	"github.com/looksmm/axottle/internal/projects"
+	"github.com/looksmm/AxottleV2/internal/audit"
+	"github.com/looksmm/AxottleV2/internal/projects"
 )
 
 var ErrInvalidPreference = errors.New("invalid preference")

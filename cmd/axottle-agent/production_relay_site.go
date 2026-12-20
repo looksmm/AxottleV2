@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 func (m relayManager) siteFile(q tcprelay.Config) string {

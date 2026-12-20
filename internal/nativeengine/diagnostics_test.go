@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/selfsteal"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/selfsteal"
 )
 
 func TestPageIdentity(t *testing.T) {

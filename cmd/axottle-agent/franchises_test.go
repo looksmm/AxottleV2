@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/looksmm/axottle/internal/botpoll"
+	"github.com/looksmm/AxottleV2/internal/botpoll"
 	"sync/atomic"
 	"testing"
 	"time"

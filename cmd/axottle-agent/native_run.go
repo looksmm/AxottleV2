@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 // The installed unit invokes "axottle-agent run". The existing node credential

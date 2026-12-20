@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 
-	"github.com/looksmm/axottle/internal/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/agenttasks"
 )
 
 // Static sites carry their bundle inline. Other stable tasks keep the smaller bound.

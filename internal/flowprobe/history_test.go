@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )

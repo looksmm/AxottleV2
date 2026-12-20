@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/telegram"
+	"github.com/looksmm/AxottleV2/internal/telegram"
 )
 
 // One-time import of the two legacy Watch credentials. Refuse to overwrite

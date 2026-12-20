@@ -4,7 +4,7 @@ package cdnsite
 
 import (
 	_ "embed"
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 	"strings"
 )
 

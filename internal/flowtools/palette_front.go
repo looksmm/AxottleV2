@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 // The wire order also defines the hash checked by the installed v1 agent.

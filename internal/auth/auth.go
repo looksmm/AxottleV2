@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/looksmm/axottle/internal/db"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/db"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 	"golang.org/x/crypto/bcrypt"
 )
 

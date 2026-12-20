@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/applyreceipt"
+	"github.com/looksmm/AxottleV2/internal/applyreceipt"
 )
 
 // Use a real http.Server write deadline on the upstream Unix socket. The

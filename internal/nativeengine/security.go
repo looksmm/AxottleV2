@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 )
 
 func canSeeSecurity(op *Operator) bool {

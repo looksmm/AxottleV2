@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {

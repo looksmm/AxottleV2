@@ -6,8 +6,8 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/looksmm/axottle/internal/bridgecompile"
-	"github.com/looksmm/axottle/internal/pointjson"
+	"github.com/looksmm/AxottleV2/internal/bridgecompile"
+	"github.com/looksmm/AxottleV2/internal/pointjson"
 )
 
 // Stage keys live in the secret store. Graph revisions contain only the tags

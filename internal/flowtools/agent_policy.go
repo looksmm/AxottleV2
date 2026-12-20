@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/version"
-	"github.com/looksmm/axottle/packaging/agentupdates"
+	"github.com/looksmm/AxottleV2/internal/version"
+	"github.com/looksmm/AxottleV2/packaging/agentupdates"
 )
 
 // Each policy belongs to one enrollment. Only a signed native release target

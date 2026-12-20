@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/geoassets"
-	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/geoassets"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
 func TestGeoDirectPlan(t *testing.T) {

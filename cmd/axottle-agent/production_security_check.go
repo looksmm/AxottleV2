@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 )
 
 type securityPort struct {

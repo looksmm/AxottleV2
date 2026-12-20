@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/agenttasks"
 )
 
 const exampleSiteDomain = "site.example.org"

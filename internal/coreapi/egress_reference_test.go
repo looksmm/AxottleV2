@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 )
 
 func TestGuardRuleComparison(t *testing.T) {

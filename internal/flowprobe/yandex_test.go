@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 func TestYandexRoute(t *testing.T) {

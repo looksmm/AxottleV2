@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 )
 
 // Security-service tasks share the preview/result schema of the stable Engine.

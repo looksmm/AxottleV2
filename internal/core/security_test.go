@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/authhttp"
-	"github.com/looksmm/axottle/internal/franchise"
+	"github.com/looksmm/AxottleV2/internal/authhttp"
+	"github.com/looksmm/AxottleV2/internal/franchise"
 )
 
 func TestInternalPathVariantsNeverReachApplication(t *testing.T) {

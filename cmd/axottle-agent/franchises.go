@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/botpoll"
+	"github.com/looksmm/AxottleV2/internal/botpoll"
 )
 
 // Fetch fresh leases before each long poll. No bot keys in tasks, agent files or logs.

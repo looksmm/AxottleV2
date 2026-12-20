@@ -5,7 +5,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/looksmm/axottle/internal/subpage/horizon"
+	"github.com/looksmm/AxottleV2/internal/subpage/horizon"
 )
 
 func main() {

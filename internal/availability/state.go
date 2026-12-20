@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 )
 
 type Reading struct {

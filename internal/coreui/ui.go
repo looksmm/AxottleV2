@@ -3,7 +3,7 @@ package coreui
 
 import (
 	"embed"
-	"github.com/looksmm/axottle/internal/staticui"
+	"github.com/looksmm/AxottleV2/internal/staticui"
 	"io/fs"
 	"net/http"
 )

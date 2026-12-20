@@ -5,8 +5,8 @@ import (
 	_ "embed"
 	"net/http"
 
-	"github.com/looksmm/axottle/internal/adminui"
-	"github.com/looksmm/axottle/internal/countryflags"
+	"github.com/looksmm/AxottleV2/internal/adminui"
+	"github.com/looksmm/AxottleV2/internal/countryflags"
 )
 
 //go:embed admin.js

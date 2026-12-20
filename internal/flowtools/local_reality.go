@@ -7,7 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 	"io"
 	"log"
 	"net/http"
@@ -19,8 +19,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/enginebridge"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/enginebridge"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 // All dial parameters come from the current Engine plan. The browser only

@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 
-	"github.com/looksmm/axottle/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/auth"
 )
 
 // AccountPredicate scopes operator discovery, assignments and Telegram access

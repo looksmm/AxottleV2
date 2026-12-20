@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 // The two groups are disjoint. They describe the subscriptions of one Flow,

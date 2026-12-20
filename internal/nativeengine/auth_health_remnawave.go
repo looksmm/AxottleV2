@@ -5,13 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"github.com/looksmm/axottle/internal/coredata"
+	"github.com/looksmm/AxottleV2/internal/coredata"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/auth"
 )
 
 func (a *APIPlane) handleAuthHealthRemnawave(w http.ResponseWriter, r *http.Request) bool {

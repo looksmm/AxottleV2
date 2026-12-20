@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/nodediag"
+	"github.com/looksmm/AxottleV2/internal/nodediag"
 )
 
 type remotePanel struct{ base, token string }

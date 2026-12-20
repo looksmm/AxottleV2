@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/nodediag"
+	"github.com/looksmm/AxottleV2/internal/nodediag"
 )
 
 func TestManagedFlowSite(t *testing.T) {

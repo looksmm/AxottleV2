@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/agenttasks"
 )
 
 func TestNativeGeoSyncAndVerification(t *testing.T) {

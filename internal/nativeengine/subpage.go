@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/remnapage"
-	"github.com/looksmm/axottle/internal/subpage"
+	"github.com/looksmm/AxottleV2/internal/remnapage"
+	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
 type subpageConnection struct {

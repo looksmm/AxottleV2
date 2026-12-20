@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 type systemAccess struct {

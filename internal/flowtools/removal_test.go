@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
 const removalTables = "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges core_flow_apply_operations health_unit_status nodes node_ips node_config_contributions flow_generated_resources audit_log remnawave_connections service_identities node_group_members node_groups flow_balancers agents"

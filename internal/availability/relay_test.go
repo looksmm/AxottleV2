@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 )
 
 func TestRelayEndpoint(t *testing.T) {

@@ -3,7 +3,7 @@ package nativeengine
 import (
 	"net/http"
 
-	"github.com/looksmm/axottle/internal/geoassets"
+	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
 
 func (a *APIPlane) handleGeoDirect(w http.ResponseWriter, r *http.Request, action string) {

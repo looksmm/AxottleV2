@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/looksmm/axottle/internal/availability"
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/availability"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 )
 
 func loadAvailability(ctx context.Context, tx *sql.Tx) (map[string]availability.Signal, error) {

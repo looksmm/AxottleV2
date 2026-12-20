@@ -3,7 +3,7 @@ package flowtools
 import (
 	"context"
 	"encoding/json"
-	"github.com/looksmm/axottle/internal/geoassets"
+	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"net/http"
 	"net/http/httptest"
 	"strings"

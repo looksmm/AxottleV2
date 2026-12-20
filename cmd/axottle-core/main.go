@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/looksmm/axottle/internal/franchise"
+	"github.com/looksmm/AxottleV2/internal/franchise"
 	"log"
 	"net"
 	"net/http"
@@ -18,12 +18,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/looksmm/axottle/internal/core"
-	"github.com/looksmm/axottle/internal/coreapi"
-	"github.com/looksmm/axottle/internal/coreui"
-	"github.com/looksmm/axottle/internal/enginerun"
-	"github.com/looksmm/axottle/internal/remnacache"
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/core"
+	"github.com/looksmm/AxottleV2/internal/coreapi"
+	"github.com/looksmm/AxottleV2/internal/coreui"
+	"github.com/looksmm/AxottleV2/internal/enginerun"
+	"github.com/looksmm/AxottleV2/internal/remnacache"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 func main() {

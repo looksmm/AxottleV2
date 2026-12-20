@@ -7,8 +7,8 @@ import (
 	_ "embed"
 	"encoding/json"
 
-	buttontheme "github.com/looksmm/axottle/web/admin/components/new/button-theme"
-	editorhost "github.com/looksmm/axottle/web/admin/components/new/editor-host"
+	buttontheme "github.com/looksmm/AxottleV2/web/admin/components/new/button-theme"
+	editorhost "github.com/looksmm/AxottleV2/web/admin/components/new/editor-host"
 )
 
 // Fields styles the native selects and checkboxes shared with Flow.

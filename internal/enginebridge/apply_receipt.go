@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/looksmm/axottle/internal/applyreceipt"
+	"github.com/looksmm/AxottleV2/internal/applyreceipt"
 )
 
 const receiptHeader = "X-Axottle-Apply-Receipt"

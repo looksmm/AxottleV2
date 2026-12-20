@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/nodediag"
+	"github.com/looksmm/AxottleV2/internal/nodediag"
 )
 
 // A Flow may take a socket only from the unmodified standalone vhost

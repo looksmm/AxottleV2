@@ -33,7 +33,7 @@ if args.agent_from is not None:
     commit=subprocess.check_output(["git","rev-parse","--verify",ref],text=True).strip()
     subprocess.run(["git","merge-base","--is-ancestor",commit,rev],check=True)
     manifest["panel_agent"]=dict(sequence=args.agent_from,commit=commit)
-package="github.com/looksmm/axottle/internal/"
+package="github.com/looksmm/AxottleV2/internal/"
 for arch in ("amd64","arm64"):
     name="axottle-core-linux-"+arch
     binary=args.output/name

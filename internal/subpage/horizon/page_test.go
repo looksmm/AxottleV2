@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 
 func TestFrontendArchive(t *testing.T) {

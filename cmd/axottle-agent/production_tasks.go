@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/agenttasks"
-	"github.com/looksmm/axottle/internal/availability"
-	"github.com/looksmm/axottle/internal/networkstatus"
-	"github.com/looksmm/axottle/internal/servicestatus"
+	"github.com/looksmm/AxottleV2/internal/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/availability"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/servicestatus"
 )
 
 // A task read from a saved plan can be checked locally without leasing from

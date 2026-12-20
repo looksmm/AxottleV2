@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 )
 
 func canManagePolicy(op *Operator) bool {

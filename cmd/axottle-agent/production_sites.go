@@ -22,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/packaging/siterecovery"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/packaging/siterecovery"
 )
 
 const nodeSiteDir = "/var/lib/axottle/decoy-sites"

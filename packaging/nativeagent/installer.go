@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/looksmm/axottle/packaging/fork"
+	"github.com/looksmm/AxottleV2/packaging/fork"
 )
 
 //go:embed install.sh

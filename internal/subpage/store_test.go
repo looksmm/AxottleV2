@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/remnapage"
+	"github.com/looksmm/AxottleV2/internal/remnapage"
 )
 
 func fixture(t *testing.T) (object, Settings) {

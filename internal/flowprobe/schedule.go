@@ -7,8 +7,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 // The timer polls this gate. A skipped tick must never contact Remnawave or

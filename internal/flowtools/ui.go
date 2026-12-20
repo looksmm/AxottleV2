@@ -12,10 +12,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/looksmm/axottle/internal/adminui"
-	"github.com/looksmm/axottle/internal/httpencoding"
-	buttontheme "github.com/looksmm/axottle/web/admin/components/new/button-theme"
-	"github.com/looksmm/axottle/web/admin/components/new/operations"
+	"github.com/looksmm/AxottleV2/internal/adminui"
+	"github.com/looksmm/AxottleV2/internal/httpencoding"
+	buttontheme "github.com/looksmm/AxottleV2/web/admin/components/new/button-theme"
+	"github.com/looksmm/AxottleV2/web/admin/components/new/operations"
 )
 
 //go:embed canvas.js

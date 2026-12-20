@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/looksmm/axottle/internal/nodediag"
+	"github.com/looksmm/AxottleV2/internal/nodediag"
 )
 
 type siteEndpoint struct {

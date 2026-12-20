@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 )
 
 const schema = `CREATE TABLE IF NOT EXISTS axottle_path_history(

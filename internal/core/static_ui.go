@@ -13,11 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowtools"
-	"github.com/looksmm/axottle/internal/geoassets"
-	"github.com/looksmm/axottle/internal/staticui"
-	"github.com/looksmm/axottle/internal/statuspage"
-	"github.com/looksmm/axottle/internal/subpage"
+	"github.com/looksmm/AxottleV2/internal/flowtools"
+	"github.com/looksmm/AxottleV2/internal/geoassets"
+	"github.com/looksmm/AxottleV2/internal/staticui"
+	"github.com/looksmm/AxottleV2/internal/statuspage"
+	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
 var (

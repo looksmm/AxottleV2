@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 	"golang.org/x/sys/unix"
 )
 

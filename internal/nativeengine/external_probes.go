@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/looksmm/axottle/internal/regionprobe"
+	"github.com/looksmm/AxottleV2/internal/regionprobe"
 )
 
 func (a *APIPlane) externalProbes(w http.ResponseWriter, r *http.Request) {

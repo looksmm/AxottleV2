@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/botpoll"
+	"github.com/looksmm/AxottleV2/internal/botpoll"
 )
 
 // Run against the same isolated database and real Store as the cabinet.

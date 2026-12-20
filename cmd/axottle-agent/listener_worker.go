@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 )
 
 var errListenerIdentity = errors.New("listener enrollment rejected")

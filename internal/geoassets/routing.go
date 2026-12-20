@@ -10,7 +10,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 )
 
 // Routing always resolves credentials within the authenticated project.

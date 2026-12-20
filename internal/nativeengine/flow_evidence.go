@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/healthpolicy"
 )
 
 // Only expose the node label, counters and security mode. Contributions can

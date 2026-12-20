@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/looksmm/axottle/internal/servicestatus"
+	"github.com/looksmm/AxottleV2/internal/servicestatus"
 )
 
 const serviceStatusSchema = `

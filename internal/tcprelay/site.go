@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/selfsteal"
+	"github.com/looksmm/AxottleV2/internal/selfsteal"
 )
 
 // Site is a listener setting. It never becomes part of a Flow or client export.

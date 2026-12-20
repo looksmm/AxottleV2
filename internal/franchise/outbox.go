@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/botpoll"
+	"github.com/looksmm/AxottleV2/internal/botpoll"
 )
 
 // Commit a prepared menu alongside the event cursor. Personal subscription

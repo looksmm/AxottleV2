@@ -7,7 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 	"io"
 	"net"
 	"net/http"
@@ -16,7 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/looksmm/axottle/packaging/nativeagent"
+	"github.com/looksmm/AxottleV2/packaging/nativeagent"
 	"golang.org/x/crypto/ssh"
 )
 

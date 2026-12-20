@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/pointjson"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/pointjson"
 )
 
 const placementSchema = `

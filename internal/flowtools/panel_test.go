@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/version"
+	"github.com/looksmm/AxottleV2/internal/version"
 )
 
 func TestNativeUpdatesKeepSourcePinned(t *testing.T) {

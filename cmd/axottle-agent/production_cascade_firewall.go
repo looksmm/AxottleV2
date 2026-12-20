@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/axottle/internal/networkstatus"
+	"github.com/looksmm/AxottleV2/internal/networkstatus"
 )
 
 // Cascade grants are limited to individual upstream addresses and transit ports enrolled on this node.

@@ -14,7 +14,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/botpoll"
+	"github.com/looksmm/AxottleV2/internal/botpoll"
 )
 
 func validJPEG(b []byte, digest string) bool {

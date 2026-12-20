@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/servicestatus"
+	"github.com/looksmm/AxottleV2/internal/servicestatus"
 )
 
 func TestServiceInventorySeparatesUnavailableAndAbsent(t *testing.T) {

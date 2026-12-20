@@ -9,8 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/looksmm/axottle/internal/pointjson"
-	"github.com/looksmm/axottle/internal/secretstore"
+	"github.com/looksmm/AxottleV2/internal/pointjson"
+	"github.com/looksmm/AxottleV2/internal/secretstore"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -21,10 +21,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/agenttasks"
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/coredata"
-	"github.com/looksmm/axottle/internal/statuspage"
+	"github.com/looksmm/AxottleV2/internal/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/coredata"
+	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 
 const (

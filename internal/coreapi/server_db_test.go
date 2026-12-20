@@ -16,9 +16,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/axottle/internal/audit"
-	"github.com/looksmm/axottle/internal/auth"
-	"github.com/looksmm/axottle/internal/core"
+	"github.com/looksmm/AxottleV2/internal/audit"
+	"github.com/looksmm/AxottleV2/internal/auth"
+	"github.com/looksmm/AxottleV2/internal/core"
 )
 
 func standaloneDB(t *testing.T) (*Server, Config) {

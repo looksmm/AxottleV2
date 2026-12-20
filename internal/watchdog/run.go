@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/looksmm/axottle/internal/telegram"
+	"github.com/looksmm/AxottleV2/internal/telegram"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )

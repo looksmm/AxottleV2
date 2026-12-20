@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	tg "github.com/looksmm/axottle/internal/telegram"
+	tg "github.com/looksmm/AxottleV2/internal/telegram"
 )
 
 // Run on an isolated project with install.sql applied. Only the encrypted

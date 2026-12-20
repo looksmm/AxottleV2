@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/nativeengine"
-	"github.com/looksmm/axottle/internal/pointjson"
-	"github.com/looksmm/axottle/internal/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/pointjson"
+	"github.com/looksmm/AxottleV2/internal/tcprelay"
 )
 
 func TestNativeCommandBoundary(t *testing.T) {

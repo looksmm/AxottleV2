@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/looksmm/axottle/internal/availability"
-	"github.com/looksmm/axottle/internal/flowconfig"
-	"github.com/looksmm/axottle/internal/selfsteal"
+	"github.com/looksmm/AxottleV2/internal/availability"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/selfsteal"
 	"golang.org/x/net/html"
 )
 

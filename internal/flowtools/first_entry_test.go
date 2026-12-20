@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/agenttasks"
 )
 
 func starterFixture() (firstEntry, nodeMeta, remnaNode, remnaConfigProfile, map[string]any) {

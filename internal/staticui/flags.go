@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/countryflags"
+	"github.com/looksmm/AxottleV2/internal/countryflags"
 )
 
 // Both the embedded panel and the optional external static export use the

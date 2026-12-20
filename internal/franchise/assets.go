@@ -6,10 +6,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/looksmm/axottle/internal/adminui"
-	"github.com/looksmm/axottle/internal/statuspage"
-	"github.com/looksmm/axottle/internal/subpage/horizon"
-	"github.com/looksmm/axottle/web/admin/components/new/franchise-art"
+	"github.com/looksmm/AxottleV2/internal/adminui"
+	"github.com/looksmm/AxottleV2/internal/statuspage"
+	"github.com/looksmm/AxottleV2/internal/subpage/horizon"
+	"github.com/looksmm/AxottleV2/web/admin/components/new/franchise-art"
 )
 
 //go:embed admin.js

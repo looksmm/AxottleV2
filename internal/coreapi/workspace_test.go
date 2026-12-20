@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
-	"github.com/looksmm/axottle/internal/coredata"
-	"github.com/looksmm/axottle/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/coredata"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 	"gopkg.in/yaml.v3"
 )
 

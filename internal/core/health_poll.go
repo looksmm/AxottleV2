@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowtools"
+	"github.com/looksmm/AxottleV2/internal/flowtools"
 )
 
 // The native header polls these two JSON reports in every open tab. Keep at

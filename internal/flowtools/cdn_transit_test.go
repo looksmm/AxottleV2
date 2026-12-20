@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/looksmm/axottle/internal/availability"
+	"github.com/looksmm/AxottleV2/internal/availability"
 )
 
 func TestCDNTransitPlan(t *testing.T) {

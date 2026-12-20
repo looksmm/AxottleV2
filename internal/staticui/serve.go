@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"github.com/looksmm/axottle/internal/httpencoding"
+	"github.com/looksmm/AxottleV2/internal/httpencoding"
 	"io"
 	"io/fs"
 	"mime"

@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/axottle/internal/subpage/horizon"
+	"github.com/looksmm/AxottleV2/internal/subpage/horizon"
 )
 
 //go:embed checkout.html

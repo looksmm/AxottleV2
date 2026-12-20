@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/looksmm/axottle/internal/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/flowconfig"
 )
 
 func yandexRoute(id, iid, name string, h host, s stream, protocol, decryption string) route {

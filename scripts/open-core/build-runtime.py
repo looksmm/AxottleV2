@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="axottle-src-") as work, tempfile.Tempor
         subprocess.run([xgo, "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-o", str(target / "xray"),
                         "github.com/xtls/xray-core/main"], cwd=xray, env=dict(xenv, GOOS="linux", GOARCH=arch), check=True)
         for cmd in ("axottle-core", "axottle-engine", "axottle-agent"):
-            pkg = "github.com/looksmm/axottle/internal/version."
+            pkg = "github.com/looksmm/AxottleV2/internal/version."
             flags = f"-X {pkg}Version={label} -X {pkg}Commit={revision}"
             if cmd == "axottle-core":
                 flags += f" -X {pkg}EngineRequired=source"

@@ -5,7 +5,7 @@ import (
 	_ "embed"
 	"net/http"
 
-	"github.com/looksmm/axottle/internal/adminui"
+	"github.com/looksmm/AxottleV2/internal/adminui"
 )
 
 //go:embed admin.js

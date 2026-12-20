@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/axottle/internal/core"
-	"github.com/looksmm/axottle/internal/flowtools"
+	"github.com/looksmm/AxottleV2/internal/core"
+	"github.com/looksmm/AxottleV2/internal/flowtools"
 	"golang.org/x/crypto/bcrypt"
 )
 
