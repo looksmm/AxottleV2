@@ -7,16 +7,21 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	tg "github.com/looksmm/AxottleV2/internal/telegram"
 )
 
-// Run on an isolated project with install.sql applied. Only the encrypted
-// connection and the Watch status cross the test schema boundary.
+// The integration runner supplies a dedicated, freshly migrated database.
+// A standalone run can instead use a disposable Watch installation.
 func TestTelegramTransaction(t *testing.T) {
-	url := os.Getenv("TEST_TELEGRAM_API_URL")
+	url := os.Getenv("TEST_WATCH_FIXTURE_URL")
+	fixture := url != ""
+	if !fixture {
+		url = os.Getenv("TEST_TELEGRAM_API_URL")
+	}
 	if url == "" {
 		t.Skip("requires disposable Watch installation")
 	}
@@ -33,8 +38,31 @@ func TestTelegramTransaction(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	exec("TRUNCATE axottle_watch.telegram,axottle_watch.telegram_attempts")
-	defer exec("TRUNCATE axottle_watch.telegram,axottle_watch.telegram_attempts")
+	if fixture {
+		if !strings.HasPrefix(cfg.Database, "axottle_watch_test_") {
+			t.Fatal("expected a disposable Watch database")
+		}
+		exec("CREATE SCHEMA axottle_watch")
+		defer exec("DROP SCHEMA axottle_watch CASCADE")
+		// Exercise the shipped DDL without granting privileges to a real
+		// Watch login or installing its background workers.
+		for _, name := range []string{"policy", "telegram"} {
+			raw, err := os.ReadFile("../../packaging/watchdog/" + name + ".sql")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const create = "CREATE TABLE IF NOT EXISTS axottle_watch."
+			_, table, found := strings.Cut(string(raw), create)
+			body, _, end := strings.Cut(table, "GRANT ")
+			if !found || !end {
+				t.Fatalf("no Watch table definitions in %s.sql", name)
+			}
+			exec(create + body)
+		}
+	} else {
+		exec("TRUNCATE axottle_watch.telegram,axottle_watch.telegram_attempts")
+		defer exec("TRUNCATE axottle_watch.telegram,axottle_watch.telegram_attempts")
+	}
 	for _, table := range strings.Fields("external_probe_providers system_settings abuse_policy audit_log") {
 		exec("CREATE TEMP TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
@@ -65,9 +93,19 @@ func TestTelegramTransaction(t *testing.T) {
 		t.Fatal("stale revision accepted")
 	}
 	for _, admin := range []bool{false, true} {
+		start := time.Now()
 		state, view, e := plane.telegramView(ctx, "project", key, admin)
 		if e != nil || !state.health.Has("panel") || state.health.Scheduler || state.health.Days != 11 || state.abuse.Policy.Enabled || state.lab || state.iw || state.routes != routes {
 			t.Fatal("routing changed a scheduler", e)
+		}
+		now, ok := view["now"].(time.Time)
+		if !ok || now.Before(start) || now.After(time.Now()) {
+			t.Fatal("missing server clock for Watch status")
+		}
+		watch := view["watch"].(map[string]any)
+		age := now.Sub(watch["at"].(time.Time))
+		if watch["fresh"] != (age > -time.Minute && age < 2*time.Minute) {
+			t.Fatal("Watch freshness and response clock disagree")
 		}
 		raw, _ := json.Marshal(view)
 		if bytes.Contains(raw, []byte(config.Token)) || bytes.Contains(raw, []byte(config.Recipients[0].Chat)) != admin {

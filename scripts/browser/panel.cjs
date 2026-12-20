@@ -2,6 +2,7 @@
 const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const { protectionScenarios } = require('./protection-scenarios.cjs');
+const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
 const { eventScenarios } = require('./event-scenarios.cjs');
 const { securityScenarios } = require('./security-scenarios.cjs');
@@ -303,6 +304,7 @@ const fixtures = {
       merchantPosts = [];
     const nodes = nodeScenarios(page, fixtures, node);
     const protectionChecks = protectionScenarios(page, fixtures, traffic);
+    const monitoringSettings = settingsScenarios(page, fixtures);
     const availability = availabilityScenarios(page, fixtures);
     const eventChecks = eventScenarios(page, fixtures);
     const securityChecks = securityScenarios(page, fixtures);
@@ -1000,6 +1002,7 @@ const fixtures = {
           await securityChecks.checkLayout(label, width);
           await eventChecks.layout(label, selector, width);
           await protectionChecks.layout(label, selector, width);
+          await monitoringSettings.layout(label, selector, width);
           await availability.layout(label, selector, width);
           await capture('design-' + label + '-' + width);
           assert.deepEqual(defects, [], label + ' at ' + width);
@@ -1068,10 +1071,12 @@ const fixtures = {
           assert.equal(await sessions.getByText('Другой сеанс', { exact: true }).count(), 0);
         }
         if (route === 'settings') {
+          monitoringSettings.prepare();
           for (const name of ['Health', 'Anti Abuse', 'Probe-провайдеры', 'Telegram', 'Вход']) {
             await page.getByRole('tab', { name, exact: true }).click();
             await checkWidths('settings-' + name);
             if (name === 'Health') await availability.policy(checkWidths);
+            await monitoringSettings.test(name, checkWidths);
           }
           await page.getByRole('tab', { name: 'Обновления' }).click();
           const saved = fixtures['/api/v1/panel/version'];
@@ -1100,6 +1105,7 @@ const fixtures = {
           fixtures['/api/v1/panel/version'] = saved;
           await btn('Повторить').first().click();
           await page.locator('[data-updates]').waitFor();
+          await monitoringSettings.roles(navigate, base);
         }
         if (route === 'nodes') await nodes.checkList(navigate, checkWidths);
         if (route === 'nodes/wl') {

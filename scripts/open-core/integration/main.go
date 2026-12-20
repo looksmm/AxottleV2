@@ -84,18 +84,30 @@ func run(ctx context.Context, dsn string) (result error) {
 	if err != nil {
 		return err
 	}
-	db, err := sql.Open("pgx", engine)
+	// Watch owns a fixed schema. Keep its fixtures out of other tests that
+	// exercise the native engine without Watch installed.
+	watch, err := newDB("axottle_watch_test_")
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	if err := coredata.MigrateNative(ctx, db); err != nil {
-		return err
+	for _, target := range []string{engine, watch} {
+		db, err := sql.Open("pgx", target)
+		if err != nil {
+			return err
+		}
+		if err := coredata.MigrateNative(ctx, db); err != nil {
+			db.Close()
+			return err
+		}
+		if err := db.Close(); err != nil {
+			return err
+		}
 	}
 	cmd := exec.CommandContext(ctx, "go", "test", "-mod=readonly", "-count=1", "-timeout=5m",
 		"./...", "github.com/looksmm/AxottleV2-engine/...")
 	cmd.Env = append(os.Environ(),
-		"AXOTTLE_TEST_CLUSTER_URL=", "TEST_DATABASE_URL="+empty, "TEST_SCHEDULE_DATABASE_URL="+empty,
+		"AXOTTLE_TEST_CLUSTER_URL=", "TEST_WATCH_FIXTURE_URL="+watch,
+		"TEST_DATABASE_URL="+empty, "TEST_SCHEDULE_DATABASE_URL="+empty,
 		"POINTJSON_TEST_DSN="+empty, "TEST_ENGINE_DATABASE_URL="+engine, "TEST_FRANCHISE_DATABASE_URL="+engine,
 		"APPLY_RECEIPT_TEST_DSN="+empty, "TEST_RESTORE_DATABASE_URL="+restore)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

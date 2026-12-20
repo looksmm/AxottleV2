@@ -99,10 +99,11 @@ func (a *APIPlane) telegramView(ctx context.Context, pid string, key []byte, man
 		return s, nil, errors.New("invalid Watch status")
 	}
 	c := s.conn
-	out := map[string]any{"project": pid, "can_manage": manage, "revision": s.revision, "routes": s.routes,
+	now := time.Now().UTC()
+	out := map[string]any{"project": pid, "now": now, "can_manage": manage, "revision": s.revision, "routes": s.routes,
 		"configured": c.Token != "", "count": len(c.Recipients), "verified": c.Verified,
 		"sources": map[string]bool{"health": s.health.Scheduler, "abuse": s.abuse.Policy.Enabled, "latencylab": s.lab, "iwtsy": s.iw},
-		"watch": map[string]any{"at": at, "fresh": time.Since(at) < 2*time.Minute && time.Until(at) < time.Minute,
+		"watch": map[string]any{"at": at, "fresh": now.Sub(at) < 2*time.Minute && at.Sub(now) < time.Minute,
 			"applied": runtime.TelegramRevision == c.Revision, "state": runtime.Telegram,
 			"abuse": runtime.AbuseTelegram, "probes": runtime.ProbeTelegram}}
 	if manage {
