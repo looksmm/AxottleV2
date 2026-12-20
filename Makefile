@@ -5,7 +5,7 @@ VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
 
-.PHONY: build web test check browser linux linux-amd64 linux-arm64 package-dev
+.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
@@ -21,6 +21,9 @@ test: web
 	go test -mod=readonly ./...
 	go -C cmd/axottle-reality-probe test -mod=readonly ./...
 	go test -mod=readonly -race ./internal/auth ./internal/authhttp ./internal/coreapi ./internal/coreui ./internal/staticui
+
+integration:
+	go run -mod=readonly ./scripts/open-core/integration
 
 browser: web
 	npm --prefix scripts/browser ci --ignore-scripts --no-fund --no-audit

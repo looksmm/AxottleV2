@@ -48,10 +48,12 @@ jobs:
           cache-dependency-path: |
             web/admin/package-lock.json
             scripts/browser/package-lock.json
-      - name: Build components and run checks with disposable PostgreSQL
-        env:
-          TEST_DATABASE_URL: postgres://postgres:local_test_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/axottle_test?sslmode=disable
+      - name: Build components and test the embedded panel
         run: make check browser package-dev
+      - name: Exercise engine fixtures, migrations and restore retries in disposable databases
+        env:
+          AXOTTLE_TEST_CLUSTER_URL: postgres://postgres:local_test_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/axottle_test?sslmode=disable
+        run: make integration
       - name: Verify the unsigned Linux test archives
         working-directory: bin/dev
         run: sha256sum --check SHA256SUMS

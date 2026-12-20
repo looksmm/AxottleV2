@@ -45,6 +45,19 @@ func migrate(ctx context.Context, database *sql.DB, native bool) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := migrateTx(ctx, tx, native); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MigrateRestoreTx keeps common schema changes and the restore receipt in the
+// caller's transaction, so a failed import leaves the clone eligible for retry.
+func MigrateRestoreTx(ctx context.Context, tx *sql.Tx) error {
+	return migrateTx(ctx, tx, false)
+}
+
+func migrateTx(ctx context.Context, tx *sql.Tx, native bool) error {
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1::bigint)`, db.MigrationLockID); err != nil {
 		return err
 	}
@@ -175,5 +188,5 @@ func migrate(ctx context.Context, database *sql.DB, native bool) error {
 			return fmt.Errorf("install task lookup indexes: %w", err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }

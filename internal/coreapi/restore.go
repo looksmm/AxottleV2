@@ -183,9 +183,6 @@ func MigrateRestored(ctx context.Context, database *sql.DB, master string) (Rest
 			return res, errors.New("the supplied master key cannot open the restored secrets")
 		}
 	}
-	if err = coredata.Migrate(ctx, database); err != nil {
-		return res, err
-	}
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return res, err
@@ -194,12 +191,18 @@ func MigrateRestored(ctx context.Context, database *sql.DB, master string) (Rest
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1::bigint)", db.MigrationLockID); err != nil {
 		return res, err
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT ready FROM fork_restore_identity WHERE name=current_database() FOR UPDATE").Scan(&ready); err != nil {
+	// Recheck the clone identity under the same lock as the schema changes.
+	if err = tx.QueryRowContext(ctx, `SELECT r.ready FROM public.fork_restore_identity r
+		JOIN pg_database d ON d.oid=r.database_oid AND d.datname=r.name
+		WHERE d.datname=current_database() FOR UPDATE OF r`).Scan(&ready); err != nil {
 		return res, err
 	}
 	if ready {
 		res.AlreadyImported = true
 		return res, nil
+	}
+	if err = coredata.MigrateRestoreTx(ctx, tx); err != nil {
+		return res, err
 	}
 	if _, err = tx.ExecContext(ctx, sourceSchema); err != nil {
 		return res, err
@@ -278,7 +281,9 @@ func MigrateRestored(ctx context.Context, database *sql.DB, master string) (Rest
 	}
 	n, _ := result.RowsAffected()
 	res.Nodes = int(n)
-	if _, err = tx.ExecContext(ctx, "UPDATE fork_restore_identity SET ready=true WHERE name=current_database()"); err != nil {
+	if err = tx.QueryRowContext(ctx, `UPDATE public.fork_restore_identity r SET ready=true
+		FROM pg_database d WHERE d.datname=current_database() AND r.name=d.datname
+		AND r.database_oid=d.oid AND NOT r.ready RETURNING r.ready`).Scan(&ready); err != nil {
 		return res, err
 	}
 	return res, tx.Commit()
