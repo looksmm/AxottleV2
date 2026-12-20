@@ -422,7 +422,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.engine == nil && s.apiPlane != nil {
-		if r.URL.Path == "/franchise-store/theme" || r.URL.Path == "/franchise-store/shop" {
+		if strings.HasPrefix(r.URL.Path, "/franchise-store/banner/") || r.URL.Path == "/franchise-store/account" || r.URL.Path == "/franchise-store/theme" || r.URL.Path == "/franchise-store/shop" {
 			s.apiPlane.FranchiseStore(w, request)
 			return
 		}

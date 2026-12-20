@@ -100,6 +100,31 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		squad, proof, ok = v.External, v.Proof, true
 	}
+	if ok && g.store != "" && r.Method == "GET" && r.URL.Path == "/" {
+		if view, e := g.theme(r, host, squad); e == nil && view.Cabinet {
+			http.Redirect(w, r, accountPath, http.StatusFound)
+			return
+		}
+	}
+	if ok && g.store != "" && r.URL.Path == accountPath && r.URL.RawPath == "" {
+		g.serveCabinet(w, r, host, squad)
+		return
+	}
+	// Never send the owner's session to the subscription page service.
+	if _, e := r.Cookie(cabinetCookie); e == nil {
+		r = r.Clone(r.Context())
+		cookies := r.Cookies()
+		r.Header.Del("Cookie")
+		for _, c := range cookies {
+			if c.Name != cabinetCookie {
+				r.AddCookie(c)
+			}
+		}
+	}
+	if key := bannerKey(r.URL.Path); ok && g.store != "" && key != "" && (r.Method == "GET" || r.Method == "HEAD") {
+		g.banner(w, r, host, squad, key)
+		return
+	}
 	if ok && g.store != "" && franchiseAsset(w, r) {
 		return
 	}

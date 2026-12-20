@@ -26,7 +26,7 @@ var shopTemplate = template.Must(template.New("payment").Parse(shopHTML))
 // credentials or a subscriber's URL between the two services.
 type site struct {
 	Name, Logo, Support, Theme, Accent, Bot, PageTitle string
-	OffersRenewal, Promos                              bool
+	Cabinet, OffersRenewal, Promos                     bool
 	Plans                                              []offer
 	Methods                                            []method
 }
@@ -58,6 +58,7 @@ func (s Service) site(ctx context.Context, host, squad string, themeOnly bool) (
 	if e != nil {
 		return v, e
 	}
+	v.Cabinet = c.cabinet() && host == c.Domain
 	v.Name = c.Name
 	v.Logo = c.Logo
 	v.Support = c.Support
@@ -110,6 +111,14 @@ func (s Service) Store(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if key, ok := strings.CutPrefix(r.URL.Path, "/franchise-store/banner/"); ok && len(key) == 64 && idRE.MatchString(key) && r.Method == "GET" {
+		s.banner(w, r, host, squad, key)
+		return
+	}
+	if r.URL.Path == "/franchise-store/account" {
+		s.cabinetAPI(w, r, host, squad)
+		return
+	}
 	themeOnly := r.URL.Path == "/franchise-store/theme" && r.Method == "GET"
 	v, e := s.site(r.Context(), host, squad, themeOnly)
 	if e != nil {
@@ -146,6 +155,9 @@ func (s Service) paymentForm(ctx context.Context, host, squad string, v site, f 
 	p := shopView{site: v, Code: f.Get("code"), Plan: f.Get("plan"), Provider: f.Get("provider"), Promo: strings.TrimSpace(f.Get("promo"))}
 	bad := func() shopView { return shopView{site: v, State: "invalid", Error: errSession.Error()} }
 	action := f.Get("action")
+	if action == "renew" && v.Cabinet {
+		return bad()
+	}
 	if action == "renew" {
 		remote, proof, ok := strings.Cut(f.Get("proof"), ".")
 		if !ok {
@@ -326,7 +338,10 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 		sub.UsedBytes = a.UserTraffic.UsedTrafficBytes
 		sub.Used = fmt.Sprintf("%.2f ГБ", float64(sub.UsedBytes)/(1<<30))
 	}
-	if v.OffersRenewal && a.ID > 0 {
+	if v.Cabinet {
+		sub.Cabinet = true
+	}
+	if !v.Cabinet && v.OffersRenewal && a.ID > 0 {
 		sub.Proof = fmt.Sprintf("%d.%s", a.ID, hash("renew/"+host+"/"+a.ShortUUID))
 	}
 	io.WriteString(w, horizon.FranchisePage(sub))

@@ -136,12 +136,29 @@ func (s Service) checkout(ctx context.Context, domain, squad string, in storeInp
 	if p.Kopecks == 0 {
 		return result, ErrConflict
 	}
+	return s.issueInvoice(ctx, tx, id, chat, c, p, in, digest, nil, create)
+}
+func (s Service) issueInvoice(ctx context.Context, tx *sql.Tx, id string, chat int64, c Config, p Plan, in storeInput, digest string, pick *purchase, create bool) (checkout, error) {
+	var result checkout
+	var e error
 	var allowed bool
 	if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_merchants WHERE service=$1 AND provider=$2 AND enabled)`, id, in.Provider).Scan(&allowed) != nil || !allowed {
 		return result, ErrConflict
 	}
+	rules := c.Business
+	if pick != nil && pick.Kind != renew && !c.Cabinet.DiscountExtras {
+		if in.Promo != "" {
+			return result, errLimit
+		}
+		rules.Personal = nil
+	}
 	var promo bool
-	result.Amount, promo, e = quote(ctx, tx, id, chat, c.Business, p, strings.TrimSpace(in.Promo))
+	base := p
+	if pick != nil && pick.Kind == renew && !c.Cabinet.DiscountExtras {
+		base.Kopecks -= int64(pick.Seats) * c.Cabinet.SeatPrice
+	}
+	result.Amount, promo, e = quote(ctx, tx, id, chat, rules, base, strings.TrimSpace(in.Promo))
+	result.Amount += p.Kopecks - base.Kopecks
 	if e != nil {
 		return result, e
 	}
@@ -159,8 +176,12 @@ func (s Service) checkout(ctx context.Context, domain, squad string, in storeInp
 	if pending >= 3 {
 		return checkout{}, errors.New("Уже есть три открытых счёта. Завершите оплату или обратитесь в поддержку.")
 	}
+	var terms []byte
+	if pick != nil {
+		terms = Encode(pick)
+	}
 	result.Order = uid()
-	if _, e = tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,provider,client_request,retry) VALUES($1,$2,$3,$4,$5,'RUB','creating',$6,$7,now()+interval '2 minutes')`, result.Order, id, chat, Encode(p), result.Amount, in.Provider, digest); e != nil {
+	if _, e = tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,provider,client_request,retry,purchase) VALUES($1,$2,$3,$4,$5,'RUB','creating',$6,$7,now()+interval '2 minutes',$8)`, result.Order, id, chat, Encode(p), result.Amount, in.Provider, digest, terms); e != nil {
 		return checkout{}, ErrUnavailable
 	}
 	if recordTerms(ctx, tx, id, result.Order, c.Business, p, p.Kopecks, p.Kopecks-result.Amount, promo) != nil || tx.Commit() != nil {
@@ -184,7 +205,7 @@ func (s Service) checkout(ctx context.Context, domain, squad string, in storeInp
 		_, _ = s.DB.ExecContext(op, `UPDATE franchise_orders SET status='review',detail='Создание не подтверждено. Сверьте номер заказа в кассе.' WHERE id=$1 AND status='creating'`, result.Order)
 		return checkout{}, errProvider
 	}
-	if e = s.DB.QueryRowContext(op, `UPDATE franchise_orders SET status='invoiced',external_id=$2,invoice_url=$3,retry=now()+interval '10 seconds' WHERE id=$1 AND status='creating' RETURNING status`, result.Order, inv.ID, inv.URL).Scan(&result.Status); e != nil {
+	if e = s.DB.QueryRowContext(op, `UPDATE franchise_orders SET status='invoiced',external_id=$2,invoice_url=$3,expires_at=CASE WHEN provider IN ('cryptobot','cardlink') THEN created_at+interval '30 minutes' END,retry=now()+interval '10 seconds' WHERE id=$1 AND status='creating' RETURNING status`, result.Order, inv.ID, inv.URL).Scan(&result.Status); e != nil {
 		return checkout{}, ErrUnavailable
 	}
 	result.URL = inv.URL
@@ -236,10 +257,15 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 func (s Service) billingLoop(ctx context.Context) {
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
+	cleanup := time.NewTicker(15 * time.Minute)
+	defer cleanup.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-cleanup.C:
+			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_login WHERE expires<now()`)
+			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_sessions WHERE issued<now()-interval '30 days' OR touched<now()-interval '7 days'`)
 		case <-ticker.C:
 			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status='review',detail='Сверьте заказ в кассе.' WHERE status='creating' AND retry<now()`)
 			for i := 0; i < 12; i++ {

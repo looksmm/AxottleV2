@@ -39,7 +39,6 @@ const screens = {
   new: 'Новый клиент',
   active: 'Подписчик',
   expired: 'Срок истёк',
-  servers: 'Серверы',
   about: 'О сервисе',
   help: 'Помощь',
 };
@@ -50,7 +49,6 @@ const actions = {
   buy: 'Тарифы',
   invite: 'Пригласить друга',
   support: 'Поддержка',
-  servers: 'Серверы',
   about: 'О сервисе',
   help: 'Помощь',
 };
@@ -75,7 +73,6 @@ function defaults() {
   const screen = (Text, Buttons) => ({ Text, Buttons, Image: '' });
   const menu = () => [
     button('Купить подписку', 'buy'),
-    button('Серверы', 'servers'),
     button('Пригласить друга', 'invite'),
     button('О сервисе', 'about'),
     button('Поддержка', 'support', true),
@@ -101,10 +98,6 @@ function defaults() {
         ...menu(),
       ]),
       expired: screen('{name}, срок подписки истёк. Выберите тариф для продления.', menu()),
-      servers: screen(
-        'Доступные точки зависят от вашего тарифа. Список появится в приложении после импорта подписки.',
-        back(),
-      ),
       about: screen('{service} · Управление VPN-подпиской', [button('Помощь', 'help'), ...back()]),
       help: screen('Откройте «Моя подписка» и выберите приложение на странице подключения.', [
         button('Поддержка', 'support'),

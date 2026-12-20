@@ -1,0 +1,344 @@
+package franchise
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/looksmm/axottle/internal/secretstore"
+)
+
+func TestCabinetLimits(t *testing.T) {
+	now := time.Now()
+	main := account{ID: 1, Status: "ACTIVE", ExpireAt: now.Add(time.Hour), HWIDDeviceLimit: 3, ActiveInternalSquads: []Option{{ID: primary}}}
+	other := main
+	other.ID = 2
+	other.TrafficLimitBytes = 15 * gib
+	v := snapshot{Keys: map[string]account{"main": main, "wl": other}}
+	p := Plan{Days: 30, Squads: []string{primary}, Extra: []string{wl}, Devices: 3, ExtraGB: 15}
+	invalid := func(q purchase, want error) {
+		t.Helper()
+		if _, e := allocate(v, p, q, now); !errors.Is(e, want) {
+			t.Fatalf("expected %v, got %v", want, e)
+		}
+	}
+	invalid(purchase{Kind: seats, Seats: 13, Max: 15}, errSeats)
+	v.Keys["wl"] = account{}
+	invalid(purchase{Kind: traffic, GB: 5}, errQuota)
+	other.Status = "DISABLED"
+	v.Keys["wl"] = other
+	invalid(purchase{Kind: renew}, errInactive)
+	other.Status = "ACTIVE"
+	other.TrafficLimitStrategy = "MONTH"
+	v.Keys["wl"] = other
+	invalid(purchase{Kind: renew}, errQuota)
+	other.TrafficLimitStrategy = "NO_RESET"
+	other.ExpireAt = now.AddDate(0, 0, 50)
+	v.Keys["wl"] = other
+	goal, e := allocate(v, p, purchase{Kind: renew}, now)
+	if e != nil || !goal.Keys["wl"].After.Until.Equal(other.ExpireAt) {
+		t.Fatal("shortened other key", e)
+	}
+}
+func TestCabinetOwnerAndDelivery(t *testing.T) {
+	dsn := os.Getenv("TEST_FRANCHISE_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated database")
+	}
+	ctx := t.Context()
+	must := func(e error) {
+		t.Helper()
+		if e != nil {
+			t.Fatal(e)
+		}
+	}
+	db, e := sql.Open("pgx", dsn)
+	must(e)
+	defer db.Close()
+	db.SetMaxOpenConns(12)
+	vault, e := secretstore.New(db, strings.Repeat("x", 36))
+	must(e)
+	pid, id := uid(), uid()
+	host := "a" + id + ".example"
+	var mu sync.Mutex
+	start := time.Now().UTC().Truncate(time.Millisecond).AddDate(0, 0, 30)
+	a := account{ID: 11, Username: userName(id, 45, "main"), TelegramID: 45, ShortUUID: "shortmain", Status: "ACTIVE", ExternalSquadUUID: external, HWIDDeviceLimit: 3, ExpireAt: start, ActiveInternalSquads: []Option{{ID: primary}}}
+	b := a
+	b.ID = 12
+	b.Username = userName(id, 45, "wl")
+	b.ShortUUID = "shortwl"
+	b.ActiveInternalSquads = []Option{{ID: wl}}
+	b.TrafficLimitBytes = 15 * gib
+	b.UserTraffic = &struct{ UsedTrafficBytes int64 }{6 * gib}
+	users := map[int64]*account{11: &a, 12: &b}
+	writes := map[int64]int{}
+	failSecond := false
+	remoteAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		respond := func(v any) { json.NewEncoder(w).Encode(obj{"response": v}) }
+		switch r.URL.Path {
+		case "/api/internal-squads":
+			respond(obj{"internalSquads": []Option{{ID: primary}, {ID: wl}}})
+		case "/api/external-squads":
+			respond(obj{"externalSquads": []Option{{ID: external}}})
+		case "/api/users/by-username/" + a.Username:
+			respond(a)
+		case "/api/users/by-username/" + b.Username:
+			respond(b)
+		case "/api/hwid/devices/11":
+			respond(obj{"total": 1, "devices": []obj{{"userId": 11, "deviceModel": "Планшет", "hwid": "hidden-device"}}})
+		case "/api/users":
+			var patch struct {
+				ID                int64
+				TrafficLimitBytes *int64
+				HWIDDeviceLimit   *int
+				ExpireAt          *time.Time
+			}
+			if r.Method != "PATCH" || json.NewDecoder(r.Body).Decode(&patch) != nil || users[patch.ID] == nil {
+				t.Error("wrong mutation")
+				w.WriteHeader(400)
+				return
+			}
+			if failSecond && patch.ID == 12 {
+				w.WriteHeader(503)
+				return
+			}
+			user := users[patch.ID]
+			writes[patch.ID]++
+			if patch.ExpireAt != nil {
+				user.ExpireAt = *patch.ExpireAt
+			}
+			if patch.TrafficLimitBytes != nil {
+				user.TrafficLimitBytes = *patch.TrafficLimitBytes
+			}
+			if patch.HWIDDeviceLimit != nil {
+				user.HWIDDeviceLimit = *patch.HWIDDeviceLimit
+			}
+			respond(*user)
+		default:
+			t.Errorf("unexpected remote path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer remoteAPI.Close()
+	s := Service{DB: db, Vault: vault, Resolve: func(context.Context, string, string) (string, string, string, error) {
+		return "rw", remoteAPI.URL, "fixture", nil
+	}}
+	must(s.Init(ctx))
+	run := func(query string, args ...any) { t.Helper(); _, e := db.ExecContext(ctx, query, args...); must(e) }
+	run("INSERT INTO projects(id,name) VALUES($1,$1)", pid)
+	defer func() {
+		run("DELETE FROM franchise_services WHERE project_id=$1", pid)
+		run("DELETE FROM projects WHERE id=$1", pid)
+		vault.Delete(context.Background(), merchantKey(id, "cardlink"))
+	}()
+	rate := 2000
+	p := Plan{Product: "month", Name: "Стандарт", Kopecks: 19900, Days: 30, Devices: 3, ExtraGB: 15, Squads: []string{primary}, Extra: []string{wl}, PartnerRate: &rate, Description: "Описание тарифа"}
+	c := Config{Name: "Проверка", Connection: "rw", External: external, Domain: host, Support: "https://support.example", Plans: []Plan{p}, Business: Business{Theme: "orbit", Partner: "45"}, Cabinet: &Cabinet{Enabled: true, ExtraName: "Мобильная сеть", MaxDevices: 15, SeatPrice: 5000, Packs: []TrafficPack{{20, 7900}}}, Screens: map[string]Screen{"help": {Text: "Help", Buttons: []Button{{Action: "support", Label: "Поддержка"}}}}}
+	run("INSERT INTO franchise_services(id,project_id,revision,draft,live,published,running,username) VALUES($1,$2,1,$3,$3,1,true,'testbot')", id, pid, Encode(c))
+	run("INSERT INTO franchise_claims(resource,service) VALUES ($1,$2),($3,$2)", "host:"+host, id, "external:"+external)
+	run("INSERT INTO franchise_clients(service,chat) VALUES($1,45),($1,46)", id)
+	run("INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,45,'main',11,$2),($1,45,'wl',12,$2)", id, start)
+	key := uid()
+	must(vault.Put(ctx, merchantKey(id, "cardlink"), "franchise_billing", []byte(key), nil))
+	run("INSERT INTO franchise_merchants(service,provider,shop,token_digest,enabled) VALUES($1,'cardlink',$2,$3,true)", id, id, hash(key))
+	tx, e := db.BeginTx(ctx, nil)
+	must(e)
+	defer tx.Rollback()
+	bot := func(msg string) reply {
+		var u update
+		must(json.Unmarshal(Encode(obj{"message": obj{"from": obj{"id": 45}, "chat": obj{"id": 45, "type": "private"}, "text": msg}}), &u))
+		m, e := s.process(ctx, tx, id, "testbot", c, u)
+		must(e)
+		return m
+	}
+	if strings.Contains(string(Encode(bot("help"))), "Кабинет партнёра") || !strings.Contains(string(Encode(bot("/start"))), "Кабинет партнёра") {
+		t.Error("partner navigation")
+	}
+	code := strings.Split(bot("/start cabinet").Text, "\n\n")[1]
+	must(tx.Commit())
+	o, e := s.identify(ctx, host, external)
+	must(e)
+	if _, e = s.identify(ctx, host, wl); e == nil {
+		t.Fatal("wrong squad")
+	}
+	if os.Getenv("AXOTTLE_NATIVE_FRANCHISES") == "1" {
+		store := httptest.NewServer(http.HandlerFunc(s.Store))
+		defer store.Close()
+		g := gate{store: store.URL, domains: map[string]string{host: external}, page: http.NotFoundHandler()}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Host = host
+			if !Asset(w, r) {
+				g.ServeHTTP(w, r)
+			}
+		}))
+		defer server.Close()
+		if out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server.URL, host, code).CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		code = uid()[:20]
+		run("INSERT INTO franchise_login(service,chat,digest,epoch,expires) VALUES($1,45,$2,1,now()+interval '2 minutes') ON CONFLICT(service,chat) DO UPDATE SET digest=$2", id, hash(strings.ToUpper(code)))
+	}
+	token, e := s.exchange(ctx, o, code)
+	must(e)
+	if _, e = s.exchange(ctx, o, code); e == nil {
+		t.Fatal("replay")
+	}
+	must(s.session(ctx, &o, token, "state"))
+	if o.Chat != 45 {
+		t.Fatal("wrong user")
+	}
+	devices, e := s.accountAction(ctx, o, accountRequest{Action: "devices", Slot: "main"})
+	must(e)
+	if strings.Contains(string(Encode(devices)), "hidden-device") {
+		t.Fatal("raw identifier")
+	}
+	if _, e = s.accountAction(ctx, o, accountRequest{Action: "deleteDevice", Slot: "main", Device: "other"}); !errors.Is(e, ErrAccess) {
+		t.Fatal("foreign device")
+	}
+	old := billingHTTP
+	defer func() { billingHTTP = old }()
+	calls := 0
+	billingHTTP = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return response(fmt.Sprintf(`{"success":"true","bill_id":"%d","link_page_url":"https://cardlink.link/pay"}`, calls))
+	})}
+	for i, q := range []selection{{Kind: traffic, GB: 20, Amount: 7900}, {Kind: renew, Product: p.Product, Amount: 19900}, {Kind: seats, Seats: 2, Amount: 10000}} {
+		q.Request = uid()
+		q.Revision = 1
+		q.Provider = "cardlink"
+		altered := q
+		altered.Amount = 100
+		if _, e = s.orderCabinet(ctx, o, altered, true); e == nil {
+			t.Fatal("accepted wrong amount")
+		}
+		_, e = s.orderCabinet(ctx, o, q, false)
+		must(e)
+		x, e := s.orderCabinet(ctx, o, q, true)
+		must(e)
+		bill := x.(checkout)
+		y, e := s.orderCabinet(ctx, o, q, true)
+		must(e)
+		if bill.Order != y.(checkout).Order || calls != i+1 {
+			t.Fatal("duplicate")
+		}
+		run("UPDATE franchise_orders SET status='paid',paid=now(),retry=now(),notice=now() WHERE id=$1", bill.Order)
+		more, e := s.next(ctx)
+		must(e)
+		if !more {
+			t.Fatal("missed order")
+		}
+		if i == 0 {
+			mu.Lock()
+			if a.TrafficLimitBytes != 0 || b.TrafficLimitBytes != 35*gib || !b.ExpireAt.Equal(start) || writes[11] != 0 {
+				t.Fatal("wrong traffic delta", b.TrafficLimitBytes)
+			}
+			failSecond = true
+			mu.Unlock()
+		}
+		if i == 1 {
+			mu.Lock()
+			if !a.ExpireAt.After(start) || b.ExpireAt.After(start) {
+				t.Fatal("failure not simulated")
+			}
+			failSecond = false
+			mu.Unlock()
+			run("UPDATE franchise_orders SET retry=now() WHERE id=$1", bill.Order)
+			more, e = s.next(ctx)
+			must(e)
+			if !more {
+				t.Fatal("missed retry")
+			}
+		}
+		var status string
+		must(db.QueryRowContext(ctx, "SELECT status FROM franchise_orders WHERE id=$1", bill.Order).Scan(&status))
+		if status != "delivered" {
+			t.Fatal("not delivered", status)
+		}
+	}
+	mu.Lock()
+	if writes[11] != 2 || writes[12] != 3 || a.HWIDDeviceLimit != 5 || b.HWIDDeviceLimit != 5 || !a.ExpireAt.Equal(start.AddDate(0, 0, 30)) || !b.ExpireAt.Equal(a.ExpireAt) || b.TrafficLimitBytes-b.UserTraffic.UsedTrafficBytes != 44*gib {
+		t.Error("unexpected final rights", writes)
+	}
+	mu.Unlock()
+	bills, e := s.history(ctx, o)
+	must(e)
+	if len(bills) != 3 {
+		t.Fatal("history")
+	}
+	_, e = s.accountAction(ctx, o, accountRequest{Action: "logoutAll"})
+	must(e)
+	if e = s.session(ctx, &o, token, "state"); e == nil {
+		t.Fatal("session still live")
+	}
+}
+
+func TestRenewalFromSingleTrialKey(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	main := account{ID: 1, Status: "ACTIVE", HWIDDeviceLimit: 3, ExpireAt: now.AddDate(0, 0, 1000), ActiveInternalSquads: []Option{{ID: primary}}}
+	p := Plan{Days: 30, Devices: 3, Squads: []string{primary}, Extra: []string{wl}, ExtraGB: 1}
+	q := purchase{Kind: renew, Max: 15}
+	o := order{Service: uid(), Chat: 51, Live: Config{External: external, Domain: "test.example"}, Purchase: &q}
+	goal, e := allocate(snapshot{Keys: map[string]account{"main": main}}, p, q, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	end := main.ExpireAt.AddDate(0, 0, 30)
+	if !goal.Keys["main"].After.Until.Equal(end) || !goal.Keys["wl"].After.Until.Equal(end) || goal.Keys["wl"].After.Limit != gib {
+		t.Fatal("new key or expiry mismatch")
+	}
+	var a account
+	var writes int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/users" {
+			writes++
+			var input struct {
+				*account
+				ActiveInternalSquads []string `json:"activeInternalSquads"`
+			}
+			input.account = &a
+			if json.NewDecoder(r.Body).Decode(&input) != nil || len(input.ActiveInternalSquads) != 1 || input.ActiveInternalSquads[0] != wl || a.TrafficLimitStrategy != "NO_RESET" || a.HWIDDeviceLimit != 3 || a.TelegramID != o.Chat {
+				t.Error("wrong new user")
+			}
+			a.ID = 2
+			a.ShortUUID = "newkey"
+			a.ActiveInternalSquads = []Option{{ID: wl}}
+			w.WriteHeader(503) // Commit succeeded but the caller lost the response.
+			return
+		}
+		if r.Method != "GET" || r.URL.Path != "/users/by-username/"+userName(o.Service, o.Chat, "wl") {
+			t.Error("incorrect request")
+			w.WriteHeader(400)
+			return
+		}
+		if a.ID == 0 {
+			w.WriteHeader(404)
+			io.WriteString(w, `{"errorCode":"A063"}`)
+			return
+		}
+		json.NewEncoder(w).Encode(obj{"response": a})
+	}))
+	defer srv.Close()
+	for range 2 {
+		res, err := (remote{base: srv.URL}).applyKey(t.Context(), o, "wl", goal.Keys["wl"])
+		if err != nil || res.ID != 2 {
+			t.Fatal("second key", err)
+		}
+	}
+	srv.Close()
+	if writes != 1 {
+		t.Errorf("created %d times", writes)
+	}
+}

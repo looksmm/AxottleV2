@@ -284,3 +284,25 @@
     font-size: 22px;
   }
 }
+.root label.flag {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.root .flag input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  accent-color: var(--axo-accent);
+}
+.pack {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: end;
+  gap: 9px;
+}
+.pack label {
+  min-width: 0;
+}

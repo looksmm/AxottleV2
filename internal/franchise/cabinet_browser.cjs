@@ -1,0 +1,61 @@
+const {chromium}=require('playwright')
+const assert=require('node:assert/strict')
+const [url,host,code]=process.argv.slice(2)
+;(async()=>{
+ const b=await chromium.launch()
+ try{
+ const c=await b.newContext({viewport:{width:393,height:860},locale:'ru-RU'})
+ const errors=[]
+ const origin='https://'+host
+ await c.route('**/*',async r=>{
+ const req=r.request()
+ if(!req.url().startsWith(origin+'/')){errors.push('external request');await r.abort();return}
+ const headers=await req.allHeaders()
+ const resp=await r.fetch({url:url+req.url().slice(origin.length),headers:{...headers,origin},maxRedirects:0})
+ await r.fulfill({response:resp})
+ })
+ const p=await c.newPage();p.setDefaultTimeout(4000)
+ p.on('pageerror',e=>{errors.push(e.message);console.error(e.message.slice(0,120))})
+ const click=a=>p.locator('[data-a="'+a+'"]').first().click()
+ const visible=async s=>p.getByText(s,{exact:false}).first().waitFor()
+ const capture=async name=>{
+ if(process.env.AXOTTLE_PREVIEW_DIR)await p.screenshot({path:process.env.AXOTTLE_PREVIEW_DIR+'/'+name+'.png',fullPage:true})
+ assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ }
+ await p.goto(origin+'/account.html')
+ await p.locator('#login').waitFor()
+ assert(!(await p.content()).includes('shortmain'))
+ await capture('login')
+ await p.fill('input[name=code]',code)
+ await p.locator('#login button').click()
+ await visible('Описание тарифа')
+ await capture('owner')
+ await click('slot:wl')
+ await visible('Купить трафик')
+ await capture('quota')
+ await click('quote')
+ await visible('Оплатить 79')
+ await click('close')
+ await click('qr')
+ await p.locator('.qrcode svg').waitFor()
+ await click('close')
+ await click('seats');await click('plus');await click('quote')
+ await visible('Оплатить 100');await click('close')
+ await click('slot:main')
+ await click('devices');await visible('Планшет');await click('close')
+ await click('connect');await visible('Добавить в INCY');await visible('Добавить в Happ');await click('close')
+ for(const w of [320,1440]){
+ await p.setViewportSize({width:w,height:810})
+ await capture('owner-'+w)
+ }
+ await click('profile');await click('logout')
+ await p.reload()
+ await p.locator('#login').waitFor()
+ await p.goto(origin+'/axottle-assets/franchise-art.html#brand=FreeVPN&theme=orbit')
+ await p.locator('html[data-loaded="1"]').waitFor({state:'attached',timeout:12000})
+ assert.equal(await p.locator('#gallery canvas').count(),9)
+ assert.equal(await p.locator('#brand').inputValue(),'FreeVPN')
+ await capture('generator')
+ assert.deepEqual(errors,[])
+ }finally{await b.close()}
+})().catch(err=>{console.error(err);process.exitCode=1})

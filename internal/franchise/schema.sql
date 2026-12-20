@@ -106,3 +106,27 @@ CREATE TABLE IF NOT EXISTS franchise_reversals(
  reference text NOT NULL, amount bigint NOT NULL CHECK(amount>0), actor text NOT NULL,
  created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(order_id,reference)
 );
+
+-- Browser logins are independent of checkout links and import credentials.
+CREATE TABLE IF NOT EXISTS franchise_login (
+ service text NOT NULL, chat bigint NOT NULL, digest text NOT NULL, epoch bigint NOT NULL,
+ expires timestamptz NOT NULL, PRIMARY KEY(service,chat), UNIQUE(service,digest),
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS franchise_sessions (
+ digest text PRIMARY KEY, service text NOT NULL, chat bigint NOT NULL, epoch bigint NOT NULL,
+ issued timestamptz NOT NULL DEFAULT now(), touched timestamptz NOT NULL DEFAULT now(),
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS franchise_owner_sessions ON franchise_sessions(service,chat);
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS purchase jsonb;
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS allocation jsonb;
+ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS expires_at timestamptz;
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS extra_seats integer NOT NULL DEFAULT 0;
+
+
+CREATE TABLE IF NOT EXISTS franchise_banners (
+ service text NOT NULL REFERENCES franchise_services ON DELETE CASCADE,
+ digest text NOT NULL, content bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(service,digest)
+);

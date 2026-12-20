@@ -9,6 +9,7 @@ import (
 )
 
 type order struct {
+	Purchase                         *purchase
 	ID, Service, PID, Status, Charge string
 	Chat                             int64
 	Amount                           int
@@ -66,6 +67,9 @@ func (s Service) fulfil(ctx context.Context, o order) error {
 	if e = rule.checkAccess(catalog); e != nil {
 		return e
 	}
+	if o.Purchase != nil {
+		return s.fulfilPurchase(ctx, o, r)
+	}
 	if !o.Target.Valid {
 		v, e := r.lookup(ctx, o.Service, o.Chat, "main", o.Live)
 		if e != nil && !errors.Is(e, errMissing) {
@@ -112,6 +116,11 @@ func (s Service) advance(ctx context.Context, o order, tx *sql.Tx) error {
 		if e := s.fulfil(ctx, o); e != nil {
 			return e
 		}
+		if o.Purchase != nil {
+			if _, e := tx.ExecContext(ctx, `UPDATE franchise_clients SET extra_seats=(SELECT (allocation->>'Extra')::int FROM franchise_orders WHERE id=$1) WHERE service=$2 AND chat=$3`, o.ID, o.Service, o.Chat); e != nil {
+				return e
+			}
+		}
 		_, e := tx.ExecContext(ctx, `UPDATE franchise_orders SET status='delivered',delivered=now(),attempt=0,detail='',retry=now() WHERE id=$1 AND status='paid'`, o.ID)
 		return e
 	case "delivered":
@@ -138,20 +147,23 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	}
 	defer tx.Rollback()
 	var o order
-	var live, plan []byte
+	var live, plan, terms []byte
 	// Lock a single customer's work across workers. The absolute target is
 	// persisted on a separate connection so it survives a crashed worker.
-	e = tx.QueryRowContext(ctx, `SELECT o.id,o.service,o.chat,o.status,s.project_id,o.plan,s.live,o.amount,coalesce(o.charge,''),o.target
+	e = tx.QueryRowContext(ctx, `SELECT o.id,o.service,o.chat,o.status,s.project_id,o.plan,s.live,o.amount,coalesce(o.charge,''),o.target,o.purchase
  FROM franchise_orders o JOIN franchise_services s ON s.id=o.service JOIN franchise_clients f ON f.service=o.service AND f.chat=o.chat
  WHERE s.running AND o.retry<=now() AND (o.status IN ('verify','paid','refund_check') OR (o.status='delivered' AND o.notice IS NULL AND o.attempt<10 AND coalesce(s.send_after,'-infinity')<=now()))
  AND NOT EXISTS(SELECT FROM franchise_orders older WHERE older.service=o.service AND older.chat=o.chat AND older.status='paid'
  AND (older.paid,older.id)<(o.paid,o.id) AND o.status='paid')
- ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED FOR KEY SHARE OF s SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target)
+ ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED FOR KEY SHARE OF s SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target, &terms)
 	if e == sql.ErrNoRows {
 		return false, nil
 	}
 	if e != nil {
 		return false, e
+	}
+	if terms != nil && json.Unmarshal(terms, &o.Purchase) != nil {
+		return false, ErrUnavailable
 	}
 	if json.Unmarshal(live, &o.Live) != nil || json.Unmarshal(plan, &o.Plan) != nil {
 		return false, ErrUnavailable
@@ -160,6 +172,11 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	defer cancel()
 	if err := s.advance(op, o, tx); err != nil {
 		msg := "Ожидает повторной проверки Remnawave."
+		for _, known := range []error{errQuota, errSeats, errInactive, ErrConflict} {
+			if errors.Is(err, known) {
+				msg = known.Error()
+			}
+		}
 		if o.Status == "verify" || o.Status == "refund_check" {
 			msg = "Ожидает сверки транзакции Telegram."
 		}

@@ -34,6 +34,12 @@ func franchiseAsset(w http.ResponseWriter, r *http.Request) bool {
 	}
 	var kind, body string
 	switch r.URL.Path {
+	case "/assets/franchise/cabinet.css":
+		kind = "text/css"
+		body = ownerStyles
+	case "/assets/franchise/cabinet.js":
+		kind = "text/javascript"
+		body = ownerScript
 	case "/assets/franchise/horizon.css":
 		kind = "text/css"
 		body = horizon.Styles
@@ -58,6 +64,21 @@ func Asset(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	switch r.URL.Path {
+	case "/axottle-assets/franchise-art.html":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src data:; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Write([]byte(artHTML))
+	case "/assets/franchise/art.js":
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Write([]byte(artJS))
+	case "/assets/franchise/art.css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Write([]byte(generatorStyles))
+	case "/assets/franchise/brand.svg":
+		_, art := statuspage.HorizonArtwork()
+		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Write(art["mark.svg"])
 	case "/axottle-assets/franchise-preview.html":
 		// Only this sample page can be framed by the same panel. It contains no account data.
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")

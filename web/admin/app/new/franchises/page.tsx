@@ -39,6 +39,7 @@ import {
 } from "./model";
 import { Finance, Registers, Rules, Stat, Tariff } from "./business";
 import s from "./panel.module.css";
+import { CabinetSettings, CatalogPreset, ArtTools } from "./cabinet";
 
 export default function Page() {
   const { project, can, me } = useSession(),
@@ -124,6 +125,7 @@ function Workspace({ pid }: { pid: string }) {
     [botToken, secret] = useState(""),
     [role, roleView] = useState(false),
     [metric, setMetric] = useState("New");
+  const bannerScope = useRef(0);
   const active = useRef(false),
     epoch = useRef(0);
   const item = list?.items.find((i) => i.ID === selected),
@@ -138,6 +140,7 @@ function Workspace({ pid }: { pid: string }) {
   };
   function open(x?: Item, k = 0) {
     if (dirty && !confirm("Оставить несохранённые изменения и выйти?")) return;
+    bannerScope.current++;
     select(x?.ID ?? "new");
     set(x ? normalize(x.Draft) : fresh());
     mark(false);
@@ -783,6 +786,7 @@ function Workspace({ pid }: { pid: string }) {
           {tab === 1 && (
             <div className={s.split}>
               <div className={s.stack}>
+                <CatalogPreset config={config} update={update} />
                 {config.Plans.map((p, i) => (
                   <Tariff
                     key={i}
@@ -827,11 +831,14 @@ function Workspace({ pid }: { pid: string }) {
                   </Button>
                 )}
               </div>
-              <Rules
-                b={b}
-                plans={config.Plans}
-                set={(v) => update({ Business: { ...b, ...v } })}
-              />
+              <div className={s.stack}>
+                <CabinetSettings config={config} update={update} />
+                <Rules
+                  b={b}
+                  plans={config.Plans}
+                  set={(v) => update({ Business: { ...b, ...v } })}
+                />
+              </div>
             </div>
           )}
           {[2, 3].includes(tab) &&
@@ -892,6 +899,7 @@ function Workspace({ pid }: { pid: string }) {
                 </div>
                 <div className={s.card}>
                   <h2>Оформление</h2>
+                  <ArtTools config={config} />
                   <label>
                     Страница
                     <Select
@@ -1010,9 +1018,66 @@ function Workspace({ pid }: { pid: string }) {
                 </div>
                 <div className={s.card}>
                   <h2>Меню и сообщения</h2>
+                  <ArtTools
+                    config={config}
+                    upload={
+                      id && item?.Published && editable
+                        ? async (file: File) => {
+                            const uploadId = ++bannerScope.current;
+                            const target = screen;
+                            const res = await fetch(
+                              "/api/v1/franchises/banner?id=" +
+                                encodeURIComponent(id) +
+                                "&revision=" +
+                                item.Revision,
+                              {
+                                method: "POST",
+                                headers: {
+                                  "X-Axottle-Project": pid,
+                                  "Content-Type": "image/jpeg",
+                                },
+                                body: file,
+                              },
+                            );
+                            const result = await res.json();
+                            if (
+                              !res.ok ||
+                              result.project !== pid ||
+                              !result.url
+                            )
+                              throw Error(
+                                result.error || "Не удалось сохранить баннер",
+                              );
+                            if (
+                              active.current ||
+                              bannerScope.current !== uploadId
+                            )
+                              throw Error("Сменился черновик");
+                            set((old) => ({
+                              ...old,
+                              Screens: {
+                                ...old.Screens,
+                                [target]: {
+                                  ...(old.Screens[target] || {
+                                    Text: "",
+                                    Buttons: [],
+                                  }),
+                                  Image: result.url,
+                                  ImageVersion: String(Date.now()),
+                                },
+                              },
+                            }));
+                            mark(true);
+                          }
+                        : undefined
+                    }
+                  />
                   <Select
                     value={screen}
-                    onChange={pick}
+                    onChange={(v) => {
+                      bannerScope.current++;
+                      pick(v);
+                    }}
                     options={[
                       ...new Set([
                         ...Object.keys(screenNames),
@@ -1180,20 +1245,25 @@ function Workspace({ pid }: { pid: string }) {
                   <details>
                     <summary>Общие значки бота</summary>
                     <div className={s.grid}>
-                      {Object.entries(list.icons).map(([k, v]) => (
-                        <label key={k}>
-                          {v.Name}
-                          <Input
-                            value={config.Icons[k] || ""}
-                            placeholder={v.Glyph + " " + v.ID}
-                            onChange={(e) =>
-                              update({
-                                Icons: { ...config.Icons, [k]: e.target.value },
-                              })
-                            }
-                          />
-                        </label>
-                      ))}
+                      {Object.entries(list.icons)
+                        .filter(([k]) => k !== "servers")
+                        .map(([k, v]) => (
+                          <label key={k}>
+                            {v.Name}
+                            <Input
+                              value={config.Icons[k] || ""}
+                              placeholder={v.Glyph + " " + v.ID}
+                              onChange={(e) =>
+                                update({
+                                  Icons: {
+                                    ...config.Icons,
+                                    [k]: e.target.value,
+                                  },
+                                })
+                              }
+                            />
+                          </label>
+                        ))}
                     </div>
                   </details>
                 </div>
@@ -1235,35 +1305,36 @@ function Workspace({ pid }: { pid: string }) {
                       </div>
                     </>
                   ) : (
-                    view.Buttons.reduce<(typeof view.Buttons)[]>(
-                      (groups, x) => {
+                    view.Buttons.filter(
+                      (b) => !config.Cabinet?.Enabled || b.Action !== "buy",
+                    )
+                      .reduce<(typeof view.Buttons)[]>((groups, x) => {
                         if (x.Pair && groups.at(-1)?.length === 1)
                           groups.at(-1)!.push(x);
                         else groups.push([x]);
                         return groups;
-                      },
-                      [],
-                    ).map((g, j) => (
-                      <div key={j} className={s.row}>
-                        {g.map((v, i) => {
-                          const icon =
-                            v.Icon ||
-                            config.Icons[v.Action] ||
-                            list.icons[v.Action]?.Glyph ||
-                            "";
-                          return (
-                            <span key={i}>
-                              {icon === "-"
-                                ? ""
-                                : /^\d+$/.test(icon)
-                                  ? "◈"
-                                  : icon}{" "}
-                              {v.Label}
-                            </span>
-                          );
-                        })}
-                      </div>
-                    ))
+                      }, [])
+                      .map((g, j) => (
+                        <div key={j} className={s.row}>
+                          {g.map((v, i) => {
+                            const icon =
+                              v.Icon ||
+                              config.Icons[v.Action] ||
+                              list.icons[v.Action]?.Glyph ||
+                              "";
+                            return (
+                              <span key={i}>
+                                {icon === "-"
+                                  ? ""
+                                  : /^\d+$/.test(icon)
+                                    ? "◈"
+                                    : icon}{" "}
+                                {v.Label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      ))
                   )}
                 </div>
                 <p>

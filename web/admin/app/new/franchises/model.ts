@@ -1,4 +1,5 @@
 export type Plan = {
+  Product?: string;
   Name: string;
   Days: number;
   GB: number;
@@ -38,7 +39,34 @@ export type Business = {
   PageTitle?: string;
   Accent: string;
 };
+export type Cabinet = {
+  Enabled: boolean;
+  ExtraName: string;
+  SeatPrice: number;
+  MaxDevices: number;
+  Packs: { GB: number; Kopecks: number }[];
+  DiscountExtras: boolean;
+  Methods: Record<string, string[]>;
+};
+export const cabinetDefaults = (): Cabinet => ({
+  Enabled: true,
+  ExtraName: "Белые списки",
+  SeatPrice: 5000,
+  MaxDevices: 15,
+  DiscountExtras: false,
+  Methods: {},
+  Packs: [
+    [5, 29],
+    [10, 49],
+    [20, 79],
+    [50, 149],
+    [100, 259],
+    [250, 629],
+    [500, 1249],
+  ].map(([GB, v]) => ({ GB, Kopecks: 100 * v })),
+});
 export type Config = {
+  Cabinet?: Cabinet;
   Name: string;
   Node: string;
   Domain: string;
@@ -162,8 +190,9 @@ export const date = (s: string) =>
   });
 export const plan = (trial = false): Plan => ({
   Name: trial ? "Пробный период" : "Стандарт",
-  Days: trial ? 3 : 30,
-  Devices: 3,
+  Product: trial ? undefined : crypto.randomUUID(),
+  Days: trial ? 7 : 30,
+  Devices: trial ? 1 : 3,
   Stars: 0,
   Kopecks: 0,
   GB: 0,
@@ -173,9 +202,9 @@ export const plan = (trial = false): Plan => ({
 });
 export const screenNames: Record<string, string> = {
   new: "Новый клиент",
+  account: "Моя подписка",
   active: "Подписчик",
   expired: "Срок истёк",
-  servers: "Серверы",
   about: "О сервисе",
   help: "Помощь",
 };
@@ -184,7 +213,6 @@ export const actions: Record<string, string> = {
   account: "Моя подписка",
   buy: "Купить подписку",
   invite: "Пригласить друзей",
-  servers: "Серверы",
   about: "О сервисе",
   support: "Поддержка",
   home: "Главное меню",
@@ -201,8 +229,37 @@ const make = (Text: string, names: string[]): Screen => ({
     Pair: false,
   })),
 });
+export function preset(source?: Config) {
+  const ref = source?.Plans?.[0];
+  const access = { Squads: ref?.Squads || [], Extra: ref?.Extra || [] };
+  const Trial = { ...plan(true), ...access, ExtraGB: 5 };
+  const Plans = [
+    [7, 79],
+    [30, 199],
+    [90, 499],
+    [180, 899],
+    [365, 1499],
+    [30, 399],
+  ].map(([Days, rub], i) => {
+    const family = i === 5;
+    return {
+      ...plan(),
+      ...access,
+      Product: "standard-" + (family ? "family" : Days),
+      Name: family ? "Семейный" : "Стандарт",
+      Days,
+      Kopecks: rub * 100,
+      Devices: family ? 5 : 3,
+      ExtraGB: family ? 100 : 15,
+      Description:
+        "Основной ключ с безлимитным трафиком. " +
+        (family ? "До пяти устройств на ключ." : "До трёх устройств на ключ."),
+    };
+  });
+  return { Plans, Trial };
+}
 export function fresh(): Config {
-  const menu = ["buy", "servers", "invite", "about", "support"];
+  const menu = ["buy", "invite", "about", "support"];
   return {
     Name: "",
     Node: "",
@@ -211,14 +268,14 @@ export function fresh(): Config {
     External: "",
     Support: "",
     Logo: "",
-    Trial: null,
-    Plans: [plan()],
+    ...preset(),
+    Cabinet: cabinetDefaults(),
     Icons: {},
     Screens: {
       new: make("Добро пожаловать в {service}, {name}!", ["trial", ...menu]),
       active: make("Ваша подписка действует до {date}.", ["account", ...menu]),
       expired: make("Срок подписки закончился {date}.", menu),
-      servers: make("Доступные серверы указаны в вашей подписке.", ["home"]),
+
       about: make("{service}", ["help", "home"]),
       help: make("Свяжитесь с поддержкой.", ["support", "home"]),
     },
@@ -249,7 +306,13 @@ export function normalize(raw: Config): Config {
       p.Extra ??= [];
       p.Kopecks ??= 0;
     }
-  for (const sc of Object.values(d.Screens)) sc.Buttons ??= [];
+  delete d.Screens.servers;
+  for (const sc of Object.values(d.Screens))
+    sc.Buttons = (sc.Buttons || []).filter((b) => b.Action !== "servers");
+  if (d.Cabinet) {
+    d.Cabinet.Methods ??= {};
+    d.Cabinet.Packs ??= [];
+  }
   return d;
 }
 export type Payload = Record<string, unknown>;

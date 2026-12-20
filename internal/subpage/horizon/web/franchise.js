@@ -94,6 +94,12 @@ if (data) {
       preview ? 'ios' : undefined,
       v,
     );
+    if (v.Cabinet) {
+      const cabinet = document.createElement('a');
+      cabinet.href = '/account.html';
+      cabinet.textContent = 'Мой кабинет';
+      document.querySelector('header .tools').append(cabinet);
+    }
     document.getElementById('foot-brand').textContent = v.Brand + ' · ' + headline;
   } catch {
     unavailable();

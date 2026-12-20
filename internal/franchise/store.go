@@ -85,6 +85,11 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	switch action {
 	case "save":
 		c = in.Draft
+		for i := range c.Plans {
+			if c.Plans[i].Product == "" {
+				c.Plans[i].Product = uid()
+			}
+		}
 		c.Domain = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(c.Domain)), ".")
 	case "restore":
 		var raw []byte
@@ -235,6 +240,14 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	}
 	if action == "publish" || action == "pause" {
 		if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_replies WHERE service=$1", v.ID); e != nil {
+			return v, ErrUnavailable
+		}
+	}
+	if action == "publish" || action == "pause" {
+		if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_sessions WHERE service=$1", v.ID); e != nil {
+			return v, ErrUnavailable
+		}
+		if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_login WHERE service=$1", v.ID); e != nil {
 			return v, ErrUnavailable
 		}
 	}

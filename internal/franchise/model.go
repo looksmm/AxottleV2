@@ -45,6 +45,7 @@ func (s Service) Init(ctx context.Context) error {
 }
 
 type Plan struct {
+	Product                  string `json:",omitempty"`
 	Description              string `json:",omitempty"`
 	Name                     string
 	Kopecks                  int64 `json:",omitempty"`
@@ -63,6 +64,7 @@ type Button struct {
 	Pair                bool
 }
 type Config struct {
+	Cabinet                                                 *Cabinet `json:",omitempty"`
 	Name, Node, Connection, Domain, External, Support, Logo string
 	Business                                                Business
 	Trial                                                   *Plan
@@ -120,6 +122,9 @@ func (c Config) offersWeb() bool {
 	return false
 }
 func (c Config) validate(publish bool) error {
+	if err := c.validCabinet(publish); err != nil {
+		return err
+	}
 	if err := c.Business.valid(); err != nil {
 		return err
 	}

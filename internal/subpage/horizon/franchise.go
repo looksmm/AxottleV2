@@ -28,6 +28,7 @@ func franchiseAssets() (string, string, string, string) {
 }
 
 type Subscriber struct {
+	Cabinet                                                                             bool
 	Brand, Logo, Support, Title, Accent, Theme, Bot, Status, Expiry, Limit, Used, Proof string
 	LimitBytes, UsedBytes                                                               int64
 	Devices                                                                             int
@@ -40,3 +41,16 @@ func FranchisePage(v Subscriber) string {
 	return strings.NewReplacer("<%= metaTitle %>", html.EscapeString(v.Brand), "@@DATA@@", `<script type="application/json" id="account-data">`+string(data)+"</script>").Replace(shell)
 }
 func FontLicenses() string { _, a := statuspage.HorizonArtwork(); return string(a["fonts.txt"]) }
+
+// CabinetAssets reuses the locally bundled import helpers and licensed fonts.
+// No subscription URL is sent to an external QR or link generation service.
+func CabinetAssets() (string, string) {
+	sky, _ := statuspage.HorizonArtwork()
+	var fonts strings.Builder
+	for _, part := range strings.Split(Styles, "@font-face")[1:] {
+		if text, _, ok := strings.Cut(part, "}"); ok {
+			fonts.WriteString("@font-face" + text + "}\n")
+		}
+	}
+	return fonts.String(), strings.TrimSuffix(strings.TrimSpace(sky), "mountain();") + "\ntry{mountain()}catch{}\n" + read("widgets.bundle.js") + "\n" + read("notices.txt") + "\n"
+}

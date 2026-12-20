@@ -237,6 +237,12 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		_, e = tx.ExecContext(ctx, `UPDATE franchise_orders SET status=$6,charge=$5,retry=now() WHERE service=$1 AND chat=$2 AND id=$3 AND amount=$4 AND currency='XTR' AND ((status='pending' AND $6='verify') OR (charge=$5 AND status NOT IN ('refunded','refund_check') AND $6='refund_check'))`, id, chat, p.Payload, p.Amount, p.Charge, status)
 		return reply{}, e
 	}
+	if c.cabinet() && u.Message != nil && (u.Message.Text == "/start cabinet" || u.Message.Text == "/login") {
+		return loginCode(ctx, tx, id, chat, c)
+	}
+	if action == "servers" {
+		action = "home"
+	}
 	var used, active bool
 	var expires sql.NullTime
 	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND (currency='TRIAL' OR currency='XTR' AND status<>'pending' OR currency='RUB' AND paid IS NOT NULL)),coalesce(max(expires)>now(),false),max(expires) FROM franchise_access WHERE service=$1 AND chat=$2 AND slot='main'`, id, chat).Scan(&used, &active, &expires); e != nil {
@@ -249,6 +255,13 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		return partnerReport(ctx, tx, id, chat, c)
 	}
 	if action == "trial" {
+		if c.cabinet() {
+			var pending bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND status IN ('creating','review','invoiced','verify')) OR EXISTS(SELECT FROM franchise_access WHERE service=$1 AND chat=$2)", id, chat).Scan(&pending); err != nil {
+				return reply{}, err
+			}
+			used = used || pending
+		}
 		if used || c.Trial == nil {
 			return fallback("Пробный период недоступен."), nil
 		}
@@ -287,7 +300,7 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	date := "—"
 	if expires.Valid {
-		date = expires.Time.UTC().Format("02.01.2006")
+		date = expires.Time.In(time.FixedZone("MSK", 10800)).Format("02.01.2006")
 	}
 	text := strings.NewReplacer("{name}", from.Name, "{service}", c.Name, "{date}", date).Replace(screen.Text)
 	msg := message(chat, text)
@@ -297,6 +310,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	var rows [][]obj
 	for _, b := range screen.Buttons {
+		if b.Action == "partner" || b.Action == "servers" || c.cabinet() && b.Action == "buy" {
+			continue
+		}
 		if b.Action == "trial" && (used || c.Trial == nil) || b.Action == "buy" && !c.offersWeb() || b.Action == "account" && !expires.Valid {
 			continue
 		}
@@ -314,12 +330,12 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		if expires.Valid {
 			rows = append(rows, []obj{c.key("Моя подписка", "account")})
 		}
-		if c.offersWeb() {
+		if !c.cabinet() && c.offersWeb() {
 			rows = append(rows, []obj{c.key("Купить подписку", "buy")})
 		}
 		rows = append(rows, []obj{c.key("Поддержка", "support")})
 	}
-	if partnerID(c.Business.Partner) == chat {
+	if (action == "home" || action == "start" || !ok) && partnerID(c.Business.Partner) == chat {
 		rows = append(rows, []obj{c.key("Кабинет партнёра", "partner")})
 	}
 	return keyboard(msg, s.paymentButtons(ctx, tx, id, chat, c, rows)), nil
@@ -330,6 +346,13 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 		return reply{}, e
 	}
 	text := c.Name
+	var tariff string
+	if s.DB.QueryRowContext(ctx, `SELECT coalesce((SELECT plan->>'Name' FROM franchise_orders WHERE service=$1 AND chat=$2 AND delivered IS NOT NULL AND coalesce(purchase->>'Kind','subscription')='subscription' ORDER BY delivered DESC LIMIT 1),'')`, id, chat).Scan(&tariff) == nil {
+		text += fmt.Sprintf("\nID · %d", chat)
+		if tariff != "" {
+			text += "\nТариф · " + tariff
+		}
+	}
 	rows := [][]obj{}
 	for _, slot := range []string{"main", "wl"} {
 		var remoteID int64
@@ -346,17 +369,28 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 		}
 		title := "Основная"
 		if slot == "wl" {
-			title = "Белые списки"
+			title = c.extraName()
 		}
-		text += "\n\n" + title + " · до " + v.ExpireAt.UTC().Format("02.01.2006") + "\n" + link(v, c)
+		state := map[string]string{"ACTIVE": "Активна", "DISABLED": "Отключена", "LIMITED": "Трафик исчерпан", "EXPIRED": "Срок истёк"}[v.Status]
+		text += "\n\n" + title + " · " + state + "\nДо " + v.ExpireAt.In(time.FixedZone("MSK", 10800)).Format("02.01.2006 15:04") + " МСК"
+		if v.HWIDDeviceLimit > 0 {
+			text += fmt.Sprintf("\nУстройств · до %d", v.HWIDDeviceLimit)
+		}
+		if v.TrafficLimitBytes > 0 && v.UserTraffic != nil {
+			text += fmt.Sprintf("\nОсталось %.2f из %.2f ГБ", float64(max(0, v.TrafficLimitBytes-v.UserTraffic.UsedTrafficBytes))/float64(gib), float64(v.TrafficLimitBytes)/float64(gib))
+		}
+		text += "\n" + link(v, c)
 		rows = append(rows, []obj{c.url("Открыть · "+title, "open", link(v, c))})
 	}
 	if len(rows) == 0 {
 		text += "\nСрок подписки истёк."
 	}
 	msg := message(chat, text)
-
-	if c.offersWeb() {
+	if pic := c.Screens["account"]; pic.Image != "" {
+		msg.Image = pic.Image
+		msg.ImageVersion = pic.ImageVersion
+	}
+	if !c.cabinet() && c.offersWeb() {
 		rows = append(rows, []obj{c.key("Продлить подписку", "buy")})
 		rows = s.paymentButtons(ctx, s.DB, id, chat, c, rows)
 	}

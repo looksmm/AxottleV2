@@ -124,6 +124,15 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 			fail(404, "Неизвестный раздел.")
 			return
 		}
+	} else if r.Method == "POST" && path == "banner" && r.Header.Get("Content-Type") == "image/jpeg" {
+		id := r.URL.Query().Get("id")
+		link, e := s.SaveBanner(ctx, pid, id, r.URL.Query().Get("revision"), r.Body)
+		if e != nil {
+			fail(422, "Проверить баннер или привязку домена не удалось.")
+			return
+		}
+		a.recordAudit(ctx, op, "franchise.banner", "franchise", id, "", "Добавлен баннер", true)
+		result["url"] = link
 	} else if r.Method == "POST" && (path == "merchant" || path == "merchant-check" || path == "reserve" || path == "settle" || path == "cancel" || path == "reverse" || path == "recheck") {
 		var in franchise.BusinessInput
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
