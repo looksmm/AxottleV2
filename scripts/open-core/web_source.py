@@ -42,6 +42,8 @@ def source_digest(ui):
         directories[:] = [name for name in directories
                           if (root / name).relative_to(ui).as_posix() not in generated_dirs]
         for name in filenames:
+            if name == '.DS_Store':
+                continue
             if root == ui and name in {'next-env.d.ts', 'tsconfig.tsbuildinfo'}:
                 continue
             file = root / name

@@ -134,6 +134,11 @@ def main():
     env = dict(os.environ, NEXT_TELEMETRY_DISABLED='1', AXOTTLE_UI_BUILD_ID='core-' + source_digest(ui)[:24])
     install_dependencies(ui, env)
     subprocess.run(['node', 'check-references.cjs'], cwd=ui, env=env, check=True)
+    # Webpack can order modules differently when restoring its cache. This is
+    # the generated copy owned by the core build, never the Web checkout.
+    cache = ui / '.next'
+    if cache.exists():
+        shutil.rmtree(cache)
     subprocess.run(['npm', 'run', 'build'], cwd=ui, env=env, check=True)
     output = ui / 'out'
     subprocess.run([sys.executable, str(Path(__file__).with_name('check-screens.py')), str(output)], check=True)

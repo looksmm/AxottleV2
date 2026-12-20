@@ -34,6 +34,11 @@ class WebSourceTest(unittest.TestCase):
             prepare_web(self.root)
         self.assertEqual((ui / 'package.json').read_text(), 'local')
 
+    def test_finder_metadata_does_not_change_build_id(self):
+        ui = prepare_web(self.root)
+        (ui / '.DS_Store').write_bytes(b'local metadata')
+        self.assertEqual(prepare_web(self.root), ui)
+
     def test_symlink_refused(self):
         (self.root / 'web').symlink_to(self.source)
         with self.assertRaises(ValueError):

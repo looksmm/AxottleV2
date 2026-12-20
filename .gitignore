@@ -1,4 +1,5 @@
 /axottle
+.DS_Store
 *.test
 __pycache__/
 # Generated from the AxottleV2-web version pinned in go.mod.
