@@ -346,7 +346,7 @@ func (a *APIPlane) handleListSecurityEgressStatus(w http.ResponseWriter, r *http
 		storageFailure(w)
 		return
 	}
-	rows, err := readSecurity(r.Context(), a.db, pid, r.URL.Query().Get("node_id"), cfg.Minutes)
+	rows, err := securitySnapshot(r.Context(), a.db, pid, r.URL.Query().Get("node_id"), cfg.Minutes, false)
 	if err != nil {
 		storageFailure(w)
 		return

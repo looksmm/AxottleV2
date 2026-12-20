@@ -40,7 +40,7 @@ func TestAbusePolicy(t *testing.T) {
 	}
 }
 
-func abuseTestDB(t *testing.T) (*sql.DB, func(string)) {
+func abuseTestDB(t testing.TB) (*sql.DB, func(string)) {
 	t.Helper()
 	url := os.Getenv("TEST_ENGINE_DATABASE_URL")
 	if url == "" {

@@ -155,7 +155,7 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 		}
 		action = "security.schedule.updated"
 	} else {
-		nodes, err := readSecurity(ctx, tx, req.Project, req.Node, cfg.Minutes)
+		nodes, err := securitySnapshot(ctx, tx, req.Project, req.Node, cfg.Minutes, false)
 		if err != nil {
 			return result, err
 		}
@@ -171,35 +171,20 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 				continue
 			}
 			before := result.Queued
-			queue := func(kind string, previous securityTaskInfo, payload []byte) error {
-				if previous.agent.String == n.agent && time.Since(previous.created.Time) < gap {
-					return nil
+			queue := func(kind string, payload []byte) error {
+				queued, err := queueSecurityRead(ctx, tx, req.Project, actor, n, kind, payload, gap, automatic)
+				if queued {
+					result.Queued++
 				}
-				id := "tk_" + randomHex(12)
-				if err := validateTaskSize(id, kind, payload); err != nil {
-					return err
-				}
-				// Only the two read tasks below. A busy agent keeps its in-flight request.
-				rs, e := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,created_by)
-     SELECT $1,n.id,$3,$4,$5::jsonb,$6 FROM nodes n WHERE n.id=$2 AND n.project_id=$7 AND n.status='active' AND n.management_mode='axottle_managed'
-     AND NOT EXISTS(SELECT FROM agent_tasks WHERE node_id=n.id AND kind=$4 AND
-      (status='pending' OR status='leased' OR (status='running' AND coalesce(lease_expires_at,updated_at+interval '5 minutes')>now())))
-     FOR SHARE OF n`,
-					id, n.ID, n.agent, kind, payload, actor, req.Project)
-				if e != nil {
-					return e
-				}
-				count, e := rs.RowsAffected()
-				result.Queued += int(count)
-				return e
+				return err
 			}
 			if n.capable {
-				if err = queue("security.check", n.check, []byte(`{"reason":"panel_security"}`)); err != nil {
+				if err = queue("security.check", []byte(`{"reason":"panel_security"}`)); err != nil {
 					return result, err
 				}
 			}
 			if n.firewall && len(n.Rules) > 0 {
-				if err = queue("egress_guard.status", n.guard, n.payload); err != nil {
+				if err = queue("egress_guard.status", n.payload); err != nil {
 					return result, err
 				}
 			}

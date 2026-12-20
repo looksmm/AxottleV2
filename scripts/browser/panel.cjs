@@ -1,6 +1,7 @@
 'use strict';
 const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
+const { securityScenarios } = require('./security-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
 const base = process.argv[2];
 const op = {
@@ -298,6 +299,7 @@ const fixtures = {
       writes = [],
       merchantPosts = [];
     const nodes = nodeScenarios(page, fixtures, node);
+    const securityChecks = securityScenarios(page, fixtures);
     page.on('pageerror', (e) => {
       errors.push(e.message);
       console.error(e.message, e.stack?.slice(0, 450));
@@ -340,6 +342,16 @@ const fixtures = {
       }
       if (k === unavailable)
         return r.fulfill({ status: 503, json: { error: 'Сервис временно недоступен' } });
+      if (k === '/api/v1/panel/security' && r.request().method() === 'GET') {
+        // Keep live fixtures fresh even on slow browser runners. Explicit
+        // historical timestamps model a stopped collector.
+        const v = fixtures[k];
+        if (v.at === minute) {
+          const at = Math.floor(Date.now() / 1000);
+          const ssh = v.ssh?.at === minute ? { ...v.ssh, at } : v.ssh;
+          return r.fulfill({ json: { ...v, at, ssh } });
+        }
+      }
       if (k === '/api/v1/panel/security' && r.request().method() === 'PATCH') {
         const { revision, enabled, fail2ban_enabled } = r.request().postDataJSON();
         const v = fixtures[k];
@@ -391,6 +403,7 @@ const fixtures = {
         fixtures['/api/v1/franchises'].items[0].Revision++;
         return r.fulfill({ json: { project: 'p', accepted: true } });
       }
+      if (k === '/api/v1/security/schedule') return securityChecks.save(r);
       if (k === '/api/v1/nodes/wl/agent-mode') return nodes.changeMode(r);
       if (k === '/api/v1/nodes/install/standby') {
         assert.deepEqual(r.request().postDataJSON(), {});
@@ -464,6 +477,28 @@ const fixtures = {
         await page.getByRole('option', { name: 'Автоматически по IP' }).click();
         assert.equal(await modal.locator('input[name=country]').inputValue(), '');
       };
+      // Check hit areas, not just text. Treat a shared edge as zero
+      // separation, even when controls do not overlap.
+      async function controlGap(controls, minimum, name) {
+        const gaps = await controls.evaluateAll(async (els) => {
+          // A sheet may still be scaling into view. Wait for its finite
+          // transitions before comparing rendered distances with CSS pixels.
+          const containers = new Set();
+          for (const el of els) {
+            for (let n = el; n && !containers.has(n); n = n.parentElement) containers.add(n);
+          }
+          const animations = [...containers].flatMap(n => n.getAnimations()).filter(a =>
+            a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime),
+          );
+          await Promise.allSettled(animations.map(a => a.finished));
+          const boxes = els.filter(el => el.offsetWidth && el.offsetHeight).map(el => el.getBoundingClientRect());
+          return boxes.slice(1).map((b, i) => {
+            const a = boxes[i];
+            return Math.max(b.top - a.bottom, a.top - b.bottom, b.left - a.right, a.left - b.right);
+          });
+        });
+        assert(gaps.length && gaps.every(gap => gap >= minimum - 0.1), name + ' · ' + gaps);
+      }
       async function navigate(url) {
         // WebKit reports canceled Next.js prefetches as page errors when
         // the test replaces the document before the read has settled.
@@ -518,6 +553,7 @@ const fixtures = {
           await btn('Подтвердить оплату', payouts).scrollIntoViewIfNeeded();
           await payouts.evaluate((el) => el.scrollIntoView({ block: 'center' }));
           assert(await payouts.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'payout confirmation at 320px');
+          await controlGap(payouts.getByRole('group', { name: 'Статус выплаты' }).locator('button'), 8, 'Payout tabs');
           await capture('payout-queue-mobile');
           await btn('Подтвердить оплату', payouts).click();
           await payouts.getByText('Нет заявок на рассмотрении').waitFor();
@@ -605,6 +641,9 @@ const fixtures = {
             if (tab === 'Telegram') {
               await btn('Генератор оформления').evaluate((n) => n.scrollIntoView({ block: 'center' }));
             }
+            if (tab === 'Оформление') {
+              await controlGap(page.locator('[aria-label="Увеличить · Главное меню"], [aria-label="Скачать · Главное меню"]'), 8, 'Banner preview and download');
+            }
             await capture('narrow-' + tab);
             await page.setViewportSize({ width: 1440, height: 960 });
           }
@@ -643,14 +682,39 @@ const fixtures = {
           assert(await defense.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'server at 320px');
           const threshold = defense.getByRole('spinbutton', { name: 'Отказы SSH за 5 минут' });
           await threshold.fill('12');
+          // Server data and the project overview use independent permissions
+          // and endpoints. A broken overview must not reset a server form.
+          for (const status of [503, 200]) {
+            unavailable = status === 503 ? '/api/v1/security/overview' : '';
+            const read = page.waitForResponse(r =>
+              new URL(r.url()).pathname === '/api/v1/security/overview' && r.status() === status,
+            );
+            await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+            await (await read).finished();
+            await page.evaluate(() => new Promise(resolve =>
+              requestAnimationFrame(() => requestAnimationFrame(resolve)),
+            ));
+            assert.equal(await threshold.inputValue(), '12', 'SSH draft after overview ' + status);
+            assert(await threshold.isVisible(), 'SSH editor collapsed on project refresh');
+            assert.equal(await chart.getByRole('button').count(), 30, 'period reset on project refresh');
+          }
           await btn('Сохранить', defense).click();
           await defense.getByText('Настройки сохранены').waitFor();
           await page.setViewportSize({ width: 1440, height: 960 });
           await navigate();
           await defense.getByText('Лимиты и оповещения').click();
           assert.equal(await threshold.inputValue(), '12');
-          fixtures['/api/v1/panel/security'].ssh = null;
+          const frozen = fixtures['/api/v1/panel/security'];
+          frozen.at = frozen.ssh.at = minute - 600;
+          frozen.ssh.failed = 0;
           await btn('Обновить сервер', defense).click();
+          await defense.getByText('Замер Core устарел').waitFor();
+          await defense.getByText('Нет свежих данных').waitFor();
+          assert.equal(await defense.getByText('Отказы ниже порога').count(), 0);
+          frozen.at = minute;
+          frozen.ssh = null;
+          await btn('Обновить сервер', defense).click();
+          await defense.getByText('Замер Core устарел').waitFor({ state: 'hidden' });
           await defense.getByText('Нет свежих данных').waitFor();
           const tab = page.getByRole('tab', { name: 'Трафик панели' });
           await tab.click();
@@ -802,6 +866,7 @@ const fixtures = {
           await modal.waitFor();
           await country();
         } else if (route === 'new/nodes/wl') {
+          await controlGap(page.locator('main button[aria-label^="Скопировать "]'), 8, 'Copy address and domain');
           await btn('Все разделы').click();
           await modal.waitFor();
           const left = await modal
@@ -812,6 +877,8 @@ const fixtures = {
         await capture(route.split('/').at(-1));
         await page.setViewportSize({ width: 390, height: 844 });
         await page.evaluate(() => document.fonts.ready);
+        if (route === 'new/nodes/wl')
+          await controlGap(modal.locator('button:has(> svg:first-child + span)'), 6, 'Mobile node sections');
         await capture('mobile-' + route.split('/').at(-1));
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), route);
         await page.setViewportSize({ width: 320, height: 780 });
@@ -920,6 +987,7 @@ const fixtures = {
           });
           if (label === 'sessions') await page.locator(selector).scrollIntoViewIfNeeded();
           await nodes.checkLayout(label, selector, width);
+          await securityChecks.checkLayout(label, width);
           await capture('design-' + label + '-' + width);
           assert.deepEqual(defects, [], label + ' at ' + width);
           assert.deepEqual(errors, [], label + ' script errors');
@@ -1066,6 +1134,7 @@ const fixtures = {
         }
         if (route === 'security') {
           await nodes.checkSecurity(checkWidths);
+          await securityChecks.checkRecovery(navigate, checkWidths);
           for (const [tab, name] of [
             ['server', 'Сервер и SSH'],
             ['traffic', 'Трафик панели'],
@@ -1079,6 +1148,8 @@ const fixtures = {
             await page.getByRole('tab', { name, exact: true }).click();
             await page.waitForURL(new RegExp('tab=' + tab));
             await checkWidths('security-' + tab);
+            if (tab === 'server') await securityChecks.checkPausedServer(navigate, checkWidths);
+            if (tab === 'policy') await securityChecks.checkPolicy(navigate, checkWidths);
           }
         }
         if (route === 'geo-assets') {

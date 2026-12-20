@@ -1,6 +1,7 @@
 package nativeengine
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -46,22 +47,48 @@ func (a *APIPlane) securityProject(w http.ResponseWriter, r *http.Request, mutat
 	return op, pid, ok
 }
 
-// Read the latest attempt, including failures. Never fall back to a green
-// snapshot when a more recent check failed or a node was re-enrolled.
-const securityInventory = `SELECT n.id,n.name,coalesce(a.id,''),coalesce(a.online,false),
+// Only the latest attempt determines the status. Decide which nodes need
+// history after inspect has decoded the current reports.
+const securityInventory = `SELECT n.id,n.name,coalesce(a.id,''),coalesce(a.status='online' AND a.last_heartbeat_at BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds',false),
  coalesce(a.capabilities_json->>'can_security_check'='true',false),
  coalesce(a.capabilities_json->>'can_apply_firewall'='true',false),
+ coalesce(c.id,''),coalesce(c.payload_json->>'reason',''),c.updated_at,
  c.status,c.created_at,c.finished_at,c.result_json,c.agent_id,
  g.status,g.created_at,g.finished_at,g.result_json,g.agent_id,g.payload_json
- FROM nodes n LEFT JOIN LATERAL (
- SELECT id,capabilities_json,status='online' AND last_heartbeat_at BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds' online
- FROM agents WHERE node_id=n.id AND role='node' ORDER BY last_heartbeat_at DESC NULLS LAST,id LIMIT 1
- ) a ON true
- LEFT JOIN LATERAL (SELECT status,created_at,finished_at,result_json,agent_id FROM agent_tasks WHERE node_id=n.id AND status<>'canceled' AND kind='security.check'
+ FROM nodes n LEFT JOIN agents a ON a.node_id=n.id AND a.role='node'
+ LEFT JOIN LATERAL (SELECT id,payload_json,updated_at,status,created_at,finished_at,result_json,agent_id FROM agent_tasks
+ WHERE node_id=n.id AND status<>'canceled' AND kind='security.check' AND created_at>=a.enrolled_at
  ORDER BY created_at DESC,id DESC LIMIT 1)c ON true
- LEFT JOIN LATERAL (SELECT status,created_at,finished_at,result_json,agent_id,payload_json FROM agent_tasks WHERE node_id=n.id AND status<>'canceled' AND kind IN ('egress_guard.status','egress_guard.apply')
- ORDER BY created_at DESC,id DESC LIMIT 1)g ON true
+ LEFT JOIN LATERAL (
+ -- Take one row per kind from (node_id,kind,created_at) before deciding
+ -- which is newer. A global scan by creation date can walk the entire
+ -- queue on every node without an Egress Guard baseline.
+ SELECT attempt.* FROM (VALUES ('egress_guard.status'),('egress_guard.apply')) AS k(kind)
+ CROSS JOIN LATERAL (
+   SELECT id,status,created_at,finished_at,result_json,agent_id,payload_json
+   FROM agent_tasks WHERE node_id=n.id AND status<>'canceled' AND kind=k.kind
+   ORDER BY created_at DESC,id DESC LIMIT 1
+ ) attempt ORDER BY attempt.created_at DESC,attempt.id DESC LIMIT 1
+ )g ON true
  WHERE n.project_id=$1 AND n.status='active' AND n.management_mode='axottle_managed' AND ($2='' OR n.id=$2) ORDER BY n.name,n.id`
+
+// Anchor each search to the attempt seen in the inventory. Enrollment can
+// reuse an agent ID. A stale or offline node may have a successful current
+// attempt, whose result we already have. Rank by completion, not creation.
+const securityHistory = `SELECT c.id,h.id,h.status,h.created_at,h.finished_at,
+ CASE WHEN h.id<>c.id THEN h.result_json END,h.agent_id
+ FROM agent_tasks c
+ JOIN nodes n ON n.id=c.node_id AND n.project_id=$1 AND n.status='active' AND n.management_mode='axottle_managed'
+ JOIN agents a ON a.node_id=n.id AND a.role='node' AND c.created_at>=a.enrolled_at
+ CROSS JOIN LATERAL (
+   SELECT id,status,created_at,finished_at,result_json,agent_id FROM agent_tasks
+   WHERE node_id=n.id AND agent_id=a.id AND kind='security.check' AND status='succeeded'
+   AND created_at>=a.enrolled_at AND (created_at,id)<=(c.created_at,c.id)
+   AND finished_at BETWEEN created_at AND $3
+   ORDER BY finished_at DESC,created_at DESC,id DESC LIMIT $4 OFFSET $5
+ ) h
+ WHERE c.id=ANY($2::text[])
+ ORDER BY c.id,h.finished_at DESC,h.created_at DESC,h.id DESC`
 
 type securityTaskInfo struct {
 	status            sql.NullString
@@ -69,26 +96,63 @@ type securityTaskInfo struct {
 	result            []byte
 	agent             sql.NullString
 }
+type securityLastReport struct {
+	Checked time.Time `json:"checked_at"`
+	Issues  []string  `json:"issues"`
+}
 type securityNode struct {
-	ID                string                    `json:"node_id"`
-	Name              string                    `json:"node_name"`
-	Online            bool                      `json:"online"`
-	Check             string                    `json:"check_status"`
-	Checked           *time.Time                `json:"checked_at,omitempty"`
-	Issues            []string                  `json:"issues"`
-	SSHPassword       string                    `json:"password_auth,omitempty"`
-	SSHRoot           string                    `json:"permit_root_login,omitempty"`
-	UFW               string                    `json:"ufw,omitempty"`
-	Fail2ban          *bool                     `json:"fail2ban,omitempty"`
-	CrowdSec          *bool                     `json:"crowdsec,omitempty"`
-	Egress            string                    `json:"egress"`
-	EgressAt          *time.Time                `json:"egress_at,omitempty"`
-	Rules             []networkstatus.GuardRule `json:"rules,omitempty"`
-	Observed          []networkstatus.GuardRule `json:"observed,omitempty"`
-	agent             string
-	capable, firewall bool
-	check, guard      securityTaskInfo
-	payload           []byte
+	RetryStatus          string `json:"retry_status,omitempty"`
+	checkReason, checkID string
+	checkUpdated         sql.NullTime
+	ID                   string                    `json:"node_id"`
+	Name                 string                    `json:"node_name"`
+	Online               bool                      `json:"online"`
+	Check                string                    `json:"check_status"`
+	Checked              *time.Time                `json:"checked_at,omitempty"`
+	Issues               []string                  `json:"issues"`
+	LastReport           *securityLastReport       `json:"last_report,omitempty"`
+	SSHPassword          string                    `json:"password_auth,omitempty"`
+	SSHRoot              string                    `json:"permit_root_login,omitempty"`
+	UFW                  string                    `json:"ufw,omitempty"`
+	Fail2ban             *bool                     `json:"fail2ban,omitempty"`
+	Fail2banPresent      *bool                     `json:"fail2ban_present,omitempty"`
+	CrowdSecPresent      *bool                     `json:"crowdsec_present,omitempty"`
+	CrowdSec             *bool                     `json:"crowdsec,omitempty"`
+	Egress               string                    `json:"egress"`
+	EgressAt             *time.Time                `json:"egress_at,omitempty"`
+	Rules                []networkstatus.GuardRule `json:"rules,omitempty"`
+	Observed             []networkstatus.GuardRule `json:"observed,omitempty"`
+	agent                string
+	capable, firewall    bool
+	check, guard         securityTaskInfo
+	payload              []byte
+}
+
+func (n *securityNode) needsHistory() bool {
+	if n.agent == "" || n.checkID == "" {
+		return false
+	}
+	switch n.Check {
+	case "pending", "failed", "timeout", "invalid", "stale", "offline":
+		return true
+	}
+	return false
+}
+
+// A clean report ends the search too. Only invalid candidates can be skipped.
+func (n *securityNode) lastReport(task securityTaskInfo, now time.Time, ttl time.Duration) (*securityLastReport, bool) {
+	if task.status.String != "succeeded" {
+		return nil, false
+	}
+	if state := task.state(n.agent, now, ttl); state != "received" && state != "stale" {
+		return nil, false
+	}
+	report := securityNode{check: task}
+	report.inspect()
+	if report.Check == "review" {
+		return &securityLastReport{Checked: task.finished.Time, Issues: report.Issues}, true
+	}
+	return nil, report.Check == "ok"
 }
 
 func (v securityTaskInfo) state(agent string, now time.Time, ttl time.Duration) string {
@@ -98,7 +162,7 @@ func (v securityTaskInfo) state(agent string, now time.Time, ttl time.Duration) 
 	case v.created.Time.After(now.Add(time.Minute)):
 		return "invalid"
 	case v.status.String == "pending" || v.status.String == "leased" || v.status.String == "running":
-		if now.Sub(v.created.Time) > 5*time.Minute {
+		if now.Sub(v.created.Time) > securityTimeout {
 			return "timeout"
 		}
 		return "pending"
@@ -121,8 +185,10 @@ type securityReport struct {
 		UFW string `json:"ufw_status"`
 	} `json:"firewall"`
 	IDS struct {
-		Fail  *bool `json:"fail2ban_active"`
-		Crowd *bool `json:"crowdsec_active"`
+		FailPresent  *bool `json:"fail2ban_present"`
+		CrowdPresent *bool `json:"crowdsec_present"`
+		Fail         *bool `json:"fail2ban_active"`
+		Crowd        *bool `json:"crowdsec_active"`
 	} `json:"ids"`
 	PortError string `json:"open_ports_error"`
 	SMTP      struct {
@@ -137,7 +203,7 @@ type securityReport struct {
 
 func (n *securityNode) inspect() {
 	var r securityReport
-	if json.Unmarshal(n.check.result, &r) != nil {
+	if bytes.Equal(bytes.TrimSpace(n.check.result), []byte("null")) || json.Unmarshal(n.check.result, &r) != nil {
 		n.Check = "invalid"
 		return
 	}
@@ -162,6 +228,7 @@ func (n *securityNode) inspect() {
 		issue("root_unknown")
 	}
 	n.Fail2ban, n.CrowdSec = r.IDS.Fail, r.IDS.Crowd
+	n.Fail2banPresent, n.CrowdSecPresent = r.IDS.FailPresent, r.IDS.CrowdPresent
 	if n.Fail2ban == nil || n.CrowdSec == nil {
 		issue("ids_unknown")
 	} else if !*n.Fail2ban && !*n.CrowdSec {
@@ -243,26 +310,92 @@ type securityReader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func readSecurity(ctx context.Context, db securityReader, pid, node string, minutes int) ([]securityNode, error) {
+func readSecurity(ctx context.Context, db securityReader, pid, node string, minutes int) ([]*securityNode, error) {
+	return securitySnapshot(ctx, db, pid, node, minutes, true)
+}
+
+// The scheduler, compliance and Egress Guard need only current attempts.
+// Only the overview needs a second query to reconstruct earlier findings.
+func securitySnapshot(ctx context.Context, db securityReader, pid, node string, minutes int, history bool) ([]*securityNode, error) {
 	rows, err := db.QueryContext(ctx, securityInventory, pid, node)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	list := []securityNode{}
+	list := []*securityNode{}
 	now := time.Now()
 	if minutes == 0 {
 		minutes = 30
 	}
 	ttl := time.Duration(minutes+5) * time.Minute
 	for rows.Next() {
-		var n securityNode
+		n := new(securityNode)
 		c, g := &n.check, &n.guard
-		if e := rows.Scan(&n.ID, &n.Name, &n.agent, &n.Online, &n.capable, &n.firewall, &c.status, &c.created, &c.finished, &c.result, &c.agent, &g.status, &g.created, &g.finished, &g.result, &g.agent, &n.payload); e != nil {
+		if e := rows.Scan(&n.ID, &n.Name, &n.agent, &n.Online, &n.capable, &n.firewall,
+			&n.checkID, &n.checkReason, &n.checkUpdated,
+			&c.status, &c.created, &c.finished, &c.result, &c.agent,
+			&g.status, &g.created, &g.finished, &g.result, &g.agent, &n.payload); e != nil {
 			return nil, e
 		}
 		n.evaluate(now, ttl)
+		if history {
+			n.RetryStatus = n.retryStatus()
+		}
 		list = append(list, n)
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil || !history {
+		return list, err
+	}
+	return list, readSecurityHistory(ctx, db, pid, list, now, ttl)
+}
+
+func readSecurityHistory(ctx context.Context, db securityReader, pid string, list []*securityNode, now time.Time, ttl time.Duration) error {
+	pending := make(map[string]*securityNode)
+	var ids []string
+	for _, n := range list {
+		if n.needsHistory() {
+			pending[n.checkID] = n
+			ids = append(ids, n.checkID)
+		}
+	}
+	// Usually one candidate suffices. Grow the page only for nodes whose
+	// entire page failed inspection, keeping every round batched.
+	for offset, limit := 0, 1; len(ids) > 0; offset, limit = offset+limit, limit*2 {
+		rows, err := db.QueryContext(ctx, securityHistory, pid, ids, now.Add(time.Minute), limit, offset)
+		if err != nil {
+			return err
+		}
+		ids = ids[:0]
+		var current string
+		var count int
+		for rows.Next() {
+			var checkID, taskID string
+			var task securityTaskInfo
+			if err := rows.Scan(&checkID, &taskID, &task.status, &task.created, &task.finished, &task.result, &task.agent); err != nil {
+				rows.Close()
+				return err
+			}
+			n := pending[checkID]
+			if n == nil {
+				continue
+			}
+			if checkID != current {
+				current, count = checkID, 0
+			}
+			count++
+			if taskID == checkID {
+				task = n.check
+			}
+			if report, valid := n.lastReport(task, now, ttl); valid {
+				n.LastReport = report
+				delete(pending, checkID)
+			} else if count == limit {
+				ids = append(ids, checkID)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }

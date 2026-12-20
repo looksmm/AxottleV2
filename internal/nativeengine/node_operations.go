@@ -896,7 +896,7 @@ func (a *APIPlane) handleGetNodeSecurityCompliance(w http.ResponseWriter, r *htt
 		storageFailure(w)
 		return
 	}
-	list, err := readSecurity(r.Context(), a.db, pid, nodeID, cfg.Minutes)
+	list, err := securitySnapshot(r.Context(), a.db, pid, nodeID, cfg.Minutes, false)
 	if err != nil {
 		storageFailure(w)
 		return

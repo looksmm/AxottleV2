@@ -45,6 +45,8 @@ function nodeScenarios(page, fixtures, node) {
           node_name: 'BOT-1',
           permit_root_login: 'yes',
           fail2ban: false,
+          fail2ban_present: true,
+          crowdsec_present: false,
           issues: ['password', 'root', 'ids_inactive'],
         },
         { ...report, node_id: 'cdn', node_name: 'CDN-1', issues: ['password'] },
