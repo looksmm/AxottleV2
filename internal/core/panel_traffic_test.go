@@ -96,6 +96,21 @@ func TestPanelTrafficOwnerScope(t *testing.T) {
 				}
 			}
 		}
+		for _, tc := range []struct {
+			cookie string
+			code   int
+		}{{"", 403}, {"session=test-project", 403}, {"session=test-owner", 200}} {
+			r := httptest.NewRequest(http.MethodPatch, "https://panel.example"+paneltraffic.SecurityPath, strings.NewReader(`{"revision":2,"enabled":false}`))
+			r.RemoteAddr = "192.0.2.42:1234"
+			r.Header.Set("Cookie", tc.cookie)
+			r.Header.Set("Origin", "https://panel.example")
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			if w.Code != tc.code || srv.traffic.Snapshot().Paused != (tc.code == 200) {
+				t.Fatal("owner-only switch", tc.code, w.Code)
+			}
+		}
 	}
 }
 

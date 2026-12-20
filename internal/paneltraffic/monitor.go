@@ -201,10 +201,13 @@ func (m *Monitor) begin(id sourceID, g group) (*source, bool) {
 	p := m.settings.limit(g)
 	if g != service {
 		local, global := &s.budgets[g], &m.totals[g]
-		if m.active[g] >= p.concurrent || !local.ready(now, p.perSecond, p.burst) || !global.ready(now, p.totalPerSecond, p.totalBurst) {
+		enforceLocal := !m.settings.Paused || (g != api && g != web && g != login)
+		if m.active[g] >= p.concurrent || (enforceLocal && !local.ready(now, p.perSecond, p.burst)) || !global.ready(now, p.totalPerSecond, p.totalBurst) {
 			return s, false
 		}
-		local.tokens--
+		if enforceLocal {
+			local.tokens--
+		}
 		global.tokens--
 	}
 	m.active[g]++
@@ -266,6 +269,7 @@ type SourceStats struct {
 	Counters
 }
 type Report struct {
+	Paused     bool               `json:"protection_paused"`
 	At         int64              `json:"at"`
 	Since      int64              `json:"since"`
 	LastMinute Counters           `json:"last_minute"`
@@ -284,6 +288,7 @@ func (m *Monitor) Snapshot() Report {
 	now := m.now().Unix()
 	first := now - now%60 - (minutes-1)*60
 	r := Report{At: now, Since: m.start.Unix(), Partial: now < m.overflowUntil, Sources: make([]SourceStats, 0, 5), Signals: []string{}}
+	r.Paused = m.settings.Paused
 	for _, sec := range m.seconds {
 		if sec.At > now-60 && sec.At <= now {
 			r.LastMinute.add(sec.Counters)

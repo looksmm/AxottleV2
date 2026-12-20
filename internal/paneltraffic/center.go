@@ -24,6 +24,8 @@ const maxEvents = 128
 
 type Settings struct {
 	Revision int64 `json:"revision"`
+	// Older policies omit this field. Their existing limits stay active.
+	Paused   bool  `json:"protection_paused"`
 	Login    int   `json:"login_rps"`
 	API      int   `json:"api_rps"`
 	Web      int   `json:"web_rps"`
@@ -158,7 +160,9 @@ func OpenCenter(m *Monitor, dir, token, chat string) *Center {
 	var settings Settings
 	if e := loadFile(filepath.Join(dir, "policy.json"), &settings); e == nil && settings.valid() {
 		c.settings = settings
-	} else if !errors.Is(e, os.ErrNotExist) {
+	} else if errors.Is(e, os.ErrNotExist) {
+		c.settings.Telegram = c.send != nil
+	} else {
 		c.invalidPolicy = true
 	}
 	if e := loadFile(filepath.Join(dir, "history.json"), &c.store); (e != nil && !errors.Is(e, os.ErrNotExist)) || !c.store.valid() {
@@ -187,9 +191,24 @@ func OpenCenter(m *Monitor, dir, token, chat string) *Center {
 func (c *Center) Update(next Settings) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A threshold editor from a prior release cannot change the switch.
+	next.Paused = c.settings.Paused
 	if !next.valid() || next.Telegram && c.send == nil {
 		return http.StatusBadRequest
 	}
+	return c.save(next)
+}
+
+func (c *Center) setProtection(revision int64, enabled bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	next := c.settings
+	next.Revision = revision
+	next.Paused = !enabled
+	return c.save(next)
+}
+
+func (c *Center) save(next Settings) int {
 	if next.Revision != c.settings.Revision {
 		return http.StatusConflict
 	}
@@ -202,11 +221,12 @@ func (c *Center) Update(next Settings) int {
 	c.monitor.mu.Lock()
 	c.monitor.settings = next
 	c.monitor.mu.Unlock()
-	log.Printf("panel_security policy updated revision=%d login_rps=%d api_rps=%d web_rps=%d telegram=%t", next.Revision, next.Login, next.API, next.Web, next.Telegram)
+	log.Printf("panel_security policy updated revision=%d protection=%t login_rps=%d api_rps=%d web_rps=%d telegram=%t", next.Revision, !next.Paused, next.Login, next.API, next.Web, next.Telegram)
 	return http.StatusOK
 }
 
 type Overview struct {
+	SSHGuard     string               `json:"ssh_guard"`
 	At           int64                `json:"at"`
 	SSH          *hostsecurity.SSH    `json:"ssh"`
 	Metrics      hostsecurity.Metrics `json:"metrics"`
@@ -218,9 +238,11 @@ type Overview struct {
 }
 
 func (c *Center) Overview(days int) Overview {
+	guard := readGuardStatus(guardStatusFile, time.Now().Unix())
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := Overview{At: c.at, SSH: c.ssh, Metrics: c.metrics, Settings: c.settings, Storage: c.storageOK && !c.invalidPolicy && !c.invalidHistory, Notification: c.notification, Events: []event{}}
+	v.SSHGuard = guard
 	if days != 7 && days != 30 {
 		days = 1
 	}
@@ -351,7 +373,7 @@ func (c *Center) notify(ctx context.Context, now int64) {
 	c.mu.Lock()
 	var selected []int
 	text := "AxottleV2 · Требуется проверка"
-	if c.settings.Telegram && c.send != nil && now >= c.retryAt {
+	if !c.settings.Paused && c.settings.Telegram && c.send != nil && now >= c.retryAt {
 		for i, e := range c.store.Events {
 			if title, ok := titles[e.Kind]; ok && e.Active && !e.Delivered && e.Last == now && now-c.store.LastSent[e.Kind] >= 900 {
 				selected = append(selected, i)

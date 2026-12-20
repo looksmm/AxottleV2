@@ -29,7 +29,7 @@ def checksum(name, data):
 
 def add(archive, name, data):
     item = tarfile.TarInfo(name)
-    item.mode = 0o755 if name in PROGRAMS else 0o644
+    item.mode = 0o755 if name in PROGRAMS or name == 'install.sh' else 0o644
     item.size = len(data)
     archive.addfile(item, io.BytesIO(data))
     return checksum(name, data)
@@ -40,16 +40,20 @@ def build(folder, arch, commit):
     target = folder / (label + '.tar.gz')
     notice = (
         f'{label}\nhttps://github.com/looksmm/AxottleV2\nSource commit {commit}\n\n'
-        'Unsigned development binaries for isolated testing only. No Xray, installer or updates.\n'
-        'Тестовая сборка без подписи, Xray, установщика и обновлений. '
+        'Unsigned development binaries for isolated testing only. Local setup in docs/server-security.ru.md.\n'
+        'Тестовая сборка без подписи, Xray и обновлений. Локальная установка описана в docs/server-security.ru.md. '
         'Не устанавливайте поверх действующей версии.\n'
     ).encode()
     with target.open('wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw,
                                                 mtime=0, compresslevel=6) as stream:
         with tarfile.open(fileobj=stream, mode='w') as archive:
             sums = add(archive, 'BUILD.txt', notice)
-            for name in ('LICENSE', 'go.mod', 'go.sum', 'docs/components.ru.md',
+            for name in ('LICENSE', 'go.mod', 'go.sum', 'docs/components.ru.md', 'install.sh',
                          'docs/security.ru.md', 'docs/server-security.ru.md',
+                         'packaging/security/install_local.py',
+                         'packaging/security/axottlev2.service',
+                         'packaging/security/axottlev2-guard.service',
+                         'packaging/security/axottlev2-guard.timer',
                          'packaging/security/axottle-ssh.service',
                          'packaging/security/axottle-ssh.timer',
                          'packaging/security/axottle-sshd.local'):

@@ -93,6 +93,18 @@ func TestNativeTrafficOwnerSessionDB(t *testing.T) {
 	if code := update(); code != http.StatusOK {
 		t.Fatal("owner could not update thresholds", code)
 	}
+	pause := func() int {
+		r := httptest.NewRequest(http.MethodPatch, "http://core.example"+paneltraffic.SecurityPath, strings.NewReader(`{"revision":2,"enabled":false}`))
+		r.AddCookie(&http.Cookie{Name: "axo_session", Value: p.owner})
+		r.Header.Set("Origin", "http://core.example")
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		p.http.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := pause(); code != http.StatusOK {
+		t.Fatal("owner switch", code)
+	}
 	if w = call(p.http, "POST", "/api/v1/auth/logout", "", p.owner, ""); w.Code != 200 {
 		t.Fatal("logout", w.Code)
 	}
@@ -101,6 +113,9 @@ func TestNativeTrafficOwnerSessionDB(t *testing.T) {
 	}
 	if code := update(); code != http.StatusForbidden {
 		t.Fatal("revoked session must not reach policy update", code)
+	}
+	if code := pause(); code != http.StatusForbidden {
+		t.Fatal("revoked session must not reach the switch", code)
 	}
 }
 

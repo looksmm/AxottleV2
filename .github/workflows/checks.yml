@@ -50,12 +50,14 @@ jobs:
             scripts/browser/package-lock.json
       - name: Build components and test the embedded panel
         run: make check browser package-dev
-      - name: Validate the optional SSH reader units without starting them
+      - name: Validate the panel, SSH and protection units without starting them
         run: |
           units="$(mktemp -d)"
-          sed "s|/usr/local/bin/axottle |$GITHUB_WORKSPACE/axottle |" packaging/security/axottle-ssh.service > "$units/axottle-ssh.service"
-          cp packaging/security/axottle-ssh.timer "$units/"
-          systemd-analyze verify --man=no "$units/axottle-ssh.service" "$units/axottle-ssh.timer"
+          for unit in packaging/security/*.service; do
+            sed -E "s|^ExecStart=[^ ]+ |ExecStart=$GITHUB_WORKSPACE/axottle |" "$unit" > "$units/$(basename "$unit")"
+          done
+          cp packaging/security/*.timer "$units/"
+          systemd-analyze verify --man=no "$units/"*.service "$units/"*.timer
       - name: Exercise engine fixtures, migrations and restore retries in disposable databases
         env:
           NODE_PATH: ${{ github.workspace }}/scripts/browser/node_modules
@@ -64,4 +66,10 @@ jobs:
         run: make integration
       - name: Verify the unsigned Linux test archives
         working-directory: bin/dev
-        run: sha256sum --check SHA256SUMS
+        run: |
+          sha256sum --check SHA256SUMS
+          for tarball in *.tar.gz; do
+            bundle="$(mktemp -d)"
+            tar -xzf "$tarball" -C "$bundle"
+            bash "$bundle/install.sh" --check
+          done

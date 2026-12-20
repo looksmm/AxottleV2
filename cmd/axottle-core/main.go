@@ -24,6 +24,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/core"
 	"github.com/looksmm/AxottleV2/internal/coreui"
 	"github.com/looksmm/AxottleV2/internal/hostsecurity"
+	"github.com/looksmm/AxottleV2/internal/paneltraffic"
 	"github.com/looksmm/AxottleV2/internal/remnacache"
 )
 
@@ -47,11 +48,14 @@ func run() error {
 		return nil
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h" || os.Args[1] == "help") {
-		fmt.Println("Usage: axottle serve | version | ssh-summary | telegram-import | franchise-gate | franchise-manager | franchise-bind DOMAIN REVISION | flow-probe [--dry-run|--scheduled|--check-access|--sync-access] | migrate | status | doctor | tui | logs | admin")
+		fmt.Println("Usage: axottle serve | version | guard-sync | ssh-summary | telegram-import | franchise-gate | franchise-manager | franchise-bind DOMAIN REVISION | flow-probe [--dry-run|--scheduled|--check-access|--sync-access] | migrate | status | doctor | tui | logs | admin")
 		return nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) == 2 && os.Args[1] == "guard-sync" {
+		return paneltraffic.SyncGuard(ctx)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "ssh-summary" {
 		return hostsecurity.CollectSSH(ctx)
 	}

@@ -87,11 +87,11 @@ const traffic = {
 };
 const fixtures = {
   '/api/v1/panel/security': {
-    at: minute, storage_ok: true, notification: 'ready',
+    at: minute, storage_ok: true, notification: 'ready', ssh_guard: 'active',
     ssh: { at: minute, failed: 31, accepted: 2, sources: 7, peak: 12, fail2ban: true, crowdsec: false },
     metrics: { cpu_percent: 28, ram_percent: 48, disk_percent: 35, rx_bytes_sec: 1530000, tx_bytes_sec: 921600 },
     settings: { revision: 1, login_rps: 1, api_rps: 60, web_rps: 100, ssh_threshold: 10,
-      login_threshold: 10, denied_threshold: 20, limited_threshold: 1, telegram: false },
+      login_threshold: 10, denied_threshold: 20, limited_threshold: 1, telegram: true, protection_paused: false },
     events: [{ kind: 'ssh', start: minute - 120, last: minute, active: true, peak: 31, delivered: false }],
     history: [{at: minute, requests: 2300, limited: 10, denied: 25, errors: 3}],
   },
@@ -320,6 +320,15 @@ const fixtures = {
         k = u.pathname;
       if (u.origin !== base) return r.abort();
       if (!k.startsWith('/api/')) return r.continue();
+      if (k === '/api/v1/panel/security' && r.request().method() === 'PATCH') {
+        const { revision, enabled } = r.request().postDataJSON();
+        const v = fixtures[k];
+        assert.equal(revision, v.settings.revision);
+        assert.equal(typeof enabled, 'boolean');
+        v.settings = { ...v.settings, revision: revision + 1, protection_paused: !enabled };
+        v.ssh_guard = enabled ? 'active' : 'paused';
+        return r.fulfill({ json: v });
+      }
       if (k === '/api/v1/panel/security' && r.request().method() === 'PUT') {
         const next = r.request().postDataJSON();
         assert.equal(next.ssh_threshold, 12);
@@ -597,6 +606,39 @@ const fixtures = {
           await page.reload();
           await report.waitFor();
         } else if (route === 'new/settings') {
+          const protection = page.getByRole('switch', { name: 'Автоматическая защита' });
+          const card = page.locator('[data-protection]');
+          const security = fixtures['/api/v1/panel/security'];
+          security.ssh = { at: minute };
+          await page.reload();
+          await card.getByText('Правило включено').waitFor();
+          assert.equal(await protection.getAttribute('aria-checked'), 'true');
+          await capture('protection');
+          await protection.click();
+          await btn('Отмена',card).click();
+          assert.equal(security.settings.revision, 2);
+          await page.setViewportSize({ width: 320, height: 780 });
+          await protection.click();
+          await btn('Приостановить',card).waitFor();
+          assert(await card.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'pause view at 320px');
+          await capture('protection-mobile');
+          await btn('Приостановить',card).click();
+          await card.getByText('Правило на паузе').waitFor();
+          await page.reload();
+          await protection.waitFor();
+          assert.equal(await protection.getAttribute('aria-checked'), 'false');
+          await protection.click();
+          await card.getByText('Правило включено').waitFor();
+          assert.equal(security.settings.ssh_threshold, 12);
+          await page.setViewportSize({ width: 1440, height: 960 });
+          const owner = fixtures['/api/v1/auth/me'];
+          fixtures['/api/v1/auth/me'] = { ...owner, is_bootstrap_superuser: false };
+          await page.reload();
+          await page.locator('#panel-name').waitFor();
+          assert.equal(await card.count(), 0);
+          fixtures['/api/v1/auth/me'] = owner;
+          await page.reload();
+          await protection.waitFor();
           await page.getByRole('tab', { name: 'Обновления' }).click();
           await page.getByText('Тестовая сборка').waitFor();
           await page.reload();

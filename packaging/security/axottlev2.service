@@ -1,0 +1,32 @@
+[Unit]
+Description=AxottleV2 panel
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=axottlev2
+Group=axottlev2
+SupplementaryGroups=axottle-monitor
+EnvironmentFile=/etc/axottlev2/core.env
+Environment=AXOTTLE_DATA_DIR=/var/lib/axottlev2-core
+StateDirectory=axottlev2-core
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/axottlev2-core
+ExecStart=/usr/local/lib/axottlev2/axottle serve
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

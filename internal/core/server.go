@@ -394,10 +394,10 @@ func (s *Server) serveRequest(w http.ResponseWriter, r, request *http.Request) {
 	if r.URL.Path == paneltraffic.Path || r.URL.Path == paneltraffic.SecurityPath {
 		w.Header().Set("Cache-Control", "private, no-store")
 		security := r.URL.Path == paneltraffic.SecurityPath
-		if r.Method != http.MethodGet && !(security && r.Method == http.MethodPut) {
+		if r.Method != http.MethodGet && !(security && (r.Method == http.MethodPut || r.Method == http.MethodPatch)) {
 			allow := "GET"
 			if security {
-				allow = "GET, PUT"
+				allow = "GET, PUT, PATCH"
 			}
 			w.Header().Set("Allow", allow)
 			w.WriteHeader(http.StatusMethodNotAllowed)

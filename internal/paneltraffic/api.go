@@ -18,7 +18,7 @@ func (c *Center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	switch r.Method {
 	case http.MethodGet:
-	case http.MethodPut:
+	case http.MethodPut, http.MethodPatch:
 		if len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") != r.URL.Scheme+"://"+r.Host {
 			w.WriteHeader(http.StatusForbidden)
 			return
@@ -28,14 +28,28 @@ func (c *Center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnsupportedMediaType)
 			return
 		}
-		var v Settings
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		d.DisallowUnknownFields()
-		if d.Decode(&v) != nil || d.Decode(&struct{}{}) != io.EOF {
-			w.WriteHeader(http.StatusBadRequest)
-			return
+		var code int
+		if r.Method == http.MethodPatch {
+			var change struct {
+				Revision int64 `json:"revision"`
+				Enabled  *bool `json:"enabled"`
+			}
+			if d.Decode(&change) != nil || d.Decode(&struct{}{}) != io.EOF || change.Enabled == nil || change.Revision <= 0 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			code = c.setProtection(change.Revision, *change.Enabled)
+		} else {
+			var v Settings
+			if d.Decode(&v) != nil || d.Decode(&struct{}{}) != io.EOF {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			code = c.Update(v)
 		}
-		if code := c.Update(v); code != http.StatusOK {
+		if code != http.StatusOK {
 			w.WriteHeader(code)
 			return
 		}

@@ -1,0 +1,25 @@
+[Unit]
+Description=Apply AxottleV2 SSH protection preference
+After=fail2ban.service axottlev2.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/axottlev2/axottle guard-sync
+Group=axottle-monitor
+RuntimeDirectory=axottlev2-guard
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=15
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+LimitCORE=0
+UMask=0027
