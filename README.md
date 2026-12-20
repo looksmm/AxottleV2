@@ -82,6 +82,8 @@ Publish customer subscription pages connected to Remnawave. Configure Happ theme
 
 Investigate abuse signals, configure QoS and node protection profiles, and manage outgoing traffic with Egress Guard. Control team permissions and MFA, protect stored secrets with encryption and review operations in the audit log.
 
+The installation owner can open **Security → Panel traffic** to see request rates, estimated HTTP volume, errors and automatic throttling across all projects on this Core process. Review [limits and trusted proxy settings](docs/security.ru.md) before deployment.
+
 ### Backups and recovery
 
 Schedule backups for Axottle and Remnawave, configure retention and store archives locally or in S3-compatible storage, including R2 and MinIO. Encrypt archives, verify their integrity and restore data through the available recovery tools.

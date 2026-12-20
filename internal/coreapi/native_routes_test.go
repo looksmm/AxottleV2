@@ -19,6 +19,7 @@ import (
 	"github.com/looksmm/AxottleV2-engine/runtime/coreapi"
 	"github.com/looksmm/AxottleV2/internal/core"
 	"github.com/looksmm/AxottleV2/internal/flowtools"
+	"github.com/looksmm/AxottleV2/internal/paneltraffic"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -61,6 +62,28 @@ func panelLogin(t *testing.T, h http.Handler, body string) string {
 	}
 	t.Fatal("missing session cookie")
 	return ""
+}
+
+func TestNativeTrafficOwnerSessionDB(t *testing.T) {
+	p := openNativePanel(t)
+	read := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "http://core.example"+paneltraffic.Path, nil)
+		r.AddCookie(&http.Cookie{Name: "axo_session", Value: p.owner})
+		w := httptest.NewRecorder()
+		p.http.ServeHTTP(w, r)
+		return w
+	}
+	w := read()
+	var report paneltraffic.Report
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &report) != nil || report.LastMinute.Requests < 2 {
+		t.Fatal("expected setup and login in the owner's report", w.Code)
+	}
+	if w = call(p.http, "POST", "/api/v1/auth/logout", "", p.owner, ""); w.Code != 200 {
+		t.Fatal("logout", w.Code)
+	}
+	if w = read(); w.Code != 403 || w.Body.Len() != 0 {
+		t.Fatal("revoked session should not receive any counters", w.Code)
+	}
 }
 
 func TestNativeProjectConnectionScopeDB(t *testing.T) {

@@ -36,6 +36,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/flowtools"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/paneltraffic"
 	"github.com/looksmm/AxottleV2/internal/staticui"
 	"github.com/looksmm/AxottleV2/internal/statuspage"
 	"github.com/looksmm/AxottleV2/internal/subpage"
@@ -57,6 +58,7 @@ type Config struct {
 }
 
 type Server struct {
+	traffic           *paneltraffic.Monitor
 	sourceBoundary    *auth.CredentialBoundaryFile
 	healthPolls       healthPolls
 	config            Config
@@ -90,7 +92,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.SourceEngine && cfg.EngineSocket == "" {
 		return nil, fmt.Errorf("source Engine requires a private socket")
 	}
-	s := &Server{config: cfg}
+	s := &Server{config: cfg, traffic: paneltraffic.New()}
 	dataDir := os.Getenv("AXOTTLE_DATA_DIR")
 	if dataDir == "" {
 		dataDir = "./data"
@@ -358,14 +360,40 @@ func commonAPIRoute(path string) bool {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Internal routes are only reachable over the engine's socket, never via
-	// the public proxy, including unrecognised future internal endpoints.
 	request := s.proxyRequest(r)
 	authhttp.SecurityHeaders(w, request.URL.Scheme == "https")
+	s.traffic.Serve(w, r, request, s.serveRequest)
+}
+
+func (s *Server) serveRequest(w http.ResponseWriter, r, request *http.Request) {
+	// Internal routes are only reachable over the engine's socket, never via
+	// the public proxy, including unrecognised future internal endpoints.
 	// Fail closed if an old tab still requests deletion of a rented VPS.
 	// Never forward this option to a paired Engine or silently remove just the node.
 	if !publicPathAllowed(r.URL) || (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/nodes/") && r.URL.Query().Has("provider")) {
 		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Path == paneltraffic.Path {
+		w.Header().Set("Cache-Control", "private, no-store")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if s.engine != nil {
+			if err, _ := s.compatible(request.Context()); err != nil || s.sourceBoundary != nil && s.sourceBoundary.Blocked() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		// Aggregate data spans all projects. Never grant this via a project role.
+		if !flowtools.IsBootstrap(request, s.readJSON) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(s.traffic.Snapshot())
 		return
 	}
 	if r.URL.Path == "/health" || r.URL.Path == "/api/v1/core/status" {

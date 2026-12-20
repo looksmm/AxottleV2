@@ -42,7 +42,51 @@ const status = {
 const probe = {
   state: { policy: { targets: [], enabled: false, interval: 360 }, revision: 1, readings: {} },
 };
+const minute = Math.floor(Date.now() / 60000) * 60;
+const traffic = {
+  at: minute + 42,
+  since: minute - 3600,
+  peak_rps: 43,
+  active: 7,
+  signals: ['limited'],
+  last_minute: {
+    requests: 768,
+    limited: 126,
+    denied: 18,
+    not_found: 27,
+    errors: 2,
+    too_large: 1,
+    received_bytes: 3500800,
+    sent_bytes: 15831040,
+  },
+  trend: [190, 235, 260, 184, 158, 230, 212, 350, 380, 495, 560, 1036, 1280, 920, 768].map((requests, i) => ({
+    requests,
+    at: minute - (14 - i) * 60,
+    limited: i > 10 ? Math.floor(requests / 5) : 0,
+  })),
+  groups: [
+    ['login', 1, 10, 8, 198, 62],
+    ['api', 60, 180, 192, 2180, 390],
+    ['web', 100, 300, 256, 3310, 127],
+    ['health', 20, 90, 96, 330, 0],
+    ['monitor', 2, 6, 8, 45, 0],
+    ['services', 0, 0, 0, 1203, 0],
+  ].map(([name, per_second, burst, max_active, requests, limited]) => ({
+    name,
+    per_second,
+    burst,
+    max_active,
+    active: 0,
+    requests,
+    limited,
+  })),
+  sources: [
+    { id: '361ff2b1d430', requests: 1368, limited: 518, denied: 11, not_found: 24 },
+    { id: 'cf830a5f498a', requests: 963, limited: 12, denied: 4, not_found: 0 },
+  ],
+};
 const fixtures = {
+  '/api/v1/panel/traffic': traffic,
   '/api/v1/security/overview': {
     project: 'p',
     can_view: true,
@@ -357,6 +401,7 @@ const fixtures = {
         ['new/statuspage', 'axottle-statuspage[data-project="p"]'],
         ['new/subscription-page', 'axottle-subpage[data-project="p"]'],
         ['new/franchises', '[data-franchises]'],
+        ['new/security', '[role=tablist]'],
         ['new/settings', '#panel-name'],
         ['new/nodes', '.core-shell'],
         ['new/nodes/wl', '[aria-label="Все разделы"]'],
@@ -472,6 +517,38 @@ const fixtures = {
           fixtures['/api/v1/franchises'] = original;
           await page.reload();
           await btn('Открыть').waitFor();
+        } else if (route === 'new/security') {
+          const tab = page.getByRole('tab', { name: 'Трафик панели' });
+          await tab.click();
+          await page.getByText('Стоит проверить активность').waitFor();
+          await page.waitForURL(/tab=traffic/);
+          await page.reload();
+          await page.locator('[data-panel-traffic]').waitFor();
+          const report = page.locator('[data-panel-traffic]');
+          await report.getByText('361ff2b1d430').waitFor();
+          assert.equal(await report.getByRole('img').count(), 15);
+          await capture('traffic-alert');
+          await page.setViewportSize({ width: 320, height: 780 });
+          await page.evaluate(() => document.fonts.ready);
+          assert(await report.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'traffic view at 320px');
+          await capture('traffic-narrow');
+          await page.setViewportSize({ width: 1440, height: 960 });
+          fixtures['/api/v1/panel/traffic'] = {
+            ...traffic,
+            signals: [],
+            last_minute: { ...traffic.last_minute, limited: 0 },
+          };
+          await btn('Обновить трафик').click();
+          await page.getByText('Пороги оповещения не превышены').waitFor();
+          const me = fixtures['/api/v1/auth/me'];
+          fixtures['/api/v1/auth/me'] = { ...me, is_bootstrap_superuser: false };
+          await page.reload();
+          await page.getByRole('tab', { name: 'Ноды', exact: true }).waitFor();
+          assert.equal(await tab.count(), 0);
+          assert.equal(await report.count(), 0);
+          fixtures['/api/v1/auth/me'] = me;
+          await page.reload();
+          await report.waitFor();
         } else if (route === 'new/settings') {
           await page.getByRole('tab', { name: 'Обновления' }).click();
           await page.getByText('Тестовая сборка').waitFor();

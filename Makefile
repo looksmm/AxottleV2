@@ -21,7 +21,7 @@ test: web
 	npm --prefix web/admin test
 	go test -mod=readonly ./... $(ENGINE)/...
 	go -C cmd/axottle-reality-probe test -mod=readonly ./...
-	go test -mod=readonly -race $(ENGINE)/runtime/auth $(ENGINE)/runtime/authhttp $(ENGINE)/runtime/coreapi ./internal/coreapi ./internal/coreui ./internal/staticui
+	go test -mod=readonly -race $(ENGINE)/runtime/auth $(ENGINE)/runtime/authhttp $(ENGINE)/runtime/coreapi ./internal/core ./internal/coreapi ./internal/coreui ./internal/paneltraffic ./internal/staticui
 
 integration:
 	go run -mod=readonly ./scripts/open-core/integration
