@@ -25,6 +25,7 @@ var shopTemplate = template.Must(template.New("payment").Parse(shopHTML))
 // Public presentation data only. Do not send live Config, Telegram IDs,
 // credentials or a subscriber's URL between the two services.
 type site struct {
+	Favicon                                            string
 	Name, Logo, Support, Theme, Accent, Bot, PageTitle string
 	Cabinet, OffersRenewal, Promos                     bool
 	Plans                                              []offer
@@ -60,7 +61,8 @@ func (s Service) site(ctx context.Context, host, squad string, themeOnly bool) (
 	}
 	v.Cabinet = c.cabinet() && host == c.Domain
 	v.Name = c.Name
-	v.Logo = c.Logo
+	v.Logo = siteLogo(c)
+	v.Favicon = iconHref(c.Favicon, c.Logo)
 	v.Support = c.Support
 	v.Theme = c.Business.Theme
 	v.Accent = c.Business.Accent
@@ -115,7 +117,11 @@ func (s Service) Store(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if key, ok := strings.CutPrefix(r.URL.Path, "/franchise-store/banner/"); ok && len(key) == 64 && idRE.MatchString(key) && r.Method == "GET" {
+	if r.URL.Path == "/franchise-store/banner/favicon" && r.Method == "GET" {
+		s.favicon(w, r, host, squad)
+		return
+	}
+	if key, ok := strings.CutPrefix(r.URL.Path, "/franchise-store/banner/"); ok && len(strings.TrimSuffix(key, ".ico")) == 64 && idRE.MatchString(strings.TrimSuffix(key, ".ico")) && r.Method == "GET" {
 		s.banner(w, r, host, squad, key)
 		return
 	}
@@ -340,6 +346,7 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 	}
 	siteHeaders(w)
 	sub := horizon.Subscriber{Brand: v.Name, Logo: v.Logo, Support: v.Support, Title: v.PageTitle, Accent: v.Accent, Theme: v.Theme, Bot: v.Bot, Status: strings.ToUpper(a.Status), Expiry: a.ExpireAt.UTC().Format(time.RFC3339), Limit: "без лимита", LimitBytes: a.TrafficLimitBytes, Devices: a.HWIDDeviceLimit}
+	sub.Favicon = v.Favicon
 	if a.TrafficLimitBytes > 0 {
 		sub.Limit = fmt.Sprintf("%.1f ГБ", float64(a.TrafficLimitBytes)/(1<<30))
 	}

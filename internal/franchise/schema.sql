@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS franchise_photos(
  PRIMARY KEY(service,source_hash)
 );
 ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS send_after timestamptz;
+ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS media_fault text NOT NULL DEFAULT '';
+ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS profile_hash text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS franchise_replies(
  service text REFERENCES franchise_services ON DELETE CASCADE,
  update_id bigint, epoch bigint NOT NULL, payload jsonb NOT NULL,

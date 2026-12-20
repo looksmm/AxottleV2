@@ -112,7 +112,10 @@ const defaults = require("../../internal/franchise/defaults.json");
           assert.equal(url.searchParams.get("revision"), String(item.Revision));
           assert.equal(req.headers()["x-axottle-project"], "p");
           const bytes = req.postDataBuffer();
-          assert.equal(bytes.readUInt16BE(0), 0xffd8);
+          const icon = req.headers()["content-type"] === "image/x-icon";
+          if (icon)
+            assert.equal(bytes.subarray(0, 6).toString("hex"), "000001000400");
+          else assert.equal(bytes.readUInt16BE(0), 0xffd8);
           assert(bytes.length < 2097152);
           sent.push(bytes.length);
           if (fail)
@@ -123,7 +126,10 @@ const defaults = require("../../internal/franchise/defaults.json");
           return r.fulfill({
             json: {
               project: "p",
-              url: "https://bot.example/banner-" + sent.length + ".jpg",
+              url:
+                "https://bot.example/banner-" +
+                sent.length +
+                (icon ? ".ico" : ".jpg"),
             },
           });
         }
@@ -259,7 +265,10 @@ const defaults = require("../../internal/franchise/defaults.json");
       assert.equal(saved.Screens.active.Text, template.Text);
       assert.equal(saved.Screens.about.Image, saved.Screens.active.Image);
       assert.match(saved.Screens.account.Image, /bot\.example\/banner/);
-      assert.equal(sent.length, 5);
+      assert.equal(sent.length, 7);
+      assert.equal(saved.BotAvatar, saved.Logo);
+      assert.match(saved.BotAvatar, /\.jpg$/);
+      assert.match(saved.Favicon, /\.ico$/);
       assert.equal(saved.Screens.active.ArtScene, "start");
       page.on("dialog", (d) => d.accept());
       const publish = () => btn("Опубликовать бота").click();
@@ -269,7 +278,7 @@ const defaults = require("../../internal/franchise/defaults.json");
         .first()
         .waitFor();
       assert.equal(published, 1);
-      assert.equal(sent.length, 5);
+      assert.equal(sent.length, 7);
       await btn("Север").click();
       rejectPublish = true;
       await publish();
@@ -287,7 +296,7 @@ const defaults = require("../../internal/franchise/defaults.json");
         .first()
         .waitFor();
       assert.equal(published, 2);
-      assert.equal(sent.length, 9);
+      assert.equal(sent.length, 13);
       await btn("Снять выбор").click();
       await btn("Выбрать все экраны").waitFor();
       await btn("Выбрать все экраны").click();

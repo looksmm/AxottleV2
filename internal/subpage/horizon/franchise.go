@@ -28,6 +28,7 @@ func franchiseAssets() (string, string, string, string) {
 }
 
 type Subscriber struct {
+	Favicon                                                                             string
 	Cabinet                                                                             bool
 	Brand, Logo, Support, Title, Accent, Theme, Bot, Status, Expiry, Limit, Used, Proof string
 	LimitBytes, UsedBytes                                                               int64
@@ -36,9 +37,13 @@ type Subscriber struct {
 }
 
 func FranchisePage(v Subscriber) string {
+	page := shell
+	if strings.HasPrefix(v.Favicon, "/favicon.ico?v=") || strings.HasPrefix(v.Favicon, "https://") {
+		page = strings.Replace(page, `rel="icon" href="`+Mark+`"`, `rel="icon" href="`+html.EscapeString(v.Favicon)+`"`, 1)
+	}
 	// json.Marshal escapes HTML delimiters even for administrator-provided text.
 	data, _ := json.Marshal(v)
-	return strings.NewReplacer("<%= metaTitle %>", html.EscapeString(v.Brand), "@@DATA@@", `<script type="application/json" id="account-data">`+string(data)+"</script>").Replace(shell)
+	return strings.NewReplacer("<%= metaTitle %>", html.EscapeString(v.Brand), "@@DATA@@", `<script type="application/json" id="account-data">`+string(data)+"</script>").Replace(page)
 }
 func FontLicenses() string { _, a := statuspage.HorizonArtwork(); return string(a["fonts.txt"]) }
 

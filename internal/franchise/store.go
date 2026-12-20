@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const columns = `id,project_id,revision,coalesce(published,0),draft,coalesce(live->>'Node',''),username,bot_id is not null,running,seen,fault,deletion IS NOT NULL,
+const columns = `id,project_id,revision,coalesce(published,0),draft,coalesce(live->>'Node',''),username,bot_id is not null,running,seen,concat_ws(' ',nullif(fault,''),nullif(media_fault,'')),deletion IS NOT NULL,
 exists(select 1 from franchise_claims h join franchise_claims x on x.service=h.service
  where h.service=franchise_services.id and h.resource='host:'||(draft->>'Domain')
  and x.resource='external:'||(draft->>'External'))`
@@ -126,6 +126,7 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		}
 	}
 	var botID int64
+	var publishToken string
 	secret := strings.TrimSpace(in.Token)
 	if secret != "" && (action != "save" || v.Running) {
 		return v, errors.New("Перед заменой токена приостановите бота.")
@@ -146,6 +147,7 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		}
 		botID = me.ID
 		v.Username = me.Username
+		publishToken = key
 	}
 	if action == "publish" || action == "bind" {
 		if action == "publish" && !s.eligible(ctx, pid, c.Node) {
@@ -267,7 +269,17 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		return v, errors.New("Сохранение не удалось. Проверьте, не подключён ли этот бот к другой франшизе.")
 	}
 	_, e = tx.ExecContext(ctx, "INSERT INTO franchise_history(service,revision,actor,config,action) VALUES($1,$2,$3,$4,$5)", v.ID, v.Revision, actor, raw, action)
-	if e != nil || tx.Commit() != nil {
+	if e != nil {
+		return v, ErrUnavailable
+	}
+	// All validations and the optimistic revision check precede any Telegram
+	// profile change. A rejected upload leaves the previous edition live.
+	if action == "publish" {
+		if e = publishArtwork(ctx, tx, v.ID, publishToken, c); e != nil {
+			return v, e
+		}
+	}
+	if tx.Commit() != nil {
 		return v, ErrUnavailable
 	}
 	return v, nil

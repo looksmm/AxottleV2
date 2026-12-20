@@ -42,7 +42,13 @@ export type ArtDraft = {
 export function artDraft(config: Config): ArtDraft {
   return {
     custom: null,
-    avatar: false,
+    avatar:
+      !!config.BotAvatar ||
+      (!config.Favicon &&
+        (!config.Logo ||
+          config.Logo.startsWith(
+            "https://" + config.Domain + "/assets/franchise/banners/",
+          ))),
     changed: false,
     selected: Object.fromEntries(
       Object.entries(defaults).map(([k, d]) => {
@@ -125,7 +131,6 @@ export async function materializeArt(
     if (!d.selected[k] && Screens[k]?.ArtScene)
       Screens[k] = { ...Screens[k], ArtScene: undefined };
   }
-  if (!targets.length && !d.avatar) return { ...config, Screens };
   await fonts();
   const { theme, variation } = style(config),
     bg = landscape(themes[theme], variation);
@@ -147,7 +152,14 @@ export async function materializeArt(
     const Logo = d.avatar
       ? await upload(await file(config, d, bg, "avatar"))
       : config.Logo;
-    return { ...config, Screens, Logo };
+    const Favicon = await upload(await file(config, d, bg, "icon"));
+    return {
+      ...config,
+      Screens,
+      Logo,
+      Favicon,
+      BotAvatar: d.avatar ? Logo : undefined,
+    };
   } finally {
     bg.width = 1;
   }
@@ -525,12 +537,12 @@ export function Artwork({ config, ready, draft, change, onWork }: Props) {
               disabled={!ready}
               onChange={(e) => patch({}, { avatar: e.target.checked })}
             />
-            Аватар как логотип кабинета
+            Обновлять аватар в Telegram и в кабинете
           </label>
           <div className={a.divider}>{uploadInput("json")}</div>
           <small>
-            Комплект включает файл стиля. Аватар бота устанавливается через
-            BotFather.
+            Значок вкладки обновляется при публикации. Баннеры появятся при
+            следующем открытии меню. Черновик виден только в панели.
           </small>
         </section>
         <div className={s.stack}>

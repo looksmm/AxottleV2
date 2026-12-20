@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"strings"
 	"time"
 )
@@ -70,15 +72,64 @@ func classify(status int, description string, delay int) error {
 }
 
 func Call(ctx context.Context, key, method string, body, out any) error {
+	if v, ok := body.(PhotoUpload); ok {
+		return upload(ctx, key, method, v, out)
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return errors.New("bot encoding")
 	}
+	return post(ctx, key, method, "application/json", raw, out)
+}
+
+// PhotoUpload attaches a local JPEG to a Bot API call. Top-level strings are
+// form fields. Nested objects, keyboards and caption entities use JSON.
+type PhotoUpload struct {
+	Fields map[string]any
+	JPEG   []byte
+}
+
+func upload(ctx context.Context, key, method string, v PhotoUpload, out any) error {
+	if len(v.JPEG) == 0 || len(v.JPEG) > 3<<20 || (method != "sendPhoto" && method != "editMessageMedia" && method != "setMyProfilePhoto") {
+		return ErrImage
+	}
+	var b bytes.Buffer
+	m := multipart.NewWriter(&b)
+	for name, val := range v.Fields {
+		s, ok := val.(string)
+		if !ok {
+			raw, err := json.Marshal(val)
+			if err != nil {
+				return errors.New("bot encoding")
+			}
+			s = string(raw)
+		}
+		if err := m.WriteField(name, s); err != nil {
+			return err
+		}
+	}
+	f, err := m.CreatePart(textproto.MIMEHeader{
+		"Content-Disposition": {`form-data; name="artwork"; filename="artwork.jpg"`},
+		"Content-Type":        {"image/jpeg"},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(v.JPEG); err != nil {
+		return err
+	}
+	if err = m.Close(); err != nil {
+		return err
+	}
+	return post(ctx, key, method, m.FormDataContentType(), b.Bytes(), out)
+}
+
+func post(ctx context.Context, key, method, contentType string, raw []byte, out any) error {
 	req, e := http.NewRequestWithContext(ctx, "POST", "https://api.telegram.org/bot"+key+"/"+method, bytes.NewReader(raw))
 	if e != nil {
 		return errors.New("bot request")
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", contentType)
 	res, e := client.Do(req)
 	if e != nil {
 		return errors.New("telegram unavailable")
@@ -93,7 +144,7 @@ func Call(ctx context.Context, key, method string, body, out any) error {
 			Delay int `json:"retry_after"`
 		}
 	}
-	err = json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&env)
+	err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&env)
 	if res.StatusCode != 200 || err != nil || !env.OK {
 		status := res.StatusCode
 		if status == 200 && err == nil {

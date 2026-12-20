@@ -74,6 +74,8 @@ type Button struct {
 	Pair                bool
 }
 type Config struct {
+	BotAvatar                                               string   `json:",omitempty"`
+	Favicon                                                 string   `json:",omitempty"`
 	PartnerDomain                                           bool     `json:",omitempty"`
 	Privacy, Agreement                                      string   `json:",omitempty"`
 	Cabinet                                                 *Cabinet `json:",omitempty"`
@@ -152,6 +154,9 @@ func (c Config) validate(publish bool) error {
 	}
 	if c.Logo != "" && !goodURL(c.Logo) || c.Support != "" && !goodURL(c.Support) {
 		return errors.New("Для логотипа и поддержки нужен адрес HTTPS.")
+	}
+	if c.BotAvatar != "" && (!goodURL(c.BotAvatar) || managedJPEG(c.BotAvatar) == "") || c.Favicon != "" && (!goodURL(c.Favicon) || iconKey(c.Favicon) == "") {
+		return errors.New("Используйте аватар и значок из редактора оформления.")
 	}
 	if publish && (c.Connection == "" || c.Node == "" || c.External == "" || c.Support == "") {
 		return errors.New("Для запуска выберите ноду, подключение, внешний сквад и укажите поддержку.")

@@ -143,8 +143,12 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if key := bannerKey(r.URL.Path); ok && g.store != "" && key != "" && (r.Method == "GET" || r.Method == "HEAD") {
+	if key := assetKey(r.URL.Path); ok && g.store != "" && key != "" && (r.Method == "GET" || r.Method == "HEAD") {
 		g.banner(w, r, host, squad, key)
+		return
+	}
+	if ok && g.store != "" && (r.Method == "GET" || r.Method == "HEAD") && r.URL.Path == "/favicon.ico" {
+		g.banner(w, r, host, squad, "favicon")
 		return
 	}
 	if ok && g.store != "" && franchiseAsset(w, r) {

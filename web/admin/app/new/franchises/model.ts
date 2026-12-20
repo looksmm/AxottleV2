@@ -73,6 +73,8 @@ export type Config = {
   Connection: string;
   Support: string;
   Logo: string;
+  BotAvatar?: string;
+  Favicon?: string;
   Trial: Plan | null;
   Plans: Plan[];
   Icons: Record<string, string>;

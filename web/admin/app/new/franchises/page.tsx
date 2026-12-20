@@ -617,7 +617,11 @@ function Workspace({ pid }: { pid: string }) {
         item.Revision,
       {
         method: "POST",
-        headers: { "X-Axottle-Project": pid, "Content-Type": "image/jpeg" },
+        headers: {
+          "X-Axottle-Project": pid,
+          "Content-Type":
+            file.type === "image/x-icon" ? file.type : "image/jpeg",
+        },
         body: file,
         signal: AbortSignal.timeout(32000),
       },
@@ -1187,7 +1191,10 @@ function Workspace({ pid }: { pid: string }) {
                     <Input
                       value={config.Logo}
                       onChange={(e) => {
-                        update({ Logo: e.target.value.trim() });
+                        update({
+                          Logo: e.target.value.trim(),
+                          BotAvatar: undefined,
+                        });
                         setArt((old) => ({ ...old, avatar: false }));
                       }}
                     />
@@ -1393,7 +1400,7 @@ function Workspace({ pid }: { pid: string }) {
                     variant="outline"
                     disabled={!view.Image}
                     onClick={() =>
-                      setScreen({ ImageVersion: String(Date.now()) })
+                      setScreen({ ImageVersion: "refresh_" + Date.now() })
                     }
                   >
                     Обновить кэш фото при публикации

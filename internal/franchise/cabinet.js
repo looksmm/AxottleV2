@@ -910,7 +910,7 @@
     if (!document.hidden && data && !busy && data.Orders.some(pending))
       run(() => load(true));
   });
-  if (el("#mark")) {
+  if (el("#mark") && el("link[rel=icon]").href.startsWith("data:")) {
     const cv = document.createElement("canvas");
     cv.width = cv.height = 64;
     const c = cv.getContext("2d");

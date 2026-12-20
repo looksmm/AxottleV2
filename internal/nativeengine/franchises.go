@@ -128,9 +128,13 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 			fail(404, "Неизвестный раздел.")
 			return
 		}
-	} else if r.Method == "POST" && path == "banner" && r.Header.Get("Content-Type") == "image/jpeg" {
+	} else if r.Method == "POST" && path == "banner" && (r.Header.Get("Content-Type") == "image/jpeg" || r.Header.Get("Content-Type") == "image/x-icon") {
 		id := r.URL.Query().Get("id")
-		link, e := s.SaveBanner(ctx, pid, id, r.URL.Query().Get("revision"), r.Body)
+		save := s.SaveBanner
+		if r.Header.Get("Content-Type") == "image/x-icon" {
+			save = s.SaveIcon
+		}
+		link, e := save(ctx, pid, id, r.URL.Query().Get("revision"), r.Body)
 		if e != nil {
 			fail(422, "Проверить баннер или привязку домена не удалось.")
 			return

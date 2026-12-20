@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -92,6 +93,27 @@ func (s Service) remember(ctx context.Context, id, source string, p photoSize) {
  ON CONFLICT(service,source_hash) DO UPDATE SET file_id=excluded.file_id,unique_id=excluded.unique_id,updated_at=now()`, id, source, p.File, p.Unique)
 }
 
+// Generated assets belong to one service. A domain change must not force
+// Telegram to fetch a stale public URL. Never fetch an admin-supplied URL.
+func managedJPEG(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	return bannerKey(u.Path)
+}
+
+func photoSource(raw, version string) string {
+	if digest := managedJPEG(raw); digest != "" && !strings.HasPrefix(version, "refresh_") {
+		return digest
+	}
+	return hash(raw + "\n" + version)
+}
+
+func (s Service) mediaFailure(ctx context.Context, id, reason string) {
+	_, _ = s.DB.ExecContext(ctx, "UPDATE franchise_services SET media_fault=$2 WHERE id=$1 AND media_fault<>$2", id, reason)
+}
+
 func (r reply) request(cached photoSize) (string, obj) {
 	body := obj{"chat_id": r.Chat}
 
@@ -161,7 +183,7 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 	var cached photoSize
 	source := ""
 	if r.Image != "" {
-		source = hash(r.Image + "\n" + r.ImageVersion)
+		source = photoSource(r.Image, r.ImageVersion)
 		var err error
 		cached, err = s.photo(ctx, id, source)
 		if err != nil {
@@ -181,22 +203,46 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 	}
 	// Every recovery removes one failed optional component. Never fall back
 	// to a new send for an ambiguous transport failure, 429 or unchanged edit.
+	var jpeg []byte
 	for {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		method, data := r.request(cached)
+		var payload any = data
+		if digest := managedJPEG(r.Image); digest != "" && cached.File == "" && (method == "sendPhoto" || method == "editMessageMedia") {
+			if jpeg == nil {
+				err := s.DB.QueryRowContext(ctx, "SELECT content FROM franchise_banners WHERE service=$1 AND digest=$2", id, digest).Scan(&jpeg)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+				if !validJPEG(jpeg, digest) {
+					s.mediaFailure(ctx, id, "Файл баннера не найден. Загрузите изображение заново.")
+					r.Image = ""
+					continue
+				}
+			}
+			if method == "sendPhoto" {
+				data["photo"] = "attach://artwork"
+			} else {
+				data["media"].(obj)["media"] = "attach://artwork"
+			}
+			payload = botpoll.PhotoUpload{Fields: data, JPEG: jpeg}
+		}
 		if err := lane.wait(ctx); err != nil {
 			return err
 		}
 		var sent struct{ Photo []photoSize }
-		err := callBot(ctx, token, method, data, &sent)
+		err := callBot(ctx, token, method, payload, &sent)
 		var retry *botpoll.RetryAfter
 		switch {
 		case err == nil:
 			if method == "sendPhoto" || method == "editMessageMedia" {
-				if p := largest(sent.Photo); p.File != "" && p.File != cached.File {
+				if p := largest(sent.Photo); p.File == "" {
+					s.mediaFailure(ctx, id, "Telegram не подтвердил изображение в ответе.")
+				} else if p.File != cached.File {
 					s.remember(ctx, id, source, p)
+					s.mediaFailure(ctx, id, "")
 				}
 			}
 			return nil
@@ -225,9 +271,13 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 				}
 				cached = photoSize{}
 			} else {
+				s.mediaFailure(ctx, id, "Telegram отклонил баннер. Проверьте изображение на экране бота.")
 				r.Image = ""
 			}
 		default:
+			if method == "sendPhoto" || method == "editMessageMedia" {
+				s.mediaFailure(ctx, id, "Не удалось подтвердить отправку баннера в Telegram.")
+			}
 			return err
 		}
 	}

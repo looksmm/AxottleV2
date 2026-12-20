@@ -94,3 +94,47 @@ func TestTelegramRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestPhotoMultipart(t *testing.T) {
+	old := client
+	defer func() { client = old }()
+	for _, method := range []string{"sendPhoto", "editMessageMedia", "setMyProfilePhoto"} {
+		fields := map[string]any{"chat_id": int64(12), "caption": "Тест", "photo": "attach://artwork", "reply_markup": map[string]any{"inline_keyboard": [][]any{}}}
+		if method == "editMessageMedia" {
+			delete(fields, "photo")
+			fields["media"] = map[string]string{"type": "photo", "media": "attach://artwork", "caption": "Тест"}
+		}
+		if method == "setMyProfilePhoto" {
+			fields = map[string]any{"photo": map[string]string{"type": "static", "photo": "attach://artwork"}}
+		}
+		client = &http.Client{Transport: stub(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/botx/"+method || r.ParseMultipartForm(1<<20) != nil {
+				t.Fatal("multipart request")
+			}
+			f, h, e := r.FormFile("artwork")
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer f.Close()
+			b, _ := io.ReadAll(f)
+			if string(b) != "jpeg data" || h.Header.Get("Content-Type") != "image/jpeg" {
+				t.Fatal("file")
+			}
+			for k, v := range fields {
+				want, ok := v.(string)
+				if !ok {
+					j, _ := json.Marshal(v)
+					want = string(j)
+				}
+				if got := r.FormValue(k); got != want {
+					t.Fatalf("%s: %q, want %q", k, got, want)
+				}
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`))}, nil
+		})}
+		var accepted bool
+		if e := Call(t.Context(), "x", method, PhotoUpload{fields, []byte("jpeg data")}, &accepted); e != nil || !accepted {
+			t.Fatal(e)
+		}
+	}
+}

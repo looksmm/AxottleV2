@@ -203,6 +203,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 			t.Fatal("claimed draft", err)
 		}
 		run("UPDATE franchise_services SET live=draft,published=1,running=true WHERE id=$1", id)
+		checkArtwork(t, s, pid, id, host, url, c)
 	})
 	testEdge(t, s, id, host)
 	run("INSERT INTO franchise_clients(service,chat) VALUES($1,45),($1,46)", id)
