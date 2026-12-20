@@ -51,4 +51,7 @@ jobs:
       - name: Build components and run checks with disposable PostgreSQL
         env:
           TEST_DATABASE_URL: postgres://postgres:local_test_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/axottle_test?sslmode=disable
-        run: make check browser
+        run: make check browser package-dev
+      - name: Verify the unsigned Linux test archives
+        working-directory: bin/dev
+        run: sha256sum --check SHA256SUMS

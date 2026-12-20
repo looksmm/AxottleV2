@@ -1,0 +1,76 @@
+"""Assemble the two Linux test archives. No signing, uploading or installing."""
+import gzip
+import hashlib
+import io
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+PROGRAMS = ('axottle', 'axottle-agent', 'axottle-engine')
+MACHINES = {'amd64': 62, 'arm64': 183}
+
+
+def revision():
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=ROOT, text=True,
+                                       stderr=subprocess.DEVNULL).strip()
+    try:
+        commit = git('rev-parse', 'HEAD')
+        return commit + (' (modified)' if git('status', '--porcelain') else '')
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return 'unknown'
+
+
+def checksum(name, data):
+    return f'{hashlib.sha256(data).hexdigest()}  {name}\n'
+
+
+def add(archive, name, data):
+    item = tarfile.TarInfo(name)
+    item.mode = 0o755 if name in PROGRAMS else 0o644
+    item.size = len(data)
+    archive.addfile(item, io.BytesIO(data))
+    return checksum(name, data)
+
+
+def build(folder, arch, commit):
+    label = f'AxottleV2-dev-linux-{arch}'
+    target = folder / (label + '.tar.gz')
+    notice = (
+        f'{label}\nhttps://github.com/looksmm/AxottleV2\nSource commit {commit}\n\n'
+        'Unsigned development binaries for isolated testing only. No Xray, installer or updates.\n'
+        'Тестовая сборка без подписи, Xray, установщика и обновлений. '
+        'Не устанавливайте поверх действующей версии.\n'
+    ).encode()
+    with target.open('wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw,
+                                                mtime=0, compresslevel=6) as stream:
+        with tarfile.open(fileobj=stream, mode='w') as archive:
+            sums = add(archive, 'BUILD.txt', notice)
+            for name in ('LICENSE', 'go.mod', 'go.sum', 'docs/components.ru.md'):
+                sums += add(archive, name, (ROOT / name).read_bytes())
+            for name in PROGRAMS:
+                data = (ROOT / 'bin' / ('linux-' + arch) / name).read_bytes()
+                if data[:6] != b'\x7fELF\x02\x01' or int.from_bytes(data[18:20], 'little') != MACHINES[arch]:
+                    raise ValueError(f'Unexpected ELF architecture for {arch}/{name}')
+                sums += add(archive, name, data)
+            add(archive, 'SHA256SUMS', sums.encode())
+    return target
+
+
+def main():
+    output = ROOT / 'bin/dev'
+    commit = revision()
+    output.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        files = [build(Path(temp), arch, commit) for arch in MACHINES]
+        sums = Path(temp) / 'SHA256SUMS'
+        sums.write_text(''.join(checksum(p.name, p.read_bytes()) for p in files))
+        for path in [*files, sums]:
+            path.replace(output / path.name)
+            print('bin/dev/' + path.name)
+
+
+if __name__ == '__main__':
+    main()

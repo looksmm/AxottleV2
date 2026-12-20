@@ -5,7 +5,7 @@ VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
 
-.PHONY: build web test check browser linux linux-amd64 linux-arm64
+.PHONY: build web test check browser linux linux-amd64 linux-arm64 package-dev
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
@@ -35,6 +35,9 @@ check: test build
 	./bin/axottle-agent version
 
 linux: linux-amd64 linux-arm64
+
+package-dev: linux
+	python3 scripts/open-core/package_dev.py
 
 linux-amd64 linux-arm64: web
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w $(EMBEDDED)" -o bin/$@/axottle ./cmd/axottle-core

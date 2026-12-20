@@ -6,7 +6,7 @@ AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect s
 
 This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-> **Development build.** AxottleV2 has no signed releases yet. Existing installations should stay on their current update channel. The inherited deployment guides, agent downloads and scripts under `packaging/` refer to the earlier distribution. Use a separate test environment for this version.
+> **Development build.** AxottleV2 has no signed releases yet. The dev build disables panel updates and agent installer downloads. Keep existing installations on their current channel. Historical deployment guides and scripts under `packaging/fork/` refer to the previous distribution. Use a separate test environment.
 
 ## Components
 
@@ -30,7 +30,7 @@ make check
 make linux
 ```
 
-`make check` builds the UI and native binaries, runs the test suites and verifies dependencies. For a build without tests, run `make build`. The embedded panel is written to `./axottle`, the engine and agent to `bin/`. The optional `make linux` target builds amd64 and arm64 binaries under `bin/linux-amd64` and `bin/linux-arm64`.
+`make check` builds the UI and native binaries, runs the test suites and verifies dependencies. Add `browser` to test the embedded panel in Chromium. For a build without tests, run `make build`. The embedded panel is written to `./axottle`, the engine and agent to `bin/`. The optional `make linux` target builds amd64 and arm64 binaries under `bin/linux-amd64` and `bin/linux-arm64`. Run `make package-dev` to build both Linux targets and write unsigned test archives and checksums to `bin/dev/`.
 
 The build generates `web/admin`. Make UI changes in the Web repository. Existing executable names, service paths and API headers are preserved. The [runtime guide](docs/source-runtime.md) and feature overview below describe the previous distribution.
 
