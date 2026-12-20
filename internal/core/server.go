@@ -397,22 +397,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer s.healthPolls.invalidate()
 	}
 	if s.config.SourceEngine {
-		// Only Core embeds the frontend. The engine still owns all API routes.
+		// The panel and its signed update channel belong to Core in both modes.
 		root, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-		if s.config.SourceUI != nil && root != "api" && root != "agent" && root != "install" {
+		ui := root != "api" && root != "agent" && root != "install"
+		if s.config.SourceUI != nil && (ui || strings.HasPrefix(r.URL.Path, "/api/v1/panel/")) {
 			w.Header().Set("Cache-Control", "no-store")
-			if r.Method != http.MethodGet && r.Method != http.MethodHead {
-				w.Header().Set("Allow", "GET, HEAD")
-				w.WriteHeader(http.StatusMethodNotAllowed)
-				return
-			}
 			if err, _ := s.compatible(r.Context()); err != nil || s.sourceBoundary.Blocked() {
 				w.Header().Set("Retry-After", "2")
 				http.Error(w, "Axottle engine is not ready", http.StatusServiceUnavailable)
 				return
 			}
-			s.config.SourceUI.ServeHTTP(w, r)
-			return
+			if ui {
+				if r.Method != http.MethodGet && r.Method != http.MethodHead {
+					w.Header().Set("Allow", "GET, HEAD")
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				s.config.SourceUI.ServeHTTP(w, r)
+				return
+			}
+			if flowtools.PanelRoute(w, request, s.readJSON) {
+				return
+			}
 		}
 		s.proxy.ServeHTTP(w, request)
 		return

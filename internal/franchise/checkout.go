@@ -44,13 +44,33 @@ func (s Service) merchant(ctx context.Context, id, provider string) (merchant, e
 // Discounts never stack. A tie consumes only the personal benefit. The
 // invoice reservation and the budget query share the service row lock.
 func quote(ctx context.Context, tx *sql.Tx, id string, chat int64, v Business, p Plan, code string) (int64, bool, error) {
-	if code != "" && (v.Promo == "" || !strings.EqualFold(v.Promo, code)) || v.valid() != nil {
+	if v.valid() != nil {
 		return 0, false, errLimit
+	}
+	if code != "" {
+		if len(code) > 32 || !idRE.MatchString(code) {
+			return 0, false, errLimit
+		}
+		if !strings.EqualFold(v.Promo, code) {
+			if !v.partnerPromos() {
+				return 0, false, errLimit
+			}
+			err := tx.QueryRowContext(ctx, "SELECT percent FROM franchise_promos WHERE service=$1 AND beneficiary=$2 AND code=$3", id, partnerID(v.Partner), strings.ToUpper(code)).Scan(&v.PromoPercent)
+			if err == sql.ErrNoRows {
+				return 0, false, errLimit
+			}
+			if err != nil {
+				return 0, false, ErrUnavailable
+			}
+		}
+		if !v.allowsDiscount(p, v.PromoPercent) {
+			return 0, false, errLimit
+		}
 	}
 	today := time.Now().In(time.FixedZone("MSK", 3*3600)).Format(time.DateOnly)
 	personal := 0
 	for _, d := range v.Personal {
-		if partnerID(d.Chat) == chat && d.Until >= today {
+		if partnerID(d.Chat) == chat && d.Until >= today && v.allowsDiscount(p, d.Percent) {
 			personal = d.Percent
 			break
 		}
@@ -184,7 +204,11 @@ func (s Service) issueInvoice(ctx context.Context, tx *sql.Tx, id string, chat i
 	if _, e = tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,provider,client_request,retry,purchase) VALUES($1,$2,$3,$4,$5,'RUB','creating',$6,$7,now()+interval '2 minutes',$8)`, result.Order, id, chat, Encode(p), result.Amount, in.Provider, digest, terms); e != nil {
 		return checkout{}, ErrUnavailable
 	}
-	if recordTerms(ctx, tx, id, result.Order, c.Business, p, p.Kopecks, p.Kopecks-result.Amount, promo) != nil || tx.Commit() != nil {
+	var code string
+	if promo {
+		code = strings.ToUpper(strings.TrimSpace(in.Promo))
+	}
+	if recordTerms(ctx, tx, id, result.Order, c.Business, p, p.Kopecks, p.Kopecks-result.Amount, code) != nil || tx.Commit() != nil {
 		return checkout{}, ErrUnavailable
 	}
 	// Do not retry POST on an ambiguous provider timeout. Keep the claim for reconciliation.

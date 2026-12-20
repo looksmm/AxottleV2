@@ -27,6 +27,9 @@ type owner struct {
 	Access, Opened, Gift, Request string
 }
 type accountRequest struct {
+	Contact, Currency                          string
+	Percent                                    int
+	Amount                                     int64
 	Action, Code, Slot, Device, Current, Order string
 	Access, Gift, Request                      string
 	Selection                                  selection

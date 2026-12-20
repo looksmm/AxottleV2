@@ -1257,3 +1257,17 @@ dialog .notice {
     gap: 12px;
   }
 }
+.sheet #partner-code,
+.sheet [data-withdraw] {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.sheet .bill {
+  overflow-wrap: anywhere;
+}
+
+.sheet h3 {
+  margin: 0;
+  font-size: 18px;
+}

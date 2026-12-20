@@ -73,6 +73,12 @@ const fixtures = {
   },
   '/api/v1/auth/me': { ...op, user: op, admin: op, authenticated: true },
   '/api/v1/projects': { projects, items: projects, current_project_id: 'p' },
+  '/api/v1/engine/capabilities': { node_wizard: true },
+  '/api/v1/settings/general': { settings: {} },
+  '/api/v1/panel/version': {
+    current: { current_version: 'dev', stamped: false, blocked_reason: 'Тестовая сборка' },
+  },
+  '/api/v1/panel/upgrade/status': { status: 'unavailable', can_trigger: false },
   '/api/v1/nodes': { nodes: [node], items: [node] },
   '/api/v1/nodes/wl': node,
   '/api/v1/nodes/wl/agent/services': { services: [], items: [] },
@@ -107,6 +113,7 @@ const fixtures = {
   '/api/v1/franchises': {
     project: 'p',
     canBill: true,
+    defaults: require('../../internal/franchise/defaults.json'),
     zones: {},
     icons: {},
     nodes: [{ ID: 'dedicated', Name: 'Bots-01', Ready: true, Bots: true }],
@@ -133,7 +140,7 @@ const fixtures = {
             {
               Name: 'Стандарт',
               Stars: 0,
-              Kopecks: 50000,
+              Kopecks: 100000,
               Days: 30,
               Devices: 3,
               GB: 100,
@@ -144,7 +151,7 @@ const fixtures = {
           ],
           Business: {
             Partner: '123456789',
-            Rate: 3000,
+            Rate: 5000,
             Hold: 7,
             Floor: 40000,
             Budget: 200000,
@@ -234,7 +241,7 @@ const fixtures = {
       errors.push(e.message);
       console.error(e.message, e.stack?.slice(0, 450));
     });
-    page.on('console', message => {
+    page.on('console', (message) => {
       if (message.type() === 'error' && /Content Security Policy/i.test(message.text())) {
         errors.push(message.text().slice(0, 240));
       }
@@ -276,6 +283,10 @@ const fixtures = {
         fixtures['/api/v1/franchises'].items[0].Revision++;
         return r.fulfill({ json: { project: 'p', accepted: true } });
       }
+      if (k === '/api/v1/nodes/install/standby') {
+        assert.deepEqual(r.request().postDataJSON(), {});
+        return r.fulfill({ json: { nodes: [], resumable: [] } });
+      }
       if (k.includes('/install/relay-')) {
         assert.equal(r.request().headers()['x-axottle-project'], 'p');
         if (!k.endsWith('status')) {
@@ -310,7 +321,35 @@ const fixtures = {
     // Flow script. Exercise actual React hydration and the page-level CSP.
     if (process.env.AXOTTLE_PANEL_FIXTURE === 'embedded') {
       fixtures['/api/v1/core/presentation'] = {
-        name: 'AxottleV2', language: 'ru', timezone: 'UTC', workspace_tools: 'enabled',
+        name: 'AxottleV2',
+        language: 'ru',
+        timezone: 'UTC',
+        workspace_tools: 'enabled',
+      };
+      fixtures['/api/v1/franchises/business'].summary.Payouts = [
+        {
+          ID: 'p1',
+          Beneficiary: '123456789',
+          Contact: '@example_user',
+          State: 'reserved',
+          Amount: 40000,
+          Currency: 'RUB',
+          Created: new Date().toISOString(),
+          Reference: 'tg-test',
+        },
+      ];
+      const country = async () => {
+        await btn('Страна', modal).click();
+        const search = page.getByPlaceholder('Название или код');
+        await search.fill('Нидерланды');
+        await page.getByRole('option', { name: 'Нидерланды · NL' }).click();
+        assert.equal(await modal.locator('input[name=country]').inputValue(), 'NL');
+        await btn('Страна', modal).click();
+        await search.fill('Нигер');
+        await page.getByRole('option', { name: 'Нигер · NE', exact: true }).waitFor();
+        await search.fill('');
+        await page.getByRole('option', { name: 'Автоматически по IP' }).click();
+        assert.equal(await modal.locator('input[name=country]').inputValue(), '');
       };
       for (const [route, selector] of [
         ['login', '#username'],
@@ -318,28 +357,190 @@ const fixtures = {
         ['new/statuspage', 'axottle-statuspage[data-project="p"]'],
         ['new/subscription-page', 'axottle-subpage[data-project="p"]'],
         ['new/franchises', '[data-franchises]'],
+        ['new/settings', '#panel-name'],
         ['new/nodes', '.core-shell'],
+        ['new/nodes/wl', '[aria-label="Все разделы"]'],
       ]) {
         fixtures['/api/v1/setup/status'].setup_complete = route !== 'setup';
         const response = await page.goto(base + '/' + route);
         assert.equal(response.status(), 200, route);
         const policies = await response.headerValues('content-security-policy');
-        assert(policies.some(policy => /script-src 'self' 'sha256-/.test(policy) &&
-          !policy.split('script-src ')[1].split(';')[0].includes("'unsafe-inline'")), route);
+        assert(
+          policies.some(
+            (policy) =>
+              /script-src 'self' 'sha256-/.test(policy) &&
+              !policy.split('script-src ')[1].split(';')[0].includes("'unsafe-inline'"),
+          ),
+          route,
+        );
         await page.locator(selector).first().waitFor();
         if (route === 'login') {
           await btn('Switch to English').click();
           await page.getByText('Sign in to AxottleV2').waitFor();
           await btn('Переключить на русский').click();
         } else if (route === 'new/statuspage' || route === 'new/subscription-page') {
-          await page.waitForFunction(tag => !!customElements.get(tag), selector.split('[')[0]);
+          await page.waitForFunction((tag) => !!customElements.get(tag), selector.split('[')[0]);
+        } else if (route === 'new/franchises') {
+          await btn('Заявки на вывод').click();
+          await btn('Оплачено').waitFor();
+          await page.waitForURL(/section=payouts/);
+          await page.reload();
+          await btn('Оплачено').waitFor();
+          assert.equal(
+            await page.getByText('@example_user').getAttribute('href'),
+            'https://t.me/example_user',
+          );
+          await page.setViewportSize({ width: 390, height: 844 });
+          await btn('Оплачено').scrollIntoViewIfNeeded();
+          await capture('mobile-payout');
+          await page.setViewportSize({ width: 1440, height: 960 });
+          await btn('Тарифы').click();
+          await page.waitForURL(/section=plans/);
+          await page.reload();
+          await page.locator('button[aria-pressed=true]').filter({ hasText: 'Тарифы' }).waitFor();
+          for (const [label, expected] of [
+            ['Клиент платит', '900'],
+            ['Партнёру', '400'],
+            ['Вам до расходов', '500'],
+          ]) {
+            const row = page
+              .locator('[data-franchises] div:has(> b)')
+              .filter({ hasText: label })
+              .locator(':scope > b')
+              .last();
+            assert((await row.innerText()).includes(expected), label);
+          }
+          for (const tab of [
+            'Обзор',
+            'Тарифы',
+            'Кассы',
+            'Выплаты',
+            'Домен и сайт',
+            'Telegram',
+            'Оформление',
+            'Ноды',
+            'История',
+          ]) {
+            await btn(tab).click();
+            await page.setViewportSize({ width: 320, height: 780 });
+            await page.evaluate(() => document.fonts.ready);
+            const issues = await page.locator('[data-franchises]').evaluate((root) => {
+              const results = [];
+              if (document.documentElement.scrollWidth > innerWidth + 1)
+                results.push('document ' + document.documentElement.scrollWidth);
+              const buttons = Array.from(root.querySelectorAll('button')).filter(
+                (b) => b.offsetWidth && b.offsetHeight && b.checkVisibility(),
+              );
+              for (const [i, b] of buttons.entries()) {
+                const r = b.getBoundingClientRect();
+                const name = b.innerText.trim().slice(0, 25);
+                if (b.scrollWidth > b.clientWidth + 2 && getComputedStyle(b).overflowX === 'visible')
+                  results.push(name + ' overflows');
+                for (const a of buttons.slice(i + 1)) {
+                  const other = a.getBoundingClientRect();
+                  if (
+                    Math.min(r.right, other.right) - Math.max(r.left, other.left) > 1 &&
+                    Math.min(r.bottom, other.bottom) - Math.max(r.top, other.top) > 1
+                  )
+                    results.push(
+                      (name || b.outerHTML.slice(0, 144)) +
+                        ' / ' +
+                        (a.innerText.trim().slice(0, 25) || a.outerHTML.slice(0, 144)),
+                    );
+                }
+              }
+              return results;
+            });
+            assert.deepEqual(issues, [], 'Layout at 320px · ' + tab);
+            if (tab === 'Telegram') {
+              await btn('Генератор оформления').evaluate((n) => n.scrollIntoView({ block: 'center' }));
+            }
+            await capture('narrow-' + tab);
+            await page.setViewportSize({ width: 1440, height: 960 });
+          }
+          await btn('Все франшизы').click();
+          await btn('Открыть').waitFor();
+          await page.waitForURL((url) => !url.searchParams.has('franchise'));
+          await page.reload();
+          await btn('Открыть').waitFor();
+          assert(!new URL(page.url()).searchParams.has('franchise'));
+          const original = fixtures['/api/v1/franchises'];
+          fixtures['/api/v1/franchises'] = { ...original, items: [] };
+          await page.goto(base + '/new/franchises?franchise=studio&section=payouts');
+          await page.waitForURL((url) => !url.searchParams.has('franchise'));
+          assert.equal(await btn('Оплачено').count(), 0);
+          fixtures['/api/v1/franchises'] = original;
+          await page.reload();
+          await btn('Открыть').waitFor();
+        } else if (route === 'new/settings') {
+          await page.getByRole('tab', { name: 'Обновления' }).click();
+          await page.getByText('Тестовая сборка').waitFor();
+          await page.reload();
+          await btn('Проверить обновления').waitFor();
+          assert(await btn('Проверить обновления').isDisabled());
+          await capture('updates-dev');
+          fixtures['/api/v1/panel/version'] = {
+            current: {
+              current_version: '1.0.0',
+              latest_version: '1.1.0',
+              stamped: true,
+              update_available: true,
+              can_apply: true,
+            },
+          };
+          fixtures['/api/v1/panel/upgrade/status'] = { can_trigger: true, status: '' };
+          await page.reload();
+          await page.getByText('Доступно обновление').waitFor();
+          await btn('Установить').click();
+          assert(!writes.length, 'dismissed confirmation sent an upgrade request');
         } else if (route === 'new/nodes') {
+          await btn('Установить по SSH').click();
+          await modal.waitFor();
+          await country();
+          const choices = modal.locator('button[aria-pressed]');
+          const layout = () =>
+            choices.evaluateAll((items) =>
+              items.map((b) => [b.offsetLeft, b.offsetTop, b.offsetWidth, b.offsetHeight]),
+            );
+          await page.evaluate(() => document.fonts.ready);
+          const initial = await layout();
+          assert(
+            initial.length >= 4 && initial.every((x) => x[2] === initial[0][2]),
+            JSON.stringify(initial),
+          );
+          await choices.filter({ hasText: 'Только боты' }).first().click();
+          assert.deepEqual(await layout(), initial);
+          await capture('install');
+          await page.setViewportSize({ width: 390, height: 844 });
+          await choices.nth(1).evaluate((b) => b.scrollIntoView({ block: 'center' }));
+          await capture('mobile-install');
+          assert(
+            await choices.evaluateAll((nodes) => nodes.every((b) => b.scrollWidth <= b.clientWidth + 1)),
+          );
+
+          await page.keyboard.press('Escape');
+          await page.setViewportSize({ width: 1440, height: 960 });
           await btn('Добавить ноду').click();
           await modal.waitFor();
+          await country();
+        } else if (route === 'new/nodes/wl') {
+          await btn('Все разделы').click();
+          await modal.waitFor();
+          const left = await modal
+            .locator('button > svg:first-child + span')
+            .evaluateAll((nodes) => nodes.map((n) => Math.round(n.getBoundingClientRect().left)));
+          assert(left.length >= 5 && new Set(left).size === 1, 'Misaligned menu ' + left);
         }
+        await capture(route.split('/').at(-1));
         await page.setViewportSize({ width: 390, height: 844 });
         await page.evaluate(() => document.fonts.ready);
+        await capture('mobile-' + route.split('/').at(-1));
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), route);
+        await page.setViewportSize({ width: 320, height: 780 });
+        assert(
+          await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+          '320px ' + route,
+        );
         await page.setViewportSize({ width: 1440, height: 960 });
         assert.deepEqual(errors, [], route + ' script errors');
       }

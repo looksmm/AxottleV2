@@ -154,3 +154,16 @@ CREATE TABLE IF NOT EXISTS franchise_key_confirmations(
 ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS cancel_requested boolean NOT NULL DEFAULT false;
 ALTER TABLE franchise_orders ADD COLUMN IF NOT EXISTS closed_at timestamptz;
 CREATE INDEX IF NOT EXISTS franchise_closed_due ON franchise_orders(retry) WHERE status='closed';
+
+-- Pre-existing settlements retain the old return and hold rules.
+ALTER TABLE franchise_splits ADD COLUMN IF NOT EXISTS partner_funded boolean NOT NULL DEFAULT false;
+ALTER TABLE franchise_splits ADD COLUMN IF NOT EXISTS promo_code text NOT NULL DEFAULT '';
+ALTER TABLE franchise_payouts ADD COLUMN IF NOT EXISTS contact text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS franchise_promos (
+ service text NOT NULL REFERENCES franchise_services ON DELETE CASCADE,
+ beneficiary bigint NOT NULL CHECK(beneficiary>0),
+ code text NOT NULL CHECK(code ~ '^[A-Z0-9_-]{1,32}$'),
+ percent integer NOT NULL CHECK(percent BETWEEN 1 AND 99),
+ created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(service,beneficiary,code)
+);

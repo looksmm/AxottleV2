@@ -187,11 +187,16 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 		}
 	} else if r.Method == "POST" && (path == "save" || path == "publish" || path == "pause" || path == "provision" || path == "bind" || path == "restore") {
 		var input franchise.Change
+		// Decode into the defaults so an explicit zero hold or zero share remains valid.
+		input.Draft.Business = franchise.Business{Rate: 5000, Hold: 7}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 192<<10))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.Project != pid {
 			fail(400, "Проверьте настройки и выбранный проект.")
 			return
+		}
+		if input.Draft.Business.Partner == "" {
+			input.Draft.Business.Rate = 0
 		}
 		v, e := s.Change(ctx, pid, op.ID, path, input)
 		if e != nil {

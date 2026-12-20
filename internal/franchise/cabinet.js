@@ -425,10 +425,39 @@
       (data.Guest
         ? '<div class="funding">Оплата зачислится владельцу открытой подписки.</div>'
         : "") +
+      (data.Partner
+        ? btn("partner", "Кабинет партнёра", "soft", "user-round")
+        : "") +
       `<div class="${main() || k ? "grid" : "compact"}">${main() || k ? keyPanel(k) : ""}<section class="payment card">${form()}</section></div><footer>${data.Orders.some(pending) ? "" : btn("refresh", "Обновить", "link")}${data.Gift ? "" : btn("history", "Платежи", "link", "receipt-text")}${!data.Guest && main() ? btn("share", "Попросить оплатить", "link", "link") : ""}</footer>`;
     tick();
   }
 
+  function partnerView(v) {
+    const amount = (n, cur) => (cur === "RUB" ? money(n) : n + " ★");
+    let html = `<p>Базовая доля ${v.Rate / 100}% · ожидание ${v.Hold} дн. с оплаты. Скидка вычитается из вашей доли.</p>`;
+    if (!v.Balances?.length) html += "<p>Начислений пока нет.</p>";
+    for (const b of v.Balances || []) {
+      const format = (n) => amount(n, b.Currency);
+      html += `<div class="bill"><b>Доступно ${format(b.Available)}</b><p>Ожидает ${format(b.Waiting)} · в заявках ${format(b.Reserved)} · выплачено ${format(b.Paid)}</p>`;
+      if (b.Available > 0 && !b.Reserved)
+        html += `<form data-withdraw="${esc(b.Currency)}" data-amount="${b.Available}"><label>Telegram для связи<input name="contact" required maxlength="33" placeholder="@username" autocomplete="off"></label><button class="primary">Запросить вывод ${format(b.Available)}</button><small>Владелец свяжется с вами для перевода вручную.</small></form>`;
+      html += "</div>";
+    }
+    const states = {
+      reserved: "На рассмотрении",
+      paid: "Оплачено",
+      cancelled: "Отменено",
+    };
+    for (const p of v.Payouts || [])
+      html += `<div class="bill"><b>${amount(p.Amount, p.Currency)} · ${states[p.State]}</b><small>${date(p.Created)} · ${esc(p.Contact || p.Reference)}</small></div>`;
+    html += "<h3>Промокоды</h3>";
+    if (v.MaxDiscount)
+      html += `<form id="partner-code"><p>До ${v.MaxDiscount}%. Общий лимит — ${v.PromoUses} активаций в месяц. Скидка ограничена также долей тарифа и бюджетом.</p><label>Код<input name="code" maxlength="32" required placeholder="SUMMER" autocomplete="off"></label><label>Скидка, %<input name="percent" type="number" min="1" max="${v.MaxDiscount}" required></label><button class="primary">Добавить промокод</button></form>`;
+    else html += "<p>Владелец пока не разрешил промокоды.</p>";
+    for (const p of v.Promos || [])
+      html += `<div class="bill"><b>${esc(p.Code)} · ${p.Percent}%${p.Percent > v.MaxDiscount ? " · недоступен" : ""}</b>${btn("promoRemove:" + esc(p.Code), "Удалить", "soft")}</div>`;
+    show("Кабинет партнёра", html, "partner");
+  }
   function historyView() {
     show(
       "Платежи",
@@ -673,6 +702,13 @@
         close();
         hint("Ссылка отозвана");
         return;
+      case "partner":
+        partnerView(await api("partner"));
+        return;
+      case "promoRemove":
+        if (confirm("Удалить промокод " + v + "?"))
+          partnerView(await api(a, { Code: v }));
+        return;
       case "profile":
         show(
           "Мой кабинет",
@@ -885,6 +921,27 @@
   });
   document.addEventListener("submit", (e) => {
     e.preventDefault();
+    const form = e.target;
+    if (form.id === "partner-code")
+      run(async () =>
+        partnerView(
+          await api("promoAdd", {
+            Code: form.elements.code.value.trim(),
+            Percent: Number(form.elements.percent.value),
+          }),
+        ),
+      );
+    if (form.dataset.withdraw)
+      run(async () =>
+        partnerView(
+          await api("withdraw", {
+            Currency: form.dataset.withdraw,
+            Amount: Number(form.dataset.amount),
+            Contact: form.elements.contact.value.trim(),
+            Request: crypto.randomUUID().replaceAll("-", ""),
+          }),
+        ),
+      );
     if (e.target.id === "login")
       run(async () => {
         await api("login", { Code: e.target.elements.code.value });

@@ -347,6 +347,8 @@ func TestNodeProviderCountryAndScoreEnrichment(t *testing.T) {
 		{"RU-5", "RU", "🇷🇺"},
 		{"GE-4", "DE", "🇩🇪"},
 		{"NE-1", "NL", "🇳🇱"},
+		{"Нидерланды 03", "NL", "🇳🇱"},
+		{"Амстердам", "NL", "🇳🇱"},
 		{"PO-1", "PL", "🇵🇱"},
 		{"Finland-fi1 [AEZA]", "FI", "🇫🇮"},
 		{"Sweden-sw2 [QWINS]", "SE", "🇸🇪"},
@@ -356,6 +358,10 @@ func TestNodeProviderCountryAndScoreEnrichment(t *testing.T) {
 		if cc != tc.wantCC || countryCodeToFlag(cc) != tc.wantFlag || countryCodeToName(cc) == "" {
 			t.Fatalf("country inference for %q => cc=%q flag=%q name=%q", tc.name, cc, countryCodeToFlag(cc), countryCodeToName(cc))
 		}
+	}
+
+	if inferCountryFromName("Node 198") != "" || countryCodeToName("NE") != "Niger" {
+		t.Fatal("unknown name or explicit country code changed")
 	}
 
 	// 3. Connected/managed nodes receive score object (sorted to top); passive imported nodes get nil

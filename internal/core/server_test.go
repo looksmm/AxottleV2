@@ -442,6 +442,7 @@ func TestSourceUIRouting(t *testing.T) {
 		}
 	}
 	check(s, "GET", "/new/nodes", 200)
+	check(s, "GET", "/api/v1/panel/version", 200)
 	check(s, "HEAD", "/_next/static/script.js", 200)
 	check(s, "POST", "/new/nodes", 405)
 	for _, path := range []string{"/api/v1/auth/me", "/agent/report", "/install/agent"} {

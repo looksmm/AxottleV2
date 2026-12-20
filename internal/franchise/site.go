@@ -67,7 +67,7 @@ func (s Service) site(ctx context.Context, host, squad string, themeOnly bool) (
 	v.Theme = c.Business.Theme
 	v.Accent = c.Business.Accent
 	v.PageTitle = c.Business.PageTitle
-	v.Promos = c.Business.Promo != ""
+	v.Promos = c.Business.Promo != "" || c.Business.partnerPromos()
 	if c.Domain != host {
 		return v, nil
 	}

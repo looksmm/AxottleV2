@@ -172,13 +172,14 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	run := func(query string, args ...any) { t.Helper(); _, e := db.ExecContext(ctx, query, args...); must(e) }
 	run("INSERT INTO projects(id,name) VALUES($1,$1)", pid)
 	defer func() {
+		run("DELETE FROM franchise_payouts WHERE service=$1", id)
 		run("DELETE FROM franchise_services WHERE project_id=$1", pid)
 		run("DELETE FROM projects WHERE id=$1", pid)
 		vault.Delete(context.Background(), merchantKey(id, "cardlink"))
 	}()
 	rate := 2000
 	p := Plan{Product: "month", Name: "Стандарт", Kopecks: 19900, Days: 30, Devices: 3, ExtraGB: 15, Squads: []string{primary}, Extra: []string{wl}, PartnerRate: &rate, Description: "Описание тарифа"}
-	c := Config{Name: "Проверка", Connection: "rw", External: external, Domain: host, Support: "https://support.example", Plans: []Plan{p}, Business: Business{Theme: "orbit", Partner: "45"}, Cabinet: &Cabinet{Enabled: true, ExtraName: "Мобильная сеть", MaxDevices: 15, SeatPrice: 5000, Packs: []TrafficPack{{20, 7900}}}, Screens: map[string]Screen{"help": {Text: "Help", Buttons: []Button{{Action: "support", Label: "Поддержка"}}}}}
+	c := Config{Name: "Проверка", Connection: "rw", External: external, Domain: host, Support: "https://support.example", Plans: []Plan{p}, Business: Business{Theme: "orbit", Partner: "45", Rate: 5000, Hold: 7, MaxDiscount: 15, PromoUses: 10, Budget: 20000}, Cabinet: &Cabinet{Enabled: true, ExtraName: "Мобильная сеть", MaxDevices: 15, SeatPrice: 5000, Packs: []TrafficPack{{20, 7900}}}, Screens: map[string]Screen{"help": {Text: "Help", Buttons: []Button{{Action: "support", Label: "Поддержка"}}}}}
 	run("INSERT INTO franchise_services(id,project_id,revision,draft,live,published,running,username) VALUES($1,$2,1,$3,$3,1,true,'testbot')", id, pid, Encode(c))
 	run("INSERT INTO franchise_claims(resource,service) VALUES ($1,$2),($3,$2)", "host:"+host, id, "external:"+external)
 	t.Run("banner revision", func(t *testing.T) {
@@ -267,9 +268,22 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 			t.Fatalf("%v %s", err, out)
 		}
 		run("INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,45,'wl',12,$2)", id, start)
+		earnedOrder := uid()
+		run("INSERT INTO franchise_clients(service,chat) VALUES($1,456)", id)
+		run(`INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid,delivered) VALUES($1,$2,456,$3,90000,'RUB','delivered',now()-interval '8 days',now())`, earnedOrder, id, Encode(p))
+		run(`INSERT INTO franchise_splits(order_id,service,beneficiary,basis_points,gross,discount,share,delay_days,partner_funded) VALUES($1,$2,45,5000,100000,10000,40000,7,true)`, earnedOrder, id)
 		if out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server.URL, host, code).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
+		report, err := s.Summary(ctx, pid, id)
+		must(err)
+		if len(report.Payouts) != 1 || report.Payouts[0].Contact != "@example_user" || report.Payouts[0].Amount != 40000 || report.Payouts[0].State != "reserved" {
+			t.Fatal("missing partner request", report.Payouts)
+		}
+		must(s.BusinessChange(ctx, pid, "admin", "settle", BusinessInput{Project: pid, ID: id, Revision: 1, Payment: report.Payouts[0].ID}))
+		run("DELETE FROM franchise_payouts WHERE service=$1", id)
+		run("DELETE FROM franchise_orders WHERE id=$1", earnedOrder)
+		run("DELETE FROM franchise_clients WHERE service=$1 AND chat=456", id)
 		code = uid()[:20]
 		run("INSERT INTO franchise_login(service,chat,digest,epoch,expires) VALUES($1,45,$2,1,now()+interval '2 minutes') ON CONFLICT(service,chat) DO UPDATE SET digest=$2", id, hash(strings.ToUpper(code)))
 	}
@@ -301,7 +315,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		if raw := string(Encode(state)); strings.Contains(raw, "shortwl") || !strings.Contains(raw, "shortmain") {
 			t.Fatal("guest key exposure")
 		}
-		for _, action := range []string{"share", "deleteDevice", "revoke", "devices", "trial", "history"} {
+		for _, action := range []string{"share", "deleteDevice", "revoke", "devices", "trial", "history", "partner", "promoAdd", "promoRemove", "withdraw"} {
 			v, _ := s.identify(ctx, host, external)
 			if s.authorize(ctx, &v, "", accountRequest{Access: q.Access, Action: action}) == nil {
 				t.Fatalf("allowed %s", action)
@@ -332,7 +346,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		must(s.authorize(ctx, &tmp, token, gift))
 		state, e = s.accountAction(ctx, tmp, gift)
 		must(e)
-		if !tmp.Guest || strings.Contains(string(Encode(state)), "short") {
+		if !tmp.Guest || tmp.isPartner() || strings.Contains(string(Encode(state)), "short") {
 			t.Fatal("gift exposed key")
 		}
 		if s.authorize(ctx, &tmp, "", accountRequest{Gift: gift.Gift, Action: "devices", Slot: "main"}) == nil {

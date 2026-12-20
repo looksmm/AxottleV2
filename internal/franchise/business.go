@@ -82,9 +82,9 @@ type Balance struct {
 	Earned, Waiting, Reserved, Paid, Available int64
 }
 type Payout struct {
-	ID, Beneficiary, Currency, Reference, State string
-	Amount                                      int64
-	Created                                     time.Time
+	ID, Beneficiary, Currency, Reference, State, Contact string
+	Amount                                               int64
+	Created                                              time.Time
 }
 type Summary struct {
 	ID                                                 string
@@ -105,8 +105,10 @@ type rowsDB interface {
 func balances(ctx context.Context, db rowsDB, id string, who int64) ([]Balance, error) {
 	rows, e := db.QueryContext(ctx, `WITH movements AS (
  SELECT x.beneficiary,o.currency,
- CASE WHEN o.status='refunded' THEN 0 ELSE ((o.amount-coalesce(r.total,0))*x.basis_points/10000)::bigint END AS earned,
- o.delivered+x.delay_days*interval '1 day'>now() AS waiting,0::bigint AS reserved,0::bigint AS paid
+ CASE WHEN o.status='refunded' THEN 0
+ WHEN x.partner_funded THEN ((o.amount-coalesce(r.total,0))*x.share/nullif(o.amount,0))::bigint
+ ELSE ((o.amount-coalesce(r.total,0))*x.basis_points/10000)::bigint END AS earned,
+ (CASE WHEN x.partner_funded THEN coalesce(o.paid,o.delivered) ELSE o.delivered END)+x.delay_days*interval '24 hours'>now() OR o.status='refund_check' AS waiting,0::bigint AS reserved,0::bigint AS paid
  FROM franchise_splits x JOIN franchise_orders o ON o.id=x.order_id
  LEFT JOIN LATERAL(SELECT sum(amount)::bigint total FROM franchise_reversals WHERE order_id=o.id) r ON true
  WHERE x.service=$1 AND o.delivered IS NOT NULL AND o.status IN ('delivered','refunded','refund_check')
@@ -175,22 +177,8 @@ func (s Service) Summary(ctx context.Context, pid, id string) (Summary, error) {
 	if rows.Err() != nil {
 		return v, ErrUnavailable
 	}
-	rows, e = tx.QueryContext(ctx, `SELECT id,beneficiary::text,currency,reference,state,amount,created_at FROM franchise_payouts WHERE service=$1 ORDER BY (state='reserved') DESC, created_at DESC LIMIT 100`, id)
-	if e != nil {
-		return v, ErrUnavailable
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var p Payout
-		if rows.Scan(&p.ID, &p.Beneficiary, &p.Currency, &p.Reference, &p.State, &p.Amount, &p.Created) != nil {
-			return v, ErrUnavailable
-		}
-		v.Payouts = append(v.Payouts, p)
-	}
-	if rows.Err() != nil {
-		return v, ErrUnavailable
-	}
-	return v, nil
+	v.Payouts, e = listPayouts(ctx, tx, id, 0)
+	return v, e
 }
 
 func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, in BusinessInput) error {
@@ -335,11 +323,17 @@ func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, 
 	return nil
 }
 
-func recordTerms(ctx context.Context, tx *sql.Tx, id, order string, b Business, plan Plan, gross, discount int64, promo bool) error {
-	if plan.PartnerRate != nil {
-		b.Rate = *plan.PartnerRate
+func recordTerms(ctx context.Context, tx *sql.Tx, id, order string, b Business, plan Plan, gross, discount int64, code string) error {
+	rate := b.rate(plan)
+	share := gross * int64(rate) / 10000
+	if b.Partner != "" {
+		if discount > share {
+			return errLimit
+		}
+		share -= discount
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_splits(order_id,service,beneficiary,basis_points,gross,discount,share,delay_days,used_promo) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, order, id, partnerID(b.Partner), b.Rate, gross, discount, (gross-discount)*int64(b.Rate)/10000, b.Hold, promo)
+	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_splits(order_id,service,beneficiary,basis_points,gross,discount,share,delay_days,used_promo,partner_funded,promo_code)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,true,$10)`, order, id, partnerID(b.Partner), rate, gross, discount, share, b.Hold, code != "", code)
 	return e
 }
 func partnerReport(ctx context.Context, tx *sql.Tx, id string, chat int64, c Config) (reply, error) {
@@ -398,7 +392,11 @@ func partnerReport(ctx context.Context, tx *sql.Tx, id string, chat int64, c Con
 	if rows.Err() != nil {
 		return reply{}, ErrUnavailable
 	}
-	return keyboard(message(chat, text), [][]obj{{c.key("Обновить", "partner")}, {c.key("Назад", "home")}}), nil
+	rowsUI := [][]obj{{c.key("Обновить", "partner")}, {c.key("Назад", "home")}}
+	if c.cabinet() && domainRE.MatchString(c.Domain) {
+		rowsUI = append([][]obj{{c.url("Промокоды и выплаты", "partner", "https://"+c.Domain+"/")}}, rowsUI...)
+	}
+	return keyboard(message(chat, text), rowsUI), nil
 }
 func liveConfig(raw []byte) (Config, error) {
 	var c Config

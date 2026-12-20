@@ -59,6 +59,8 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (any, error) {
 	c := o.Live
 	switch q.Action {
+	case "partner", "promoAdd", "promoRemove", "withdraw":
+		return s.partnerCabinet(ctx, o, q)
 	case "logout", "logoutAll":
 		if _, e := s.DB.ExecContext(ctx, "DELETE FROM franchise_sessions WHERE service=$1 AND chat=$2 AND (digest=$3 OR $4)", o.Service, o.Chat, o.Session, q.Action == "logoutAll"); e != nil {
 			return nil, ErrUnavailable
@@ -201,7 +203,7 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 	}
 	opts := *c.Cabinet
 	opts.TrafficSquads = nil
-	return obj{"Guest": o.Guest, "Opened": o.Opened, "Gift": o.Gift != "", "HasExtra": len(c.addonSquads()) > 0 || snap.Keys["wl"].ID > 0, "Site": info, "Keys": keys, "Trial": trial, "Orders": bills, "Revision": o.Epoch, "ExtraSeats": snap.Extra, "Tariff": title, "Options": opts}, nil
+	return obj{"Partner": o.isPartner(), "Guest": o.Guest, "Opened": o.Opened, "Gift": o.Gift != "", "HasExtra": len(c.addonSquads()) > 0 || snap.Keys["wl"].ID > 0, "Site": info, "Keys": keys, "Trial": trial, "Orders": bills, "Revision": o.Epoch, "ExtraSeats": snap.Extra, "Tariff": title, "Options": opts}, nil
 }
 
 func (s Service) startTrial(ctx context.Context, o owner) (any, error) {

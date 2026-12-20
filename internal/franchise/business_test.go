@@ -418,12 +418,12 @@ func TestFranchiseBilling(t *testing.T) {
 		t.Fatal("subscription", status, created.Load())
 	}
 	summary, e = s.Summary(ctx, pid, id)
-	if e != nil || summary.Active != 1 || summary.FirstOrders != 1 || len(summary.Balances) != 1 || summary.Balances[0].Earned != 13500 {
+	if e != nil || summary.Active != 1 || summary.FirstOrders != 1 || len(summary.Balances) != 1 || summary.Balances[0].Earned != 10000 {
 		t.Fatal("fulfilment and commission", summary, e)
 	}
 
 	input.Beneficiary = c.Business.Partner
-	input.Amount = 12000
+	input.Amount = 9000
 	input.Currency = "RUB"
 	input.Reference = "test"
 	results := make(chan error, 2)
@@ -436,7 +436,7 @@ func TestFranchiseBilling(t *testing.T) {
 		t.Fatal("reserve race", a, b)
 	}
 	summary, e = s.Summary(ctx, pid, id)
-	if e != nil || len(summary.Payouts) != 1 || summary.Balances[0].Available != 1500 {
+	if e != nil || len(summary.Payouts) != 1 || summary.Balances[0].Available != 1000 {
 		t.Fatal("summary", summary, e)
 	}
 	input.Payment = summary.Payouts[0].ID
@@ -456,7 +456,7 @@ func TestFranchiseBilling(t *testing.T) {
 		t.Fatal("wrong return in the report", err)
 	}
 	summary, e = s.Summary(ctx, pid, id)
-	if e != nil || summary.RUB != 35000 || summary.Balances[0].Available != -1500 {
+	if e != nil || summary.RUB != 35000 || summary.Balances[0].Available != -1223 {
 		t.Fatal(summary, e)
 	}
 	tx, e := db.BeginTx(ctx, nil)
@@ -469,7 +469,7 @@ func TestFranchiseBilling(t *testing.T) {
 		t.Fatal("customer access")
 	}
 	msg, err = partnerReport(ctx, tx, id, 1234567, c)
-	if err != nil || !strings.Contains(string(Encode(msg)), "Баланс") || !strings.Contains(msg.Text, "120,00 ₽ · выплачено") {
+	if err != nil || !strings.Contains(string(Encode(msg)), "Баланс") || !strings.Contains(msg.Text, "90,00 ₽ · выплачено") {
 		t.Fatal("partner access", err)
 	}
 }
