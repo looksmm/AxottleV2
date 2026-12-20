@@ -119,6 +119,24 @@ def install_dependencies(ui, env):
         (stage / 'node_modules').rename(ui / 'node_modules')
 
 
+def compact_images(ui, staged):
+    """Keep only versioned images in the embedded copy. Leave the Next export intact."""
+    assets = json.loads((ui / 'lib/generated/assets.json').read_text())
+    aliases = {}
+    for source, target in assets.items():
+        if not re.fullmatch(r'/(?:[\w-]+/)*[\w.-]+\.png', source):
+            raise ValueError(f'Unexpected image source {source}')
+        if not re.fullmatch(r'/_assets/[\w.-]+\.[0-9a-f]{16}\.(png|webp)', target):
+            raise ValueError(f'Unexpected image target {target}')
+        original, optimized = staged / source[1:], staged / target[1:]
+        if not optimized.is_file() or not optimized.stat().st_size:
+            raise ValueError(f'Optimized image missing from export: {target}')
+        if original.stat().st_size > optimized.stat().st_size:
+            aliases[source] = target
+            original.unlink()
+    (staged / 'image-aliases.json').write_text(json.dumps(aliases, sort_keys=True) + '\n')
+
+
 def main():
     root = Path(__file__).resolve().parents[2]
     ui = root / 'web/admin'
@@ -147,6 +165,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='.public-ui-', dir=static.parent) as temporary:
         staged = Path(temporary) / 'static'
         shutil.copytree(output, staged)
+        compact_images(ui, staged)
         if (static / '.gitkeep').is_file():
             (staged / '.gitkeep').touch()
         previous = Path(temporary) / 'previous'
