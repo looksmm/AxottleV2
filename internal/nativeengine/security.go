@@ -52,10 +52,13 @@ func (a *APIPlane) securityProject(w http.ResponseWriter, r *http.Request, mutat
 const securityInventory = `SELECT n.id,n.name,coalesce(a.id,''),coalesce(a.status='online' AND a.last_heartbeat_at BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds',false),
  coalesce(a.capabilities_json->>'can_security_check'='true',false),
  coalesce(a.capabilities_json->>'can_apply_firewall'='true',false),
+ coalesce(n.node_type<>'bot_runner' AND a.capabilities_json->'can_recover_security_service'='true'::jsonb,false),
+ a.enrolled_at,policy.value_json,
  coalesce(c.id,''),coalesce(c.payload_json->>'reason',''),c.updated_at,
  c.status,c.created_at,c.finished_at,c.result_json,c.agent_id,
  g.status,g.created_at,g.finished_at,g.result_json,g.agent_id,g.payload_json
  FROM nodes n LEFT JOIN agents a ON a.node_id=n.id AND a.role='node'
+ LEFT JOIN system_settings policy ON policy.key='security.recover.v1.'||n.id
  LEFT JOIN LATERAL (SELECT id,payload_json,updated_at,status,created_at,finished_at,result_json,agent_id FROM agent_tasks
  WHERE node_id=n.id AND status<>'canceled' AND kind='security.check' AND created_at>=a.enrolled_at
  ORDER BY created_at DESC,id DESC LIMIT 1)c ON true
@@ -101,6 +104,12 @@ type securityLastReport struct {
 	Issues  []string  `json:"issues"`
 }
 type securityNode struct {
+	Recovery             *securityRepairView `json:"recovery"`
+	repair               *repairPolicy
+	enrollment           sql.NullTime
+	repairCapable        bool
+	FailUnit             string `json:"fail2ban_unit,omitempty"`
+	CrowdUnit            string `json:"crowdsec_unit,omitempty"`
 	RetryStatus          string `json:"retry_status,omitempty"`
 	checkReason, checkID string
 	checkUpdated         sql.NullTime
@@ -185,10 +194,12 @@ type securityReport struct {
 		UFW string `json:"ufw_status"`
 	} `json:"firewall"`
 	IDS struct {
-		FailPresent  *bool `json:"fail2ban_present"`
-		CrowdPresent *bool `json:"crowdsec_present"`
-		Fail         *bool `json:"fail2ban_active"`
-		Crowd        *bool `json:"crowdsec_active"`
+		FailUnit     string `json:"fail2ban_unit"`
+		CrowdUnit    string `json:"crowdsec_unit"`
+		FailPresent  *bool  `json:"fail2ban_present"`
+		CrowdPresent *bool  `json:"crowdsec_present"`
+		Fail         *bool  `json:"fail2ban_active"`
+		Crowd        *bool  `json:"crowdsec_active"`
 	} `json:"ids"`
 	PortError string `json:"open_ports_error"`
 	SMTP      struct {
@@ -229,7 +240,8 @@ func (n *securityNode) inspect() {
 	}
 	n.Fail2ban, n.CrowdSec = r.IDS.Fail, r.IDS.Crowd
 	n.Fail2banPresent, n.CrowdSecPresent = r.IDS.FailPresent, r.IDS.CrowdPresent
-	if n.Fail2ban == nil || n.CrowdSec == nil {
+	n.FailUnit, n.CrowdUnit = knownUnit(r.IDS.FailUnit), knownUnit(r.IDS.CrowdUnit)
+	if n.Fail2ban == nil || n.CrowdSec == nil || n.FailUnit == "unknown" || n.CrowdUnit == "unknown" {
 		issue("ids_unknown")
 	} else if !*n.Fail2ban && !*n.CrowdSec {
 		issue("ids_inactive")
@@ -328,17 +340,21 @@ func securitySnapshot(ctx context.Context, db securityReader, pid, node string, 
 		minutes = 30
 	}
 	ttl := time.Duration(minutes+5) * time.Minute
+	var policy []byte
 	for rows.Next() {
 		n := new(securityNode)
 		c, g := &n.check, &n.guard
 		if e := rows.Scan(&n.ID, &n.Name, &n.agent, &n.Online, &n.capable, &n.firewall,
+			&n.repairCapable, &n.enrollment, &policy,
 			&n.checkID, &n.checkReason, &n.checkUpdated,
 			&c.status, &c.created, &c.finished, &c.result, &c.agent,
 			&g.status, &g.created, &g.finished, &g.result, &g.agent, &n.payload); e != nil {
 			return nil, e
 		}
 		n.evaluate(now, ttl)
+		n.readRepair(policy, pid)
 		if history {
+			n.Recovery = n.repairView(now)
 			n.RetryStatus = n.retryStatus()
 		}
 		list = append(list, n)

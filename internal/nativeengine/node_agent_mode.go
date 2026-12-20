@@ -143,6 +143,10 @@ func (a *APIPlane) handleNodeAgentMode(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 	if target == "agentless" {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM system_settings WHERE key=$1", repairPrefix+nodeID); err != nil {
+			storageFailure(w)
+			return
+		}
 		// The separate diagnostics table is created on first use.
 		var regions bool
 		if err := tx.QueryRowContext(ctx, "SELECT to_regclass('node_egress_region_checks') IS NOT NULL").Scan(&regions); err != nil {

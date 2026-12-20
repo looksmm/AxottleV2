@@ -206,7 +206,7 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		a.readinessPanel(w, r)
 		return true
 	}
-	if !a.HasEngine && (p == "/api/v1/security/overview" || p == "/api/v1/security/check" || p == "/api/v1/security/schedule") {
+	if !a.HasEngine && (p == "/api/v1/security/overview" || p == "/api/v1/security/check" || p == "/api/v1/security/schedule" || p == "/api/v1/security/recovery") {
 		a.securityPanel(w, r)
 		return true
 	}
@@ -914,8 +914,8 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, 403, map[string]string{"error": "use security readiness"})
 		return
 	}
-	if kind == "availability.check" {
-		writeJSON(w, 403, map[string]string{"error": "scheduler-only diagnostic"})
+	if kind == "availability.check" || kind == repairKind {
+		writeJSON(w, 403, map[string]string{"error": "scheduler-only task"})
 		return
 	}
 	if securityKind(kind) && !canCheckSecurity(op) {

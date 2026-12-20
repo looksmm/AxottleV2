@@ -59,6 +59,25 @@ func regionSummary(job RegionCheckJob, country string) map[string]any {
 	}
 	return result
 }
+
+// Use the same target validation for the UI and for each fresh POST.
+// The assigned IPv6 address is checked on a copy of the inventory node.
+func readinessTarget(n availability.Node, d readinessData, ipv6 bool) (availability.Node, string) {
+	if ipv6 {
+		if n.Relay != nil {
+			return n, "TCP-ретранслятор принимает соединения только по IPv4"
+		}
+		if ip, err := netip.ParseAddr(d.IPv6); err != nil || !ip.Is6() || ip.Is4In6() {
+			return n, "Нет подходящего адреса IPv6"
+		}
+		n.Target.IP = d.IPv6
+	}
+	if n.Paused || !n.Valid() {
+		return n, "Проверка приостановлена или не задан публичный адрес"
+	}
+	return n, ""
+}
+
 func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 	op, ok := a.requireOperator(w, r)
 	if !ok {
@@ -107,7 +126,13 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 				total += v.Total
 				bad += v.Total - v.OK
 			}
-			info := map[string]any{"node": n, "settings": d, "bad": bad, "total": total, "history": historyErr == nil, "region": regionSummary(a.loadNodeRegionCheck(ctx, n.ID, pid), d.Country)}
+			_, frontReason := readinessTarget(n, d, false)
+			_, ipv6Reason := readinessTarget(n, d, true)
+			info := map[string]any{
+				"node": n, "settings": d, "bad": bad, "total": total, "history": historyErr == nil,
+				"region":          regionSummary(a.loadNodeRegionCheck(ctx, n.ID, pid), d.Country),
+				"front_available": frontReason == "", "ipv6_available": ipv6Reason == "",
+			}
 			if reading, ok := iw[n.ID]; ok && err == nil {
 				info["iw"] = reading
 			}
@@ -165,21 +190,15 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, regionSummary(job, d.Country))
 	case "front", "ipv6":
-		if q.Action == "ipv6" {
-			if n.Relay != nil {
-				fail(409, "TCP-ретранслятор принимает соединения только по IPv4")
-				return
-			}
-			n.Target.IP = d.IPv6
-		}
-		if n.Paused || !n.Valid() {
-			fail(409, "Проверка приостановлена или не задан публичный адрес")
+		target, reason := readinessTarget(n, d, q.Action == "ipv6")
+		if reason != "" {
+			fail(409, reason)
 			return
 		}
 		if q.Action == "ipv6" {
-			writeJSON(w, 200, availability.CheckAssigned(ctx, n.Target))
+			writeJSON(w, 200, availability.CheckAssigned(ctx, target.Target))
 		} else {
-			writeJSON(w, 200, n.CheckFront(ctx, nil))
+			writeJSON(w, 200, target.CheckFront(ctx, nil))
 		}
 	case "inspect", "api", "ssh", "cleanup":
 		if !n.Live || n.Agent == "" || d.API <= 0 || d.SSH <= 0 {

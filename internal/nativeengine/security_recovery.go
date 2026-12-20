@@ -84,7 +84,7 @@ func queueSecurityRead(ctx context.Context, tx *sql.Tx, project, actor string, n
 		res, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',finished_at=clock_timestamp(),
    updated_at=clock_timestamp(),lease_expires_at=NULL,error_message='Истёк срок ожидания ответа на проверку.'
    WHERE node_id=$1 AND agent_id=$2 AND kind=$3 AND finished_at IS NULL
-   AND ((kind='security.check' AND payload_json->>'reason' IN ('panel_security','panel_security_retry'))
+   AND ((kind='security.check' AND payload_json->>'reason' IN ('panel_security','panel_security_retry','panel_security_verify'))
         OR kind='egress_guard.status')
    AND status IN ('pending','leased','running') AND created_at<=now()-interval '5 minutes'
    AND (lease_expires_at IS NULL OR lease_expires_at<=now())

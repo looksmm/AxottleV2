@@ -44,7 +44,7 @@ type securityRequest struct {
 	Minutes  *int   `json:"minutes"`
 }
 
-func securityWrite(r *http.Request, req *securityRequest) bool {
+func securityWrite(r *http.Request, req any) bool {
 	var raw json.RawMessage
 	if decodeJSONLimit(r, &raw, 4096) != nil {
 		return false
@@ -80,12 +80,17 @@ func (a *APIPlane) securityPanel(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			reply["schedule"], reply["nodes"] = cfg, nodes
+			reply["can_authorize_recovery"] = op.IsBootstrapSuperuser && manage
 		}
 		writeJSON(w, 200, reply)
 		return
 	}
 	if !manage {
 		writeJSON(w, 403, map[string]string{"error": "security permission required"})
+		return
+	}
+	if r.Method == "PATCH" && r.URL.Path == "/api/v1/security/recovery" {
+		a.changeRepair(w, r, pid, op)
 		return
 	}
 	schedule := r.Method == "PATCH" && r.URL.Path == "/api/v1/security/schedule"
@@ -138,9 +143,7 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 		return result, errSecurityRevision
 	}
 	result.Schedule = cfg
-	if automatic && cfg.Minutes == 0 {
-		return result, nil
-	}
+	finishOnly := automatic && cfg.Minutes == 0
 	var wake []string
 	action := "security.check.requested"
 	if req.Minutes != nil {
@@ -152,6 +155,16 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 		if _, err = tx.ExecContext(ctx, `INSERT INTO system_settings(key,value_json) VALUES($1,$2::jsonb)
   ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=now()`, securityPrefix+req.Project, raw); err != nil {
 			return result, err
+		}
+		if result.Schedule.Minutes == 0 {
+			// Serialize with the lease transaction. If a job was already taken,
+			// keep watching its outcome, including an independent read.
+			_, err = tx.ExecContext(ctx, `UPDATE agent_tasks t SET status='canceled',finished_at=clock_timestamp(),
+   updated_at=clock_timestamp(),error_message='Проверки по расписанию отключены.'
+   FROM nodes n WHERE n.id=t.node_id AND n.project_id=$1 AND t.kind='security.recover' AND t.status='pending'`, req.Project)
+			if err != nil {
+				return result, err
+			}
 		}
 		action = "security.schedule.updated"
 	} else {
@@ -167,7 +180,24 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 			gap = time.Duration(cfg.Minutes) * time.Minute
 		}
 		for _, n := range nodes {
-			if !n.Online {
+			inProgress := n.repair != nil && (n.repair.State == "queued" || n.repair.State == "verifying")
+			if finishOnly && !inProgress {
+				continue
+			}
+			if automatic && n.repair != nil && n.repair.Service != "" && n.repair.State != "blocked" {
+				handled, queued, err := advanceRepair(ctx, tx, n)
+				if err != nil {
+					return result, err
+				}
+				if queued {
+					result.Queued++
+					wake = append(wake, n.ID)
+				}
+				if handled {
+					continue
+				}
+			}
+			if finishOnly || !n.Online {
 				continue
 			}
 			before := result.Queued
@@ -228,7 +258,13 @@ func (p *AgentPlane) runSecurityMonitor(ctx context.Context) {
 	}
 }
 func (p *AgentPlane) securityCycle(ctx context.Context) error {
-	rows, err := p.db.QueryContext(ctx, `SELECT p.id FROM projects p JOIN system_settings s ON s.key=$1||p.id WHERE s.value_json->>'minutes' IN ('15','30','60','180','360') ORDER BY p.id`, securityPrefix)
+	rows, err := p.db.QueryContext(ctx, `SELECT p.id FROM projects p JOIN system_settings s ON s.key=$1||p.id WHERE s.value_json->>'minutes' IN ('15','30','60','180','360')
+ OR EXISTS(SELECT FROM system_settings g JOIN nodes n ON g.key=$2||n.id
+ JOIN agents a ON a.node_id=n.id AND a.id=g.value_json->>'agent'
+ WHERE n.project_id=p.id AND n.management_mode='axottle_managed' AND n.status='active'
+ AND g.value_json->>'project'=p.id AND g.value_json->>'state' IN ('queued','verifying')
+ AND g.value_json->>'enrollment'=((extract(epoch from a.enrolled_at)*1000000)::bigint)::text)
+ ORDER BY p.id`, securityPrefix, repairPrefix)
 	if err != nil {
 		return err
 	}

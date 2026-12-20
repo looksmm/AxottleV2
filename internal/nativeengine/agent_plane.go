@@ -871,6 +871,19 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			return nil, nil
 		}
 	}
+	if kind == repairKind {
+		allowed, err := allowRepairLease(ctx, tx, ident, id)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='canceled',lease_expires_at=NULL,
+				finished_at=clock_timestamp(),updated_at=clock_timestamp(),error_message='Условия восстановления изменились или срок задания истёк.' WHERE id=$1`, id); err != nil {
+				return nil, err
+			}
+			return nil, tx.Commit()
+		}
+	}
 	var resume bool
 	if kind == "remnanode.install" {
 		if key, ok := p.installKeys.Load(id); ok {
