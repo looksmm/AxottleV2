@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/looksmm/AxottleV2/internal/coredata"
 )
 
 // Public presentation metadata is intentionally a narrow projection. It never
 // exposes arbitrary settings or authentication/integration configuration.
 func (s *Server) presentation(w http.ResponseWriter, r *http.Request) {
-	values := map[string]string{"name": "Axottle", "language": "ru", "timezone": "UTC"}
+	values := map[string]string{"name": coredata.DefaultPanelName, "language": "ru", "timezone": "UTC"}
 	rows, err := s.db.QueryContext(r.Context(), `SELECT key,value_json FROM system_settings WHERE key IN ('panel.name','panel.language','panel.timezone')`)
 	if err != nil {
 		failure(w, 503, "panel preferences unavailable")

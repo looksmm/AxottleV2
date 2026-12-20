@@ -155,9 +155,9 @@ function addEdgeAction(menu){
 function repositoryLink(link){
   if(link.origin!=='https://github.com'||link.pathname.replace(/\/$/,'').toLowerCase()!=='/axottle/axottle')return;
   if(link.closest('article,[contenteditable=true],.prose'))return;
-  link.href='https://github.com/looksmm/axottle';
+  link.href='https://github.com/looksmm/AxottleV2';
   for(const node of link.childNodes){
-    if(node.nodeType===Node.TEXT_NODE&&node.textContent.trim().toLowerCase()==='axottle/axottle')node.textContent='looksmm/axottle';
+    if(node.nodeType===Node.TEXT_NODE&&node.textContent.trim().toLowerCase()==='axottle/axottle')node.textContent='looksmm/AxottleV2';
   }
 }
 // Engine v2.0.5 has no translation for node-side REALITY errors. Its issue

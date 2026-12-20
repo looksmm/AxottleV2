@@ -1,4 +1,5 @@
 "use client";
+import { productName } from "@/lib/brand";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -313,7 +314,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <div className="core-brand">
           <img src={uiAsset("/logo.png")} alt="" width={40} height={40} />
           <span className="axo-brand-wordmark text-[var(--axo-text)]">
-            Axottle
+            {productName}
           </span>
           <button
             className="core-drawer-button ml-auto axo-focus-ring"

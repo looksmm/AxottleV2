@@ -129,7 +129,7 @@ test(
       const activate = page.getByLabel('Зарегистрировать ноду в Remnawave сразу');
       assert(await activate.isChecked());
       await activate.uncheck();
-      await page.getByText('Нода останется в резерве Axottle.',{exact:false}).waitFor();
+      await page.getByText('Нода останется в резерве AxottleV2.',{exact:false}).waitFor();
       await activate.check();
       await next();
       await click('Проверить ключ SSH');

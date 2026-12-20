@@ -1,4 +1,5 @@
 "use client";
+import { productName } from "@/lib/brand";
 import {
   createContext,
   useCallback,
@@ -21,7 +22,7 @@ interface Presentation {
 }
 const Context = createContext<Presentation>({
   state: "loading",
-  name: "Axottle",
+  name: productName,
   language: "ru",
   timezone: "UTC",
   refresh: async () => {},
@@ -29,7 +30,7 @@ const Context = createContext<Presentation>({
 function PresentationProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<Presentation["state"]>("loading");
   const [value, setValue] = useState({
-      name: "Axottle",
+      name: productName,
       language: "ru",
       timezone: "UTC",
     }),
@@ -58,7 +59,7 @@ function PresentationProvider({ children }: { children: React.ReactNode }) {
     setValue(next);
     setState("ready");
     document.title =
-      next.name === "Axottle" ? "Axottle" : `${next.name} · Axottle`;
+      next.name === productName ? productName : `${next.name} · ${productName}`;
     if (!applied.current) {
       applied.current = true;
       if (!saved && (next.language === "ru" || next.language === "en"))

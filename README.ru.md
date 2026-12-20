@@ -1,22 +1,27 @@
-<p align="center">
-  <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Всё сложное — проще." />
-</p>
+# AxottleV2
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.7.0</strong></a></p>
-<p align="center"><strong>Всё сложное — проще.</strong></p>
-<p align="center"><a href="README.md">English</a> · <strong>Русский</strong> · <a href="docs/source-runtime.md">Сборка из исходников</a></p>
+[English](README.md) · **Русский** · [Сборка из исходников](#сборка-из-исходников) · [Лицензия MIT](LICENSE)
 
-Официальный репозиторий форка и источник подписанных обновлений — [looksmm/axottle](https://github.com/looksmm/axottle).
+AxottleV2 — панель управления инфраструктурой Remnawave на вашем сервере. В одном интерфейсе можно подключать ноды, строить маршруты трафика, следить за состоянием сервисов и управлять подписками.
 
-Подписанный релиз 1.7.0 использует встроенный Engine. [Установка точки Yandex Cloud CDN](docs/embedded-1.6.ru.md). [Настройки путей WebSocket на внешнем Nginx](docs/embedded-1.5.5.ru.md). [Проверка сайта и путей WebSocket](docs/embedded-1.5.3.ru.md). [Маршрутизация на клиенте и проверка Cloudflare](docs/embedded-1.5.2.ru.md). [WebSocket в Flow Studio и проверка туннеля](docs/embedded-1.5.ru.md). [Запуск с пустой базой, обновление интерфейса и ограничения](docs/embedded-1.4.ru.md).
+Это открытый форк [Axottle/axottle](https://github.com/Axottle/axottle). Он продолжает историю [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). Сохранены [авторство и лицензия MIT](LICENSE).
 
-В ветке `main` Core, Engine, Agent и Xray собираются из исходников. Порядок запуска на отдельном Linux-сервере, доступные функции и статус переноса приведены в [инструкции](docs/source-runtime.md). Каталог возможностей ниже относится к действующему производственному дистрибутиву.
+> **Версия в разработке.** У AxottleV2 пока нет подписанных релизов. На действующих установках оставьте текущий канал обновлений. Унаследованные инструкции по развёртыванию, загрузки агентов и сценарии в `packaging/` относятся к предыдущей версии. Для проверки AxottleV2 используйте отдельное тестовое окружение.
 
----
+## Сборка из исходников
 
-Axottle — панель управления инфраструктурой на базе Remnawave, которую вы размещаете на своём сервере. Подключайте серверы, стройте маршруты трафика, следите за состоянием сервисов и управляйте подписками в одном месте.
+Понадобятся версия Go из [go.mod](go.mod), точная версия Node.js из [web/admin/.nvmrc](web/admin/.nvmrc), npm и Python 3. Сначала соберите интерфейс, чтобы Go встроил сгенерированные файлы в панель.
 
-Панель связывает эксплуатационные задачи в общую картину: какие ноды обслуживают маршрут, где возникает проблема с подключением, какой сценарий восстановления подходит и каких клиентов затронул сбой. От первого сервера до распределённой сети — настройка, ежедневная работа и разбор инцидентов остаются в одном интерфейсе.
+```sh
+python3 scripts/open-core/build-ui.py
+go build -trimpath -buildvcs=false \
+  -ldflags="-X github.com/looksmm/AxottleV2/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/AxottleV2/internal/version.EngineRequired=embedded" \
+  -o axottle ./cmd/axottle-core
+go test ./...
+(cd cmd/axottle-reality-probe && go test ./...)
+```
+
+Сборка создаёт файл `./axottle`. Для совместимости сохранены имя исполняемого файла, пути служб и заголовки API. Устройство серверных компонентов описано в [руководстве по запуску](docs/source-runtime.md). Обзор возможностей ниже относится к предыдущей версии.
 
 ## Flow Studio в действии
 
@@ -24,7 +29,7 @@ Axottle — панель управления инфраструктурой н�
 
 https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
-## Что умеет Axottle
+## Что умеет AxottleV2
 
 ### Ноды
 
@@ -46,7 +51,7 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 ### Несколько панелей Remnawave
 
-Подключайте несколько панелей Remnawave к одной установке Axottle. Разделяйте работу по проектам, синхронизируйте пользователей, импортируйте конфигурации в Flow, управляйте обновлениями и переносите установки между серверами.
+Подключайте несколько панелей Remnawave к одной установке AxottleV2. Разделяйте работу по проектам, синхронизируйте пользователей, импортируйте конфигурации в Flow, управляйте обновлениями и переносите установки между серверами.
 
 ### Мониторинг и статус сервисов
 
@@ -70,7 +75,7 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 ### Бэкапы и восстановление
 
-Настраивайте расписания и сроки хранения резервных копий Axottle и Remnawave. Сохраняйте архивы локально или в S3-совместимых хранилищах, включая R2 и MinIO. Шифруйте копии, проверяйте их целостность и восстанавливайте данные доступными средствами восстановления.
+Настраивайте расписания и сроки хранения резервных копий AxottleV2 и Remnawave. Сохраняйте архивы локально или в S3-совместимых хранилищах, включая R2 и MinIO. Шифруйте копии, проверяйте их целостность и восстанавливайте данные доступными средствами восстановления.
 
 ### API и MCP
 
@@ -78,48 +83,7 @@ https://github.com/user-attachments/assets/17ec1460-6b67-475f-a343-31c3b20ea4d2
 
 ## От первой ноды до ежедневной работы
 
-1. **Подключите инфраструктуру.** Настройте Axottle, подключите Remnawave и добавьте ноды.
+1. **Подключите инфраструктуру.** Настройте AxottleV2, подключите Remnawave и добавьте ноды.
 2. **Соберите Flow.** Выберите ноды, входные точки и маршрутизацию для своего сервиса.
 3. **Проверьте и примените.** Просмотрите конфигурацию, примените её и проверьте результат.
 4. **Управляйте из одной панели.** Следите за здоровьем нод и настраивайте восстановление.
-
-## Установка
-
-На Linux-сервере (amd64 или arm64) с `curl`. Запускайте от root или от пользователя с доступом к `sudo`:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/looksmm/axottle/main/install.sh | bash
-```
-
-Команда проверяет или подключает подписанный канал обновлений на настроенной панели с БД и службой systemd. Для нового сервера см. [сборку из исходников](docs/source-runtime.md).
-
-## Документация
-
-**[Открыть документацию Axottle →](https://docs.axottle.com)**
-
-Установка, настройка, руководства по разделам и разбор типовых проблем собраны в документации.
-
-[Требования](https://docs.axottle.com/ru/getting-started/requirements) · [Быстрый старт](https://docs.axottle.com/ru/getting-started/quickstart) · [Первое подключение](https://docs.axottle.com/ru/getting-started/first-connection) · [Flow Studio](https://docs.axottle.com/ru/connection-units/overview) · [Flow Guard](https://docs.axottle.com/ru/connection-units/recovery)
-
-<details>
-<summary><strong>Сборка из исходников</strong></summary>
-
-Core включает Engine и интерфейс из web/admin. Для подключения внешних сервисов нужны их собственные настройки.
-
-Нужны Go версии из `go.mod`, Node.js из `web/admin/.nvmrc`, npm и Python 3.
-
-Перед сборкой Go-бинарника соберите публичный UI. Сгенерированные файлы интерфейса не хранятся в этом репозитории исходников.
-
-```sh
-python3 scripts/open-core/build-ui.py
-go build -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/axottle/internal/version.Version=$(cat VERSION) -X github.com/looksmm/axottle/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/axottle/internal/version.EngineRequired=embedded" -o axottle ./cmd/axottle-core
-go test ./...
-```
-
-Для запуска, обновления и отката используйте [инструкцию для встроенной панели](docs/embedded-1.4.ru.md).
-
-Исходники этого репозитория распространяются под MIT: [LICENSE](LICENSE). У отдельно поставляемых модулей и сторонних компонентов свои условия.
-
-Первичная настройка требует закрытый `bootstrap.token` из каталога данных. Для удалённого доступа используйте HTTPS или SSH-туннель. Проектные права и глобальное администрирование назначаются отдельно. Bootstrap-скрипт из GitHub остаётся корнем доверия: записанные в нём SHA-256 проверяют целостность артефактов, а подписи релизов проверяются внутри installer.
-
-</details>

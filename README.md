@@ -1,22 +1,27 @@
-<p align="center">
-  <img src="docs/assets/readme-banner.svg" width="1280" alt="Axottle — Making the complex simple." />
-</p>
+# AxottleV2
 
-<p align="center"><a href="https://github.com/looksmm/axottle/releases/latest"><strong>Axottle 1.7.0</strong></a></p>
-<p align="center"><strong>Making the complex simple.</strong></p>
-<p align="center"><strong>English</strong> · <a href="README.ru.md">Русский</a> · <a href="docs/source-runtime.md">Build the independent runtime</a></p>
+**English** · [Русский](README.ru.md) · [Build from source](#build-from-source) · [MIT license](LICENSE)
 
-The official repository for this fork and its signed updates is [looksmm/axottle](https://github.com/looksmm/axottle).
+AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect servers, plan traffic routes, monitor services and manage subscriptions from one workspace.
 
-The signed 1.7.0 release uses the embedded Engine. [Yandex Cloud CDN setup](docs/embedded-1.6.ru.md). See [external Nginx WebSocket defaults](docs/embedded-1.5.5.ru.md) and [website and WebSocket diagnostics](docs/embedded-1.5.3.ru.md). Read about [client routing and Cloudflare validation](docs/embedded-1.5.2.ru.md) and [WebSocket in Flow Studio and tunnel diagnostics](docs/embedded-1.5.ru.md). See [the deployment and test guide](docs/embedded-1.4.ru.md) for clean PostgreSQL startup, UI compatibility and remaining limitations.
+This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-The `main` branch builds Core, Engine, Agent and Xray from source. For installation on a separate Linux host, supported features and migration status, see the [source runtime guide](docs/source-runtime.md). The feature catalogue below describes the existing production distribution.
+> **Development build.** AxottleV2 has no signed releases yet. Existing installations should stay on their current update channel. The inherited deployment guides, agent downloads and scripts under `packaging/` refer to the earlier distribution. Use a separate test environment for this version.
 
----
+## Build from source
 
-Axottle is a self-hosted control panel for running infrastructure built around Remnawave. Connect servers, design traffic routes, monitor services and publish subscriptions from one workspace.
+Use the Go version in [go.mod](go.mod), the exact Node.js version in [web/admin/.nvmrc](web/admin/.nvmrc), npm and Python 3. Build the web interface first so Go can embed the generated files in the panel binary.
 
-It brings the operational picture together: which nodes serve a route, where a connection fails, which recovery policy applies and which customers are affected. From the first server to a distributed fleet, the same panel handles configuration, day-to-day operations and incident response.
+```sh
+python3 scripts/open-core/build-ui.py
+go build -trimpath -buildvcs=false \
+  -ldflags="-X github.com/looksmm/AxottleV2/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/AxottleV2/internal/version.EngineRequired=embedded" \
+  -o axottle ./cmd/axottle-core
+go test ./...
+(cd cmd/axottle-reality-probe && go test ./...)
+```
+
+The build produces `./axottle`. It keeps the existing executable name, service paths and API headers for compatibility. The [runtime guide](docs/source-runtime.md) describes the inherited server components. The feature overview below reflects the previous distribution.
 
 ## Flow Studio in action
 
@@ -76,46 +81,7 @@ Connect external clients and automate operations through scoped permissions. The
 
 ## From your first node to daily operations
 
-1. **Connect your installation.** Set up Axottle, connect Remnawave and register your nodes.
+1. **Connect your installation.** Set up AxottleV2, connect Remnawave and register your nodes.
 2. **Build a Flow.** Choose the nodes, entry points and routing your service needs.
 3. **Check and apply.** Review the configuration, apply it and inspect the result.
 4. **Operate from one panel.** Monitor node health and configure recovery.
-
-## Install
-
-On a Linux server (amd64 or arm64) with `curl`. Run as root or use an account with `sudo` access:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/looksmm/axottle/main/install.sh | bash
-```
-
-This command checks or attaches the signed release channel on a configured panel with a database and systemd service. For a fresh server see [Build the independent runtime](docs/source-runtime.md).
-
-## Documentation
-
-**[Read the Axottle documentation →](https://docs.axottle.com)**
-
-Installation, configuration, operator guides and troubleshooting are available in the documentation. The guides are currently in Russian.
-
-[Requirements](https://docs.axottle.com/ru/getting-started/requirements) · [Quick start](https://docs.axottle.com/ru/getting-started/quickstart) · [First connection](https://docs.axottle.com/ru/getting-started/first-connection) · [Flow Studio](https://docs.axottle.com/ru/connection-units/overview) · [Flow Guard](https://docs.axottle.com/ru/connection-units/recovery)
-
-<details>
-<summary><strong>Building from source</strong></summary>
-
-Core embeds the Engine and the UI built from web/admin. External services require their own configuration.
-
-Use Go from `go.mod`, Node.js from `web/admin/.nvmrc`, npm and Python 3.
-
-Before building the Go binary, compile the public UI. Generated bundles are not tracked in this source repository.
-
-```sh
-python3 scripts/open-core/build-ui.py
-go build -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/axottle/internal/version.Version=$(cat VERSION) -X github.com/looksmm/axottle/internal/version.EngineBase=v2.0.5 -X github.com/looksmm/axottle/internal/version.EngineRequired=embedded" -o axottle ./cmd/axottle-core
-go test ./...
-```
-
-See the [embedded panel guide](docs/embedded-1.4.ru.md) for startup, upgrades and rollback.
-
-The source in this repository is licensed under MIT; see [LICENSE](LICENSE). Separately supplied modules and third-party components retain their own terms.
-
-</details>

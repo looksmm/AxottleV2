@@ -167,19 +167,19 @@ function RemovalDialog({ id, project, close }) {
                   <>
                     {option(
                       'both',
-                      'Из Axottle и Remnawave',
+                      'Из AxottleV2 и Remnawave',
                       preview.remote_blocker ||
                         'Удалится отключённая нода и её карточка. Повторная регистрация создаст новый UUID.',
                       !!preview.remote_blocker,
                     )}
                     {option(
                       'local',
-                      'Только из Axottle',
+                      'Только из AxottleV2',
                       'Запись в Remnawave может по-прежнему занимать имя или адрес.',
                     )}
                   </>
                 ) : (
-                  <p>Удалится только карточка Axottle. Связи с Remnawave нет.</p>
+                  <p>Удалится только карточка AxottleV2. Связи с Remnawave нет.</p>
                 )}
                 {preview.profile_hosts > 0 && (
                   <p>

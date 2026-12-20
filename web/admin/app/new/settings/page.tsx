@@ -1,4 +1,5 @@
 "use client";
+import { productName } from "@/lib/brand";
 import { Operations } from "@/components/new/operations/host";
 import { SignInMethods } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
@@ -32,7 +33,7 @@ export default function Settings() {
     [error, setError] = useState("");
   useEffect(() => {
     if (!resource.data) return;
-    setName(resource.data.settings["panel.name"] || "Axottle");
+    setName(resource.data.settings["panel.name"] || productName);
     setLanguage(resource.data.settings["panel.language"] || "ru");
     setTimezone(resource.data.settings["panel.timezone"] || "UTC");
   }, [resource.data]);
@@ -47,7 +48,7 @@ export default function Settings() {
       const settings: Record<string, string> = {};
       const expected: Record<string, string> = {};
       for (const [key, next, fallback] of [
-        ["panel.name", name, "Axottle"],
+        ["panel.name", name, productName],
         ["panel.language", language, "ru"],
         ["panel.timezone", timezone, "UTC"],
       ]) {

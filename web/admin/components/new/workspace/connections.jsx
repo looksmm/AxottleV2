@@ -320,7 +320,7 @@ export function createConnections({ React, Button, Input, Field, Modal, Inspecto
             }}
           >
             <div className="space-y-4">
-              <p>Axottle удалит сохранённый токен и локальные снимки. Данные в Remnawave сохранятся.</p>
+              <p>AxottleV2 удалит сохранённый токен и локальные снимки. Данные в Remnawave сохранятся.</p>
               <Field label={'Введите ' + item.name}>
                 <Input
                   value={confirm}

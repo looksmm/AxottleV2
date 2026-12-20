@@ -1057,8 +1057,8 @@ function Wizard({ onClose, onCreated, ui }) {
             resume
               ? t('Для регистрации выберите хотя бы один вход.', 'Choose at least one inbound to register.')
               : t(
-                  'Нода останется в резерве Axottle. Чтобы зарегистрировать её в Remnawave, откройте «Добавить ноду» и выберите её в списке резерва.',
-                  'The node will stay in Axottle standby. Open Add node and select the standby node to register it in Remnawave.',
+                  'Нода останется в резерве AxottleV2. Чтобы зарегистрировать её в Remnawave, откройте «Добавить ноду» и выберите её в списке резерва.',
+                  'The node will stay in AxottleV2 standby. Open Add node and select the standby node to register it in Remnawave.',
                 ),
           ),
 

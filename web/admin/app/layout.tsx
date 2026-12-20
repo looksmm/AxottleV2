@@ -1,10 +1,11 @@
+import { productName } from "@/lib/brand";
 import type { Metadata, Viewport } from "next";
 import { Providers } from "@/lib/presentation";
 import { uiAsset } from "@/lib/ui-assets";
 import "./globals.css";
 import "@/lib/generated/assets.css";
 export const metadata: Metadata = {
-  title: "Axottle",
+  title: productName,
   icons: { icon: uiAsset("/logo.png") },
 };
 export const viewport: Viewport = {

@@ -22,7 +22,9 @@ type PreferencePatch struct {
 }
 
 var ErrPreferenceChanged = errors.New("Эти настройки изменились в другом окне. Обновите страницу и проверьте значения.")
-var preferenceDefaults = map[string]string{"panel.name": "Axottle", "panel.language": "ru", "panel.timezone": "UTC"}
+const DefaultPanelName = "AxottleV2"
+
+var preferenceDefaults = map[string]string{"panel.name": DefaultPanelName, "panel.language": "ru", "panel.timezone": "UTC"}
 
 func SavePreferences(ctx context.Context, database *sql.DB, patch PreferencePatch, actor string) error {
 	settings := patch.Settings

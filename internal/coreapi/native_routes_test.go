@@ -813,13 +813,13 @@ func TestGeneralSettingsConflictAndAuditDB(t *testing.T) {
 				t.Fatalf("settings %d expected %d %s", r.Code, status, r.Body)
 			}
 		}
-		save(`{"settings":{"panel.name":"One"},"expected":{"panel.name":"Axottle"}}`, 200)
+		save(`{"settings":{"panel.name":"One"},"expected":{"panel.name":"AxottleV2"}}`, 200)
 		if count() != n+1 {
 			t.Fatal("missing or duplicate audit event")
 		}
 		save(`{"settings":{"panel.timezone":"Europe/Moscow"},"expected":{"panel.timezone":"UTC"}}`, 200)
 		save(`{"settings":{"panel.timezone":"Europe/Moscow"},"expected":{"panel.timezone":"Europe/Moscow"}}`, 200)
-		save(`{"settings":{"panel.name":"Two","panel.language":"en"},"expected":{"panel.name":"Axottle","panel.language":"ru"}}`, 409)
+		save(`{"settings":{"panel.name":"Two","panel.language":"en"},"expected":{"panel.name":"AxottleV2","panel.language":"ru"}}`, 409)
 		save(`{"settings":{"panel.name":"Three"},"expected":{}}`, 400)
 		if count() != n+2 {
 			t.Fatal("duplicate or misleading audit event")

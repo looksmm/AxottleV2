@@ -127,7 +127,7 @@ func TestCompletionContainsBothPanelsAndRevealsPasswordOnlyOnRequest(t *testing.
 	m.Update(event{kind: "result", fields: []string{"https://panel.example/setup", "false", "yes", "https://remna.example", "admin", "generated-fixture-password", "/etc/axottle/axottle.env"}})
 	m.Update(exited{})
 	view := ansi.Strip(m.View())
-	for _, expected := range []string{"01  Axottle", "02  Remnawave", "https://remna.example", "admin", "/etc/axottle/axottle.env", "P — показать пароль"} {
+	for _, expected := range []string{"01  AxottleV2", "02  Remnawave", "https://remna.example", "admin", "/etc/axottle/axottle.env", "P — показать пароль"} {
 		if !strings.Contains(view, expected) {
 			t.Fatalf("Missing %q in %s", expected, view)
 		}

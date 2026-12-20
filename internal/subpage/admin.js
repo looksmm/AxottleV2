@@ -184,7 +184,7 @@ class Editor extends HTMLElement {
       const s = current = result.server;
       if (!s) {
         display(`<div class="row"><div><h2>Сервер выдачи</h2><p>Внешний сервер не подключён. Действует текущая выдача Remnawave.</p></div>
-          <a class="button" target="_blank" rel="noopener noreferrer" href="https://github.com/looksmm/axottle/blob/main/docs/subscription-page.md#сервер-выдачи">Как подключить</a></div>`);
+          <a class="button" target="_blank" rel="noopener noreferrer" href="https://github.com/looksmm/AxottleV2/blob/main/docs/subscription-page.md#сервер-выдачи">Как подключить</a></div>`);
         return;
       }
       if (action === 'rollback') return this.serverStatus(slot);

@@ -336,7 +336,7 @@ func (m *model) View() string {
 	var body []string
 	switch m.mode {
 	case "progress":
-		title = m.tr("Устанавливаем Axottle", "Installing Axottle")
+		title = m.tr("Устанавливаем AxottleV2", "Installing AxottleV2")
 		if m.stage == "" {
 			m.stage = m.tr("Подготовка", "Preparing setup")
 		}
@@ -365,7 +365,7 @@ func (m *model) View() string {
 	case "done":
 		title = "✓ " + m.title
 		hint = ""
-		body = append(body, accent.Bold(true).Render("01  Axottle"),
+		body = append(body, accent.Bold(true).Render("01  AxottleV2"),
 			linkView(m.result, width),
 			muted.Render(ansi.Wrap(m.hint, width, "")))
 		if m.rwState != "" && m.rwState != "no" {
@@ -435,7 +435,7 @@ func (m *model) View() string {
 		height = min(height, len(lines))
 	}
 	content = lipgloss.NewStyle().Width(width).Height(height).Render(content)
-	header := accent.Bold(true).Render("Axottle") + muted.Render(m.tr("  /  Установка", "  /  Installation"))
+	header := accent.Bold(true).Render("AxottleV2") + muted.Render(m.tr("  /  Установка", "  /  Installation"))
 	card := lipgloss.NewStyle().Width(width).Padding(1, 2).Border(lipgloss.RoundedBorder()).
 		BorderForeground(lipgloss.AdaptiveColor{Light: "#CAB8BE", Dark: "#63515A"}).
 		Render(header + "\n\n" + content + "\n\n" + muted.Render(ansi.Truncate(footer, width, "…")))

@@ -1,4 +1,5 @@
 "use client";
+import { productName } from "@/lib/brand";
 import { TelegramLogin } from "@/components/new/workspace/embedded";
 import { useEffect, useState } from "react";
 import { ArrowRight, Eye, EyeOff, Lock, UserRound } from "lucide-react";
@@ -68,7 +69,7 @@ export default function Login() {
       <header className={styles.header}>
         <div className={styles.brand}>
           <img src={uiAsset("/logo.png")} alt="" />
-          <strong className="axo-brand-wordmark">Axottle</strong>
+          <strong className="axo-brand-wordmark">{productName}</strong>
         </div>
         <button
           className={styles.language}
@@ -91,7 +92,7 @@ export default function Login() {
         <section className={styles.card}>
           <div className={styles.heading}>
             <h1>{text("С возвращением", "Welcome back")}</h1>
-            <p>{text("Войдите в Axottle", "Sign in to Axottle")}</p>
+            <p>{text(`Войдите в ${productName}`, `Sign in to ${productName}`)}</p>
           </div>
           <form onSubmit={submit} className={styles.form}>
             <FormField

@@ -1,4 +1,5 @@
 "use client";
+import { productName } from "@/lib/brand";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/new/button";
 import { FormField, Input } from "@/components/new/input";
@@ -38,14 +39,14 @@ export default function Setup() {
     return () => abort.abort();
   }, []);
   const steps: WizardStep<Step>[] = [
-    { id: "token", label: text("Ключ", "Key"), heading: text("Подтвердите владение установкой", "Confirm installation ownership"), hint: text("Прочитайте bootstrap.token в каталоге данных Axottle на сервере и введите ключ. Не передавайте его другим людям.", "Read bootstrap.token in the Axottle data directory on the server and enter the key. Keep it private.") },
+    { id: "token", label: text("Ключ", "Key"), heading: text("Подтвердите владение установкой", "Confirm installation ownership"), hint: text(`Прочитайте bootstrap.token в каталоге данных ${productName} на сервере и введите ключ. Не передавайте его другим людям.`, `Read bootstrap.token in the ${productName} data directory on the server and enter the key. Keep it private.`) },
     {
       id: "username",
       label: text("Владелец", "Owner"),
       heading: text("Как вы будете входить?", "How will you sign in?"),
       hint: text(
-        "Создайте единственный защищённый аккаунт владельца Axottle.",
-        "Create the protected Axottle owner account.",
+        `Создайте единственный защищённый аккаунт владельца ${productName}.`,
+        `Create the protected ${productName} owner account.`,
       ),
     },
     {
@@ -121,14 +122,14 @@ export default function Setup() {
           alt=""
           className="mx-auto mb-4 h-20 w-20"
         />
-        <h1 className="axo-brand-wordmark mb-5">Axottle</h1>
+        <h1 className="axo-brand-wordmark mb-5">{productName}</h1>
         <Button onClick={() => setOpen(true)}>
-          {text("Начать настройку", "Set up Axottle")}
+          {text("Начать настройку", `Set up ${productName}`)}
         </Button>
       </div>
       <WizardDialog
         open={open}
-        title={text("Первый запуск Axottle", "Welcome to Axottle")}
+        title={text(`Первый запуск ${productName}`, `Welcome to ${productName}`)}
         steps={steps}
         step={step}
         onStep={(s) => {
@@ -222,7 +223,7 @@ export default function Setup() {
                 {
                   id: "access",
                   label: text("Доступ", "Access"),
-                  value: text("Владелец Axottle", "Axottle owner"),
+                  value: text(`Владелец ${productName}`, `${productName} owner`),
                 },
               ]}
             />
