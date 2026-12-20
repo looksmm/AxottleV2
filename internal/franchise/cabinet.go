@@ -29,7 +29,7 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',status,currency,coalesce(provider,''),amount,created_at,
  CASE WHEN status='invoiced' AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
  (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id)
- FROM franchise_orders o WHERE service=$1 AND chat=$2 ORDER BY created_at DESC LIMIT 50`, o.Service, o.Chat)
+ FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY created_at DESC LIMIT 50`, o.Service, o.Chat, o.Guest, o.digestOf(o.Request))
 	if e != nil {
 		return nil, ErrUnavailable
 	}
@@ -63,6 +63,8 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 			}
 		}
 		return obj{}, nil
+	case "share", "unshare":
+		return s.share(ctx, o, q.Action == "unshare")
 	case "poll":
 		return s.history(ctx, o)
 	case "trial":
@@ -80,6 +82,9 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 	snap, e := s.snapshot(ctx, r, o.order)
 	if e != nil {
 		return nil, e
+	}
+	if o.Opened != "" && keyProof(o.Live.Domain, snap.Keys[o.Opened]) != o.Access {
+		return nil, ErrAccess
 	}
 	if q.Action == "devices" || q.Action == "deleteDevice" || q.Action == "revoke" {
 		a, ok := snap.Keys[q.Slot]
@@ -123,7 +128,7 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 		if !ok {
 			continue
 		}
-		title := "Основная"
+		title := "Основная подписка"
 		if slot == "wl" {
 			title = c.extraName()
 		}
@@ -131,6 +136,16 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 		if a.UserTraffic != nil {
 			u := a.UserTraffic.UsedTrafficBytes
 			k.Used = &u
+		}
+		if o.Guest && slot != o.Opened {
+			k.URL = ""
+			k.Used = nil
+			if k.Limit > 0 {
+				k.Limit = 1
+			}
+			if k.Status == "LIMITED" {
+				k.Status = "ACTIVE"
+			}
 		}
 		keys = append(keys, k)
 	}
@@ -148,7 +163,14 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 			trial = obj{"Days": c.Trial.Days, "Devices": c.Trial.Devices, "GB": c.Trial.ExtraGB, "Extra": len(c.Trial.Extra) > 0}
 		}
 	}
-	return obj{"Site": info, "Keys": keys, "Trial": trial, "Orders": bills, "Revision": o.Epoch, "ExtraSeats": snap.Extra, "Tariff": title, "Options": c.Cabinet}, nil
+	if o.Guest {
+		info.Promos = false
+		trial = nil
+		title = ""
+	}
+	opts := *c.Cabinet
+	opts.TrafficSquads = nil
+	return obj{"Guest": o.Guest, "Opened": o.Opened, "Gift": o.Gift != "", "HasExtra": len(c.addonSquads()) > 0 || snap.Keys["wl"].ID > 0, "Site": info, "Keys": keys, "Trial": trial, "Orders": bills, "Revision": o.Epoch, "ExtraSeats": snap.Extra, "Tariff": title, "Options": opts}, nil
 }
 
 type hwRecord struct {
@@ -222,6 +244,12 @@ func (s Service) startTrial(ctx context.Context, o owner) (any, error) {
 }
 func lockOwner(ctx context.Context, tx *sql.Tx, o owner) bool {
 	var n int
+	if o.Guest {
+		if o.Gift == "" && o.Access == "" {
+			return false
+		}
+		return tx.QueryRowContext(ctx, `SELECT 1 FROM franchise_services s WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND ($3='' OR EXISTS(SELECT FROM franchise_gifts WHERE service=s.id AND digest=$3 AND chat=$4 AND epoch=s.published AND expires>now())) FOR UPDATE`, o.Service, o.Epoch, o.Gift, o.Chat).Scan(&n) == nil
+	}
 	return tx.QueryRowContext(ctx, `SELECT 1 FROM franchise_services s JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published
  WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND t.digest=$3 AND t.chat=$4 FOR UPDATE OF s,t`, o.Service, o.Epoch, o.Session, o.Chat).Scan(&n) == nil
 }
@@ -233,7 +261,13 @@ func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create 
 	if e != nil {
 		return nil, e
 	}
-	digest := hash("cabinet/" + q.Request)
+	digest := o.digestOf(q.Request)
+	if o.Guest {
+		if q.Promo != "" {
+			return nil, ErrAccess
+		}
+		o.Live.Business.Personal = nil
+	}
 	// Do remote reads before taking the billing lock. Recheck the revision and
 	// unsettled orders under the lock. Never apply this quote as an entitlement.
 	r, e := s.remna(ctx, o.PID, o.Live.Connection)
@@ -274,6 +308,15 @@ func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create 
 	}
 	if busy {
 		return nil, errors.New("У вас есть незавершённый заказ. Откройте «Платежи» и проверьте его состояние.")
+	}
+	if e = o.verifyFunding(snap, p, pick); e != nil {
+		return nil, e
+	}
+	if o.Guest && create {
+		var attempts int
+		if e = tx.QueryRowContext(ctx, `SELECT count(*) FROM franchise_orders WHERE service=$1 AND chat=$2 AND created_at>now()-interval '10 minutes' AND currency='RUB'`, o.Service, o.Chat).Scan(&attempts); e != nil || attempts >= 5 {
+			return nil, errors.New("Слишком много попыток. Повторите позже.")
+		}
 	}
 	goal, e := allocate(snap, p, pick, time.Now())
 	if e != nil {

@@ -1,0 +1,179 @@
+{
+  "Plans": [
+    {
+      "Product": "std_7",
+      "Name": "7 дней",
+      "Days": 7,
+      "Kopecks": 7900,
+      "Devices": 3,
+      "Stars": 0,
+      "GB": 0,
+      "ExtraGB": 15,
+      "Squads": [],
+      "Extra": [],
+      "Description": "Безлимит на основном ключе. На дополнительном ключе 15 ГБ."
+    },
+    {
+      "Product": "std_30",
+      "Name": "30 дней",
+      "Days": 30,
+      "Kopecks": 19900,
+      "Devices": 3,
+      "Stars": 0,
+      "GB": 0,
+      "ExtraGB": 15,
+      "Squads": [],
+      "Extra": [],
+      "Description": "Безлимит на основном ключе. На дополнительном ключе 15 ГБ."
+    },
+    {
+      "Product": "std_90",
+      "Name": "90 дней",
+      "Days": 90,
+      "Kopecks": 49900,
+      "Devices": 3,
+      "Stars": 0,
+      "GB": 0,
+      "ExtraGB": 15,
+      "Squads": [],
+      "Extra": [],
+      "Description": "Безлимит на основном ключе. На дополнительном ключе 15 ГБ."
+    },
+    {
+      "Product": "std_180",
+      "Name": "180 дней",
+      "Days": 180,
+      "Kopecks": 89900,
+      "Devices": 3,
+      "Stars": 0,
+      "GB": 0,
+      "ExtraGB": 15,
+      "Squads": [],
+      "Extra": [],
+      "Description": "Безлимит на основном ключе. На дополнительном ключе 15 ГБ."
+    },
+    {
+      "Product": "std_365",
+      "Name": "365 дней",
+      "Days": 365,
+      "Kopecks": 149900,
+      "Devices": 3,
+      "Stars": 0,
+      "GB": 0,
+      "ExtraGB": 15,
+      "Squads": [],
+      "Extra": [],
+      "Description": "Безлимит на основном ключе. На дополнительном ключе 15 ГБ."
+    },
+    {
+      "Product": "family",
+      "Name": "Семейная",
+      "Days": 30,
+      "Kopecks": 39900,
+      "Devices": 5,
+      "Stars": 0,
+      "GB": 0,
+      "ExtraGB": 100,
+      "Squads": [],
+      "Extra": [],
+      "Description": "Семейная подписка. Безлимит на основном ключе. На дополнительном ключе 100 ГБ."
+    }
+  ],
+  "Cabinet": {
+    "Enabled": true,
+    "ExtraName": "Белые списки",
+    "SeatPrice": 5000,
+    "MaxDevices": 15,
+    "DiscountExtras": false,
+    "Methods": {},
+    "Packs": [
+      {
+        "GB": 5,
+        "Kopecks": 2900
+      },
+      {
+        "GB": 10,
+        "Kopecks": 4900
+      },
+      {
+        "GB": 20,
+        "Kopecks": 7900
+      },
+      {
+        "GB": 50,
+        "Kopecks": 14900
+      },
+      {
+        "GB": 100,
+        "Kopecks": 25900
+      },
+      {
+        "GB": 250,
+        "Kopecks": 62900
+      },
+      {
+        "GB": 500,
+        "Kopecks": 124900
+      }
+    ]
+  },
+  "Trial": {
+    "Product": "trial",
+    "Name": "Пробный период",
+    "Days": 7,
+    "Kopecks": 0,
+    "Devices": 1,
+    "Stars": 0,
+    "GB": 0,
+    "ExtraGB": 5,
+    "Squads": [],
+    "Extra": [],
+    "Description": "7 дней бесплатно"
+  },
+  "Privacy": "https://teletype.in/@hidenet/9tzP6be5WrF",
+  "Agreement": "https://teletype.in/@hidenet/FViutltNQac",
+  "About": {
+    "Text": "⭐️ О сервисе\n\n⭐️ Подписка работает на устройствах iPhone, Android, Windows, Mac и Linux.\n\n⭐️ Обход блокировок работает у всех операторов. Платный трафик расходуется только при использовании этих серверов.\n\n⭐️ Одну подписку можно использовать одновременно на {max_devices} устройствах (за дополнительную плату).\n\n⭐️ Ссылку на установку приложения можно найти на странице подписки, там же доступны все инструкции.",
+    "Image": "",
+    "ImageVersion": "",
+    "Buttons": [
+      {
+        "Action": "privacy",
+        "Label": "Конфиденциальность",
+        "Icon": "",
+        "Pair": false
+      },
+      {
+        "Action": "agreement",
+        "Label": "Соглашение",
+        "Icon": "",
+        "Pair": true
+      },
+      {
+        "Action": "home",
+        "Label": "Вернуться в меню",
+        "Icon": "",
+        "Pair": false
+      }
+    ]
+  },
+  "Help": {
+    "Text": "⭐️ Служба поддержки\n\nМы готовы помочь с любым вопросом — будь то проблема с подключением, вопрос по тарифам или что-то ещё.\n\nРабота поддержки с 16:00 до 20:00 по МСК (UTC+3). Пишите — разберёмся!",
+    "Image": "",
+    "ImageVersion": "",
+    "Buttons": [
+      {
+        "Action": "contact",
+        "Label": "Написать в поддержку",
+        "Icon": "",
+        "Pair": false
+      },
+      {
+        "Action": "home",
+        "Label": "Вернуться в меню",
+        "Icon": "",
+        "Pair": false
+      }
+    ]
+  }
+}

@@ -6,6 +6,10 @@ CREATE TABLE IF NOT EXISTS franchise_services (
  created_at timestamptz NOT NULL DEFAULT now(), modified timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS franchise_project ON franchise_services(project_id);
+CREATE TABLE IF NOT EXISTS franchise_partner_domains (
+ host text PRIMARY KEY, service text NOT NULL REFERENCES franchise_services ON DELETE CASCADE,
+ squad text NOT NULL, expires timestamptz NOT NULL
+);
 CREATE TABLE IF NOT EXISTS franchise_history(
  service text REFERENCES franchise_services ON DELETE CASCADE, revision bigint, actor text NOT NULL,
  config jsonb NOT NULL, action text NOT NULL, at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(service, revision)
@@ -130,3 +134,9 @@ CREATE TABLE IF NOT EXISTS franchise_banners (
  digest text NOT NULL, content bytea NOT NULL, created_at timestamptz NOT NULL DEFAULT now(),
  PRIMARY KEY(service,digest)
 );
+
+CREATE TABLE IF NOT EXISTS franchise_gifts(
+ service text, chat bigint, digest text UNIQUE NOT NULL, epoch bigint NOT NULL, expires timestamptz NOT NULL,
+ PRIMARY KEY(service,chat), FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS franchise_access_remote ON franchise_access(service,remote_id);

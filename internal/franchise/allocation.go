@@ -117,6 +117,22 @@ func allocate(v snapshot, p Plan, q purchase, now time.Time) (keyAllocation, err
 		}
 		switch q.Kind {
 		case traffic:
+			if !has && len(p.Extra) > 0 && q.GB > 0 && base.HWIDDeviceLimit > 0 {
+				if base.TrafficLimitBytes > 0 && base.Status == "LIMITED" {
+					return out, errInactive
+				}
+				for _, g := range p.Extra {
+					if slices.Contains(state(base).Squads, g) {
+						return out, ErrConflict
+					}
+				}
+				after.Squads = slices.Clone(p.Extra)
+				sort.Strings(after.Squads)
+				after.Until = base.ExpireAt
+				after.Devices = base.HWIDDeviceLimit
+				after.Limit = int64(q.GB) * gib
+				break
+			}
 			if !active || a.TrafficLimitBytes <= 0 || q.GB <= 0 {
 				return out, errQuota
 			}
@@ -194,14 +210,14 @@ func (r remote) applyKey(ctx context.Context, o order, slot string, k updateKey)
 	} else {
 		body["id"] = a.ID
 	}
-	if o.Purchase.Kind == renew {
+	if o.Purchase.Kind == renew || k.Before.ID == 0 {
 		body["expireAt"] = k.After.Until.UTC()
 		body["activeInternalSquads"] = k.After.Squads
 		body["externalSquadUuid"] = o.Live.External
 		body["telegramId"] = o.Chat
 		body["status"] = "ACTIVE"
 	}
-	if o.Purchase.Kind != traffic {
+	if o.Purchase.Kind != traffic || k.Before.ID == 0 {
 		body["hwidDeviceLimit"] = k.After.Devices
 	}
 	if o.Purchase.Kind != seats {

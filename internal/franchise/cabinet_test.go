@@ -35,7 +35,15 @@ func TestCabinetLimits(t *testing.T) {
 	}
 	invalid(purchase{Kind: seats, Seats: 13, Max: 15}, errSeats)
 	v.Keys["wl"] = account{}
-	invalid(purchase{Kind: traffic, GB: 5}, errQuota)
+	first, err := allocate(v, p, purchase{Kind: traffic, GB: 5}, now)
+	if err != nil || len(first.Keys) != 1 || first.Keys["wl"].After.Limit != 5*gib || !first.Keys["wl"].After.Until.Equal(main.ExpireAt) || first.Keys["wl"].After.Devices != main.HWIDDeviceLimit {
+		t.Fatal("first pack", err)
+	}
+	noExtra := p
+	noExtra.Extra = nil
+	if _, e := allocate(v, noExtra, purchase{Kind: traffic, GB: 5}, now); !errors.Is(e, errQuota) {
+		t.Fatal("missing destination")
+	}
 	other.Status = "DISABLED"
 	v.Keys["wl"] = other
 	invalid(purchase{Kind: renew}, errInactive)
@@ -93,7 +101,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 			respond(obj{"internalSquads": []Option{{ID: primary}, {ID: wl}}})
 		case "/api/external-squads":
 			respond(obj{"externalSquads": []Option{{ID: external}}})
-		case "/api/users/by-username/" + a.Username:
+		case "/api/users/by-short-uuid/shortmain", "/api/users/by-username/" + a.Username:
 			respond(a)
 		case "/api/users/by-username/" + b.Username:
 			respond(b)
@@ -149,6 +157,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	c := Config{Name: "Проверка", Connection: "rw", External: external, Domain: host, Support: "https://support.example", Plans: []Plan{p}, Business: Business{Theme: "orbit", Partner: "45"}, Cabinet: &Cabinet{Enabled: true, ExtraName: "Мобильная сеть", MaxDevices: 15, SeatPrice: 5000, Packs: []TrafficPack{{20, 7900}}}, Screens: map[string]Screen{"help": {Text: "Help", Buttons: []Button{{Action: "support", Label: "Поддержка"}}}}}
 	run("INSERT INTO franchise_services(id,project_id,revision,draft,live,published,running,username) VALUES($1,$2,1,$3,$3,1,true,'testbot')", id, pid, Encode(c))
 	run("INSERT INTO franchise_claims(resource,service) VALUES ($1,$2),($3,$2)", "host:"+host, id, "external:"+external)
+	testEdge(t, s, id, host)
 	run("INSERT INTO franchise_clients(service,chat) VALUES($1,45),($1,46)", id)
 	run("INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,45,'main',11,$2),($1,45,'wl',12,$2)", id, start)
 	key := uid()
@@ -177,7 +186,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	if os.Getenv("AXOTTLE_NATIVE_FRANCHISES") == "1" {
 		store := httptest.NewServer(http.HandlerFunc(s.Store))
 		defer store.Close()
-		g := gate{store: store.URL, domains: map[string]string{host: external}, page: http.NotFoundHandler()}
+		g := gate{api: remote{remoteAPI.URL + "/api", "fixture"}, store: store.URL, domains: map[string]string{host: external}, page: http.NotFoundHandler()}
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Host = host
 			if !Asset(w, r) {
@@ -185,6 +194,11 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 			}
 		}))
 		defer server.Close()
+		run("DELETE FROM franchise_access WHERE service=$1 AND slot='wl'", id)
+		if out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server.URL, host, code, "single").CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		run("INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,45,'wl',12,$2)", id, start)
 		if out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server.URL, host, code).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
@@ -200,6 +214,49 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	if o.Chat != 45 {
 		t.Fatal("wrong user")
 	}
+	t.Run("shared subscription and revoked gift", func(t *testing.T) {
+		guest, e := s.identify(ctx, host, external)
+		must(e)
+		q := accountRequest{Action: "state", Access: keyProof(host, a)}
+		if s.authorize(ctx, &guest, "", accountRequest{Action: "state", Access: keyProof("another.example", a)}) == nil {
+			t.Fatal("cross-domain key")
+		}
+		must(s.authorize(ctx, &guest, "", q))
+		if !guest.Guest || guest.Chat != 45 || guest.Opened != "main" {
+			t.Fatal("wrong guest")
+		}
+		state, e := s.accountAction(ctx, guest, q)
+		must(e)
+		if raw := string(Encode(state)); strings.Contains(raw, "shortwl") || !strings.Contains(raw, "shortmain") {
+			t.Fatal("guest key exposure")
+		}
+		for _, action := range []string{"share", "deleteDevice", "devices", "trial", "history"} {
+			v, _ := s.identify(ctx, host, external)
+			if s.authorize(ctx, &v, "", accountRequest{Access: q.Access, Action: action}) == nil {
+				t.Fatalf("allowed %s", action)
+			}
+		}
+		tmp, _ := s.identify(ctx, host, external)
+		must(s.authorize(ctx, &tmp, token, q))
+		if tmp.Guest || tmp.Chat != 45 {
+			t.Fatal("owner downgraded")
+		}
+		share, e := s.share(ctx, o, false)
+		must(e)
+		gift := accountRequest{Action: "state", Gift: strings.Split(share.(obj)["URL"].(string), "#gift=")[1]}
+		tmp, _ = s.identify(ctx, host, external)
+		must(s.authorize(ctx, &tmp, token, gift))
+		state, e = s.accountAction(ctx, tmp, gift)
+		must(e)
+		if !tmp.Guest || strings.Contains(string(Encode(state)), "short") {
+			t.Fatal("gift exposed key")
+		}
+		_, e = s.share(ctx, o, true)
+		must(e)
+		if s.authorize(ctx, &tmp, "", gift) == nil {
+			t.Fatal("revocation")
+		}
+	})
 	devices, e := s.accountAction(ctx, o, accountRequest{Action: "devices", Slot: "main"})
 	must(e)
 	if strings.Contains(string(Encode(devices)), "hidden-device") {
@@ -286,17 +343,26 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 }
 
 func TestRenewalFromSingleTrialKey(t *testing.T) {
+	for _, q := range []purchase{{Kind: renew, Max: 15}, {Kind: traffic, GB: 1}} {
+		t.Run(fmt.Sprint(q.Kind), func(t *testing.T) { checkFirstKey(t, q) })
+	}
+}
+func checkFirstKey(t *testing.T, q purchase) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	main := account{ID: 1, Status: "ACTIVE", HWIDDeviceLimit: 3, ExpireAt: now.AddDate(0, 0, 1000), ActiveInternalSquads: []Option{{ID: primary}}}
 	p := Plan{Days: 30, Devices: 3, Squads: []string{primary}, Extra: []string{wl}, ExtraGB: 1}
-	q := purchase{Kind: renew, Max: 15}
+
 	o := order{Service: uid(), Chat: 51, Live: Config{External: external, Domain: "test.example"}, Purchase: &q}
 	goal, e := allocate(snapshot{Keys: map[string]account{"main": main}}, p, q, now)
 	if e != nil {
 		t.Fatal(e)
 	}
 	end := main.ExpireAt.AddDate(0, 0, 30)
-	if !goal.Keys["main"].After.Until.Equal(end) || !goal.Keys["wl"].After.Until.Equal(end) || goal.Keys["wl"].After.Limit != gib {
+	if q.Kind == traffic {
+		if len(goal.Keys) != 1 || !goal.Keys["wl"].After.Until.Equal(main.ExpireAt) {
+			t.Fatal("pack must preserve expiry")
+		}
+	} else if !goal.Keys["main"].After.Until.Equal(end) || !goal.Keys["wl"].After.Until.Equal(end) || goal.Keys["wl"].After.Limit != gib {
 		t.Fatal("new key or expiry mismatch")
 	}
 	var a account

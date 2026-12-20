@@ -23,6 +23,12 @@ import (
 //go:embed schema.sql
 var schema string
 
+//go:embed defaults.json
+var catalogJSON []byte
+
+// The administrator UI and provisioning integrations share one catalog.
+func Defaults() json.RawMessage { return json.RawMessage(catalogJSON) }
+
 type Service struct {
 	DB      *sql.DB
 	Vault   *secretstore.Service
@@ -64,6 +70,8 @@ type Button struct {
 	Pair                bool
 }
 type Config struct {
+	PartnerDomain                                           bool     `json:",omitempty"`
+	Privacy, Agreement                                      string   `json:",omitempty"`
 	Cabinet                                                 *Cabinet `json:",omitempty"`
 	Name, Node, Connection, Domain, External, Support, Logo string
 	Business                                                Business
@@ -73,6 +81,7 @@ type Config struct {
 	Icons                                                   map[string]string
 }
 type Record struct {
+	LiveNode                           string
 	ID, Project, Username              string
 	Revision, Published                int64
 	Draft                              Config
@@ -134,6 +143,9 @@ func (c Config) validate(publish bool) error {
 	if c.Domain != "" && (!domainRE.MatchString(c.Domain) || len(c.Domain) > 253) {
 		return errors.New("Укажите домен без протокола и пути.")
 	}
+	if c.Privacy != "" && !goodURL(c.Privacy) || c.Agreement != "" && !goodURL(c.Agreement) {
+		return errors.New("Укажите ссылки HTTPS для документов.")
+	}
 	if c.Logo != "" && !goodURL(c.Logo) || c.Support != "" && !goodURL(c.Support) {
 		return errors.New("Для логотипа и поддержки нужен адрес HTTPS.")
 	}
@@ -191,7 +203,11 @@ func (c Config) validate(publish bool) error {
 				return errors.New("Введите подпись кнопки до 44 символов.")
 			}
 			switch b.Action {
-			case "home", "trial", "buy", "account", "support", "invite":
+			case "privacy", "agreement":
+				if publish && (b.Action == "privacy" && c.Privacy == "" || b.Action == "agreement" && c.Agreement == "") {
+					return errors.New("Заполните ссылки документов в разделе Telegram.")
+				}
+			case "home", "trial", "buy", "account", "support", "invite", "contact", "renew":
 			default:
 				if _, ok := c.Screens[b.Action]; !ok {
 					return errors.New("Кнопка ведёт на отсутствующий экран.")
@@ -220,6 +236,9 @@ func (c Config) checkAccess(items Catalog) error {
 	plans := append([]Plan{}, c.Plans...)
 	if c.Trial != nil {
 		plans = append(plans, *c.Trial)
+	}
+	if c.Cabinet != nil {
+		plans = append(plans, Plan{Extra: c.Cabinet.TrafficSquads})
 	}
 	for _, p := range plans {
 		for _, g := range [][]string{p.Squads, p.Extra} {

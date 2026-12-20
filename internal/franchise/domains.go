@@ -61,7 +61,13 @@ func sign(key string, data []byte) string {
 }
 func (s Service) bindDomain(ctx context.Context, pid, id string, c Config) error {
 	var proof string
-	if file := os.Getenv("AXOTTLE_FRANCHISE_ZONES"); file != "" {
+	if c.PartnerDomain {
+		var e error
+		proof, e = s.approvePartner(ctx, id, c)
+		if e != nil {
+			return e
+		}
+	} else if file := os.Getenv("AXOTTLE_FRANCHISE_ZONES"); file != "" {
 		var zones []zone
 		raw, e := os.ReadFile(file)
 		if e != nil || json.Unmarshal(raw, &zones) != nil || len(zones) == 0 {

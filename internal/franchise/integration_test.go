@@ -213,11 +213,21 @@ func TestStoreAndWorker(t *testing.T) {
 	must(e)
 	x, e = s.Change(ctx, pid, "admin", "publish", Change{ID: x.ID, Project: pid, Revision: x.Revision})
 	must(e)
+	bad := uid()
+	_, e = db.ExecContext(ctx, "INSERT INTO franchise_services(id,project_id,revision,draft,live,published,running) SELECT $1,project_id,revision,draft,live,published,true FROM franchise_services WHERE id=$2", bad, x.ID)
+	must(e)
 	l, e := s.Lease(ctx, pid, node, "owner")
 	must(e)
 	if len(l) != 1 || l[0].Token != token {
 		t.Fatal("assignment")
 	}
+	var fault string
+	must(db.QueryRowContext(ctx, "SELECT fault FROM franchise_services WHERE id=$1", bad).Scan(&fault))
+	if fault == "" {
+		t.Error("other bot fault missing")
+	}
+	_, e = db.ExecContext(ctx, "DELETE FROM franchise_services WHERE id=$1", bad)
+	must(e)
 	l, e = s.Lease(ctx, pid, node, "other")
 	must(e)
 	if len(l) > 0 {

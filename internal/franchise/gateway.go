@@ -73,6 +73,7 @@ type gate struct {
 	api        remote
 	domains    map[string]string
 	page       http.Handler
+	edge       *edgeRegistry
 	registry   string
 	prefix     string
 	byUsername bool
@@ -81,6 +82,18 @@ type gate struct {
 func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	host := strings.ToLower(strings.TrimSuffix(r.Host, ":443"))
+	if r.URL.Path == askPath {
+		if r.Method != "GET" || r.Host != "axottle-domain-gate:3011" {
+			http.NotFound(w, r)
+			return
+		}
+		if _, allowed := g.edge.lookup(r.Context(), strings.ToLower(r.URL.Query().Get("domain"))); !allowed {
+			w.WriteHeader(403)
+			return
+		}
+		w.WriteHeader(200)
+		return
+	}
 	squad, ok := g.domains[host]
 	var proof string
 	if !ok && g.registry != "" {
@@ -90,23 +103,32 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v, exists := table[host]
-		if !exists {
+		if exists {
+			if len(v.Proof) != 64 || !uuidRE.MatchString(v.External) {
+				w.WriteHeader(503)
+				return
+			}
+			squad, proof, ok = v.External, v.Proof, true
+		}
+	}
+	if !ok {
+		v, known := g.edge.lookup(r.Context(), host)
+		if known && (v.Live || r.URL.Path == challenge) {
+			squad, proof, ok = v.External, v.Proof, true
+		} else if g.registry != "" || g.edge != nil {
 			w.WriteHeader(204)
 			return
 		}
-		if len(v.Proof) != 64 || !uuidRE.MatchString(v.External) {
-			w.WriteHeader(503)
-			return
-		}
-		squad, proof, ok = v.External, v.Proof, true
 	}
 	if ok && g.store != "" && r.Method == "GET" && r.URL.Path == "/" {
 		if view, e := g.theme(r, host, squad); e == nil && view.Cabinet {
-			http.Redirect(w, r, accountPath, http.StatusFound)
+			r.Header.Del("X-Key-Proof")
+			g.serveCabinet(w, r, host, squad)
 			return
 		}
 	}
-	if ok && g.store != "" && r.URL.Path == accountPath && r.URL.RawPath == "" {
+	if ok && g.store != "" && (r.URL.Path == accountPath || r.URL.Path == "/" && r.Method == "POST") && r.URL.RawPath == "" {
+		r.Header.Del("X-Key-Proof")
 		g.serveCabinet(w, r, host, squad)
 		return
 	}
@@ -296,7 +318,7 @@ func RunGate(ctx context.Context) error {
 		http.Error(w, "Subscription service unavailable", 502)
 	}}
 	api := remote{strings.TrimSuffix(strings.TrimRight(cfg.Backend, "/"), "/api") + "/api", key}
-	return serveGate(ctx, cfg.Listen, gate{store: cfg.StoreOrigin, themes: &themeCache{}, api: api, domains: cfg.Domains, page: proxy, registry: cfg.Registry, prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken})
+	return serveGate(ctx, cfg.Listen, gate{edge: startEdge(ctx, cfg.StoreOrigin), store: cfg.StoreOrigin, themes: &themeCache{}, api: api, domains: cfg.Domains, page: proxy, registry: cfg.Registry, prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken})
 }
 func serveGate(ctx context.Context, listen string, h http.Handler) error {
 	srv := http.Server{Addr: listen, Handler: h, ReadTimeout: 20 * time.Second, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}

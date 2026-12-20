@@ -106,6 +106,10 @@ func siteHeaders(w http.ResponseWriter) {
 }
 func (s Service) Store(w http.ResponseWriter, r *http.Request) {
 	siteHeaders(w)
+	if r.URL.Path == edgePath {
+		s.edgeList(w, r)
+		return
+	}
 	host, squad := r.Header.Get("X-Subscription-Host"), r.Header.Get("X-Subscription-Squad")
 	if !domainRE.MatchString(host) || !uuidRE.MatchString(squad) || s.DB == nil || s.Vault == nil {
 		http.NotFound(w, r)
@@ -328,6 +332,11 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 		w.Header().Set("Profile-Web-Page-Url", link)
 		w.Header().Set("Support-Url", v.Support)
 		return false
+	}
+	if v.Cabinet && a.ID > 0 {
+		r.Header.Set("X-Key-Proof", keyProof(host, a))
+		g.serveCabinet(w, r, host, squad)
+		return true
 	}
 	siteHeaders(w)
 	sub := horizon.Subscriber{Brand: v.Name, Logo: v.Logo, Support: v.Support, Title: v.PageTitle, Accent: v.Accent, Theme: v.Theme, Bot: v.Bot, Status: strings.ToUpper(a.Status), Expiry: a.ExpireAt.UTC().Format(time.RFC3339), Limit: "без лимита", LimitBytes: a.TrafficLimitBytes, Devices: a.HWIDDeviceLimit}

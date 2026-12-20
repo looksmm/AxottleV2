@@ -58,6 +58,33 @@ func (s Service) flush(parent context.Context, service string) bool {
 		body.Message, body.Current = msg.Message, msg.Current
 		msg = body
 	}
+	// Resolve the current import URL outside the event transaction. The outbox
+	// stores a button action, never a long-lived subscriber credential.
+	var renewURL string
+	for _, row := range msg.Rows {
+		for _, button := range row {
+			if button["callback_data"] != "renew" {
+				continue
+			}
+			if renewURL == "" {
+				var c Config
+				if json.Unmarshal(live, &c) != nil || !c.cabinet() {
+					continue
+				}
+				renewURL = "https://" + c.Domain + "/#renew"
+				if api, e := s.remna(ctx, pid, c.Connection); e == nil {
+					if u, e := api.lookup(ctx, id, msg.Chat, "main", c); e == nil && link(u, c) != "" {
+						var ok bool
+						if s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM franchise_access WHERE service=$1 AND chat=$2 AND slot='main' AND remote_id=$3)", id, msg.Chat, u.ID).Scan(&ok) == nil && ok {
+							renewURL = link(u, c) + "#renew"
+						}
+					}
+				}
+			}
+			delete(button, "callback_data")
+			button["url"] = renewURL
+		}
+	}
 	err = s.send(ctx, id, key, msg)
 	// An expired request context must not replay an invoice or an already
 	// accepted send. Telegram provides no idempotency key for sendMessage.

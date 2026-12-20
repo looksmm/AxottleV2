@@ -19,12 +19,15 @@ const idleLifetime = 7 * 24 * time.Hour
 
 type owner struct {
 	order
-	Epoch    int64
-	Session  string
-	Username string
+	Epoch                         int64
+	Session                       string
+	Username                      string
+	Guest                         bool
+	Access, Opened, Gift, Request string
 }
 type accountRequest struct {
 	Action, Code, Slot, Device, Current string
+	Access, Gift, Request               string
 	Selection                           selection
 }
 
@@ -66,6 +69,9 @@ func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad s
 		return
 	}
 	req.Header.Set("X-Subscription-Host", host)
+	if r.Method == "GET" {
+		req.Header.Set("X-Key-Proof", r.Header.Get("X-Key-Proof"))
+	}
 	req.Header.Set("X-Subscription-Squad", squad)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -156,6 +162,7 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 		return
 	}
 	if r.Method == "GET" {
+		o.Access = r.Header.Get("X-Key-Proof")
 		io.WriteString(w, cabinetPage(o))
 		return
 	}
@@ -178,7 +185,7 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 		io.WriteString(w, "{}")
 		return
 	}
-	e = s.session(ctx, &o, browserToken(r), q.Action)
+	e = s.authorize(ctx, &o, browserToken(r), q)
 	if errors.Is(e, errSession) {
 		fail(401, "Войдите через Telegram.")
 		return

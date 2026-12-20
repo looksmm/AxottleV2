@@ -92,6 +92,10 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 				fail(503, "Не удалось получить все ноды.")
 				return
 			}
+			if op.IsBootstrapSuperuser {
+				result["edge"] = franchise.PartnerDNS(services)
+			}
+			result["defaults"] = franchise.Defaults()
 			result["icons"] = franchise.ButtonIcons()
 			result["zones"] = franchise.ManagedZones(pid)
 			result["items"], result["connections"], result["nodes"] = services, connections, nodes

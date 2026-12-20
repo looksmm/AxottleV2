@@ -90,14 +90,20 @@ func (s Service) Lease(ctx context.Context, pid, node, owner string) ([]botpoll.
 	if rows.Err() != nil {
 		return nil, ErrUnavailable
 	}
-	for i, v := range list {
+	ready := list[:0]
+	for _, v := range list {
 		key, e := s.token(ctx, v.ID)
 		if e != nil {
-			return nil, e
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			_, _ = s.DB.ExecContext(ctx, "UPDATE franchise_services SET fault='Проверьте доступ к токену бота.' WHERE id=$1 AND published=$2 AND fault=''", v.ID, v.Epoch)
+			continue
 		}
-		list[i].Token = key
+		v.Token = key
+		ready = append(ready, v)
 	}
-	return list, nil
+	return ready, nil
 }
 
 type obj = map[string]any
@@ -268,13 +274,21 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		_, e = tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid) VALUES($1,$2,$3,$4,0,'TRIAL','paid',now()) ON CONFLICT DO NOTHING`, uid(), id, chat, Encode(c.Trial))
 		return fallback("Готовим пробную подписку. Пришлём ссылку сюда."), e
 	}
-	if action == "account" {
+	if action == "account" || action == "renew" {
 		if !expires.Valid {
 			return fallback("У вас пока нет подписки."), nil
 		}
 		return reply{Chat: chat, Account: true}, nil
 	}
-	if action == "paysupport" || action == "support" {
+	if action == "support" {
+		for _, b := range c.Screens["help"].Buttons {
+			if b.Action == "contact" {
+				action = "help"
+				break
+			}
+		}
+	}
+	if action == "paysupport" || action == "support" || action == "contact" {
 		return keyboard(message(chat, "Поддержка "+c.Name), [][]obj{{c.url("Написать в поддержку", "support", c.Support)}, {c.key("Назад", "home")}}), nil
 	}
 	if action == "invite" {
@@ -302,7 +316,11 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if expires.Valid {
 		date = expires.Time.In(time.FixedZone("MSK", 10800)).Format("02.01.2006")
 	}
-	text := strings.NewReplacer("{name}", from.Name, "{service}", c.Name, "{date}", date).Replace(screen.Text)
+	limit := 15
+	if c.Cabinet != nil && c.Cabinet.MaxDevices > 0 {
+		limit = c.Cabinet.MaxDevices
+	}
+	text := strings.NewReplacer("{name}", from.Name, "{service}", c.Name, "{date}", date, "{max_devices}", strconv.Itoa(limit), "{extra}", c.extraName()).Replace(screen.Text)
 	msg := message(chat, text)
 	if screen.Image != "" {
 		msg.Image = screen.Image
@@ -310,13 +328,31 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	var rows [][]obj
 	for _, b := range screen.Buttons {
-		if b.Action == "partner" || b.Action == "servers" || c.cabinet() && b.Action == "buy" {
+		if c.cabinet() && b.Action == "buy" {
+			if !expires.Valid {
+				continue
+			}
+			b.Label = "Продлить подписку"
+			b.Action = "renew"
+		}
+		if b.Action == "renew" && (!c.cabinet() || !expires.Valid || !c.offersWeb()) {
+			continue
+		}
+		if b.Action == "partner" || b.Action == "servers" {
 			continue
 		}
 		if b.Action == "trial" && (used || c.Trial == nil) || b.Action == "buy" && !c.offersWeb() || b.Action == "account" && !expires.Valid {
 			continue
 		}
 		button := c.decorate(obj{"text": b.Label, "callback_data": b.Action}, b.Action, b.Icon)
+		if b.Action == "privacy" || b.Action == "agreement" || b.Action == "contact" {
+			target := map[string]string{"privacy": c.Privacy, "agreement": c.Agreement, "contact": c.Support}[b.Action]
+			if !goodURL(target) {
+				continue
+			}
+			delete(button, "callback_data")
+			button["url"] = target
+		}
 		if b.Pair && len(rows) > 0 && len(rows[len(rows)-1]) < 2 {
 			rows[len(rows)-1] = append(rows[len(rows)-1], button)
 		} else {
@@ -354,9 +390,11 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 		}
 	}
 	rows := [][]obj{}
+	renewURL := ""
 	for _, slot := range []string{"main", "wl"} {
 		var remoteID int64
-		e = s.DB.QueryRowContext(ctx, "SELECT remote_id FROM franchise_access WHERE service=$1 AND chat=$2 AND slot=$3 AND expires>now()", id, chat, slot).Scan(&remoteID)
+		var current bool
+		e = s.DB.QueryRowContext(ctx, "SELECT remote_id,expires>now() FROM franchise_access WHERE service=$1 AND chat=$2 AND slot=$3", id, chat, slot).Scan(&remoteID)
 		if errors.Is(e, sql.ErrNoRows) {
 			continue
 		}
@@ -367,7 +405,13 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 		if e != nil || v.ID != remoteID || link(v, c) == "" {
 			return reply{}, errRemote
 		}
-		title := "Основная"
+		if slot == "main" {
+			renewURL = link(v, c) + "#renew"
+		}
+		if !current {
+			continue
+		}
+		title := "Основная подписка"
 		if slot == "wl" {
 			title = c.extraName()
 		}
@@ -389,6 +433,9 @@ func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c
 	if pic := c.Screens["account"]; pic.Image != "" {
 		msg.Image = pic.Image
 		msg.ImageVersion = pic.ImageVersion
+	}
+	if c.cabinet() && c.offersWeb() && renewURL != "" {
+		rows = append(rows, []obj{c.url("Продлить подписку", "renew", renewURL)})
 	}
 	if !c.cabinet() && c.offersWeb() {
 		rows = append(rows, []obj{c.key("Продлить подписку", "buy")})

@@ -49,8 +49,19 @@
     refund_check: "Проверяем возврат",
     pending: "Ожидает оплаты",
   };
+  const access = branding.access || "";
+  const gift = new URLSearchParams(location.hash.slice(1)).get("gift") || "";
+  const requestKey = "last-checkout";
+  let request = sessionStorage.getItem(requestKey) || "",
+    initial = true;
+  const trafficReady = () =>
+    active(main()) &&
+    data.HasExtra &&
+    data.Options.Packs?.length &&
+    (!current() || (active(current()) && current().Limit));
+  const titleExtra = () => data.Options.ExtraName || "Белые списки";
   let data = null,
-    slot = sessionStorage.getItem("selected-key") || "main",
+    slot = "main",
     kind = "subscription",
     idx = 0,
     qty = 0,
@@ -114,16 +125,22 @@
   }
   async function api(Action, body = {}) {
     const gen = generation;
-    const res = await fetch("/account.html", {
+    const res = await fetch("/", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       cache: "no-store",
-      body: JSON.stringify({ Action, ...body }),
+      body: JSON.stringify({
+        Action,
+        Access: access,
+        Gift: gift,
+        Request: request,
+        ...body,
+      }),
       signal: AbortSignal.timeout(32000),
     });
     if (gen !== generation) throw new Error("Вход изменился.");
     const v = await res.json().catch(() => null);
-    if (res.status === 401 && Action !== "login") {
+    if (res.status === 401 && Action !== "login" && !access && !gift) {
       signedOut();
       throw new Error("");
     }
@@ -169,10 +186,33 @@
       "";
   }
   function keyPanel(k) {
-    const tabs =
-      data.Keys.length > 1
-        ? `<nav class="tabs">${data.Keys.map((t) => btn("slot:" + t.Slot, esc(t.Name), t.Slot === slot ? "on" : "", t.Slot === "main" ? "earth" : "radio", "", `aria-pressed="${t.Slot === slot}"`)).join("")}</nav>`
-        : `<h2>${esc(k.Name)} · ${esc(data.Tariff)}</h2>`;
+    const tabs = data.HasExtra
+      ? `<nav class="tabs">${[
+          ["main", "Основная подписка"],
+          ["wl", titleExtra()],
+        ]
+          .map(([id, name]) =>
+            btn(
+              "slot:" + id,
+              esc(name),
+              id === slot ? "on" : "",
+              id === "main" ? "earth" : "radio",
+              "",
+              `aria-pressed="${id === slot}"`,
+            ),
+          )
+          .join("")}</nav>`
+      : `<h2>Основная подписка</h2>`;
+    const desc = (title, message) =>
+      `<div class="summary"><b>${title}</b><p>${message}</p></div>`;
+    const limits = main() || k;
+    const seats = limits
+      ? `<div class="dev">${icon("monitor-smartphone")}${k?.URL && !data.Guest ? btn("devices", "Устройства", "link") : "Устройства"}<b>${k?.Devices || limits.Devices ? "до " + (k?.Devices || limits.Devices) : "без лимита"}</b>${active(main()) && canAdd() && data.Options.SeatPrice && data.Keys.every((x) => x.Devices > 0 && x.Devices < data.Options.MaxDevices) ? btn("seats", "Добавить", "link", "plus") : ""}</div>`
+      : "";
+    if (!k)
+      return `<section class="key card">${tabs}${desc("Второй ключ ещё не создан", trafficReady() ? "После покупки пакета у владельца появятся отдельная ссылка и QR-код. Срок до " + date(main().Until) : "Выберите тариф со вторым ключом, чтобы подключить трафик.")}${seats}</section>`;
+    if (data.Guest && !k.URL)
+      return `<section class="key card">${tabs}${desc(esc(k.Name), "Можно оплатить подписку за владельца. Ссылка подключения и QR-код доступны ему.")}${seats}</section>`;
     const left = Math.max(0, k.Limit - k.Used);
     const quota = !k.Limit
       ? `<div class="quota"><span>Трафик</span><b>${icon("infinity", 25)} Безлимит</b></div>`
@@ -182,14 +222,16 @@
     const tools = active(k)
       ? `<div class="addr">${btn("copy", "<span>" + esc(k.URL.slice(8)) + "</span>", "url", "link", "copy", 'aria-label="Скопировать ссылку"')}${btn("qr", "", "qr", "qr-code", "", 'aria-label="Показать QR-код"')}</div>${btn("connect", "Добавить в приложение", "soft", "plus")}`
       : "";
-    return `<section class="key card">${tabs}${quota}${tools}<div class="dev">${icon("monitor-smartphone")}${btn("devices", "Устройства", "link")}<b>${k.Devices ? "до " + k.Devices : "без лимита"}</b>${active(main()) && (data.Site.Methods || []).some((m) => enabled("devices", m.ID)) && data.Options.SeatPrice && data.Keys.every((x) => x.Devices > 0 && x.Devices < data.Options.MaxDevices) ? btn("seats", "Добавить", "link", "plus") : ""}</div></section>`;
+    return `<section class="key card">${tabs}${quota}${tools}${seats}</section>`;
   }
   function form() {
     if (!methods().some((m) => m.ID === method))
       method = methods()[0]?.ID || "";
     const open = data.Orders.find(pending);
     if (open)
-      return `<h2>${esc(open.Name)}</h2><p>${esc(states[open.Status])}</p>${btn("history", "Открыть платежи", "primary")}`;
+      return data.Guest
+        ? `<h2>${esc(open.Name)}</h2><p>${esc(states[open.Status])}</p>${open.URL ? href(open.URL, "Вернуться к оплате", "primary") : ""}`
+        : `<h2>${esc(open.Name)}</h2><p>${esc(states[open.Status])}</p>${btn("history", "Открыть платежи", "primary")}`;
     const trial = data.Trial
       ? `<p>Пробный период · ${data.Trial.Days} дн. · устройств до ${data.Trial.Devices}${data.Trial.Extra ? " · " + esc(data.Options.ExtraName || "Второй ключ") + " " + (data.Trial.GB ? data.Trial.GB + " ГБ" : "без лимита") : ""}</p>${btn("trial", "Попробовать бесплатно", "soft")}`
       : "";
@@ -201,10 +243,12 @@
         ? "Продлить подписку"
         : "Выбрать тариф"
       : packs
-        ? "Купить трафик"
+        ? current()
+          ? "Купить трафик"
+          : "Подключить трафик"
         : "Добавить устройства";
     const back = !plans ? btn("renew", "К тарифам", "link") : "";
-    if (main()?.Status === "DISABLED")
+    if (main()?.Status === "DISABLED" || current()?.Status === "DISABLED")
       return "<h2>Доступ приостановлен</h2><p>Обратитесь в поддержку.</p>";
     if (!methods().length || (!item && kind !== "devices"))
       return (
@@ -218,7 +262,7 @@
         .map((p, i) =>
           btn(
             "pick:" + i,
-            `<b>${plans ? esc(p.Name) : p.GB + " ГБ"}</b><span>${plans ? p.Days + " дн. · " + esc(p.Price) : money(p.Kopecks)}</span>`,
+            `<b>${plans ? esc(p.Name) : p.GB + " ГБ"}</b><span>${plans ? (p.Name === p.Days + " дней" ? esc(p.Price) : p.Days + " дн. · " + esc(p.Price)) : money(p.Kopecks)}</span>`,
             i === idx ? "chosen" : "",
             "",
             "",
@@ -234,7 +278,7 @@
       html += `<div class="changes"><p class="hint">${esc(item.Description)}</p><div>${icon("calendar-days")}<span>До ${date(next)} · ${item.GB ? item.GB + " ГБ" : "безлимит"}</span></div><div>${icon("monitor-smartphone")}<span>Устройств на ключ · ${item.Devices + data.ExtraSeats + qty}</span></div>${item.Extra ? `<div>${icon("database")}<span>${esc(data.Options.ExtraName || "Второй ключ")} · ${item.ExtraGB ? "+" + item.ExtraGB + " ГБ" : "безлимит"}</span></div>` : data.Keys.some((k) => k.Slot === "wl") ? "<p>Срок второго ключа останется прежним.</p>" : ""}</div>`;
     }
     if (packs)
-      html += `<p>${esc(current().Name)} · +${item.GB} ГБ. Срок и лимит устройств сохранятся.</p>`;
+      html += `<p>${esc(titleExtra())} · +${item.GB} ГБ. Срок и лимит устройств сохранятся.</p>`;
     if (!packs && available() && canAdd()) {
       html += `<div class="row"><div><b>Доп. места</b><p>${money(data.Options.SeatPrice)} за место</p></div><div class="steps">${btn("minus", "", "", "minus", "", `aria-label="Уменьшить" ${qty <= (plans ? 0 : 1) ? "disabled" : ""}`)}<b>${qty}</b>${btn("plus", "", "", "plus", "", `aria-label="Увеличить" ${qty >= available() ? "disabled" : ""}`)}</div></div>`;
       if (qty)
@@ -242,6 +286,10 @@
     }
     if (data.Site.Promos && (plans || data.Options.DiscountExtras))
       html += `<label>Промокод<input name="promo" maxlength="100" value="${esc(promo)}" placeholder="Если есть"></label>`;
+    const total = plans
+      ? "Проверить заказ"
+      : "Проверить заказ · " +
+        money(packs ? item.Kopecks : qty * data.Options.SeatPrice);
     return (
       html +
       `<div class="rule"></div><label>Способ оплаты<select id="method">${methods()
@@ -251,7 +299,7 @@
         )
         .join(
           "",
-        )}</select></label>${btn("quote", "Проверить заказ", "primary", "", "arrow-right")}`
+        )}</select></label>${btn("quote", total, "primary", "", "arrow-right")}`
     );
   }
   function view() {
@@ -259,24 +307,35 @@
     const k = current();
     el("#actions").innerHTML =
       help() +
-      btn(
-        "profile",
-        "",
-        "assist account",
-        "user-round",
-        "",
-        'aria-label="Профиль"',
-      );
+      (data.Guest
+        ? '<a href="/" class="assist">Войти</a>'
+        : btn(
+            "profile",
+            "",
+            "assist account",
+            "user-round",
+            "",
+            'aria-label="Профиль"',
+          ));
     const text = k
       ? k.Status === "DISABLED"
         ? "Доступ приостановлен"
         : k.Status === "LIMITED"
           ? "Трафик исчерпан"
           : (active(k) ? "Активна до " : "Истекла ") + date(k.Until)
-      : "Первое подключение";
+      : main()
+        ? "До " + date(main().Until)
+        : "Первое подключение";
     root.innerHTML =
-      hero(branding.title, text, !k || (active(k) && k.Status === "ACTIVE")) +
-      `<div class="${k ? "grid" : "compact"}">${k ? keyPanel(k) : ""}<section class="payment card">${form()}</section></div><footer>${btn("refresh", "Обновить", "link")}${btn("history", "Платежи", "link", "receipt-text")}</footer>`;
+      hero(
+        branding.title,
+        text,
+        !k ? !main() || active(main()) : active(k) && k.Status === "ACTIVE",
+      ) +
+      (data.Guest
+        ? '<div class="funding">Оплата зачислится владельцу открытой подписки.</div>'
+        : "") +
+      `<div class="${main() || k ? "grid" : "compact"}">${main() || k ? keyPanel(k) : ""}<section class="payment card">${form()}</section></div><footer>${btn("refresh", "Обновить", "link")}${data.Guest ? "" : btn("history", "Платежи", "link", "receipt-text")}${!data.Guest && main() ? btn("share", "Попросить оплатить", "link", "link") : ""}</footer>`;
   }
 
   function historyView() {
@@ -311,14 +370,18 @@
   async function load(touch = false) {
     const v = await api(touch ? "refresh" : "state");
     data = v;
-    if (!current()) slot = data.Keys[0]?.Slot || "main";
-    setMode(
-      slot === "wl" && active(current()) && active(main()) && current().Limit
-        ? "traffic"
-        : "subscription",
-    );
+    if (initial)
+      slot = location.hash === "#renew" ? "main" : v.Opened || "main";
+    if (!current() && !(slot === "wl" && data.HasExtra))
+      slot = data.Keys[0]?.Slot || "main";
+    setMode(slot === "wl" && trafficReady() ? "traffic" : "subscription");
     view();
-    if (screen === "history") historyView();
+    if (initial && location.hash === "#renew")
+      requestAnimationFrame(() =>
+        el(".payment")?.scrollIntoView({ block: "start" }),
+      );
+    initial = false;
+    if (screen === "history" && !data.Guest) historyView();
     schedule();
   }
   function schedule() {
@@ -364,7 +427,7 @@
       kind === "subscription"
         ? esc(p.Name) + " · " + p.Days + " дн."
         : kind === "traffic"
-          ? esc(current().Name) + " · +" + q.GB + " ГБ"
+          ? esc(titleExtra()) + " · +" + q.GB + " ГБ"
           : "Места для устройств";
     show(
       "Проверьте заказ",
@@ -382,10 +445,32 @@
       case "refresh":
         await load(true);
         return;
+      case "share": {
+        const giftLink = await api("share");
+        show(
+          "Попросить оплатить",
+          `<p>Ссылка на 24 часа даёт право оплатить подписку. Ключи и история остаются у вас. Предыдущая ссылка для оплаты отключена.</p><input readonly id="fund-url" value="${esc(giftLink.URL)}">${btn("copyGift", "Скопировать", "primary", "copy")}${btn("unshare", "Отозвать ссылку", "link")}`,
+        );
+        return;
+      }
+      case "copyGift":
+        el("#fund-url").select();
+        await navigator.clipboard.writeText(el("#fund-url").value);
+        close();
+        hint("Ссылка скопирована");
+        return;
+      case "unshare":
+        await api("unshare");
+        close();
+        hint("Ссылка отозвана");
+        return;
       case "profile":
         show(
           "Мой кабинет",
           btn("history", "Платежи", "choice", "receipt-text") +
+            (main()
+              ? btn("unshare", "Отозвать ссылку для оплаты", "choice", "link")
+              : "") +
             btn("logout", "Выйти на этом устройстве", "soft") +
             btn("logoutAll", "Выйти везде", "link"),
         );
@@ -393,6 +478,10 @@
       case "logout":
       case "logoutAll":
         await api(a);
+        if (access || gift) {
+          location.replace("/");
+          return;
+        }
         signedOut();
         return;
       case "history":
@@ -400,15 +489,14 @@
         return;
       case "slot":
         slot = v;
-        sessionStorage.setItem("selected-key", slot);
-        setMode(
-          v === "wl" && active(current()) && active(main()) && current().Limit
-            ? "traffic"
-            : "subscription",
-        );
+
+        setMode(v === "wl" && trafficReady() ? "traffic" : "subscription");
         break;
       case "seats":
         setMode("devices");
+        requestAnimationFrame(() =>
+          el(".payment")?.scrollIntoView({ block: "start" }),
+        );
         break;
       case "renew":
         setMode("subscription");
@@ -429,10 +517,12 @@
       case "trial":
         await api("trial");
         await load();
-        historyView();
+        if (!data.Guest) historyView();
         return;
       case "invoice": {
         if (!order) return;
+        request = order.Request;
+        sessionStorage.setItem(requestKey, request);
         const b = await api("invoice", { Selection: order });
         localStorage.setItem("method-" + order.Kind, order.Provider);
         order = null;
@@ -442,7 +532,7 @@
           return;
         }
         await load();
-        historyView();
+        if (!data.Guest) historyView();
         return;
       }
       case "connect": {
@@ -594,7 +684,8 @@
       if (e.message) {
         root.innerHTML =
           hero("Не удалось загрузить данные") +
-          `<div class="compact">${btn("refresh", "Повторить", "soft")}${btn("logout", "Выйти", "link")}</div>`;
+          `<div class="compact"><p>${esc(e.message)}</p><a class="soft" href="/">Открыть свой кабинет</a></div>` +
+          `<div class="compact">${btn("refresh", "Повторить", "soft")}</div>`;
         throw e;
       }
     }

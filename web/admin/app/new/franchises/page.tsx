@@ -109,7 +109,7 @@ function Workspace({ pid }: { pid: string }) {
   const [list, setList] = useState<List>(),
     [items, setItems] = useState<Record<string, Summary>>({}),
     [selected, select] = useState(""),
-    [config, set] = useState<Config>(fresh),
+    [config, set] = useState<Config>(() => fresh()),
     [tab, show] = useState(0),
     [busy, lock] = useState(false),
     [error, fail] = useState(""),
@@ -142,7 +142,7 @@ function Workspace({ pid }: { pid: string }) {
     if (dirty && !confirm("Оставить несохранённые изменения и выйти?")) return;
     bannerScope.current++;
     select(x?.ID ?? "new");
-    set(x ? normalize(x.Draft) : fresh());
+    set(x ? normalize(x.Draft) : fresh(list?.defaults));
     mark(false);
     secret("");
     stats(undefined);
@@ -786,7 +786,11 @@ function Workspace({ pid }: { pid: string }) {
           {tab === 1 && (
             <div className={s.split}>
               <div className={s.stack}>
-                <CatalogPreset config={config} update={update} />
+                <CatalogPreset
+                  defaults={list.defaults}
+                  config={config}
+                  update={update}
+                />
                 {config.Plans.map((p, i) => (
                   <Tariff
                     key={i}
@@ -832,7 +836,12 @@ function Workspace({ pid }: { pid: string }) {
                 )}
               </div>
               <div className={s.stack}>
-                <CabinetSettings config={config} update={update} />
+                <CabinetSettings
+                  defaults={list.defaults}
+                  catalog={catalog}
+                  config={config}
+                  update={update}
+                />
                 <Rules
                   b={b}
                   plans={config.Plans}
@@ -877,12 +886,63 @@ function Workspace({ pid }: { pid: string }) {
                       }
                     />
                   </label>
-                  <p>
-                    Управляемые зоны ·{" "}
-                    {list.zones?.[config.Connection]?.join(", ") || "нет"}. Для
-                    собственного домена настройте DNS, HTTPS и привязку внешнего
-                    сквада на сервере выдачи.
-                  </p>
+                  {(list.edge?.IP || config.PartnerDomain) && (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={!!config.PartnerDomain}
+                        onChange={(e) =>
+                          update({ PartnerDomain: e.target.checked })
+                        }
+                      />{" "}
+                      Домен партнёра
+                    </label>
+                  )}
+                  {config.PartnerDomain ? (
+                    !list.edge?.IP ? (
+                      <p>Подключите сервер выдачи для доменов партнёров.</p>
+                    ) : dirty || !id || !list.edge.TXT?.[id] ? (
+                      <p>
+                        Введите домен и сохраните черновик, чтобы получить две
+                        записи для DNS.
+                      </p>
+                    ) : (
+                      <>
+                        <p>
+                          Передайте владельцу домена обе записи. Укажите полные
+                          имена без проксирования. Удалите лишние A и AAAA.
+                          Сохраните TXT для повторных проверок.
+                        </p>
+                        <label>
+                          A · {config.Domain}
+                          <Input
+                            readOnly
+                            value={list.edge.IP}
+                            onFocus={(e) => e.target.select()}
+                          />
+                        </label>
+                        <label>
+                          TXT · _axottle.{config.Domain}
+                          <Input
+                            readOnly
+                            value={list.edge.TXT[id]}
+                            onFocus={(e) => e.target.select()}
+                          />
+                        </label>
+                        <p>
+                          После обновления DNS запустите проверку HTTPS.
+                          Сертификат выпустится автоматически. Опубликуйте
+                          настройки, чтобы открыть кабинет.
+                        </p>
+                      </>
+                    )
+                  ) : (
+                    <p>
+                      Управляемые зоны ·{" "}
+                      {list.zones?.[config.Connection]?.join(", ") || "нет"}.
+                      Для поддомена запись создаётся при привязке.
+                    </p>
+                  )}
                   <Button
                     variant="outline"
                     disabled={
@@ -995,6 +1055,64 @@ function Workspace({ pid }: { pid: string }) {
               <div className={s.stack}>
                 <div className={s.card}>
                   <h2>Подключение Telegram</h2>
+                  <details>
+                    <summary>О сервисе и документы</summary>
+                    <p>
+                      Проверьте документы HideNet, условия и часы работы перед
+                      публикацией. Их можно заменить у этой франшизы.
+                    </p>
+                    <label>
+                      Конфиденциальность
+                      <Input
+                        type="url"
+                        value={config.Privacy || ""}
+                        onChange={(e) =>
+                          update({ Privacy: e.target.value.trim() })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Соглашение
+                      <Input
+                        type="url"
+                        value={config.Agreement || ""}
+                        onChange={(e) =>
+                          update({ Agreement: e.target.value.trim() })
+                        }
+                      />
+                    </label>
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        if (
+                          confirm(
+                            "Заменить тексты и кнопки «О сервисе», помощи и ссылки документов в черновике?",
+                          )
+                        ) {
+                          update({
+                            Privacy: list.defaults.Privacy,
+                            Agreement: list.defaults.Agreement,
+                            Screens: {
+                              ...config.Screens,
+                              about: {
+                                ...config.Screens.about,
+                                Text: list.defaults.About.Text,
+                                Buttons: list.defaults.About.Buttons,
+                              },
+                              help: {
+                                ...config.Screens.help,
+                                Text: list.defaults.Help.Text,
+                                Buttons: list.defaults.Help.Buttons,
+                              },
+                            },
+                          });
+                          pick("about");
+                        }
+                      }}
+                    >
+                      Вернуть исходные тексты и ссылки
+                    </Button>
+                  </details>
                   <label>
                     Токен BotFather
                     <Input
@@ -1086,7 +1204,8 @@ function Workspace({ pid }: { pid: string }) {
                     ].map((k) => ({ value: k, label: screenNames[k] || k }))}
                   />
                   <label>
-                    Текст · {"{name}, {date}, {service}"}
+                    Текст ·{" "}
+                    {"{name}, {date}, {service}, {max_devices}, {extra}"}
                     <textarea
                       value={view.Text}
                       maxLength={640}
@@ -1164,7 +1283,9 @@ function Workspace({ pid }: { pid: string }) {
                                           j === i ? { ...a, Action } : a,
                                         ),
                                       },
-                                      [Action]: fresh().Screens[Action],
+                                      [Action]: fresh(list.defaults).Screens[
+                                        Action
+                                      ],
                                     },
                                   });
                               }}
@@ -1286,7 +1407,15 @@ function Workspace({ pid }: { pid: string }) {
                         "%\nНачислено · Ожидает · В резерве\nВыплачено · Баланс"
                       : view.Text.replaceAll("{name}", "Алексей")
                           .replaceAll("{service}", config.Name)
-                          .replaceAll("{date}", "18.01.2027")}
+                          .replaceAll("{date}", "18.01.2027")
+                          .replaceAll(
+                            "{max_devices}",
+                            String(config.Cabinet?.MaxDevices || 15),
+                          )
+                          .replaceAll(
+                            "{extra}",
+                            config.Cabinet?.ExtraName || "Белые списки",
+                          )}
                     {!role && view.Image.startsWith("https://") && (
                       <img
                         src={view.Image}
@@ -1355,8 +1484,9 @@ function Workspace({ pid }: { pid: string }) {
               </div>
               <p>
                 Для нового сервера в мастере установки выберите «Только боты».
-                Установка не требует профиля Remnawave. Действующие привязки к
-                обычным нодам поддерживаются.
+                Одна нода может обслуживать несколько ботов. У каждого свои
+                настройки, кассы и очередь. Действующие привязки к обычным нодам
+                поддерживаются.
               </p>
               {list.nodes?.map((v) => (
                 <div key={v.ID} className={s.spread}>
@@ -1367,6 +1497,17 @@ function Workspace({ pid }: { pid: string }) {
                     <StatusLabel tone={v.Ready ? "ok" : "muted"}>
                       {v.Ready ? "Агент на связи" : "Агент недоступен"}
                     </StatusLabel>
+                    {list.items
+                      .filter((x) => (x.LiveNode || x.Draft.Node) === v.ID)
+                      .map((x) => (
+                        <div key={x.ID}>
+                          <strong>{x.Draft.Name}</strong> · <State item={x} />
+                          <small>
+                            {" "}
+                            {x.Fault || (x.Last ? date(x.Last) : "")}
+                          </small>
+                        </div>
+                      ))}
                   </div>
                   <Button
                     variant={config.Node === v.ID ? "primary" : "outline"}

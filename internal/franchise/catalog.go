@@ -18,6 +18,7 @@ type Cabinet struct {
 	SeatPrice      int64
 	MaxDevices     int
 	Packs          []TrafficPack
+	TrafficSquads  []string `json:",omitempty"`
 	DiscountExtras bool
 	// Missing entries use all enabled providers. An explicit empty list disables a category.
 	Methods map[string][]string
@@ -35,6 +36,12 @@ func (c Config) extraName() string {
 		return strings.TrimSpace(c.Cabinet.ExtraName)
 	}
 	return "Белые списки"
+}
+func trialOrZero(v *Plan) Plan {
+	if v != nil {
+		return *v
+	}
+	return Plan{}
 }
 func (c Config) validCabinet(publish bool) error {
 	v := c.Cabinet
@@ -60,6 +67,28 @@ func (c Config) validCabinet(publish bool) error {
 		for _, p := range c.Plans {
 			if p.Devices > v.MaxDevices {
 				return errors.New("Лимит мест меньше числа устройств в тарифе.")
+			}
+		}
+	}
+	if len(v.TrafficSquads) > 48 {
+		return ErrConflict
+	}
+	seenGroups := map[string]bool{}
+	for _, g := range v.TrafficSquads {
+		if !uuidRE.MatchString(g) || seenGroups[g] {
+			return ErrConflict
+		}
+		seenGroups[g] = true
+		for _, p := range append(slices.Clone(c.Plans), trialOrZero(c.Trial)) {
+			if slices.Contains(p.Squads, g) {
+				return errors.New("Сквад пакетов трафика совпадает с основным.")
+			}
+		}
+	}
+	if publish && v.Enabled && len(v.Packs) > 0 && len(c.addonSquads()) == 0 {
+		for _, p := range c.Plans {
+			if len(p.Extra) > 0 {
+				return errors.New("Выберите сквад для первого пакета трафика. У тарифов разные дополнительные сквады.")
 			}
 		}
 	}
@@ -143,6 +172,7 @@ func (c Config) product(q selection) (Plan, purchase, error) {
 		if p.Kopecks == 0 {
 			return bad()
 		}
+		p.Extra = slices.Clone(c.addonSquads())
 		p.Name = fmt.Sprintf("%s · +%d ГБ", c.extraName(), q.GB)
 	default:
 		return bad()

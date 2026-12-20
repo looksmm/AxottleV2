@@ -6,20 +6,25 @@ import {
   type Config,
   money,
   preset,
-  cabinetDefaults,
+  type Defaults,
+  type Catalog,
 } from "./model";
 import s from "./panel.module.css";
 
-type Props = { config: Config; update: (patch: Partial<Config>) => void };
-export function CatalogPreset({ config, update }: Props) {
+type Props = {
+  defaults: Defaults;
+  config: Config;
+  update: (patch: Partial<Config>) => void;
+};
+export function CatalogPreset({ config, update, defaults }: Props) {
   const [show, set] = useState(false);
-  const next = preset(config);
+  const next = preset(defaults, config);
   return (
     <section className={s.card}>
       <h2>Шаблон тарифов</h2>
       <p>
-        Пробный период, пять сроков «Стандарта» и «Семейный». Пакеты и цены
-        устройств настраиваются отдельно.
+        Набор из исходного бота. Пробный период, шесть платных тарифов, семь
+        пакетов трафика и дополнительные места.
       </p>
       <Button variant="outline" onClick={() => set(!show)}>
         {show ? "Скрыть сравнение" : "Сравнить с шаблоном"}
@@ -40,6 +45,15 @@ export function CatalogPreset({ config, update }: Props) {
               устр. · {p.ExtraGB} ГБ
             </small>
           ))}
+          <small>
+            {next.Cabinet.Packs.map(
+              (x) => x.GB + " ГБ за " + money(x.Kopecks),
+            ).join(" · ")}
+          </small>
+          <small>
+            Место · {money(next.Cabinet.SeatPrice)}. Всего до{" "}
+            {next.Cabinet.MaxDevices} устройств.
+          </small>
           <p>
             Заменятся все тарифы, включая пробный. Сквады будут взяты из первого
             тарифа. Проверьте доли и доступ к обоим ключам перед публикацией.
@@ -63,8 +77,13 @@ const methods = [
   ["rollypay", "RollyPay"],
   ["cryptobot", "CryptoBot"],
 ];
-export function CabinetSettings({ config, update }: Props) {
-  const value = config.Cabinet || { ...cabinetDefaults(), Enabled: false };
+export function CabinetSettings({
+  config,
+  update,
+  defaults,
+  catalog,
+}: Props & { catalog: Catalog }) {
+  const value = config.Cabinet || { ...defaults.Cabinet, Enabled: false };
   const edit = (v: Partial<Cabinet>) => update({ Cabinet: { ...value, ...v } });
   const num = (label: string, n: number, set: (n: number) => void, div = 1) => (
     <label>
@@ -95,14 +114,14 @@ export function CabinetSettings({ config, update }: Props) {
             <a
               target="_blank"
               rel="noreferrer"
-              href={"https://" + config.Domain + "/account.html"}
+              href={"https://" + config.Domain + "/"}
             >
-              {config.Domain}/account.html ↗
+              {config.Domain}/ ↗
             </a>
           )}
           <small>
-            После публикации владелец входит по одноразовому коду из личного
-            чата с ботом. При повторной публикации нужно войти заново.
+            Ссылка ключа откроет подписку и оплату. Вход по коду нужен для
+            управления устройствами, второй ссылки и истории.
           </small>
           <label>
             Название второго ключа
@@ -114,10 +133,32 @@ export function CabinetSettings({ config, update }: Props) {
             />
           </label>
           <small>
-            Вторая вкладка доступна по тарифу с дополнительным сквадом. Её срок
-            продлевается вместе с основным. Объём пакета добавляется один раз за
-            оплату.
+            Если второго ключа ещё нет, он появится при первой покупке пакета до
+            окончания основной подписки. По умолчанию используется общий
+            дополнительный сквад платных тарифов.
           </small>
+          <details>
+            <summary>
+              Сквады для первого пакета ·{" "}
+              {value.TrafficSquads?.length || "Авто"}
+            </summary>
+            {catalog.Internal.map((g) => (
+              <label key={g.uuid} className={s.row}>
+                <input
+                  type="checkbox"
+                  checked={!!value.TrafficSquads?.includes(g.uuid)}
+                  onChange={(e) =>
+                    edit({
+                      TrafficSquads: e.target.checked
+                        ? [...(value.TrafficSquads || []), g.uuid]
+                        : value.TrafficSquads?.filter((x) => x !== g.uuid),
+                    })
+                  }
+                />
+                {g.name}
+              </label>
+            ))}
+          </details>
           <h3>Устройства</h3>
           <div className={s.grid}>
             {num(

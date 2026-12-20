@@ -42,31 +42,27 @@ export type Business = {
 export type Cabinet = {
   Enabled: boolean;
   ExtraName: string;
+  TrafficSquads?: string[];
   SeatPrice: number;
   MaxDevices: number;
   Packs: { GB: number; Kopecks: number }[];
   DiscountExtras: boolean;
   Methods: Record<string, string[]>;
 };
-export const cabinetDefaults = (): Cabinet => ({
-  Enabled: true,
-  ExtraName: "Белые списки",
-  SeatPrice: 5000,
-  MaxDevices: 15,
-  DiscountExtras: false,
-  Methods: {},
-  Packs: [
-    [5, 29],
-    [10, 49],
-    [20, 79],
-    [50, 149],
-    [100, 259],
-    [250, 629],
-    [500, 1249],
-  ].map(([GB, v]) => ({ GB, Kopecks: 100 * v })),
-});
+export type Defaults = {
+  Plans: Plan[];
+  Trial: Plan;
+  Cabinet: Cabinet;
+  About: Screen;
+  Help: Screen;
+  Privacy: string;
+  Agreement: string;
+};
 export type Config = {
   Cabinet?: Cabinet;
+  Privacy?: string;
+  Agreement?: string;
+  PartnerDomain?: boolean;
   Name: string;
   Node: string;
   Domain: string;
@@ -83,6 +79,7 @@ export type Config = {
 export type Item = {
   ID: string;
   Draft: Config;
+  LiveNode?: string;
   Revision: number;
   Published: number;
   Username: string;
@@ -95,8 +92,11 @@ export type Item = {
 };
 export type List = {
   items: Item[];
+  defaults: Defaults;
+  partnerIP?: string;
   nodes: { ID: string; Name: string; Ready: boolean; Bots: boolean }[];
   connections: { id: string; name: string }[];
+  edge?: { IP: string; TXT: Record<string, string> };
   zones: Record<string, string[]>;
   icons: Record<string, { Name: string; ID: string; Glyph: string }>;
   canBill: boolean;
@@ -209,6 +209,10 @@ export const screenNames: Record<string, string> = {
   help: "Помощь",
 };
 export const actions: Record<string, string> = {
+  privacy: "Конфиденциальность",
+  agreement: "Соглашение",
+  contact: "Написать в поддержку",
+  renew: "Продлить подписку",
   trial: "Пробный период",
   account: "Моя подписка",
   buy: "Купить подписку",
@@ -229,37 +233,24 @@ const make = (Text: string, names: string[]): Screen => ({
     Pair: false,
   })),
 });
-export function preset(source?: Config) {
+export function preset(defaults: Defaults, source?: Config) {
   const ref = source?.Plans?.[0];
   const access = { Squads: ref?.Squads || [], Extra: ref?.Extra || [] };
-  const Trial = { ...plan(true), ...access, ExtraGB: 5 };
-  const Plans = [
-    [7, 79],
-    [30, 199],
-    [90, 499],
-    [180, 899],
-    [365, 1499],
-    [30, 399],
-  ].map(([Days, rub], i) => {
-    const family = i === 5;
-    return {
-      ...plan(),
-      ...access,
-      Product: "standard-" + (family ? "family" : Days),
-      Name: family ? "Семейный" : "Стандарт",
-      Days,
-      Kopecks: rub * 100,
-      Devices: family ? 5 : 3,
-      ExtraGB: family ? 100 : 15,
-      Description:
-        "Основной ключ с безлимитным трафиком. " +
-        (family ? "До пяти устройств на ключ." : "До трёх устройств на ключ."),
-    };
-  });
-  return { Plans, Trial };
+  const d = structuredClone(defaults);
+  return {
+    Plans: d.Plans.map((p) => ({ ...p, ...access })),
+    Trial: { ...d.Trial, ...access },
+    Cabinet: {
+      ...d.Cabinet,
+      ...source?.Cabinet,
+      Packs: d.Cabinet.Packs,
+      SeatPrice: d.Cabinet.SeatPrice,
+      MaxDevices: d.Cabinet.MaxDevices,
+    },
+  };
 }
-export function fresh(): Config {
-  const menu = ["buy", "invite", "about", "support"];
+export function fresh(defaults?: Defaults): Config {
+  const menu = ["invite", "about", "support"];
   return {
     Name: "",
     Node: "",
@@ -268,16 +259,26 @@ export function fresh(): Config {
     External: "",
     Support: "",
     Logo: "",
-    ...preset(),
-    Cabinet: cabinetDefaults(),
+    ...(defaults ? preset(defaults) : { Plans: [], Trial: null }),
+    Privacy: defaults?.Privacy,
+    Agreement: defaults?.Agreement,
     Icons: {},
     Screens: {
       new: make("Добро пожаловать в {service}, {name}!", ["trial", ...menu]),
-      active: make("Ваша подписка действует до {date}.", ["account", ...menu]),
-      expired: make("Срок подписки закончился {date}.", menu),
+      active: make("Ваша подписка действует до {date}.", [
+        "account",
+        "renew",
+        ...menu,
+      ]),
+      expired: make("Срок подписки закончился {date}.", [
+        "account",
+        "renew",
+        ...menu,
+      ]),
 
-      about: make("{service}", ["help", "home"]),
-      help: make("Свяжитесь с поддержкой.", ["support", "home"]),
+      about: defaults?.About || make("{service}", ["help", "home"]),
+      help:
+        defaults?.Help || make("Свяжитесь с поддержкой.", ["support", "home"]),
     },
     Business: {
       Partner: "",

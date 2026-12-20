@@ -1207,3 +1207,53 @@ dialog .notice {
     flex-wrap: wrap;
   }
 }
+
+.funding {
+  max-width: 965px;
+  margin: 0 auto 15px;
+  padding: 10px 14px;
+  text-align: center;
+  border-radius: 14px;
+  background: #ffffffdf;
+  color: var(--ink);
+  font-size: 14px;
+}
+.summary {
+  background: #f2f6fc;
+  padding: 14px 16px;
+  border-radius: 14px;
+  font-size: 14px;
+}
+.summary b {
+  display: block;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+#view .tabs {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+}
+#view .tabs button {
+  padding-inline: 3px;
+  overflow-wrap: anywhere;
+}
+#view footer {
+  flex-wrap: wrap;
+}
+.payment {
+  scroll-margin: 16px;
+}
+#actions a.assist {
+  text-decoration: none;
+}
+@media (max-width: 500px) {
+  #view .tabs .ic {
+    display: none;
+  }
+  #view .tabs button {
+    font-size: 12px;
+  }
+  #view footer {
+    gap: 12px;
+  }
+}
