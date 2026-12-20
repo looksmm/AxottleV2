@@ -21,7 +21,7 @@ cfg=/etc/axottle-agent
 state=/var/lib/axottle-agent
 unit=/etc/systemd/system/axottle-agent.service
 ready=/run/axottle-looksmm-agent/ready.json
-repo=https://github.com/looksmm/axottle/releases
+repo=https://github.com/@REPOSITORY@/releases
 if [[ -e "$unit" || -L "$unit" ]]; then
  [[ $(readlink "$unit" || :) == "$base/current/axottle-agent.service" ]] || { echo 'Existing Agent service is owned by a different installation.' >&2; exit 1; }
 else
@@ -146,7 +146,7 @@ PYTAG
  python3 - "$work/manifest" "$arch" "$mode" > "$work/metadata" <<'PY'
 import json,re,sys
 m=json.load(open(sys.argv[1]));a=sys.argv[2];n=m['sequence'];rev=m['commit'];agent=m['native_agent']
-if m['repository']!='looksmm/axottle' or type(n)!=int or not 1<=n<=999999 or not re.fullmatch('[a-f0-9]{40}',rev):raise SystemExit('Invalid signed release')
+if m['repository']!='@REPOSITORY@' or type(n)!=int or not 1<=n<=999999 or not re.fullmatch('[a-f0-9]{40}',rev):raise SystemExit('Invalid signed release')
 if sys.argv[3]=='install' and (str(n)!='@SEQUENCE@' or rev!='@REVISION@'):raise SystemExit('Release differs from the panel')
 digest=agent[a]; tools=agent['tools'];v=agent['version']
 if not all(re.fullmatch('[a-f0-9]{64}',s) for s in (digest,tools)) or v!='looksmm-'+rev[:12]:raise SystemExit('Invalid signed Agent metadata')

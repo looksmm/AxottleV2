@@ -33,7 +33,7 @@ func TestSSHBundle(t *testing.T) {
 	rev := strings.Repeat("a", 40)
 	files := map[string][]byte{"looksmm-agent-linux-amd64": []byte("amd64\x00\n"), "looksmm-agent-linux-arm64": []byte("arm64"), "looksmm-node-tools.sh": []byte("tools")}
 	digest := func(name string) string { return fmt.Sprintf("%x", sha256.Sum256(files[name])) }
-	raw, _ := json.Marshal(map[string]any{"sequence": 146, "commit": rev, "repository": "looksmm/axottle", "native_agent": map[string]string{
+	raw, _ := json.Marshal(map[string]any{"sequence": 146, "commit": rev, "repository": "looksmm/AxottleV2", "native_agent": map[string]string{
 		"version": "looksmm-" + rev[:12], "amd64": digest("looksmm-agent-linux-amd64"), "arm64": digest("looksmm-agent-linux-arm64"), "tools": digest("looksmm-node-tools.sh")}})
 	hash := sha256.Sum256(raw)
 	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])

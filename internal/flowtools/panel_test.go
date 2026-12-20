@@ -20,6 +20,9 @@ import (
 )
 
 func TestNativeUpdatesKeepSourcePinned(t *testing.T) {
+	if Repository != "looksmm/AxottleV2" || releaseChannelURL != "https://github.com/looksmm/AxottleV2" {
+		t.Fatal("panel update origin must be independent from the original project")
+	}
 	cases := []struct {
 		method, path, body, origin string
 		admin                      bool
@@ -178,8 +181,15 @@ func TestSignedChannelLifecycle(t *testing.T) {
 	}
 	assertCard(run("POST", "check", "", 200), "flow-97", "flow-97", true, false)
 	Build = "dev"
-	assertCard(run("GET", "version", "", 200), "dev", "flow-97", false, false)
+	assertCard(run("GET", "version", "", 200), "dev", "", false, false)
+	if statusBody := run("GET", "upgrade/status", "", 200); !strings.Contains(statusBody, `"can_trigger":false`) || strings.Contains(statusBody, "flow-97") {
+		t.Fatal(statusBody)
+	}
+	run("POST", "check", "", 409)
 	run("POST", "upgrade", `{"target_version":"flow-97"}`, 409)
+	if _, err := os.Stat(requestPath); !os.IsNotExist(err) {
+		t.Fatal("development build queued an update")
+	}
 	Build = "97"
 	// The old release channel still uses flow-N paths and numeric triggers.
 	// Only the verified label appears in the UI and in links to release notes.
@@ -205,6 +215,15 @@ func TestSignedChannelLifecycle(t *testing.T) {
 	if !strings.Contains(info, "/releases/tag/v1.0.0") || !strings.Contains(info, "axottle@1.0.0") {
 		t.Fatal(info)
 	}
+	// A valid signature from a different release stream is insufficient.
+	raw, _ = json.Marshal(releaseManifest{Repository: "looksmm/axottle", Base: "v2.0.5", Sequence: 140, Version: "1.0.1"})
+	hash = sha256.Sum256(raw)
+	sig, err = rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, hash[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks.when = time.Time{}
+	run("POST", "check", "", 422)
 	stamp("1.0.1")
 	info = run("POST", "check", "", 200)
 	assertCard(info, "1.0.0", "1.0.1", true, true)

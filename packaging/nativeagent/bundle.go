@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/looksmm/AxottleV2/internal/releasechannel"
 	"github.com/looksmm/AxottleV2/packaging/fork"
 )
 
@@ -71,7 +72,7 @@ func download(ctx context.Context, path string, limit int64) ([]byte, error) {
 		return http.ErrUseLastResponse
 	}}
 	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/looksmm/axottle/releases/download/"+path, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, releasechannel.URL+"/releases/download/"+path, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -130,7 +131,7 @@ func buildArchive(ctx context.Context, build, revision, arch, public, script str
 		Sequence           int
 		Agent              map[string]string `json:"native_agent"`
 	}
-	if !signed(public, raw, sig) || json.Unmarshal(raw, &m) != nil || m.Repository != "looksmm/axottle" || strconv.Itoa(m.Sequence) != build || m.Commit != revision || m.Agent["version"] != "looksmm-"+revision[:12] {
+	if !signed(public, raw, sig) || json.Unmarshal(raw, &m) != nil || m.Repository != releasechannel.Repository || strconv.Itoa(m.Sequence) != build || m.Commit != revision || m.Agent["version"] != "looksmm-"+revision[:12] {
 		return nil, errors.New("Core отклонил подпись или версию манифеста агента. Установка остановлена.")
 	}
 	for _, file := range []struct {

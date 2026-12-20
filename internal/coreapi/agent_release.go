@@ -1,6 +1,7 @@
 package coreapi
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -16,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/looksmm/AxottleV2/packaging/fork"
 )
@@ -24,34 +26,26 @@ var sourceLabel = regexp.MustCompile("^source-[0-9a-f]{12}$")
 
 type agentRelease struct {
 	version string
-	dir     string
-	files   map[string]bool
-}
-
-func openReleaseFile(path string, limit int64) (*os.File, os.FileInfo, error) {
-	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit {
-		file.Close()
-		return nil, nil, errors.New("invalid agent release file")
-	}
-	return file, info, nil
+	// Serve exactly the verified bytes, even if a deployment replaces the
+	// directory while this process is running. At most two binaries are kept.
+	files map[string][]byte
 }
 
 func readReleaseFile(path string, limit int64) ([]byte, error) {
-	f, _, err := openReleaseFile(path, limit)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if int64(len(data)) > limit {
-		return nil, errors.New("oversized agent release file")
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > limit {
+		return nil, errors.New("invalid agent release file")
 	}
-	return data, err
+	data := make([]byte, info.Size())
+	if _, err := io.ReadFull(file, data); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 func loadAgentRelease(dir, label, publicKey string) (*agentRelease, error) {
@@ -82,7 +76,7 @@ func loadAgentRelease(dir, label, publicKey string) (*agentRelease, error) {
 	if !ok || rsa.VerifyPKCS1v15(key, crypto.SHA256, sum[:], sig) != nil {
 		return nil, errors.New("invalid agent release signature")
 	}
-	release := &agentRelease{version: label, dir: dir, files: map[string]bool{"SHA256SUMS": true, "SHA256SUMS.sig": true}}
+	release := &agentRelease{version: label, files: map[string][]byte{"SHA256SUMS": manifest, "SHA256SUMS.sig": sig}}
 	for _, arch := range []string{"amd64", "arm64"} {
 		name := "axottle-" + label + "-agent-linux-" + arch
 		checksum := ""
@@ -98,20 +92,18 @@ func loadAgentRelease(dir, label, publicKey string) (*agentRelease, error) {
 		if checksum == "" {
 			continue
 		}
-		f, _, err := openReleaseFile(filepath.Join(dir, name), 64<<20)
+		data, err := readReleaseFile(filepath.Join(dir, name), 64<<20)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		h := sha256.New()
-		n, err := io.Copy(h, io.LimitReader(f, (64<<20)+1))
-		f.Close()
-		if err != nil || n < 1 || n > 64<<20 || hex.EncodeToString(h.Sum(nil)) != checksum {
+		digest := sha256.Sum256(data)
+		if hex.EncodeToString(digest[:]) != checksum {
 			return nil, fmt.Errorf("agent checksum mismatch for %s", arch)
 		}
-		release.files[name] = true
+		release.files[name] = data
 	}
 	if len(release.files) == 2 {
 		return nil, nil
@@ -120,7 +112,7 @@ func loadAgentRelease(dir, label, publicKey string) (*agentRelease, error) {
 }
 
 func (s *Server) availableAgent(arch string) string {
-	if s.agentRelease != nil && s.agentRelease.files["axottle-"+s.agentRelease.version+"-agent-linux-"+arch] {
+	if s.agentRelease != nil && s.agentRelease.files["axottle-"+s.agentRelease.version+"-agent-linux-"+arch] != nil {
 		return s.agentRelease.version
 	}
 	return ""
@@ -128,18 +120,17 @@ func (s *Server) availableAgent(arch string) string {
 
 func (s *Server) agentAsset(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("asset")
-	if s.agentRelease == nil || r.PathValue("version") != s.agentRelease.version || !s.agentRelease.files[name] {
+	if s.agentRelease == nil || r.PathValue("version") != s.agentRelease.version {
 		http.NotFound(w, r)
 		return
 	}
-	f, info, err := openReleaseFile(filepath.Join(s.agentRelease.dir, name), 64<<20)
-	if err != nil {
+	data := s.agentRelease.files[name]
+	if data == nil {
 		http.NotFound(w, r)
 		return
 	}
-	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeContent(w, r, name, info.ModTime(), f)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 }
 
 func agentReleaseAt(dataDir, label string) (*agentRelease, error) {

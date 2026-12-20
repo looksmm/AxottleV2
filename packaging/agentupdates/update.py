@@ -16,7 +16,7 @@ from urllib.request import build_opener, HTTPRedirectHandler, Request
 STATE = Path('/var/lib/axottle-agent')
 MANAGER_VERSION = '2026.12.15'
 RUNTIME = 'looksmm'
-FORK_RELEASES = 'https://github.com/looksmm/axottle/releases/download/'
+FORK_RELEASES = 'https://github.com/looksmm/AxottleV2/releases/download/'
 GITHUB = {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 ARCH = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
 

@@ -266,7 +266,7 @@ function sourceInstallControl(box,node,live){
 }
 function opsAgentPanel(box,node) {
   const path='flow-tools/agent-policy/'+encodeURIComponent(node),live=opsScope(box);
-  const title=element('strong','Обновление агента · looksmm/axottle');
+  const title=element('strong','Обновление агента · looksmm/AxottleV2');
   const body=element('div','','grid gap-2');body.setAttribute('role','status');
   box.append(title);
   sourceInstallControl(box,node,live);box.append(body);
@@ -300,7 +300,7 @@ function opsAgentPanel(box,node) {
         if(p.source_target===p.source_available&&p.helper_state!=='restored')opsText(body,'Обновление Agent заказано. Ожидаем подтверждение версии от ноды.');
         else opsButton(actions,p.helper_state==='restored'?'Повторить обновление после отката':'Обновить Agent looksmm',async()=>{await opsWrite(path,'PUT',{agent:p.agent,source_target:p.source_available});if(live())await show();});
       }
-      opsLink(actions,'Релиз на GitHub','https://github.com/looksmm/axottle/releases/tag/'+pkg.tag);
+      opsLink(actions,'Релиз на GitHub','https://github.com/looksmm/AxottleV2/releases/tag/'+pkg.tag);
       const decision=fleetDecision(p),pending=decision.pending;
       if(pending)opsText(body,decision.label);
       if(own&&(!installed||p.warp_hook===false||p.region_check===false||(newer&&p.source_available===p.runtime_version))){
@@ -393,7 +393,7 @@ function openFleetPackages(trigger,openNative){
   const live=()=>box.open && project()===workspace && location.pathname.replace(/\/$/,'')==='/new/nodes';
   const content=element('div','','p-4 grid gap-2'),list=element('div','','grid gap-2'),bar=opsActions(content);
   box.append(content);content.append(list);
-  const title=element('strong','Пакет диагностики · looksmm/axottle');content.prepend(title);
+  const title=element('strong','Пакет диагностики · looksmm/AxottleV2');content.prepend(title);
   const footer=opsActions(content);
   opsButton(footer,'Базовый Axottle Agent…',()=>{box.close();openNative();});
   const update=flowButton('Обновить выбранные'),refresh=flowButton('Проверить версии','ghost');bar.append(update,refresh);

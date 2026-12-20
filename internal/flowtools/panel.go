@@ -21,16 +21,18 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/version"
+	"github.com/looksmm/AxottleV2/internal/releasechannel"
 )
 
-const Repository = "looksmm/axottle"
-const repositoryURL = "https://github.com/" + Repository
+const Repository = releasechannel.Repository
+const repositoryURL = releasechannel.URL
+const devUpdateReason = "Автоматические обновления отключены для сборки AxottleV2 dev."
 
-var statePath = "/var/lib/axottle-fork/status.json"
-var requestPath = "/run/axottle-fork/request"
+var statePath = "/var/lib/axottlev2/status.json"
+var requestPath = "/run/axottlev2/request"
 
 var releaseChannelURL = repositoryURL
-var releaseKeyPath = "/usr/local/lib/axottle-fork/release.pub"
+var releaseKeyPath = "/usr/local/lib/axottlev2/release.pub"
 var errInvalidManifest = errors.New("release manifest verification failed")
 
 type channelState struct {
@@ -103,6 +105,10 @@ func versionInfo(s channelState) map[string]any {
 	info := map[string]any{
 		"build":   map[string]string{"release": "axottle@" + currentVersion, "commit": version.Commit, "dist": runtime.GOOS + "-" + runtime.GOARCH},
 		"current": current,
+	}
+	if !stamped {
+		current["blocked_reason"] = devUpdateReason
+		return info
 	}
 	if s.Latest == 0 {
 		current["blocked_reason"] = "Состояние канала обновлений недоступно."
@@ -303,15 +309,28 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 		return true
 	}
 	if strings.HasSuffix(r.URL.Path, "/update-config") {
-		config := map[string]any{"mode": "github", "github_owner": "looksmm", "github_repo": "axottle", "github_asset_prefix": "", "channel": "stable", "poll_minutes": 15}
+		config := map[string]any{"mode": "github", "github_owner": releasechannel.Owner, "github_repo": releasechannel.Name, "github_asset_prefix": "", "channel": "stable", "poll_minutes": 15}
 		if r.Method == "PUT" {
 			var v struct{ Channel string }
 			if !readOnlyJSON(r, w, &v) || v.Channel != "stable" {
-				response(w, 400, map[string]string{"error": "Канал закреплён за looksmm/axottle."})
+				response(w, 400, map[string]string{"error": "Канал закреплён за " + Repository + "."})
 				return true
 			}
 		}
 		response(w, 200, map[string]any{"config": config, "source_unpinned": false, "has_token": false, "beta_available": false})
+		return true
+	}
+	// A source build must never read a previous installation's release state,
+	// check a remote channel or enqueue an update on the host.
+	if installedBuild() <= 0 {
+		switch r.URL.Path {
+		case "/api/v1/panel/version":
+			response(w, http.StatusOK, versionInfo(channelState{}))
+		case "/api/v1/panel/upgrade/status":
+			response(w, http.StatusOK, map[string]any{"status": "unavailable", "phase": "", "can_trigger": false, "blocked_reason": devUpdateReason})
+		default:
+			response(w, http.StatusConflict, map[string]string{"code": "development_build", "error": devUpdateReason})
+		}
 		return true
 	}
 	s, err := diskState()

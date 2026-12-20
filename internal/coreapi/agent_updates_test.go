@@ -1,6 +1,7 @@
 package coreapi
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -62,6 +63,25 @@ func TestSignedAgentCatalog(t *testing.T) {
 	if _, err := loadAgentRelease(dir, label, public); err == nil {
 		t.Fatal("accepted changed signature input")
 	}
+	// A running server serves one coherent, verified snapshot. Replacing
+	// the release on disk must not alter any of its downloads.
+	for file, original := range map[string][]byte{name: data, "SHA256SUMS": manifest, "SHA256SUMS.sig": sig} {
+		put(file, []byte("replacement"))
+		req := httptest.NewRequest("GET", "/", nil)
+		req.SetPathValue("asset", file)
+		req.SetPathValue("version", label)
+		w := httptest.NewRecorder()
+		s.agentAsset(w, req)
+		if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), original) {
+			t.Fatalf("verified %s changed on download", file)
+		}
+		req.Header.Set("Range", "bytes=0-2")
+		w = httptest.NewRecorder()
+		s.agentAsset(w, req)
+		if w.Code != 206 || !bytes.Equal(w.Body.Bytes(), original[:3]) {
+			t.Fatalf("incorrect range of verified %s", file)
+		}
+	}
 }
 
 func TestNodeAgentUpdateLifecycleDB(t *testing.T) {
@@ -87,7 +107,7 @@ func TestNodeAgentUpdateLifecycleDB(t *testing.T) {
 	}
 	const from = "source-000000000001"
 	const to = "source-000000000002"
-	s.agentRelease = &agentRelease{version: to, files: map[string]bool{"axottle-" + to + "-agent-linux-arm64": true}}
+	s.agentRelease = &agentRelease{version: to, files: map[string][]byte{"axottle-" + to + "-agent-linux-arm64": []byte("agent")}}
 	key := "agent_" + strings.Repeat("x", 52)
 	key2 := "agent_" + strings.Repeat("y", 52)
 	for id, k := range map[string]string{"n": key, "other": key2} {

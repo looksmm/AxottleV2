@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/looksmm/AxottleV2/internal/releasechannel"
 	"github.com/looksmm/AxottleV2/packaging/fork"
 )
 
@@ -15,18 +16,32 @@ var template string
 var sequence = regexp.MustCompile("^[1-9][0-9]{0,5}$")
 var commit = regexp.MustCompile("^[0-9a-f]{40}$")
 
+// Pinned requires both a release sequence and a full revision. The bundle
+// verifier separately checks the signature, repository and file digests.
+func Pinned(build, revision string) bool {
+	return sequence.MatchString(build) && commit.MatchString(revision)
+}
+
+func render(build, revision string) string {
+	return strings.NewReplacer(
+		"@SEQUENCE@", build, "@REVISION@", revision,
+		"@REPOSITORY@", releasechannel.Repository,
+		"@PUBLIC_KEY@", strings.TrimSpace(fork.PublicKey),
+	).Replace(template)
+}
+
 // Script returns the same pinned installer for HTTP enrollment and SSH setup.
 func Script(build, revision string) string {
-	if !sequence.MatchString(build) || !commit.MatchString(revision) {
+	if !Pinned(build, revision) {
 		return ""
 	}
-	return strings.NewReplacer("@SEQUENCE@", build, "@REVISION@", revision, "@PUBLIC_KEY@", strings.TrimSpace(fork.PublicKey)).Replace(template)
+	return render(build, revision)
 }
 
 // UpdateDriver is shipped inside signed node tools. It has no enrollment
 // target and cannot be used to replace the registration on an existing node.
 func UpdateDriver() string {
-	return strings.NewReplacer("@SEQUENCE@", "0", "@REVISION@", "", "@PUBLIC_KEY@", strings.TrimSpace(fork.PublicKey)).Replace(template)
+	return render("0", "")
 }
 
 func Serve(w http.ResponseWriter, r *http.Request, build, revision string) {
@@ -35,12 +50,12 @@ func Serve(w http.ResponseWriter, r *http.Request, build, revision string) {
 		w.WriteHeader(405)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	script := Script(build, revision)
 	if script == "" {
 		http.Error(w, "A signed panel release is required", 503)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.Method == "GET" {

@@ -403,17 +403,28 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		nativeagent.Serve(w, r, build, commit)
 		return
 	}
-	if r.Method == http.MethodGet && (r.URL.Path == "/install/axottle-agent-linux-amd64" || r.URL.Path == "/install/axottle-agent-linux-arm64") {
-		arch := strings.TrimPrefix(r.URL.Path, "/install/axottle-agent-linux-")
-		target := "https://github.com/looksmm/axottle/releases/latest/download/looksmm-agent-linux-" + arch
-		if build, _ := flowtools.AgentBuild(); build != "" && build != "dev" {
-			target = "https://github.com/looksmm/axottle/releases/download/flow-" + build + "/looksmm-agent-linux-" + arch
+	switch r.URL.Path {
+	case "/install/axottle-agent-linux-amd64", "/install/axottle-agent-linux-arm64", "/install/axottle-agent-schedule.sh":
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
 		}
-		http.Redirect(w, r, target, http.StatusFound)
-		return
-	}
-	if r.URL.Path == "/install/axottle-agent-schedule.sh" {
-		agentupdates.Serve(w, r)
+		build, revision := flowtools.AgentBuild()
+		if !nativeagent.Pinned(build, revision) || s.agentReleases == nil {
+			http.Error(w, "A paired AxottleV2 agent release is required", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == "/install/axottle-agent-schedule.sh" {
+			agentupdates.Serve(w, r)
+			return
+		}
+		// The relative URL goes through our signed bundle verifier. Never
+		// forward an unversioned download to another repository's latest tag.
+		arch := strings.TrimPrefix(r.URL.Path, "/install/axottle-agent-linux-")
+		target := nativeagent.ReleasePath + "flow-" + build + "/" + arch + "/looksmm-agent-linux-" + arch
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 		return
 	}
 	switch r.URL.Path {

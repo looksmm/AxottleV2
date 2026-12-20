@@ -15,6 +15,11 @@ func TestUpdateDriverMirror(t *testing.T) {
 		t.Fatal("unbound signer")
 	}
 	for _, script := range []string{driver, Script("158", strings.Repeat("a", 40))} {
+		if !strings.Contains(script, "repo=https://github.com/looksmm/AxottleV2/releases") ||
+			!strings.Contains(script, "m['repository']!='looksmm/AxottleV2'") ||
+			strings.Contains(script, "@REPOSITORY@") || strings.Contains(script, "looksmm/axottle") {
+			t.Fatal("wrong repository for the signed agent")
+		}
 		cmd := exec.Command("bash", "-n")
 		cmd.Stdin = strings.NewReader(script)
 		if err := cmd.Run(); err != nil {
@@ -39,14 +44,14 @@ func TestUpdateDriverMirror(t *testing.T) {
 mode=--update
 bundle=''
 tag_request=flow-158
-repo=https://github.com/looksmm/axottle/releases
+repo=https://github.com/looksmm/AxottleV2/releases
 arch=amd64
 cfg=$1
 network=$2
 curl(){
  case "${!#}" in
  https://example.test/install/agent-releases/flow-158/amd64/fork-manifest.json) printf M; test "$network" = online ;;
- https://github.com/looksmm/axottle/releases/download/flow-158/fork-manifest.json) printf G ;;
+ https://github.com/looksmm/AxottleV2/releases/download/flow-158/fork-manifest.json) printf G ;;
  *) exit 88 ;;
  esac
 }
