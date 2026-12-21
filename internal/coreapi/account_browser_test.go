@@ -65,6 +65,14 @@ func TestAccountBrowserDB(t *testing.T) {
 		t.Fatalf("browser failed %v\n%s", err, strings.ReplaceAll(string(out), token, "[bootstrap]"))
 	}
 	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM audit_log
+		WHERE action='settings.updated' AND resource_id='general' AND actor_id='owner' AND status='ok'`).Scan(&count); err != nil || count != 2 {
+		t.Fatal("expected exactly two committed settings changes across both windows", count, err)
+	}
+	var panelName string
+	if err := db.QueryRow(`SELECT value_json #>> '{}' FROM system_settings WHERE key='panel.name'`).Scan(&panelName); err != nil || panelName != "Имя из первого окна" {
+		t.Fatal("conflicting preference overwrote the committed value", panelName, err)
+	}
 	if err := db.QueryRow(`SELECT count(*) FROM audit_log a JOIN projects p ON p.id=a.resource_id
 		WHERE p.name='Северная Европа' AND a.resource_type='project'
 		AND a.metadata_json->>'project_id'=p.id AND a.status='ok'

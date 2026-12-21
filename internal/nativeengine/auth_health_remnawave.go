@@ -125,7 +125,7 @@ func (a *APIPlane) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{"settings": values})
+	writeJSON(w, http.StatusOK, map[string]any{"settings": values, "can_manage": op.Can("settings.manage")})
 }
 
 func (a *APIPlane) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +142,17 @@ func (a *APIPlane) handleUpdateSettings(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid settings payload"})
 		return
 	}
-	if err := coredata.SavePreferences(r.Context(), a.db, req, op.Username); err != nil {
+	if err := coredata.SavePreferencesAuthorized(r.Context(), a.db, req, func(tx *sql.Tx) (string, bool) {
+		current, _, ok := a.authenticateOperator(r, tx)
+		if !ok || current.ID != op.ID || !current.Can("settings.manage") || !current.Can("settings.view") {
+			return "", false
+		}
+		return current.Username, true
+	}); err != nil {
+		if errors.Is(err, coredata.ErrPreferenceDenied) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "settings permission required"})
+			return
+		}
 		code := http.StatusInternalServerError
 		message := "settings update failed"
 		if errors.Is(err, coredata.ErrPreferenceChanged) {

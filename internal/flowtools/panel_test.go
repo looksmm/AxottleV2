@@ -167,6 +167,27 @@ func TestSignedChannelLifecycle(t *testing.T) {
 	if statusBody := run("GET", "upgrade/status", "", 200); !strings.Contains(statusBody, "running") || !strings.Contains(statusBody, "flow-97") {
 		t.Fatalf("missing progress/target in upgrade/status: %s", statusBody)
 	}
+	// A repeated request for the same target is idempotent. A different
+	// build already waiting for systemd must never receive a false 202.
+	run("POST", "upgrade", `{"target_version":"flow-97"}`, 202)
+	if err := os.WriteFile(requestPath, []byte("98"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("POST", "upgrade", `{"target_version":"flow-97"}`, 409)
+	status := run("GET", "upgrade/status", "", 200)
+	if !strings.Contains(status, `"target_version":"flow-98"`) || !strings.Contains(status, `"phase":"queued"`) || !strings.Contains(status, `"can_trigger":false`) {
+		t.Fatalf("unexpected queue state: %s", status)
+	}
+	if b, err := os.ReadFile(requestPath); err != nil || string(b) != "98" {
+		t.Fatal("pending request changed", err)
+	}
+	if err := os.WriteFile(requestPath, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("POST", "upgrade", `{"target_version":"flow-97"}`, 409)
+	if status := run("GET", "upgrade/status", "", 200); !strings.Contains(status, `"code":"queue_unavailable"`) || !strings.Contains(status, `"can_trigger":false`) {
+		t.Fatalf("invalid queue treated as ready: %s", status)
+	}
 	os.Remove(requestPath)
 	// Empty JSON body defaults to the verified latest build.
 	run("POST", "upgrade", `{}`, 202)

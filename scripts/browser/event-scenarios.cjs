@@ -41,7 +41,11 @@ function eventScenarios(page, fixtures) {
     fixtures[path + 'policy'] = { revision: 'r1', can_manage: true, mode: 'report_only',
       monitor: { enabled: true, detector_interval_sec: 60, connections_enabled: true, peak_mbps: 200,
         sustained_mbps: 100, connection_count: 50000, unique_ports: 500, udp_dest_fanout: 1000, smtp_count: 50 } };
-    fixtures[path + 'runtime'] = { at, now: at, revision: 'r1', nodes: [
+    // Historical events keep their original timestamps. A fresh runtime sample
+    // belongs to this scenario, which can start minutes after the suite loads.
+    const sample = new Date().toISOString();
+    overview.now = sample;
+    fixtures[path + 'runtime'] = { at: sample, now: sample, revision: 'r1', nodes: [
       { id: 'edge', project: 'p', name: 'Edge-NL', online: true, rates: true, window: true,
         peak_mbps: 245, mean_mbps: 45, snapshot: 'ok',
         counts: { tcp_udp_count: 200, udp_dest_fanout: 42, smtp_count: 3, unique_ports: 21 } },
@@ -138,7 +142,7 @@ function eventScenarios(page, fixtures) {
       await navigate();
       await root.locator('[data-coverage=stale]').waitFor();
       assert.equal(await root.locator('.if-node').count(), 0);
-      runtime.at = at;
+      runtime.at = runtime.now;
     }
   }
 

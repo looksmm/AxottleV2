@@ -13,7 +13,8 @@ const assert = require('node:assert/strict');
   let phase = 'bootstrap';
   try {
     async function openPage() {
-      const page = await browser.newPage({ locale: 'ru-RU', ignoreHTTPSErrors: true });
+      const context = await browser.newContext({ locale: 'ru-RU', ignoreHTTPSErrors: true });
+      const page = await context.newPage();
       page.setDefaultTimeout(7500);
       page.on('pageerror', e => errors.push(e.name));
       page.on('response', r => {
@@ -240,6 +241,26 @@ const assert = require('node:assert/strict');
     await owner.reload();
     await locate('[data-general-panel][data-state=ready]').waitFor();
     assert.equal(await locate('#panel-name').inputValue(), 'Рабочая панель');
+    phase = 'concurrent changes to panel defaults';
+    const another = await owner.context().newPage();
+    another.setDefaultTimeout(7500);
+    await another.route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
+    await another.goto(base + '/new/settings?tab=general');
+    await another.locator('[data-general-panel][data-state=ready]').waitFor();
+    await another.locator('#panel-name').fill('Локальный черновик');
+    await locate('#panel-name').fill('Имя из первого окна');
+    await locate('[data-general-panel] button[type=submit]').click();
+    await locate('[data-general-panel][data-state=saved]').waitFor();
+    const stale = another.waitForResponse(r => r.url().endsWith('/api/v1/settings/general') && r.request().method() === 'PATCH');
+    await another.locator('[data-general-panel] button[type=submit]').click();
+    assert.equal((await stale).status(), 409);
+    const diff = another.locator('[data-conflict="panel.name"]');
+    await diff.waitFor();
+    assert.deepEqual(await diff.locator('dd').allTextContents(), ['Имя из первого окна', 'Локальный черновик']);
+    await diff.getByRole('button', { name: 'Принять с сервера' }).click();
+    assert.equal(await another.locator('#panel-name').inputValue(), 'Имя из первого окна');
+    assert(await another.locator('[data-general-panel] button[type=submit]').isDisabled());
+    await another.close();
     phase = 'sign-in';
     await go('settings?tab=auth');
     await locate('[data-provider-login=off] #signin-client').waitFor();

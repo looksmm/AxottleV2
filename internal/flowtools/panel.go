@@ -34,6 +34,7 @@ var requestPath = "/run/axottlev2/request"
 var releaseChannelURL = repositoryURL
 var releaseKeyPath = "/usr/local/lib/axottlev2/release.pub"
 var errInvalidManifest = errors.New("release manifest verification failed")
+var errPendingUpdate = errors.New("a different release is already queued")
 
 type channelState struct {
 	Version string    `json:"version,omitempty"`
@@ -247,6 +248,31 @@ func readOnlyJSON(r *http.Request, w http.ResponseWriter, v any) bool {
 	return d.Decode(v) == nil && d.Decode(&struct{}{}) == io.EOF
 }
 
+// The channel can advance while systemd is still waiting for a previous
+// request. Only the numeric value in that request identifies the queued build.
+func pendingBuild() (int, error) {
+	info, err := os.Lstat(requestPath)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 16 {
+		return 0, errPendingUpdate
+	}
+	data, err := os.ReadFile(requestPath)
+	if err != nil {
+		return 0, err
+	}
+	text := strings.TrimSpace(string(data))
+	n, err := strconv.Atoi(text)
+	if err != nil || n < 1 || n > 999999 || strconv.Itoa(n) != text {
+		return 0, errPendingUpdate
+	}
+	return n, nil
+}
+
 // Publish the target atomically before systemd observes the request path.
 func queueUpdate(target int) error {
 	f, err := os.CreateTemp(filepath.Dir(requestPath), ".request-")
@@ -264,22 +290,39 @@ func queueUpdate(target int) error {
 	}
 	err = os.Link(f.Name(), requestPath)
 	if os.IsExist(err) {
+		queued, readErr := pendingBuild()
+		if readErr != nil {
+			return readErr
+		}
+		if queued != target {
+			return errPendingUpdate
+		}
 		return nil
 	}
 	return err
 }
 func nativeStatus(s channelState) map[string]any {
 	status, phase := "", ""
-	_, pending := os.Stat(requestPath)
+	target := s.label()
+	pending, err := pendingBuild()
+	if err != nil {
+		return map[string]any{"status": "unavailable", "can_trigger": false, "code": "queue_unavailable",
+			"blocked_reason": "Не удалось определить версию в очереди обновлений."}
+	}
 	switch {
-	case s.Status == "updating" || pending == nil:
+	case pending > 0:
+		status, phase = "running", "queued"
+		if pending != s.Latest {
+			target = tag(pending)
+		}
+	case s.Status == "updating":
 		status, phase = "running", "running"
 	case s.Status == "rolled_back" || s.Status == "failed":
 		status, phase = "failed", "failed"
 	case s.Status == "current" && s.Latest == installedBuild():
 		status, phase = "succeeded", "done"
 	}
-	return map[string]any{"status": status, "phase": phase, "can_trigger": status != "running", "target_version": s.label(), "updated_at": s.Checked}
+	return map[string]any{"status": status, "phase": phase, "can_trigger": status == "" && s.Status == "available" && s.Latest > installedBuild(), "target_version": target, "updated_at": s.Checked}
 }
 func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 	var method string
@@ -368,7 +411,10 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 			return true
 		}
 		target := s.label()
-		if queueUpdate(s.Latest) != nil {
+		if err := queueUpdate(s.Latest); errors.Is(err, errPendingUpdate) {
+			response(w, http.StatusConflict, map[string]string{"code": "queue_changed", "error": "Состояние очереди изменилось. Обновите сведения об установке."})
+			return true
+		} else if err != nil {
 			w.WriteHeader(503)
 			return true
 		}

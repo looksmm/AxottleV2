@@ -12,6 +12,7 @@ const { availabilityScenarios } = require('./availability-scenarios.cjs');
 const { eventScenarios } = require('./event-scenarios.cjs');
 const { securityScenarios } = require('./security-scenarios.cjs');
 const { infrastructureScenarios } = require('./infrastructure-scenarios.cjs');
+const { settingsWorkflows } = require('./settings-workflows.cjs');
 const { managementScenarios } = require('./management-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
 const base = process.argv[2];
@@ -754,11 +755,12 @@ const fixtures = {
               can_apply: true,
             },
           };
-          fixtures['/api/v1/panel/upgrade/status'] = { can_trigger: true, status: '' };
+          fixtures['/api/v1/panel/upgrade/status'] = { can_trigger: true, status: '', target_version: '1.1.0' };
           await navigate();
           await page.getByText('Доступно обновление').waitFor();
           await capture('updates-ready');
           await btn('Установить').click();
+          await page.locator('[data-upgrade-confirm="1.1.0"]').getByRole('button', { name: 'Отмена' }).click();
           assert(!writes.length, 'dismissed confirmation sent an upgrade request');
         } else if (route === 'new/nodes') {
           await btn('Установить по SSH').click();
@@ -1106,6 +1108,10 @@ const fixtures = {
       availability.prepare();
       eventChecks.prepare();
       await managementScenarios(page, fixtures, navigate, base, capture);
+      accountChecks.prepare();
+      availability.prepare();
+      monitoringSettings.prepare();
+      await settingsWorkflows(page, fixtures, navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;

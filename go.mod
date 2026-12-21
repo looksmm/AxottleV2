@@ -6,9 +6,9 @@ require (
 	filippo.io/age v1.3.2
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/looksmm/AxottleV2-agent v0.0.0-20261220224805-bfad3a302c2c
-	github.com/looksmm/AxottleV2-engine v0.0.0-20261221033308-f6beda650c94
+	github.com/looksmm/AxottleV2-engine v0.0.0-20261221043031-0c46588dd8d7
 	github.com/looksmm/AxottleV2-sdk v0.0.0-20261220083818-2ef7ade0b9ec
-	github.com/looksmm/AxottleV2-web v0.0.0-20261221040633-8280a5262c76
+	github.com/looksmm/AxottleV2-web v0.0.0-20261221043038-922f4c1f5ca4
 	github.com/quic-go/quic-go v0.66.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/net v0.60.0

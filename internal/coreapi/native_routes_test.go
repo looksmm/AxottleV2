@@ -879,6 +879,9 @@ func TestGeneralSettingsConflictAndAuditDB(t *testing.T) {
 				t.Fatalf("settings %d expected %d %s", r.Code, status, r.Body)
 			}
 		}
+		save(`{"settings":{"panel.timezone":""}}`, 400)
+		save(`{"settings":{"panel.timezone":"Local"}}`, 400)
+		save(`{"settings":{"panel.name":"Two\nLines"}}`, 400)
 		save(`{"settings":{"panel.name":"One"},"expected":{"panel.name":"AxottleV2"}}`, 200)
 		if count() != n+1 {
 			t.Fatal("missing or duplicate audit event")

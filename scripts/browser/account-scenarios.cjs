@@ -35,11 +35,30 @@ function accountScenarios(page, fixtures, op) {
   const locate = selector => page.locator(selector);
 
   async function checkLayout(label, width) {
+    // Let ResizeObserver reveal the selected tab after a locale or width change.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const problems = await page.evaluate(() => {
       const bad = [];
       const targets = [];
       const root = document.querySelector('[role=dialog]') || document.querySelector('main') || document.body;
+      const scrollable = new Set();
+      for (const strip of root.querySelectorAll('.sc-tabs')) {
+        if (!strip.clientWidth || strip.scrollWidth <= strip.clientWidth) continue;
+        const bounds = strip.getBoundingClientRect();
+        if (bounds.left < -1 || bounds.right > innerWidth + 1 ||
+            !['auto', 'scroll'].includes(getComputedStyle(strip).overflowX)) bad.push('tab strip outside');
+        for (const tab of strip.querySelectorAll('[role=tab]')) {
+          const r = tab.getBoundingClientRect();
+          const start = r.left - bounds.left + strip.scrollLeft;
+          if (start < -1 || start + r.width > strip.scrollWidth + 1 || r.width > strip.clientWidth ||
+              tab.scrollWidth > tab.clientWidth + 2) bad.push(tab.innerText + ' unreachable');
+          if (tab.getAttribute('aria-selected') === 'true' &&
+              (r.left < bounds.left - 1 || r.right > bounds.right + 1)) bad.push(tab.innerText + ' selection clipped');
+          scrollable.add(tab);
+        }
+      }
       for (const el of root.querySelectorAll('button,a,input,h3,code,[data-account-id],form')) {
+        if (scrollable.has(el)) continue;
         const rect = el.getBoundingClientRect();
         if (!rect.width || !rect.height || rect.x > innerWidth || rect.right <= 0 ||
             el.closest('[aria-hidden=true]')) continue;
