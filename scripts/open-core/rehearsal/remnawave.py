@@ -66,7 +66,7 @@ def exercise(root, db, live):
     connections = "/api/v1/remnawave/connections"
     with proxy(root):
         token = create_fixture(root)
-        print("Created isolated Remnawave account, squad and temporary API key", flush=True)
+        print("Created isolated Remnawave account, squad, node record and temporary API key", flush=True)
         conn, _ = lab.request(connections, {"name": "Remnawave", "api_url": BASE, "api_token": token}, headers)
         require(conn["status"] == "pending" and token not in json.dumps(conn), "unexpected saved connection")
         route = connections + "/" + conn["id"]
@@ -74,7 +74,13 @@ def exercise(root, db, live):
         require(checked.get("ok") is True, "saved API key check failed")
         first, _ = lab.request(route + "/sync", {}, headers, timeout=40)
         require(first.get("snapshot_saved") is True and first["squads_count"] >= 1 and
-                first["nodes_count"] == 0 and first["synced_at"], "incomplete initial sync")
+                first["nodes_count"] == 1 and first["synced_at"], "incomplete initial sync")
+        query = """SELECT row_to_json(n) FROM remnawave_nodes_snapshot n"""
+        snapshot = lab.sql(db, query)
+        node = json.loads(snapshot)
+        require(node["connection_id"] == conn["id"] and node["name"] == "AxottleLabNode" and
+                node["remnawave_node_id"] == node["raw_json"]["uuid"] and
+                node["raw_json"]["countryCode"] == "NL", "wrong node in saved snapshot")
         squads, _ = lab.request("/api/v1/remnawave/internal-squads?connection_id=" + conn["id"], headers=headers)
         require("AxottleLab" in json.dumps(squads) and token not in json.dumps(squads), "test squad unavailable")
         print("Core confirmed the saved key and synchronized nodes, profiles and squads", flush=True)
@@ -82,11 +88,15 @@ def exercise(root, db, live):
     require(failed["ok"] is False and failed["snapshot_saved"] is False and
             failed["synced_at"] == first["synced_at"] and len(failed["failed_resources"]) == 3,
             "proxy outage overwrote the last good sync")
+    require(lab.sql(db, query) == snapshot, "node record changed during outage")
     with proxy(root):
         recovered, _ = lab.request(route + "/sync", {}, headers, timeout=40)
         require(recovered["ok"] is True and recovered["snapshot_saved"] is True and
-                recovered["squads_count"] == first["squads_count"] and
+                recovered["squads_count"] == first["squads_count"] and recovered["nodes_count"] == 1 and
                 lab.newer_observation(first["synced_at"], recovered["synced_at"]), "sync did not recover")
+        current = json.loads(lab.sql(db, query))
+        require(current["remnawave_node_id"] == node["remnawave_node_id"] and
+                current["updated_at"] != node["updated_at"], "node record did not refresh")
     print("Remnawave proxy outage preserved the last good sync. Recovery verified", flush=True)
 
 

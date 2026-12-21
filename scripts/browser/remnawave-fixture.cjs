@@ -26,11 +26,11 @@ async function createFixture() {
     await page.goto(origin + '/start');
     const token = await page.evaluate(
       async (password) => {
-        async function post(endpoint, data, session) {
+        async function request(endpoint, data, session) {
           const headers = { 'Content-Type': 'application/json', 'X-Remnawave-Client-Type': 'browser' };
           if (session) headers.Authorization = 'Bearer ' + session;
           const reply = await fetch('/api/' + endpoint, {
-            method: 'POST',
+            method: data === undefined ? 'GET' : 'POST',
             headers,
             body: JSON.stringify(data),
             redirect: 'error',
@@ -38,10 +38,26 @@ async function createFixture() {
           if (!reply.ok) throw new Error('Remnawave HTTP ' + reply.status + ' on ' + endpoint);
           return (await reply.json()).response;
         }
-        const { accessToken } = await post('auth/register', { username: 'axottle', password });
-        const squad = await post('internal-squads', { name: 'AxottleLab', inbounds: [] }, accessToken);
+        const { accessToken } = await request('auth/register', { username: 'axottle', password });
+        const squad = await request('internal-squads', { name: 'AxottleLab', inbounds: [] }, accessToken);
         if (squad.name !== 'AxottleLab') throw new Error('Missing test squad');
-        const key = await post('tokens', { name: 'AxottleLab', expiresInDays: 1 }, accessToken);
+        const { configProfiles } = await request('config-profiles', undefined, accessToken);
+        const profile = configProfiles[0];
+        await request(
+          'nodes',
+          {
+            name: 'AxottleLabNode',
+            address: '192.0.2.33',
+            port: 2222,
+            countryCode: 'NL',
+            configProfile: {
+              activeConfigProfileUuid: profile.uuid,
+              activeInbounds: profile.inbounds.map((item) => item.uuid),
+            },
+          },
+          accessToken,
+        );
+        const key = await request('tokens', { name: 'AxottleLab', expiresInDays: 1 }, accessToken);
         return key.token;
       },
       'Ax9' + randomBytes(24).toString('hex'),
