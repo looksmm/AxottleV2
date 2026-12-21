@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { checkActions } = require('./action-layout.cjs');
 
 async function franchiseScenarios(page, fixtures, navigate, base, capture, controlGap, unavailable) {
   const prefix = '/api/v1/franchises';
@@ -80,6 +81,7 @@ async function franchiseScenarios(page, fixtures, navigate, base, capture, contr
   await button('Добавить пакет').click();
   await enabled.uncheck();
   await cabinet.locator('[aria-invalid=true]').first().waitFor();
+  await checkActions(page, 'franchise-cabinet-invalid', '[data-customer-cabinet]');
   assert.equal(await packs.count(), initial + 1);
   await packs.last().click();
   assert.equal(await packs.count(), initial);
@@ -151,8 +153,8 @@ async function franchiseScenarios(page, fixtures, navigate, base, capture, contr
         const tag = key + '-' + theme + '-' + width;
         await checkLayout(section, tag);
         if ([1440, 390, 320].includes(width)) await capture(tag);
-        if (width === 320) {
-          if (key === 'design')
+        if (width === 320 || width === 768) {
+          if (width === 320 && key === 'design')
             await controlGap(
               section.locator(
                 '[aria-label="Увеличить · Главное меню"], [aria-label="Скачать · Главное меню"]',
@@ -251,6 +253,7 @@ async function checkDirectory(page, fixtures, navigate, hub, capture) {
 }
 
 async function checkLayout(section, label) {
+  await checkActions(section.page(), 'franchise-' + label, '[data-franchises]');
   const issues = await section.evaluate(async (root) => {
     await document.fonts.ready;
     await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -330,6 +333,7 @@ async function checkRecovery(page, fixtures, navigate, hub, capture, unavailable
     await inbox.locator('a[href="https://t.me/other_partner"]').waitFor();
     await inbox.getByRole('alert').waitFor();
     assert.equal(fixtures[root + '/payouts'].State, 'reserved');
+    await checkActions(page, 'franchise-payout-changed', '[data-franchises]');
     await capture('payout-changed');
     fixtures[root + '/payouts'] = saved;
     await button('Открыть').click();
@@ -353,6 +357,7 @@ async function checkRecovery(page, fixtures, navigate, hub, capture, unavailable
     assert.equal(writes[0].Revision, item.Revision);
     assert.equal(writes[0].Draft.Name, 'Новый черновик');
     assert.equal(await name.inputValue(), 'Новый черновик');
+    await checkActions(page, 'franchise-draft-changed', '[data-franchises]');
     await capture('draft-changed');
     const reload = async (accept) => {
       const handled = page.waitForEvent('dialog').then(async (d) => {

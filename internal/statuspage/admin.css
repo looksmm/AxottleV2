@@ -97,7 +97,7 @@ axottle-statuspage .sp-editor legend {
 }
 axottle-statuspage .sp-editor legend .sp-count { margin-inline-start: 6px; }
 axottle-statuspage .sp-editor .countries {
-  margin: 10px -4px -4px;
+  margin: 10px 0 -4px;
   padding: 5px;
   gap: 10px;
   scrollbar-width: thin;

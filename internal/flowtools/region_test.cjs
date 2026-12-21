@@ -1,7 +1,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
-const ctx=vm.createContext({Intl});
+const ctx=vm.createContext({flowText:ru=>ru,Intl});
 vm.runInContext(fs.readFileSync(path.join(__dirname,'region.js'),'utf8'),ctx);
 test('show each service independently, in one language, for old and detailed reports',()=>{
   const direct={ip:'194.87.24.221',google:'Russia',youtube:'RU',cloudflare:'DE'};

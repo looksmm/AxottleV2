@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { checkActions, checkSheet } = require('./action-layout.cjs');
 
 function nodeScenarios(page, fixtures, node) {
   const modeRequests = [];
@@ -155,6 +156,7 @@ function nodeScenarios(page, fixtures, node) {
     await checkWidths('node-warnings', '#node-details');
     const disable = btn('Перейти в режим «Без агента»', details);
     await disable.click();
+    await checkSheet(page, 'node-agent-mode');
     await btn('Отмена', modal).click();
     assert.deepEqual(modeRequests, []);
     await disable.click();
@@ -180,6 +182,7 @@ function nodeScenarios(page, fixtures, node) {
     await disable.click();
     await btn('Подтвердить', modal).click();
     await modal.getByRole('alert').waitFor();
+    await checkActions(page, 'node-agent-mode-busy', '[role=dialog]');
     assert.match(await modal.innerText(), /Дождитесь завершения задачи агента/);
     assert(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
     await btn('Обновить список', modal).click();

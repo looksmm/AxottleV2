@@ -1,7 +1,7 @@
 // Per-Flow Remnawave configurator mode selector — backed natively by
 // GET/PUT /api/v1/connection-units/{id}/configurator and styled with native --axo-* tokens.
 async function cfgApi(flow, body, workspace = project(), signal) {
-  if (!workspace || workspace !== project()) throw Error('Проект изменился.');
+  if (!workspace || workspace !== project()) throw Error(flowText('Проект изменился.','The project changed.'));
   const opt = {headers: {'X-Axottle-Project': workspace}, cache: 'no-store', signal};
   if (body) {
     opt.method = 'PUT';
@@ -11,10 +11,12 @@ async function cfgApi(flow, body, workspace = project(), signal) {
   const r = await fetch('/api/v1/connection-units/' + encodeURIComponent(flow) + '/configurator', opt);
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    throw Error(d.error || ({
-      403: 'Недостаточно прав для смены конфигуратора.',
-      401: 'Войдите в панель заново.'
-    })[r.status] || 'Панель вернула HTTP ' + r.status + '.');
+    const message = {
+      401: flowText('Войдите в панель заново.','Sign in again.'),
+      403: flowText('Недостаточно прав для смены конфигуратора.','You do not have permission to change the configurator.'),
+      409: flowText('Параметры изменились. Обновите редактор.','Settings changed. Refresh the editor.')
+    }[r.status];
+    throw Error(message || flowText(d?.error,'') || flowText('Панель вернула HTTP ','The panel returned HTTP ') + r.status + '.');
   }
   return d;
 }
@@ -37,21 +39,21 @@ function mountConfiguratorMode(flow) {
   }, !tablist);
 }
 
-function cfgPresetSummary(preset, modes) {
+function cfgPresetSummary(preset, modes, translate = flowText) {
   const b=preset.balancer_settings||{}, st=b.strategy||{}, settings=st.type==='leastLoad'?(st.settings||{}):{}, ping=b.pingConfig||{};
   return [
     modes.find(m=>m.id===preset.mode)?.title||preset.mode,
-    preset.fingerprint||'отпечаток блоков',st.type||'стратегия пула',
-    preset.xhttp?.managed && ('XHTTP '+(preset.xhttp.mode||'из блока')+' · XMUX '+(preset.xhttp.maxConnections||preset.xhttp.maxConcurrency||'штатный')),
-    typeof preset.disable_xhttp_ping==='boolean' && (preset.disable_xhttp_ping?'XHTTP PING выключен':'XHTTP PING 60/30 с'),
-    settings.expected!=null && 'выходов '+settings.expected,
-    settings.maxRTT && 'RTT до '+settings.maxRTT,
-    settings.tolerance!=null && 'допуск '+Math.round(settings.tolerance*100)+'%',
+    preset.fingerprint||translate('отпечаток блоков','block fingerprint'),st.type||translate('стратегия пула','pool strategy'),
+    preset.xhttp?.managed && ('XHTTP '+(preset.xhttp.mode||translate('из блока','from block'))+' · XMUX '+(preset.xhttp.maxConnections||preset.xhttp.maxConcurrency||translate('штатный','default'))),
+    typeof preset.disable_xhttp_ping==='boolean' && (preset.disable_xhttp_ping?translate('XHTTP PING выключен','XHTTP PING off'):translate('XHTTP PING 60/30 с','XHTTP PING 60/30 s')),
+    settings.expected!=null && translate('выходов ','outbounds ')+settings.expected,
+    settings.maxRTT && translate('RTT до ','RTT up to ')+settings.maxRTT,
+    settings.tolerance!=null && translate('допуск ','tolerance ')+Math.round(settings.tolerance*100)+'%',
     ping.destination && (ping.httpMethod||'HEAD')+' '+ping.destination,
-    ping.sampling && 'замеров '+ping.sampling,
-    ping.interval && 'интервал '+ping.interval,
-    ping.timeout && 'таймаут '+ping.timeout,
-    ping.connectivity && 'проверка сети '+ping.connectivity
+    ping.sampling && translate('замеров ','samples ')+ping.sampling,
+    ping.interval && translate('интервал ','interval ')+ping.interval,
+    ping.timeout && translate('таймаут ','timeout ')+ping.timeout,
+    ping.connectivity && translate('проверка сети ','connectivity ')+ping.connectivity
   ].filter(Boolean).join(' · ');
 }
 

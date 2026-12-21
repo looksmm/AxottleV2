@@ -4,6 +4,8 @@
 
 /* === Native Modal Dialog (IPv6 Cascades & Fleet Updates) === */
 dialog.axo-transit {
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   width: min(760px, calc(100vw - 32px));
   max-height: min(86vh, 780px);
   margin: auto;
@@ -23,7 +25,7 @@ dialog.axo-transit.axo-confirm {
 .axo-confirm-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px;
   justify-content: flex-end;
 }
 dialog.axo-transit::backdrop {
@@ -40,6 +42,7 @@ dialog.axo-transit > * + * {
   gap: 12px;
 }
 .axo-transit-head h2 {
+  min-width: 0;
   margin: 0;
   font-size: 17px;
   font-weight: 600;
@@ -115,15 +118,32 @@ dialog.axo-transit > * + * {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  padding-top: 4px;
+  gap: 12px;
+  padding-top: 14px;
   border-top: 1px solid var(--axo-border);
+}
+.axo-transit-head [data-flow-button] {
+  flex: none;
+}
+dialog[data-pool-review] .axo-transit-row-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--axo-border);
+  border-radius: var(--axo-radius-sm, 12px);
+  background: var(--axo-surface-2);
+}
+dialog[data-pool-review] .axo-transit-row-title {
+  color: var(--axo-accent);
+  text-underline-offset: 3px;
 }
 
 /* === Shared Native Card & Controls (Region, Configurator, Xray JSON, Pool Geo) === */
 .xj-card,
 .axo-ext-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   margin-top: 16px;
   padding: 20px;
@@ -144,7 +164,7 @@ dialog.axo-transit > * + * {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 12px;
+  gap: 12px;
 }
 .xj-row,
 .xj-tools {
@@ -181,8 +201,12 @@ dialog.axo-transit > * + * {
 .xj-rule-form,
 .xj-pool-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
+}
+.xj-panel[hidden], .xj-option[hidden] {
+  display: none;
 }
 .xj-field {
   display: grid;
@@ -199,6 +223,7 @@ dialog.axo-transit > * + * {
   transform: scale(.98);
 }
 .xj-input, .xj-select {
+  max-width: 100%;
   min-width: 0;
   font-weight: 400;
 }
@@ -275,7 +300,8 @@ dialog.axo-transit > * + * {
   border: 1px solid var(--axo-border);
   color: var(--axo-text-muted);
   font-size: 12px;
-  white-space: nowrap;
+  max-width: 12rem;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 640px) {
   .xj-rule {
@@ -476,11 +502,13 @@ dialog.axo-transit > * + * {
 }
 .axo-pool-geo-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .axo-pool-geo-node {
   display: grid;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
   padding: 16px;
   border: 1px solid var(--axo-border);
   border-radius: var(--axo-radius-lg, 20px);
@@ -491,7 +519,7 @@ dialog.axo-transit > * + * {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 .axo-pool-geo-meta {
   display: flex;
@@ -518,6 +546,52 @@ dialog.axo-transit > * + * {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+.xj-card, .axo-pool-geo-panel {
+  overflow-wrap: anywhere;
+}
+.xj-card .xj-tools, .xj-card .xj-option, .axo-pool-geo-panel .axo-geo-pill {
+  min-width: 0;
+  max-width: 100%;
+}
+.axo-pool-geo-panel .axo-geo-pill {
+  min-height: 24px;
+  height: auto;
+  white-space: normal;
+}
+:is(.xj-card, .axo-pool-geo-panel, .axo-transit-actions, .axo-confirm-actions, [data-flow-panel=rollout]) [data-flow-button] {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  dialog.axo-transit, .xj-card, .axo-pool-geo-panel, .axo-pool-geo-node {
+    padding: 12px;
+  }
+  dialog[data-pool-review] .axo-transit-row-top {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :is(.axo-transit-actions, .axo-confirm-actions, .xj-foot, .xj-tools, .axo-pool-geo-node-head) [data-flow-button] {
+    flex: 1 1 100%;
+    height: auto;
+    min-height: 38px;
+    padding-block: 8px;
+  }
+  .xj-card .xj-tools, .axo-pool-geo-panel .xj-tools {
+    width: 100%;
+  }
+  .xj-rule {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .xj-rule .xj-target {
+    grid-column: 1 / -1;
+    max-width: 100%;
+    width: fit-content;
+  }
+  .xj-rule [data-flow-button] {
+    justify-self: center;
+  }
 }
 
 /* === Node Directory Loading Fallback === */

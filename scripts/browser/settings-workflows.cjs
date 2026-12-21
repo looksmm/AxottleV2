@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { panelLayout } = require('./panel-layout.cjs');
+const { checkActions, checkSheet } = require('./action-layout.cjs');
 
 // The only installation request in this suite is intercepted locally.
 async function settingsWorkflows(page, fixtures, navigate, base, capture) {
@@ -14,6 +15,7 @@ async function settingsWorkflows(page, fixtures, navigate, base, capture) {
     await locate('[data-settings-dirty=true]').first().waitFor();
     await tab(name);
     await modal.waitFor();
+    if (stay) await checkSheet(page, 'settings-leave', '[data-settings-leave]');
     await btn(stay ? 'Остаться' : 'Перейти без сохранения', modal).click();
     await modal.waitFor({ state: 'detached' });
   }
@@ -114,6 +116,7 @@ async function settingsWorkflows(page, fixtures, navigate, base, capture) {
     const dialog = locate('[data-upgrade-confirm]');
     await dialog.waitFor();
     await page.setViewportSize({ width: 320, height: 840 });
+    await checkActions(page, 'settings-install', '[data-upgrade-confirm]');
     await btn('Установить и перезапустить', dialog).click();
     await dialog.waitFor({ state: 'detached' });
     await page.getByText('Обновление выполняется').waitFor();

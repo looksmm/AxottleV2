@@ -171,6 +171,23 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	op, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if err := s.advance(op, o, tx); err != nil {
+		if o.Status == "delivered" && errors.Is(err, errRemote) {
+			// A failed link lookup has not contacted Telegram. Keep its send
+			// budget intact and back off by elapsed time since delivery. Stop
+			// after three days, or sooner if the subscription has expired.
+			_, e = tx.ExecContext(ctx, `UPDATE franchise_orders o SET
+ attempt=CASE WHEN delivered>statement_timestamp()-interval '72 hours'
+ AND (target IS NULL OR target>statement_timestamp())
+ AND EXISTS (SELECT FROM franchise_access a WHERE a.service=o.service AND a.chat=o.chat AND a.expires>statement_timestamp())
+ THEN attempt ELSE 10 END,
+ retry=statement_timestamp()+least(interval '15 minutes',interval '10 seconds'+greatest(interval '0 seconds',statement_timestamp()-delivered)),
+ detail='Подписка выдана. Не удалось проверить ссылку Remnawave.'
+ WHERE id=$1 AND status='delivered' AND notice IS NULL`, o.ID)
+			if e != nil {
+				return false, e
+			}
+			return true, tx.Commit()
+		}
 		msg := "Ожидает повторной проверки Remnawave."
 		for _, known := range []error{errQuota, errSeats, errInactive, ErrConflict} {
 			if errors.Is(err, known) {
@@ -183,7 +200,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
 		if o.Status == "delivered" {
 			msg = "Подписка выдана, сообщение не доставлено."
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE franchise_orders SET attempt=attempt+1,retry=now()+(least(900,10*power(2,least(attempt,7))) * interval '1 second'),detail=$2 WHERE id=$1 AND status=$3`, o.ID, msg, o.Status)
+		_, e = tx.ExecContext(ctx, `UPDATE franchise_orders SET attempt=attempt+1,retry=statement_timestamp()+(least(900,10*power(2,least(attempt,7))) * interval '1 second'),detail=$2 WHERE id=$1 AND status=$3`, o.ID, msg, o.Status)
 		if e != nil {
 			return false, e
 		}
@@ -193,6 +210,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
 func (s Service) Run(ctx context.Context) {
 	go s.partnerLoop(ctx)
 	go s.billingLoop(ctx)
+	go s.expiryLoop(ctx)
 	go s.drain(ctx)
 	go s.purgeLoop(ctx)
 	tick := time.NewTicker(2 * time.Second)

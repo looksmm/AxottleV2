@@ -16,6 +16,8 @@ const { infrastructureScenarios } = require('./infrastructure-scenarios.cjs');
 const { settingsWorkflows } = require('./settings-workflows.cjs');
 const { managementScenarios } = require('./management-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
+const { checkActions, checkSheet, verifyActions } = require('./action-layout.cjs');
+const { graphScenarios } = require('./graph-scenarios.cjs');
 const base = process.argv[2];
 const op = {
   username: 'root',
@@ -708,6 +710,7 @@ const fixtures = {
           assert.equal(await sshToggle.getAttribute('aria-checked'), 'false');
           await sshToggle.click();
           await btn('Включить Fail2Ban',card).waitFor();
+          await checkActions(page, 'settings-ssh-confirm', '[data-protection]');
           assert(await card.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'SSH switch at 320px');
           await btn('Отмена',card).click();
           assert.equal(await sshToggle.getAttribute('aria-checked'), 'false');
@@ -780,6 +783,7 @@ const fixtures = {
           );
           await choices.filter({ hasText: 'Только боты' }).first().click();
           assert.deepEqual(await layout(), initial);
+          await checkSheet(page, 'install', '[data-axo-wizard]');
           await capture('install');
           await page.setViewportSize({ width: 390, height: 844 });
           await choices.nth(1).evaluate((b) => b.scrollIntoView({ block: 'center' }));
@@ -789,10 +793,19 @@ const fixtures = {
           );
 
           await page.keyboard.press('Escape');
+          await modal.waitFor({state: 'hidden'});
           await page.setViewportSize({ width: 1440, height: 960 });
+          await btn('Switch to English').click();
+          await btn('Install via SSH').click();
+          await choices.first().waitFor();
+          await checkSheet(page, 'install-en', '[data-axo-wizard]');
+          await page.keyboard.press('Escape');
+          await modal.waitFor({state: 'hidden'});
+          await btn('Переключить на русский').click();
           await btn('Добавить ноду').click();
           await modal.waitFor();
           await country();
+          await checkSheet(page, 'node-create', '[data-node-create]');
         } else if (route === 'new/nodes/wl') {
           await controlGap(page.locator('main button[aria-label^="Скопировать "]'), 8, 'Copy address and domain');
           await btn('Все разделы').click();
@@ -801,6 +814,7 @@ const fixtures = {
             .locator('button > svg:first-child + span')
             .evaluateAll((nodes) => nodes.map((n) => Math.round(n.getBoundingClientRect().left)));
           assert(left.length >= 5 && new Set(left).size === 1, 'Misaligned menu ' + left);
+          await checkSheet(page, 'node-sections', '[data-node-menu]');
         }
         await capture(route.split('/').at(-1));
         await page.setViewportSize({ width: 390, height: 844 });
@@ -911,6 +925,8 @@ const fixtures = {
           await protectionChecks.layout(label, selector, width);
           await monitoringSettings.layout(label, selector, width);
           await availability.layout(label, selector, width);
+          // The canvas and its floating controls have a separate graph scenario.
+          if (selector !== '.core-editor-tools') await checkActions(page, label);
           await capture('design-' + label + '-' + width);
           assert.deepEqual(defects, [], label + ' at ' + width);
           assert.deepEqual(errors, [], label + ' script errors');
@@ -1104,6 +1120,7 @@ const fixtures = {
           await btn('Переключить тему').click();
         }
       }
+      await graphScenarios(page, fixtures, navigate, base, capture);
       await accountChecks.run(navigate, base, capture);
       await onboardingScenarios(page, fixtures).run(navigate, base, capture);
       await workspaceScenarios(page, fixtures, op).run(navigate, base, capture);
@@ -1120,6 +1137,7 @@ const fixtures = {
       await accountWorkflows(page, fixtures, navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
+      verifyActions(page);
       return;
     }
     for (const [route, tag] of nativeFranchises

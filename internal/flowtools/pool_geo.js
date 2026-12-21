@@ -4,30 +4,42 @@
 const geminiBlockedCountries = new Set(['RU', 'BY', 'CN', 'HK', 'MO', 'IR', 'KP', 'SY', 'CU', 'SD', 'AF']);
 
 function geminiStatusForRow(row) {
-  if (row?.gemini && row.gemini.label) return row.gemini;
+  if (row?.gemini?.label) {
+    // Keep the result calculated by the server, including its confidence level.
+    const labels = {
+      'Доступен':'Available', 'Заблокирован':'Blocked', 'Вероятно блок':'Likely blocked',
+      'По YouTube':'Based on YouTube', 'Риск блока':'Risk of blocking', 'Только CF':'Cloudflare only',
+      'WARP не активен':'WARP inactive', 'Psiphon не активен':'Psiphon inactive', 'Нет данных':'No data'
+    };
+    const match = /^(.+?)( \([A-Z]{2}\))?$/.exec(row.gemini.label);
+    if (match && Object.hasOwn(labels, match[1]) && flowText(false,true)) {
+      return {...row.gemini, label: labels[match[1]] + (match[2] || '')};
+    }
+    return row.gemini;
+  }
   const gCode = googleRegionCode(row.google);
   const ytCode = (row.youtube || '').toUpperCase();
   const cfCode = (row.cloudflare || '').toUpperCase();
   if (row.mode === 'warp' && row.warp !== 'on' && row.warp !== 'plus') {
-    return {state: 'muted', label: 'WARP не активен'};
+    return {state: 'muted', label: flowText('WARP не активен','WARP inactive')};
   }
   if (!row.ip && !gCode && !ytCode && !cfCode) {
-    if (row.mode === 'psiphon') return {state: 'muted', label: 'Psiphon не активен'};
-    return {state: 'muted', label: 'Нет данных'};
+    if (row.mode === 'psiphon') return {state: 'muted', label: flowText('Psiphon не активен','Psiphon inactive')};
+    return {state: 'muted', label: flowText('Нет данных','No data')};
   }
   if (gCode) {
-    if (geminiBlockedCountries.has(gCode)) return {state: 'crit', label: 'Заблокирован (' + gCode + ')'};
-    return {state: 'ok', label: 'Доступен (' + gCode + ')'};
+    if (geminiBlockedCountries.has(gCode)) return {state: 'crit', label: flowText('Заблокирован (','Blocked (') + gCode + ')'};
+    return {state: 'ok', label: flowText('Доступен (','Available (') + gCode + ')'};
   }
   if (ytCode) {
-    if (geminiBlockedCountries.has(ytCode)) return {state: 'crit', label: 'Вероятно блок (' + ytCode + ')'};
-    return {state: 'warn', label: 'По YouTube (' + ytCode + ')'};
+    if (geminiBlockedCountries.has(ytCode)) return {state: 'crit', label: flowText('Вероятно блок (','Likely blocked (') + ytCode + ')'};
+    return {state: 'warn', label: flowText('По YouTube (','Based on YouTube (') + ytCode + ')'};
   }
   if (cfCode) {
-    if (geminiBlockedCountries.has(cfCode)) return {state: 'crit', label: 'Риск блока (' + cfCode + ')'};
-    return {state: 'warn', label: 'Только CF (' + cfCode + ')'};
+    if (geminiBlockedCountries.has(cfCode)) return {state: 'crit', label: flowText('Риск блока (','Risk of blocking (') + cfCode + ')'};
+    return {state: 'warn', label: flowText('Только CF (','Cloudflare only (') + cfCode + ')'};
   }
-  return {state: 'muted', label: 'Нет данных'};
+  return {state: 'muted', label: flowText('Нет данных','No data')};
 }
 
 function isTransitPoolView() {
@@ -136,7 +148,7 @@ function mountPoolGeoTab(poolID) {
     tabBtn.className = inactiveSample.className;
     if (canvasBtn.getAttribute('role') === 'tab') tabBtn.setAttribute('role', 'tab');
     tabBtn.setAttribute('aria-selected', 'false');
-    tabBtn.textContent = 'Гео';
+    tabBtn.textContent = flowText('Гео','Geo');
     tabBtn.id='axo-pool-geo-tab';
     tabBtn.tabIndex=-1;
     tabBtn.setAttribute('aria-controls','axo-pool-geo-panel');
@@ -184,12 +196,12 @@ async function poolGeoApi(path, method = 'GET', body) {
   const r = await fetch('/api/v1/' + path, opt);
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    throw Error(d.error || ({
-      401: 'Войдите в панель заново.',
-      403: 'Недостаточно прав для просмотра гео пула.',
-      404: 'Пул не найден.',
-      429: 'Слишком много проверок, повторите чуть позже.'
-    })[r.status] || 'Панель вернула HTTP ' + r.status + '.');
+    throw Error(({
+      401: flowText('Войдите в панель заново.','Sign in again.'),
+      403: flowText('Недостаточно прав для просмотра гео пула.','You do not have permission for this pool check.'),
+      404: flowText('Пул не найден.','Pool not found.'),
+      429: flowText('Слишком много проверок, повторите чуть позже.','Too many checks. Try again later.')
+    })[r.status] || flowText('Панель вернула HTTP ','The panel returned HTTP ') + r.status + '.');
   }
   return d;
 }
@@ -236,15 +248,17 @@ function renderPoolGeo(box,poolID,live) {
 
   const head = element('div', '', 'xj-head');
   const titleBox = element('div', '', 'xj-title');
-  const heading = element('h3', 'Гео и доступность Gemini в пуле');
-  const subtitle = element('p', 'Загружаем ноды пула…', 'xj-muted');
+  const heading = element('h3', flowText('Гео и доступность Gemini в пуле','Pool regions and Gemini availability'));
+  const subtitle = element('p', flowText('Загружаем ноды пула…','Loading pool nodes…'), 'xj-muted');
   titleBox.append(heading, subtitle);
 
   const actions = element('div', '', 'xj-tools');
-  const checkAllBtn = flowButton('Проверить все ноды', 'primary');
+  const checkAllBtn = flowButton(flowText('Проверить все ноды','Check all nodes'), 'primary');
+  checkAllBtn.dataset.geoCheckAll = '';
   checkAllBtn.type = 'button';
   checkAllBtn.disabled = true;
-  const refreshBtn = flowButton('Обновить');
+  const refreshBtn = flowButton(flowText('Обновить','Refresh'));
+  refreshBtn.dataset.geoRefresh = '';
   refreshBtn.type = 'button';
   actions.append(checkAllBtn, refreshBtn);
   head.append(titleBox, actions);
@@ -257,32 +271,45 @@ function renderPoolGeo(box,poolID,live) {
 
   let pollTimer = 0;
   let loading = false;
-
-  function renderData(data) {
+  const controls = new Map();
+  function setBusy(busy) {
+    loading = busy;
+    refreshBtn.disabled = busy;
+    checkAllBtn.disabled = busy || !controls.size;
+    for (const button of controls.values()) button.disabled = busy;
+  }
+  function resetResults() {
+    clearTimeout(pollTimer);
+    controls.clear();
     summaryBar.replaceChildren();
     listEl.replaceChildren();
-    const members = Array.isArray(data.members) ? data.members : [];
+  }
+
+  function renderData(data) {
+    resetResults();
+    if (data?.pool_id !== poolID || !Array.isArray(data.members) || data.members.some(m=>!m?.node_id)) {
+      throw Error(flowText('Получен неполный ответ. Обновите список.', 'Incomplete response. Refresh the list.'));
+    }
+    const members = data.members;
     const sum = data.summary || {};
 
     subtitle.textContent = (data.pool_name ? data.pool_name + ' · ' : '') +
-      'Нод в пуле: ' + members.length + '. Проверка выполняется на нодах и сохраняется в движке панели.';
+      flowText('Нод в пуле: ','Nodes in pool: ') + members.length + flowText('. Проверка выполняется на нодах и сохраняется в движке панели.','. Checks run on the nodes and results are stored in the panel.');
 
     summaryBar.append(
-      element('span', 'Активных: ' + (sum.active_members || 0) + ' / ' + members.length, 'axo-geo-pill axo-geo-pill-muted'),
-      element('span', 'Проверено: ' + (sum.checked_members || 0), 'axo-geo-pill axo-geo-pill-accent'),
-      element('span', 'Gemini доступен: ' + (sum.gemini_ok_members || 0), 'axo-geo-pill ' + ((sum.gemini_ok_members || 0) > 0 ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted'))
+      element('span', flowText('Активных: ','Active: ') + (sum.active_members || 0) + ' / ' + members.length, 'axo-geo-pill axo-geo-pill-muted'),
+      element('span', flowText('Проверено: ','Checked: ') + (sum.checked_members || 0), 'axo-geo-pill axo-geo-pill-accent'),
+      element('span', flowText('Gemini доступен: ','Gemini available: ') + (sum.gemini_ok_members || 0), 'axo-geo-pill ' + ((sum.gemini_ok_members || 0) > 0 ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted'))
     );
     if ((sum.pending_members || 0) > 0) {
-      summaryBar.append(element('span', 'В процессе: ' + sum.pending_members, 'axo-geo-pill axo-geo-pill-warn'));
+      summaryBar.append(element('span', flowText('В процессе: ','Pending: ') + sum.pending_members, 'axo-geo-pill axo-geo-pill-warn'));
     }
 
     if (!members.length) {
-      listEl.append(element('p', 'В этом пуле пока нет подключённых нод. Добавьте ноды на холсте пула.', 'xj-muted'));
+      listEl.append(element('p', flowText('В этом пуле пока нет подключённых нод. Добавьте ноды на холсте пула.','No nodes in this pool yet. Add nodes on the pool canvas.'), 'xj-muted'));
       checkAllBtn.disabled = true;
       return;
     }
-
-    checkAllBtn.disabled = loading;
 
     for (const m of members) {
       const card = element('div', '', 'axo-pool-geo-node');
@@ -302,40 +329,51 @@ function renderPoolGeo(box,poolID,live) {
       meta.append(link);
 
       const pills = element('div', '', 'axo-pool-geo-pills');
-      const stateLabel = m.drained ? 'Drained' : (m.enabled ? 'В пуле' : 'Отключена');
+      const stateLabel = m.drained ? flowText('Выведена из ротации','Drained') : (m.enabled ? flowText('В пуле','In pool') : flowText('Отключена','Disabled'));
       pills.append(element('span', stateLabel, 'axo-geo-pill ' + (m.enabled && !m.drained ? 'axo-geo-pill-ok' : 'axo-geo-pill-muted')));
-      const egress = m.egress_mode || 'Напрямую';
-      pills.append(element('span', egress, 'axo-geo-pill ' + (egress === 'Напрямую' ? 'axo-geo-pill-muted' : 'axo-geo-pill-accent')));
+      const direct = !m.egress_mode || m.egress_mode === 'Напрямую';
+      pills.append(element('span', direct ? flowText('Напрямую','Direct') : m.egress_mode, 'axo-geo-pill ' + (direct ? 'axo-geo-pill-muted' : 'axo-geo-pill-accent')));
       const agentless = m.agent_status === 'agentless';
       if (agentless) {
-        pills.append(element('span', 'Без агента', 'axo-geo-pill axo-geo-pill-muted'));
+        pills.append(element('span', flowText('Без агента','Agentless'), 'axo-geo-pill axo-geo-pill-muted'));
       } else if (m.agent_status && m.agent_status !== 'online') {
-        pills.append(element('span', 'Агент: ' + m.agent_status, 'axo-geo-pill axo-geo-pill-crit'));
+        pills.append(element('span', flowText('Агент: ','Agent: ') + m.agent_status, 'axo-geo-pill axo-geo-pill-crit'));
       }
       meta.append(pills);
 
-      const job = m.region_check || {state: 'idle'};
-      const btn = flowButton(job.state === 'pending' ? 'Проверяется…' : 'Проверить регион');
+      const job = m.region_check || {};
+      const btn = flowButton(job.state === 'pending' ? flowText('Проверяется…','Checking…') : flowText('Проверить регион','Check region'));
       btn.type = 'button';
-      btn.disabled = loading || agentless || job.state === 'pending' || job.state === 'no_agent';
-      btn.onclick = () => void triggerCheck(m.node_id);
+      btn.dataset.geoCheck = m.node_id;
+      btn.disabled = true;
+      const eligible = data.can_check === true && m.can_check === true && m.enabled === true &&
+        !m.drained && m.agent_status === 'online' && (!job.agent_status || job.agent_status === 'online') &&
+        ['idle','done','timeout'].includes(job.state);
+      if (eligible) {
+        controls.set(m.node_id,btn);
+        btn.onclick = () => triggerCheck(m.node_id);
+      }
       top.append(meta, btn);
 
       const note = element('p', '', 'xj-muted');
       note.setAttribute('role', 'status');
-      const hasRows = Array.isArray(job.rows) && job.rows.length > 0;
+      const hasRows = !agentless && job.state !== 'no_agent' && Array.isArray(job.rows) && job.rows.length > 0;
       if (agentless) {
-        note.textContent = 'Для этой ноды выбран режим «Без агента». Замер с ноды отключён.';
+        note.textContent = flowText('Для этой ноды выбран режим «Без агента». Замер с ноды отключён.','Agentless mode is enabled. Checks from this node are off.');
       } else if (job.state === 'pending') {
-        note.textContent = hasRows ? 'Обновляем замер с ноды… (ниже показан предыдущий результат)' : 'Ожидаем замер с ноды…';
+        note.textContent = hasRows ? flowText('Обновляем замер с ноды… (ниже показан предыдущий результат)','Updating the check… Previous result shown below.') : flowText('Ожидаем замер с ноды…','Waiting for the node…');
       } else if (job.state === 'no_agent') {
-        note.textContent = 'Агент не подключён — установите агент во вкладке «Установка» ноды.';
+        note.textContent = flowText('Нет подключённого агента для замера.', 'No agent is connected for this check.');
       } else if (job.state === 'timeout') {
-        note.textContent = 'Нода не вернула результат. Проверьте связь с агентом и таймер axottle-region.timer.';
+        note.textContent = flowText('Нода не вернула результат. Проверьте связь с агентом и таймер axottle-region.timer.','No response from the node. Check the agent connection and axottle-region.timer.');
+        if (hasRows) note.textContent += flowText(' Ниже показан предыдущий результат.', ' Previous result shown below.');
       } else if (job.state === 'done' && hasRows) {
-        note.textContent = 'Проверено ' + opsDate(job.finished_at) + '.';
+        const stamp = Date.parse(job.finished_at);
+        note.textContent = Number.isFinite(stamp) ? flowText('Проверено ','Checked ') + new Date(stamp).toLocaleString(flowText('ru-RU','en-GB')) + '.' : flowText('Последний результат','Last result');
+      } else if (!eligible) {
+        note.textContent = flowText('Нет результатов.', 'No results.');
       } else {
-        note.textContent = 'Проверка ещё не запускалась. Нажмите «Проверить регион».';
+        note.textContent = flowText('Проверка ещё не запускалась. Нажмите «Проверить регион».','No checks yet. Select Check region to start.');
       }
 
       card.append(top, note);
@@ -347,18 +385,20 @@ function renderPoolGeo(box,poolID,live) {
       listEl.append(card);
     }
 
-    clearTimeout(pollTimer);
+    if (data.can_check !== true) {
+      subtitle.textContent += flowText(' Для запуска нужно право управления нодами.', ' Node operation permission is required to run checks.');
+    } else if (!controls.size) {
+      subtitle.textContent += flowText(' Сейчас нет доступных нод для запуска.', ' No nodes are available to check right now.');
+    }
     if ((sum.pending_members || 0) > 0 && live()) {
       pollTimer = setTimeout(() => { if (live()) void loadPool(true); }, 3200);
     }
   }
 
   async function loadPool(silent = false) {
-    if (loading) return;
-    loading = true;
+    if (loading || !live()) return;
+    setBusy(true);
     if (!silent) {
-      refreshBtn.disabled = true;
-      checkAllBtn.disabled = true;
       status.textContent = '';
       status.dataset.error = 'false';
     }
@@ -368,49 +408,42 @@ function renderPoolGeo(box,poolID,live) {
       renderData(data);
     } catch (e) {
       if (live()) {
-        subtitle.textContent = 'Не удалось загрузить ноды пула.';
+        resetResults();
+        subtitle.textContent = flowText('Не удалось загрузить ноды пула.','Could not load the pool nodes.');
         status.textContent = e.message;
         status.dataset.error = 'true';
       }
     } finally {
-      loading = false;
-      if (live()) {
-        refreshBtn.disabled = false;
-        checkAllBtn.disabled = !listEl.querySelector('.axo-pool-geo-node');
-      }
+      if (live()) setBusy(false);
     }
   }
 
   async function triggerCheck(nodeID = '') {
-    if (loading) return;
-    loading = true;
-    refreshBtn.disabled = true;
-    checkAllBtn.disabled = true;
+    if (loading || !live() || !controls.size || (nodeID && !controls.has(nodeID))) return;
+    setBusy(true);
     status.dataset.error = 'false';
-    status.textContent = nodeID ? 'Отправляем запрос проверки на ноду…' : 'Запускаем проверку региона на нодах пула…';
+    status.textContent = nodeID ? flowText('Отправляем запрос проверки на ноду…','Requesting a check from the node…') : flowText('Запускаем проверку региона на нодах пула…','Starting region checks on pool nodes…');
     try {
       const data = await poolGeoApi('node-groups/' + encodeURIComponent(poolID) + '/geo/check', 'POST', nodeID ? {node_id: nodeID} : {});
       if (!live()) return;
-      status.textContent = data.started
-        ? 'Запросы отправлены (' + data.started + '). Результаты обновляются автоматически.'
-        : 'Запросы уже выполняются или у нод нет подключённого агента.';
       renderData(data);
+      status.textContent = data.started
+        ? flowText('Запросы отправлены (','Checks requested (') + data.started + flowText('). Результаты обновляются автоматически.','). Results refresh automatically.')
+        : flowText('Новых проверок нет. Обновите список через несколько секунд.','No new checks were started. Refresh the list in a few seconds.');
     } catch (e) {
       if (live()) {
+        resetResults();
+        subtitle.textContent = flowText('Обновите список перед повтором.', 'Refresh the list before trying again.');
         status.textContent = e.message;
         status.dataset.error = 'true';
       }
     } finally {
-      loading = false;
-      if (live()) {
-        refreshBtn.disabled = false;
-        checkAllBtn.disabled = !listEl.querySelector('.axo-pool-geo-node');
-      }
+      if (live()) setBusy(false);
     }
   }
 
-  checkAllBtn.onclick = () => void triggerCheck('');
-  refreshBtn.onclick = () => void loadPool(false);
+  checkAllBtn.onclick = () => triggerCheck('');
+  refreshBtn.onclick = () => loadPool(false);
   void loadPool(false);
   return () => clearTimeout(pollTimer);
 }

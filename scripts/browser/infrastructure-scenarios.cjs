@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { checkActions, checkSheet } = require('./action-layout.cjs');
 
 // All writes below are intercepted in this page, including cloud-init and restore.
 async function infrastructureScenarios(page, fixtures, node, navigate, base, capture) {
@@ -246,6 +247,7 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
       });
       if (label === 'inspector' || label === 'settings')
         await group.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+      await checkActions(page, 'infra-' + label, selector);
       if ([1440, 390, 320].includes(width)) await capture('infra-' + label + mode + '-' + width);
       assert.deepEqual(issues, [], label + mode + ' @ ' + width);
     }
@@ -256,7 +258,7 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
       for (const width of [1440, 390, 320]) await layout(width, '-dark');
       await button('Switch to English').click();
       await button('Переключить на русский').waitFor();
-      await layout(320, '-en');
+      for (const width of [1440, 768, 320]) await layout(width, '-en');
       await button('Переключить на русский').click();
       await button('Переключить тему').click();
       await page.locator('html[data-axo-mode=light]').waitFor({ state: 'attached' });
@@ -272,6 +274,7 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
     await button('Создать ключ').click();
     await modal.locator('input[name=label]').fill('QA');
     await modal.locator('input[name=password]').fill('fixture');
+    await checkSheet(page, 'mcp-create');
     await button('Подтвердить', modal).click();
     await locate('[data-key-once]').waitFor();
     await button('Скрыть', modal).click();
@@ -306,6 +309,7 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
     await locate('[data-inspector]').evaluate((el) => el.scrollIntoView());
     await widths('inspector', '[data-inspector]');
     await button('Сохранить расписание').click();
+    await checkSheet(page, 'inspector-confirm');
     await button('Подтвердить', modal).click();
     await page.getByText('Операция завершена', { exact: true }).waitFor();
     await hours.fill('18');
@@ -345,6 +349,7 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
     await locate('[data-fleet-confirm] input[name=password]').fill('fixture');
     await button('Подтвердить', locate('[data-fleet-confirm]')).click();
     await locate('[data-fleet-files]').waitFor();
+    await checkSheet(page, 'fleet-files', '[data-cloud-init]');
     await button('Скрыть файлы').click();
     await go('node-groups?show=central', '#config-central');
     const card = locate('#config-central');

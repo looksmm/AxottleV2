@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { checkActions, checkSheet } = require('./action-layout.cjs');
 
 function accountScenarios(page, fixtures, op) {
   const root = '/api/v1/';
@@ -35,6 +36,7 @@ function accountScenarios(page, fixtures, op) {
   const locate = selector => page.locator(selector);
 
   async function checkLayout(label, width) {
+    await checkActions(page, 'account-' + label);
     // Let ResizeObserver reveal the selected tab after a locale or width change.
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const problems = await page.evaluate(() => {
@@ -188,6 +190,7 @@ function accountScenarios(page, fixtures, op) {
     await locate('#account-name').fill('Тестовый пользователь');
     await locate('#account-login').fill('operator3');
     await locate('#account-password').fill('example-local-password');
+    await checkSheet(page, 'account-create', '[data-account-dialog]');
     await next();
     await locate('[data-project=p] input').check();
     await locate('[data-grant="nodes.view"] input').check();
@@ -200,6 +203,7 @@ function accountScenarios(page, fixtures, op) {
     await locate('#account-delete').fill('mismatch');
     assert(await locate('[data-next]').isDisabled());
     await locate('#account-delete').fill('operator3');
+    await checkSheet(page, 'account-delete', '[data-account-dialog]');
     await next();
     await locate('[data-account-id=m3]').waitFor({ state: 'detached' });
     assert.deepEqual(saves[2], { id: 'm3' });
@@ -244,6 +248,7 @@ function accountScenarios(page, fixtures, op) {
     assert.equal(await name.inputValue(), 'Мой проект');
     await button('Сохранить', panel).click();
     await locate('[data-conflict="panel.name"]').waitFor();
+    await checkActions(page, 'general-conflict');
     await button('Оставить моё', panel).click();
     assert.equal(sent.length, 1);
     await button('Сохранить', panel).click();
@@ -295,6 +300,7 @@ function accountScenarios(page, fixtures, op) {
     };
     await button('Отвязать Telegram').click();
     await locate('#signin-password').fill('local-example');
+    await checkSheet(page, 'sign-in-unlink', '[data-signin-confirm]');
     await button('Отмена', modal).click();
     await modal.waitFor({ state: 'detached' });
     assert.equal(writes.length, 0);
@@ -373,11 +379,13 @@ function accountScenarios(page, fixtures, op) {
     await locate('#enroll-password').fill('example-local-new');
     await button('Продолжить').click();
     await locate('#enroll-code').fill('123456');
+    await checkActions(page, 'profile-enroll');
     await button('Подтвердить и включить').click();
     await locate('[data-account-totp][data-state=enabled]').waitFor();
     await button('Отключить защиту').click();
     await locate('#disable-password').fill('example-local-new');
     await locate('#mfa-code').fill('123456');
+    await checkActions(page, 'profile-disable');
     await button('Подтвердить отключение').click();
     await locate('[data-account-totp][data-state=off]').waitFor();
     assert.deepEqual(received, [root + 'auth/change-password', totp + '/setup', totp + '/confirm', totp]);

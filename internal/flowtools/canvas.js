@@ -1,5 +1,8 @@
 // The Engine owns the canvas and its edge actions. Extend only the mounted menu.
 const flowPath = /^\/new\/connection-units\/([\w-]+)\/?$/;
+function flowText(ru,en) {
+  return typeof document!=='undefined' && /^en(?:-|$)/i.test(document.documentElement?.lang||'') ? en : ru;
+}
 const project = () => sessionStorage.getItem('axo.workspace') || '';
 const element = (tag, text, classes = '') => {
   const el = document.createElement(tag);
@@ -29,12 +32,17 @@ function flowDialog(title,trigger) {
   const dialog=element('dialog','','axo-transit');
   const head=element('div','','axo-transit-head'),heading=element('h2',title);
   const close=flowButton('×','ghost','icon');
-  close.type='button';close.setAttribute('aria-label','Закрыть');
+  close.type='button';close.setAttribute('aria-label',flowText('Закрыть','Close'));
   dialog.setAttribute('aria-label',title);
   head.append(heading,close);dialog.append(head);(trigger.closest('[data-axo-new]')||document.body).append(dialog);
   trigger.setAttribute('aria-haspopup','dialog');trigger.setAttribute('aria-expanded','true');
+  // Let the browser handle the native modal, not the editor behind it.
+  dialog.addEventListener('keydown',e=>{
+    if(e.key==='Escape'||e.key==='Tab')e.stopPropagation();
+  });
   dialog.addEventListener('close',()=>{
-    dialog.remove();trigger.setAttribute('aria-expanded','false');
+    dialog.remove();
+    if(!document.querySelector('dialog[open]'))trigger.setAttribute('aria-expanded','false');
     requestAnimationFrame(()=>{if(trigger.isConnected&&!document.querySelector('dialog[open]'))trigger.focus();});
   },{once:true});
   close.onclick=()=>dialog.close();
@@ -50,8 +58,9 @@ function flowConfirm(trigger,title,message,action,danger=true) {
   dialog.classList.add('axo-confirm');
   const text=element('p',message,'axo-transit-status');
   const actions=element('div','','axo-confirm-actions');
-  const cancel=flowButton('Отмена','outline','md');
+  const cancel=flowButton(flowText('Отмена','Cancel'),'outline','md');
   const accept=flowButton(action,danger?'danger':'primary','md');
+  cancel.dataset.flowCancel=accept.dataset.flowAccept='';
   actions.append(cancel,accept);
   dialog.append(text,actions);
   cancel.onclick=()=>dialog.close();
@@ -80,9 +89,9 @@ async function api(path, body) {
   const resp = await fetch(path, options);
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) throw Error(errors[data.error] || ({
-    401:'Войдите в панель заново.',403:'Недостаточно прав.',404:'Связь изменилась. Откройте её заново.',
-    422:'Выберите две разные ноды этого соединения.',429:'Уже выполняются другие замеры.'
-  })[resp.status] || 'Не удалось получить ответ панели.');
+    401:flowText('Войдите в панель заново.','Sign in again.'),403:flowText('Недостаточно прав.','Insufficient permissions.'),404:flowText('Связь изменилась. Откройте её заново.','The connection changed. Open it again.'),
+    422:flowText('Выберите две разные ноды этого соединения.','Choose two different nodes for this connection.'),429:flowText('Уже выполняются другие замеры.','Other checks are in progress.')
+  })[resp.status] || flowText('Не удалось получить ответ панели.','Could not get a response from the panel.'));
   return data;
 }
 function picker(box, label, rows) {

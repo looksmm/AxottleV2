@@ -10,7 +10,7 @@ const studioPanels = {
     poolReview.expire = setTimeout(() => { poolReview.manual = ''; }, 2500);
   },
   mount(parent, kind, id, workspace) {
-    if (!workspace || workspace !== project() || (location.pathname.match(flowPath)?.[1] !== id && location.pathname !== '/new/node-groups/'+id)) return;
+    if (!workspace || workspace !== project() || (location.pathname.match(flowPath)?.[1] !== id && location.pathname.replace(/\/$/,'') !== '/new/node-groups/'+id)) return;
     const box = element('section', '', kind === 'xrayjson' ? 'xj-card' : 'axo-ext-card axo-pool-geo-panel');
     if (kind === 'xrayjson') {
       parent.append(box);
@@ -20,7 +20,7 @@ const studioPanels = {
       box.dataset.axoPoolGeoPanel = id;
       return renderPoolGeo(box, id, opsScope(box));
     } else if (kind === 'rollout') {
-      const button = flowButton('Связанные Flow', 'outline');
+      const button = flowButton(flowText('Связанные Flow','Linked flows'), 'outline');
       poolReview.button = button;
       poolReview.key = button.dataset.poolRollout = workspace + '/' + id;
       button.onclick = () => loadPoolReview(id, button, true);

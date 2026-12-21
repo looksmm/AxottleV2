@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { checkActions } = require('./action-layout.cjs');
 
 function routingSnapshot() {
   const routes = {
@@ -84,6 +85,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   const screens = ['status', 'subscription', 'routes', 'geo', 'delivery'];
   const go = key => navigate(base + '/new/' + paths[key]);
   const layout = async key => {
+    await checkActions(page, key);
     const problems = await page.evaluate(() => {
       const issues = [];
       const main = document.querySelector('.core-content');
@@ -283,6 +285,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await save();
   await click('[data-check-version]');
   await show('[data-rebase]');
+  await checkActions(page, 'subscription-conflict');
   await capture('subscription-conflict');
   await click('[data-rebase]');
   assert.equal(await brand.inputValue(), updated);
@@ -319,6 +322,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await submit();
   await click('[data-action=check]');
   await show('[data-status-conflict]');
+  await checkActions(page, 'status-conflict');
   await capture('status-conflict');
   await click('[data-action=keep]');
   assert.equal(await statusBrand.inputValue(), updated);

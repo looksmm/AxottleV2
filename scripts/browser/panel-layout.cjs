@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { checkActions } = require('./action-layout.cjs');
 
 function panelLayout(page, capture, prefix) {
   const locate = selector => page.locator(selector).first();
@@ -39,6 +40,9 @@ function panelLayout(page, capture, prefix) {
         }
         return bad;
       });
+      // Settings may portal the primary actions into the section header.
+      // Include the complete main area, not only the edited fields.
+      await checkActions(page, prefix + '-' + label);
       if ([1440,390,320].includes(width)) await capture(prefix + '-' + label + suffix + '-' + width);
       assert.deepEqual(issues, [], label + suffix + ' @ ' + width);
     }
@@ -52,7 +56,7 @@ function panelLayout(page, capture, prefix) {
     for (const w of [1440,390,320]) await measure(w, '-dark');
     await btn('Switch to English').click();
     await btn('Переключить на русский').waitFor();
-    await measure(320, '-en');
+    for (const w of [1440,768,320]) await measure(w, '-en');
     await btn('Переключить на русский').click();
     await btn('Switch to English').waitFor();
     await theme('light');

@@ -11,7 +11,9 @@ import (
 
 func TestOrderIndexesPostgres(t *testing.T) {
 	db, exec := abuseTestDB(t)
-	exec(`CREATE TABLE franchise_orders (
+	exec(`CREATE TABLE franchise_store_sessions (expires timestamptz NOT NULL);
+	CREATE TABLE franchise_gifts (expires timestamptz NOT NULL);
+	CREATE TABLE franchise_orders (
 		id text PRIMARY KEY, service text, chat bigint, created_at timestamptz, status text, retry timestamptz, delivered timestamptz
 	)`)
 	s := franchise.Service{DB: db}

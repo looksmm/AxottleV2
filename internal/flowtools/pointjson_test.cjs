@@ -3,7 +3,7 @@ const {join}=require('node:path');
 const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const test=require('node:test');
-const ui=vm.createContext({});
+const ui=vm.createContext({flowText:ru=>ru,});
 vm.runInContext(readFileSync(join(__dirname,'pointjson.js'),'utf8'),ui);
 test('Manual Direct edits keep specific blocks first without injecting a regional preset',()=>{
   const first={type:'field',ip:['geoip:private'],outboundTag:'block'};

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -348,20 +349,54 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
  WHERE id=$1 AND status IN ('invoiced','closed') AND paid IS NULL AND attempt=$5 AND external_id=$6`, b.ID, state, detail, charge, attempt, b.External, cancel)
 	return true, e
 }
-func (s Service) billingLoop(ctx context.Context) {
-	ticker := time.NewTicker(4 * time.Second)
-	defer ticker.Stop()
+
+// Each statement takes at most one batch and skips links currently being
+// renewed. Only credentials expire. Orders and access records are independent.
+func (s Service) expireLinks(ctx context.Context) error {
+	var failures []error
+	for _, table := range []string{"franchise_store_sessions", "franchise_gifts"} {
+		_, err := s.DB.ExecContext(ctx, `DELETE FROM `+table+` WHERE ctid IN (
+ SELECT ctid FROM `+table+` WHERE expires<=now() ORDER BY expires LIMIT 1024 FOR UPDATE SKIP LOCKED)`)
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
+}
+
+// Keep cleanup independent of cashier latency and the invoice polling queue.
+func (s Service) expiryLoop(ctx context.Context) {
+	links := time.NewTicker(time.Minute)
+	defer links.Stop()
 	cleanup := time.NewTicker(15 * time.Minute)
 	defer cleanup.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-links.C:
+			batch, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := s.expireLinks(batch)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Print("franchises: expired link cleanup incomplete")
+			}
 		case <-cleanup.C:
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_key_confirmations WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_login WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_partner_dialogs WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_sessions WHERE issued<now()-interval '30 days' OR touched<now()-interval '7 days'`)
+		}
+	}
+}
+
+func (s Service) billingLoop(ctx context.Context) {
+	ticker := time.NewTicker(4 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
 		case <-ticker.C:
 			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status='review',detail='Сверьте заказ в кассе.' WHERE status='creating' AND retry<now()`)
 		case <-s.Billing:

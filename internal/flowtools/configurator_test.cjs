@@ -6,7 +6,7 @@ const test=require('node:test');
 
 test('configurator script reads modes from the Engine and calls native configurator API on GET/PUT',async()=>{
   const calls=[];
-  const ui=vm.createContext({
+  const ui=vm.createContext({flowText:ru=>ru,
     project:()=>'proj-1',
     fetch:async(url,opt)=>{
       calls.push({url,opt});
@@ -38,7 +38,7 @@ test('fingerprint saves independently, restores on failure and can be reset',asy
       addEventListener(event,fn){this[event]=fn}
     };
   }
-  const ui=vm.createContext({
+  const ui=vm.createContext({flowText:ru=>ru,
     project:()=>'project',opsScope:()=>()=>true,element,
     fetch:async(url,opt)=>{
       if(opt.method==='PUT'){
@@ -91,7 +91,7 @@ test('one click applies a whole preset, saving and deleting do not publish or re
       replaceChildren(){this.children=[]},setAttribute(){},addEventListener(key,fn){this[key]=fn}
     };
   }
-  const ui=vm.createContext({
+  const ui=vm.createContext({flowText:ru=>ru,
     project:()=>'project',opsScope:()=>()=>true,element,flowButton:text=>element('button',text),
     flowConfirm:async()=>true,window:{location:{reload(){reloads++}}},
     fetch:async(url,opt)=>{
@@ -144,7 +144,7 @@ test('XHTTP PING defaults on and restores the previous selection when a save fai
       append(...nodes){this.children.push(...nodes)},replaceChildren(){this.children=[]},
       setAttribute(){},addEventListener(event,fn){this[event]=fn}};
   }
-  const ui=vm.createContext({project:()=>'project',opsScope:()=>()=>true,element,
+  const ui=vm.createContext({flowText:ru=>ru,project:()=>'project',opsScope:()=>()=>true,element,
     fetch:async(url,opt)=>{
       if(opt.method==='PUT'){
         const patch=JSON.parse(opt.body);

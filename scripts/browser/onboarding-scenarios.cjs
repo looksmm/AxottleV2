@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { checkActions } = require('./action-layout.cjs');
 
 const api = '/api/v1/';
 const audit = api + 'audit-log';
@@ -55,6 +56,7 @@ function onboardingScenarios(page, fixtures) {
   }
 
   async function layout(label) {
+    await checkActions(page, label, '[data-access-scene], [data-audit]');
     const issues = await page.evaluate(() => {
       const issues = [], buttons = [];
       const root = document.querySelector('[data-access-scene], [data-audit]');

@@ -3,7 +3,7 @@ const {join}=require('node:path');
 const vm=require('node:vm');
 const assert=require('node:assert/strict');
 const test=require('node:test');
-const ui=vm.createContext({});
+const ui=vm.createContext({flowText:ru=>ru,});
 vm.runInContext(readFileSync(join(__dirname,'pool_rollout.js'),'utf8'),ui);
 const row=id=>({id,state:'ready',update:{pool_id:'pool',digest:'saved',active_version_id:'current-'+id}});
 const list={pool_id:'pool',can_apply:true,flows:[row('a'),{...row('edited'),state:'draft'},row('b'),row('c')]};

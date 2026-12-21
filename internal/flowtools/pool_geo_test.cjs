@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 function loadGeoContext(extra = {}) {
-  const ctx = vm.createContext({
+  const ctx = vm.createContext({flowText:ru=>ru,
     Intl,
     URLSearchParams,
     location: {pathname: '/new/connection-units/pool-1', search: '?kind=transit_pool'},

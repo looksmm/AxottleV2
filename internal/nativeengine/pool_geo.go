@@ -20,8 +20,25 @@ type PoolGeoMember struct {
 	Enabled     bool           `json:"enabled"`
 	Drained     bool           `json:"drained"`
 	AgentStatus string         `json:"agent_status"`
+	CanCheck    bool           `json:"can_check"`
 	EgressMode  string         `json:"egress_mode"`
 	RegionCheck RegionCheckJob `json:"region_check"`
+}
+
+// Only queue a new measurement for an available, active pool member.
+// In particular, an in-flight job must not be counted as newly started.
+func (m PoolGeoMember) eligibleForRegionCheck() bool {
+	job := m.RegionCheck
+	return m.Enabled && !m.Drained && m.AgentStatus == "online" && job.AgentID != "" && job.AgentState == "online" &&
+		(job.State == "idle" || job.State == "done" || job.State == "timeout")
+}
+
+func setPoolGeoAccess(doc map[string]any, allowed bool) {
+	doc["can_check"] = allowed
+	members, _ := doc["members"].([]PoolGeoMember)
+	for i, m := range members {
+		members[i].CanCheck = allowed && m.eligibleForRegionCheck()
+	}
 }
 
 func extractPoolEgressModes(graph map[string]any) map[string]string {
@@ -335,12 +352,13 @@ func (a *APIPlane) handleGetNodeGroupGeo(w http.ResponseWriter, r *http.Request,
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pool geo lookup failed"})
 		return
 	}
-	if projID != "" && !op.CanAccessProject(projID) {
+	if !op.allowsResource(r, projID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	setPoolGeoAccess(res, op.Can("nodes.operate"))
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -350,7 +368,7 @@ func (a *APIPlane) handleCheckNodeGroupGeo(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	if !op.Can("nodes.operate") {
+	if !op.Can("nodes.view") || !op.Can("nodes.operate") {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
@@ -363,56 +381,48 @@ func (a *APIPlane) handleCheckNodeGroupGeo(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pool geo lookup failed"})
 		return
 	}
-	if projID != "" && !op.CanAccessProject(projID) {
+	if !op.allowsResource(r, projID) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
 		return
 	}
-	var req struct {
-		NodeID string `json:"node_id"`
+	var req map[string]string
+	if decodeJSONLimit(r, &req, 4096) != nil || req == nil || len(req) > 1 ||
+		(len(req) == 1 && strings.TrimSpace(req["node_id"]) == "") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected a node ID or an empty object"})
+		return
 	}
-	_ = decodeJSONLimit(r, &req, 4096)
-	targetNode := strings.TrimSpace(req.NodeID)
+	targetNode := strings.TrimSpace(req["node_id"])
 
 	members, _ := res["members"].([]PoolGeoMember)
-	var targets []string
-	if targetNode != "" {
-		found := false
-		for _, m := range members {
-			if m.NodeID == targetNode {
-				found = true
-				targets = append(targets, m.NodeID)
-				break
-			}
-		}
-		if !found {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not in pool"})
-			return
-		}
-	} else {
-		for _, m := range members {
-			if m.Enabled && !m.Drained {
-				targets = append(targets, m.NodeID)
-			}
-		}
-		if len(targets) == 0 {
-			for _, m := range members {
-				targets = append(targets, m.NodeID)
-			}
-		}
-	}
-
 	startedCount := 0
-	for _, nid := range targets {
-		if job, err := a.startNodeRegionCheck(r.Context(), nid, projID); err == nil && job.State == "pending" {
+	found := targetNode == ""
+	for _, m := range members {
+		if targetNode != "" && m.NodeID != targetNode {
+			continue
+		}
+		found = true
+		if !m.eligibleForRegionCheck() {
+			continue
+		}
+		if job, err := a.startNodeRegionCheck(r.Context(), m.NodeID, projID); err == nil && job.State == "pending" {
 			startedCount++
 		}
 	}
-	refreshed, _, err := a.buildPoolGeoDoc(r, gid)
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not in pool"})
+		return
+	}
+	refreshed, project, err := a.buildPoolGeoDoc(r, gid)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to refresh pool geo"})
 		return
 	}
+	if project != projID {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
+		return
+	}
 	refreshed["started"] = startedCount
+	setPoolGeoAccess(refreshed, true)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, refreshed)

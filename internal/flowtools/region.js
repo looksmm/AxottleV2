@@ -3,7 +3,7 @@
 let googleRegionNames;
 function regionLabel(code) {
   if (!code || code === 'XX' || code === 'ZZ') return '';
-  try { return new Intl.DisplayNames(['ru'], {type: 'region', fallback: 'none'}).of(code) || ''; }
+  try { return new Intl.DisplayNames([flowText('ru','en')], {type: 'region', fallback: 'none'}).of(code) || ''; }
   catch { return ''; }
 }
 function googleRegionCode(name) {
@@ -29,12 +29,12 @@ function googleRegionCode(name) {
 }
 function regionIssue(issue) {
   const messages = {
-    timeout: 'Тайм-аут', dns: 'Ошибка DNS', tls: 'Ошибка TLS', connection: 'Ошибка соединения',
-    too_large: 'Слишком большой ответ', consent: 'Запрос согласия', challenge: 'Проверка браузера',
-    redirect: 'Перенаправление', unrecognized: 'Страна не указана', warp_unconfirmed: 'WARP не подтверждён'
+    timeout: flowText('Тайм-аут','Timeout'), dns: flowText('Ошибка DNS','DNS error'), tls: flowText('Ошибка TLS','TLS error'), connection: flowText('Ошибка соединения','Connection error'),
+    too_large: flowText('Слишком большой ответ','Response too large'), consent: flowText('Запрос согласия','Consent required'), challenge: flowText('Проверка браузера','Browser challenge'),
+    redirect: flowText('Перенаправление','Redirect'), unrecognized: flowText('Страна не указана','Unknown country'), warp_unconfirmed: flowText('WARP не подтверждён','WARP not confirmed')
   };
   if (/^http_[45]\d{2}$/.test(issue)) return 'HTTP ' + issue.slice(5);
-  return messages[issue] || 'Нет данных';
+  return messages[issue] || flowText('Нет данных','No data');
 }
 function regionCells(row) {
   const google = regionLabel(googleRegionCode(row.google));
@@ -51,14 +51,14 @@ function renderRegionTable(rows, includeGemini = true) {
   const table = element('table');
   const head = table.createTHead().insertRow();
   const body = table.createTBody();
-  table.setAttribute('aria-label', 'Регион по способу подключения');
+  table.setAttribute('aria-label', flowText('Регион по способу подключения','Region by connection type'));
   const cols = includeGemini
-    ? ['Выход', 'IP у Cloudflare', 'Google Поиск', 'YouTube', 'Cloudflare', 'Gemini']
-    : ['Выход', 'IP у Cloudflare', 'Google Поиск', 'YouTube', 'Cloudflare'];
+    ? [flowText('Выход','Outbound'), flowText('IP у Cloudflare','IP at Cloudflare'), flowText('Google Поиск','Google Search'), 'YouTube', 'Cloudflare', 'Gemini']
+    : [flowText('Выход','Outbound'), flowText('IP у Cloudflare','IP at Cloudflare'), flowText('Google Поиск','Google Search'), 'YouTube', 'Cloudflare'];
   const hints = {
-    'Google Поиск': 'Страна в нижней части страницы Google без входа в аккаунт.',
-    'YouTube': 'Регион, который YouTube указал для этой страницы.',
-    'Cloudflare': 'Страна из поля loc в ответе Cloudflare Trace.'
+    [flowText('Google Поиск','Google Search')]: flowText('Страна в нижней части страницы Google без входа в аккаунт.','Country shown on Google Search while signed out.'),
+    'YouTube': flowText('Регион, который YouTube указал для этой страницы.','Region reported by YouTube for this page.'),
+    'Cloudflare': flowText('Страна из поля loc в ответе Cloudflare Trace.','Country in the loc field from Cloudflare Trace.')
   };
   for (const name of cols) {
     const th = element('th', name);
@@ -66,7 +66,7 @@ function renderRegionTable(rows, includeGemini = true) {
     if (hints[name]) th.title = hints[name];
     head.append(th);
   }
-  const modeNames = {direct: 'Напрямую', warp: 'WARP', psiphon: 'Psiphon'};
+  const modeNames = {direct: flowText('Напрямую','Direct'), warp: 'WARP', psiphon: 'Psiphon'};
   for (const row of rows) {
     const tr = body.insertRow();
     const name = element('th', modeNames[row.mode] || row.mode);
@@ -79,7 +79,7 @@ function renderRegionTable(rows, includeGemini = true) {
       if (idx === 0) td.className = 'axo-region-ip';
     });
     if (includeGemini) {
-      const g = row.gemini && row.gemini.label ? row.gemini : (typeof geminiStatusForRow === 'function' ? geminiStatusForRow(row) : {state: 'muted', label: '—'});
+      const g = typeof geminiStatusForRow === 'function' ? geminiStatusForRow(row) : (row.gemini || {state: 'muted', label: '—'});
       const td = tr.insertCell();
       td.append(element('span', g.label, 'axo-geo-pill axo-geo-pill-' + (g.state || 'muted')));
     }
@@ -95,10 +95,10 @@ function mountRegionCheck(container, node) {
     const header = element('div', '', 'xj-head');
     const title = element('div', '', 'xj-title');
     title.append(
-      element('h3', 'Регион выхода'),
-      element('p', 'Каждый сервис отвечает на отдельный запрос с ноды. Результат сохраняется в движке панели.')
+      element('h3', flowText('Регион выхода','Outbound region')),
+      element('p', flowText('Каждый сервис отвечает на отдельный запрос с ноды. Результат сохраняется в движке панели.','Each service receives a separate request from the node. Results are stored in the panel.'))
     );
-    const check = flowButton('Проверить регион');
+    const check = flowButton(flowText('Проверить регион','Check region'));
     check.type = 'button';
     header.append(title, check);
 
@@ -113,7 +113,7 @@ function mountRegionCheck(container, node) {
       clearTimeout(timer);
       const seq = ++sequence;
       check.disabled = true;
-      if (start) feedback.textContent = 'Отправляем запрос проверки на ноду…';
+      if (start) feedback.textContent = flowText('Отправляем запрос проверки на ноду…','Requesting a check from the node…');
       try {
         const job = start ? await opsWrite(path, 'POST', {}) : await opsGet(path);
         if (!live() || seq !== sequence) return;
@@ -128,19 +128,19 @@ function mountRegionCheck(container, node) {
         check.disabled = job.state === 'pending' || job.state === 'no_agent';
         if (job.state === 'pending') {
           feedback.textContent = hasRows
-            ? 'Обновляем замер с ноды… (ниже показан предыдущий результат)'
-            : 'Ожидаем замер с ноды (обычно до 20 сек)…';
+            ? flowText('Обновляем замер с ноды… (ниже показан предыдущий результат)','Updating the check… Previous result shown below.')
+            : flowText('Ожидаем замер с ноды (обычно до 20 сек)…','Waiting for the node (usually up to 20 seconds)…');
           timer = setTimeout(() => { if (live()) void read(false); }, 3000);
         } else if (job.state === 'no_agent') {
-          feedback.textContent = 'Для проверки подключите агент во вкладке «Установка».';
+          feedback.textContent = flowText('Замер с ноды недоступен без агента.','Checks from this node require a connected agent.');
         } else if (job.state === 'timeout') {
           feedback.textContent = job.agent_status && job.agent_status !== 'online'
-            ? 'Агент ноды сейчас не в сети. Проверьте подключение агента.'
-            : 'Нода не вернула результат. Убедитесь, что на ноде активен таймер axottle-region.timer (вкладка «Агент»).';
+            ? flowText('Агент ноды сейчас не в сети. Проверьте подключение агента.','The agent is offline. Check its connection.')
+            : flowText('Нода не вернула результат. Убедитесь, что на ноде активен таймер axottle-region.timer (вкладка «Агент»).','No response from the node. Check axottle-region.timer on the Agent tab.');
         } else if (job.state === 'done' && hasRows) {
-          feedback.textContent = 'Проверено ' + opsDate(job.finished_at) + '.';
+          feedback.textContent = flowText('Проверено ','Checked ') + opsDate(job.finished_at) + '.';
         } else {
-          feedback.textContent = 'Проверка ещё не запускалась. Нажмите «Проверить регион».';
+          feedback.textContent = flowText('Проверка ещё не запускалась. Нажмите «Проверить регион».','No checks yet. Select Check region to start.');
         }
       } catch (e) {
         if (live() && seq === sequence) {

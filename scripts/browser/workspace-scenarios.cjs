@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { checkActions, checkSheet } = require('./action-layout.cjs');
 
 function workspaces() {
   const title = ['Северная Европа', 'Команда поддержки', 'Тестовое окружение', 'Западный регион', 'Восточная Европа',
@@ -50,6 +51,7 @@ function workspaceScenarios(page, fixtures, owner) {
   }
 
   async function layout(label, selector) {
+    await checkActions(page, label, selector);
     const issues = await page.evaluate(selector => {
       const bad = [], buttons = [];
       const content = document.querySelector(selector);
@@ -178,6 +180,7 @@ function workspaceScenarios(page, fixtures, owner) {
     await click(tile('p') + ' ' + action('edit'));
     await locate('#project-name').fill('Новый Север');
     await click(action('cancel'));
+    await checkSheet(page, 'project-discard');
     await click(action('resume'));
     assert.equal(await locate('#project-name').inputValue(), 'Новый Север');
     const original = fixtures[directory].projects[0];

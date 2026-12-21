@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { panelLayout } = require('./panel-layout.cjs');
+const { checkActions } = require('./action-layout.cjs');
 
 async function accountWorkflows(page, fixtures, navigate, base, capture) {
   const panel = panelLayout(page, capture, 'people');
@@ -58,6 +59,7 @@ async function accountWorkflows(page, fixtures, navigate, base, capture) {
         return issues;
       });
       assert.deepEqual(issues, [], key + ' ' + width);
+      await checkActions(page, 'people-' + key, selector);
       await capture('people-' + key + '-' + width);
     }
     await page.setViewportSize({ width: 1440, height: 960 });

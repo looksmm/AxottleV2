@@ -23,6 +23,7 @@ test: web
 	python3 -I scripts/open-core/test_ledger_totals.py
 	python3 -m unittest discover -s packaging/security -p test_install_local.py
 	node --test internal/statuspage/admin.test.cjs internal/subpage/admin.test.cjs
+	node --test scripts/browser/action-layout.test.cjs internal/flowtools/*_test.cjs
 	npm --prefix web/admin test
 	go test -mod=readonly ./... $(ENGINE)/...
 	go -C cmd/axottle-reality-probe test -mod=readonly ./...
