@@ -133,7 +133,8 @@ function eventScenarios(page, fixtures) {
     }
     if (tab === 'infra') {
       const runtime = fixtures[path + 'runtime'];
-      runtime.at = new Date(Date.now() - 300000).toISOString();
+      // The simulated server clock stays fixed even during a long browser run.
+      runtime.at = new Date(Date.parse(runtime.now) - 300000).toISOString();
       await navigate();
       await root.locator('[data-coverage=stale]').waitFor();
       assert.equal(await root.locator('.if-node').count(), 0);

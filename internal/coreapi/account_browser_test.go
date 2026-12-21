@@ -29,9 +29,6 @@ func TestAccountBrowserDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	if _, err := db.Exec("INSERT INTO projects(id,name) VALUES ('p','Sandbox')"); err != nil {
-		t.Fatal(err)
-	}
 	mux.Handle("/api/", h)
 	ui := coreui.Handler()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { authhttp.SecurityHeaders(w, true); ui.ServeHTTP(w, r) })
@@ -43,6 +40,17 @@ func TestAccountBrowserDB(t *testing.T) {
 		t.Fatalf("browser failed %v\n%s", err, strings.ReplaceAll(string(out), token, "[bootstrap]"))
 	}
 	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM projects WHERE name='Северная Европа' AND description='Связь с Хельсинки'`).Scan(&count); err != nil || count != 1 {
+		t.Fatal("project edits not preserved", count, err)
+	}
+	var actions string
+	if err := db.QueryRow(`SELECT string_agg(a.action, ',' ORDER BY a.id)
+		FROM audit_log a JOIN projects p ON p.id=a.resource_id
+		WHERE p.name='Северная Европа' AND a.resource_type='project'
+		AND a.metadata_json->>'project_id'=p.id AND a.status='ok'
+		AND a.action IN ('project.created','project.updated')`).Scan(&actions); err != nil || actions != "project.created,project.updated,project.updated" {
+		t.Fatal("unexpected project audit trail", actions, err)
+	}
 	if err := db.QueryRow("SELECT count(*) FROM admins WHERE username='qa_editor'").Scan(&count); err != nil || count != 0 {
 		t.Fatal("temporary account still present", err)
 	}

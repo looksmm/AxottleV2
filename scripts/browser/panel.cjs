@@ -3,6 +3,7 @@ const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const { protectionScenarios } = require('./protection-scenarios.cjs');
 const { onboardingScenarios, setupStatus } = require('./onboarding-scenarios.cjs');
+const { workspaceScenarios } = require('./workspace-scenarios.cjs');
 const { accountScenarios } = require('./account-scenarios.cjs');
 const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
@@ -1190,6 +1191,7 @@ const fixtures = {
       }
       await accountChecks.run(navigate, base, capture);
       await onboardingScenarios(page, fixtures).run(navigate, base, capture);
+      await workspaceScenarios(page, fixtures, op).run(navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;

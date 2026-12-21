@@ -48,13 +48,13 @@ func (a *APIPlane) handleFullEngineCompat(w http.ResponseWriter, r *http.Request
 	// --- Projects CRUD ---
 	switch {
 	case r.Method == http.MethodPost && p == "/api/v1/projects":
-		a.handleCreateProject(w, r)
+		a.writeProject(w, r, "")
 		return true
 	case strings.HasPrefix(p, "/api/v1/projects/"):
 		id := strings.TrimPrefix(p, "/api/v1/projects/")
 		if !strings.Contains(id, "/") && agentIDPattern.MatchString(id) {
 			if r.Method == http.MethodPatch {
-				a.handleUpdateProject(w, r, id)
+				a.writeProject(w, r, id)
 				return true
 			}
 			if r.Method == http.MethodDelete {
@@ -219,61 +219,6 @@ func (a *APIPlane) handleChangePassword(w http.ResponseWriter, r *http.Request) 
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]string{"status": "password changed"})
-}
-
-func (a *APIPlane) handleCreateProject(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if !op.IsBootstrapSuperuser {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "bootstrap administrator required"})
-		return
-	}
-	var req struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-	}
-	if err := decodeJSONLimit(r, &req, 16<<10); err != nil || strings.TrimSpace(req.Name) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project name is required"})
-		return
-	}
-	id := "project_" + randomHex(16)
-	_, err := a.db.ExecContext(r.Context(), `
-		INSERT INTO projects (id, name, description, created_at, updated_at)
-		VALUES ($1, $2, $3, now(), now())`, id, strings.TrimSpace(req.Name), req.Description)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "project create failed"})
-		return
-	}
-	a.handleGetProject(w, r, id)
-}
-
-func (a *APIPlane) handleUpdateProject(w http.ResponseWriter, r *http.Request, id string) {
-	op, ok := a.requireOperator(w, r)
-	if !ok {
-		return
-	}
-	if !op.Can("settings.manage") || !op.CanAccessProject(id) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
-		return
-	}
-	var body map[string]any
-	if err := decodeJSONLimit(r, &body, 16<<10); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
-		return
-	}
-	_, err := a.db.ExecContext(r.Context(), `
-		UPDATE projects
-		SET name = CASE WHEN $2 <> '' THEN $2 ELSE name END,
-		    description = CASE WHEN $3 THEN $4 ELSE description END,
-		    updated_at = now()
-		WHERE id = $1`, id, strField(body, "name"), hasKey(body, "description"), strField(body, "description"))
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "project update failed"})
-		return
-	}
-	a.handleGetProject(w, r, id)
 }
 
 func (a *APIPlane) handleDeleteProject(w http.ResponseWriter, r *http.Request, id string) {
