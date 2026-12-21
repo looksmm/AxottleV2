@@ -302,3 +302,39 @@ func TestRolloutPreviewChecksIndependentPolicyWithoutRegistering(t *testing.T) {
 		check(reason)
 	}
 }
+func TestV2AgentMigrationPreservesConsent(t *testing.T) {
+	before, rev := agentBuild, agentCommit
+	t.Cleanup(func() { agentBuild, agentCommit = before, rev })
+	agentBuild, agentCommit = "230", strings.Repeat("b", 40)
+	t.Setenv("AXOTTLE_AGENT_STAGED_TAG", "")
+	s := AgentPolicies{Dir: t.TempDir()}
+	const aid = "ag_test"
+	const prefix = "testprefix12"
+	key := enrollmentHandle(aid, "n", prefix)
+	if err := s.RegisterNative("p", "n", aid, prefix, "looksmm-391911a7c1b0"); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(channel, tag, reason string) {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/agent-policy/v1/"+key, nil)
+		r.Header.Set("X-Axottle-Update-Proof", pollProof(aid, "n", prefix))
+		r.Header.Set("X-Axottle-Manager-Version", "2026.12.12")
+		r.Header.Set("X-Axottle-Agent-Channel", channel)
+		s.Serve(w, r, nil)
+		var resp struct {
+			Tag string `json:"source_tag"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &resp) != nil || resp.Tag != tag {
+			t.Fatalf("channel %q reply %s", channel, w.Body.String())
+		}
+		if got := s.CheckRollout("p", "n", aid, prefix); got != reason {
+			t.Errorf("%q, want %q", got, reason)
+		}
+		if p, e := s.load(key); e != nil || !p.Enabled {
+			t.Fatal("preference lost")
+		}
+	}
+	poll("", "", "migration_required")
+	poll("axottlev2", "flow-230", "auto_update")
+	poll("", "", "migration_required")
+}

@@ -37,7 +37,9 @@ work=$(mktemp -d "$base/.install-XXXXXXXX")
 # Only the wizard receives stage codes. The installed update driver and
 # manual enrollment keep their original exit codes and download paths.
 bundle=""
-if [[ $mode == install ]]; then bundle=${AXE_BUNDLE:-}; fi
+if [[ $mode == install || ( $mode == --update && @SEQUENCE@ != 0 && $tag_request == flow-@SEQUENCE@ ) ]]; then
+ bundle=${AXE_BUNDLE:-}
+fi
 unset AXE_BUNDLE
 stage_code=1
 cleanup(){
@@ -48,6 +50,19 @@ cleanup(){
 }
 trap cleanup EXIT
 exec 8>"$base/install.lock"; flock -n 8 || { echo 'Another Agent installation is running.' >&2; exit 1; }
+if [[ -n ${AXE_MIGRATION:-} ]]; then
+ [[ $mode == --update && $order == flow-@SEQUENCE@ && @SEQUENCE@ != 0 && ! -e "$base/pending" ]]
+ python3 - "$state/state.json" "$base/current/VERSION" "$cfg/agent.env" <<'CHECK'
+import json,os,sys
+from pathlib import Path
+node,agent,version,origin=os.environ["AXE_MIGRATION"].split()
+state=json.loads(Path(sys.argv[1]).read_bytes())
+urls=[s[8:].strip().strip('"').strip("'").rstrip("/") for s in Path(sys.argv[3]).read_text().splitlines() if s.startswith("AXE_URL=")]
+if (state.get("node_id"),state.get("agent_id") or state.get("id"),Path(sys.argv[2]).read_text().strip(),urls)!=(node,agent,version,[origin]):
+    raise SystemExit("Node, enrollment, panel or installed version changed. Refresh the update page.")
+CHECK
+ unset AXE_MIGRATION
+fi
 key="$work/release.pub"
 cat > "$key" <<'KEY'
 @PUBLIC_KEY@
@@ -143,11 +158,11 @@ PYTAG
  )
  fetch "$repo/download/$tag/fork-manifest.sig" "$work/sig" 4096
  openssl dgst -sha256 -verify "$key" -signature "$work/sig" "$work/manifest" >/dev/null
- python3 - "$work/manifest" "$arch" "$mode" > "$work/metadata" <<'PY'
+ python3 - "$work/manifest" "$arch" "$mode" "$bundle" > "$work/metadata" <<'PY'
 import json,re,sys
 m=json.load(open(sys.argv[1]));a=sys.argv[2];n=m['sequence'];rev=m['commit'];agent=m['native_agent']
 if m['repository']!='@REPOSITORY@' or type(n)!=int or not 1<=n<=999999 or not re.fullmatch('[a-f0-9]{40}',rev):raise SystemExit('Invalid signed release')
-if sys.argv[3]=='install' and (str(n)!='@SEQUENCE@' or rev!='@REVISION@'):raise SystemExit('Release differs from the panel')
+if (sys.argv[3]=='install' or sys.argv[4] or '@SEQUENCE@'==str(n)) and (str(n)!='@SEQUENCE@' or rev!='@REVISION@'):raise SystemExit('Release differs from the panel')
 digest=agent[a]; tools=agent['tools'];v=agent['version']
 if not all(re.fullmatch('[a-f0-9]{64}',s) for s in (digest,tools)) or v!='looksmm-'+rev[:12]:raise SystemExit('Invalid signed Agent metadata')
 print(n,digest,tools,v)

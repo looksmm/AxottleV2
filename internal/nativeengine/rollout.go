@@ -415,6 +415,8 @@ func (a *APIPlane) rolloutCandidates(ctx context.Context, pid string, ids []stri
 				g.Message = "У агента включено отдельное автообновление"
 			case "scheduled":
 				g.Message = "Для агента уже назначено обновление"
+			case "migration_required":
+				g.Message = "Первый переход на подписанные обновления V2 выполняет владелец в консоли ноды"
 			default:
 				g.Message = "Не удалось проверить настройки обновления"
 			}

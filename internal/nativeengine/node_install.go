@@ -22,17 +22,18 @@ import (
 )
 
 type nodeInstaller struct {
-	logins      installLogins
-	verifyRelay func(context.Context, tcprelay.Config) error
-	verifySite  func(context.Context, tcprelay.Config) error
-	ctx         context.Context
-	origin      string
-	repository  string
-	bundle      func(context.Context, string) (io.Reader, error)
-	dial        func(context.Context, string, string) (net.Conn, error)
-	lookup      func(context.Context, string) ([]string, error)
-	slots       chan struct{}
-	rw          *http.Client
+	logins                    installLogins
+	verifyRelay               func(context.Context, tcprelay.Config) error
+	verifySite                func(context.Context, tcprelay.Config) error
+	ctx                       context.Context
+	origin                    string
+	agentBuild, agentRevision string
+	repository                string
+	bundle                    func(context.Context, string) (io.Reader, error)
+	dial                      func(context.Context, string, string) (net.Conn, error)
+	lookup                    func(context.Context, string) ([]string, error)
+	slots                     chan struct{}
+	rw                        *http.Client
 }
 
 func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revision string) {
@@ -40,6 +41,7 @@ func (a *APIPlane) StartNodeInstalls(ctx context.Context, origin, build, revisio
 		return
 	}
 	a.install = &nodeInstaller{ctx: ctx, origin: strings.TrimSuffix(origin, "/"), bundle: nativeagent.SSHBundle(build, revision),
+		agentBuild: build, agentRevision: revision,
 		repository:  releasechannel.AgentRepository(build, revision),
 		verifyRelay: func(ctx context.Context, c tcprelay.Config) error { return c.Probe(ctx, true) },
 		verifySite: func(ctx context.Context, c tcprelay.Config) error {

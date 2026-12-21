@@ -41,6 +41,7 @@ func reportedFiles(h http.Header, now time.Time) *nodeFiles {
 }
 
 type nodePolicy struct {
+	V2Channel     bool       `json:"v2_channel,omitempty"`
 	Files         *nodeFiles `json:"files,omitempty"`
 	SourceAttempt string     `json:"source_attempt,omitempty"`
 	SourceTarget  string     `json:"source_target,omitempty"`
@@ -95,6 +96,12 @@ func agentTag() string {
 	build, _ := AgentBuild()
 	return "flow-" + build
 }
+func v2AgentChannel() bool {
+	build, _ := AgentBuild()
+	n, err := strconv.Atoi(build)
+	return err == nil && n >= 230
+}
+
 func availableSourceAgent() string {
 	revBuild, rev := AgentBuild()
 	if len(rev) == 40 && sourceAgentVersion.MatchString("looksmm-"+rev[:12]) && validSourceTag.MatchString("flow-"+revBuild) {
@@ -156,6 +163,8 @@ func (s *AgentPolicies) rolloutPolicy(project, node, id, prefix string) (string,
 	switch {
 	case p.Node != "" && (p.Node != node || p.Project != project):
 		return "", nodePolicy{}, "registration"
+	case v2AgentChannel() && !p.V2Channel:
+		return "", nodePolicy{}, "migration_required"
 	case p.Enabled:
 		return "", nodePolicy{}, "auto_update"
 	case p.SourceTarget != "":
@@ -313,6 +322,7 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 		if !stableAgent.MatchString(manager) {
 			manager = ""
 		}
+		v2 := manager != "" && r.Header.Get("X-Axottle-Agent-Channel") == "axottlev2"
 		if p.Node != "" || watched {
 			if s.seen == nil {
 				s.seen = map[string]nodePoll{}
@@ -333,7 +343,8 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 				p.Files = files
 				receipt = true
 			}
-			if p.Node != "" && (legacy || receipt || region != p.RegionCheck || hook != p.WarpHook || manager != p.Installed || p.Reported == nil || now.Sub(*p.Reported) >= 10*time.Minute) {
+			if p.Node != "" && (legacy || receipt || v2 != p.V2Channel || region != p.RegionCheck || hook != p.WarpHook || manager != p.Installed || p.Reported == nil || now.Sub(*p.Reported) >= 10*time.Minute) {
+				p.V2Channel = v2
 				p.RegionCheck = region
 				p.WarpHook = hook
 				p.Installed = manager
@@ -348,6 +359,12 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 		// Old schedulers interpret "enabled" as approval for the upstream Agent.
 		// The native scheduler consumes only an explicit signed source tag.
 		policy := map[string]any{"enabled": false}
+		// 229 and earlier use a different pinned key and repository. Only an
+		// explicitly approved migration can install the new driver on those nodes.
+		if v2AgentChannel() && !v2 {
+			response(w, 200, policy)
+			return
+		}
 		// A staged release is offered to new installs and explicit one-time
 		// updates only. Do not rewrite per-node automatic update preferences.
 		auto := p.Enabled && os.Getenv("AXOTTLE_AGENT_STAGED_TAG") != agentTag()
@@ -444,7 +461,7 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 			return
 		}
 		if body.SourceTarget != "" {
-			if !sourceAgentVersion.MatchString(n.Agent.Version) || body.SourceTarget != availableSourceAgent() {
+			if !sourceAgentVersion.MatchString(n.Agent.Version) || body.SourceTarget != availableSourceAgent() || (v2AgentChannel() && !p.V2Channel) {
 				w.WriteHeader(409)
 				return
 			}
@@ -509,7 +526,7 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 	if requestedAt == nil && p.Requested != "" {
 		requestedAt = &p.Changed // Existing orders predate a dedicated timestamp.
 	}
-	response(w, 200, map[string]any{"files": p.Files, "source_available": availableSourceAgent(), "source_target": p.SourceTarget, "requested_at": requestedAt, "update_state": p.Delivery, "update_reported_at": p.DeliveryAt, "enabled": p.Enabled, "agent": n.Agent.ID, "changed_at": p.Changed, "last_poll": last, "helper_state": poll.State, "installed_manager": poll.Manager, "warp_hook": p.WarpHook, "region_check": p.RegionCheck, "manager_target": p.Requested, "package": agentupdates.Release, "installer_sha256": agentupdates.InstallerSHA, "runtime_version": n.Agent.Version})
+	response(w, 200, map[string]any{"migration_required": v2AgentChannel() && !p.V2Channel, "files": p.Files, "source_available": availableSourceAgent(), "source_target": p.SourceTarget, "requested_at": requestedAt, "update_state": p.Delivery, "update_reported_at": p.DeliveryAt, "enabled": p.Enabled, "agent": n.Agent.ID, "changed_at": p.Changed, "last_poll": last, "helper_state": poll.State, "installed_manager": poll.Manager, "warp_hook": p.WarpHook, "region_check": p.RegionCheck, "manager_target": p.Requested, "package": agentupdates.Release, "installer_sha256": agentupdates.InstallerSHA, "runtime_version": n.Agent.Version})
 }
 
 // Retire consent when the native node or project is deleted.

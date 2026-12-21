@@ -296,7 +296,10 @@ function opsAgentPanel(box,node) {
       }
       const actions=opsActions(body);
       opsButton(actions,'Проверить обновления',show);
-      if(own&&p.source_available&&p.source_available!==p.runtime_version){
+      if(own&&p.migration_required&&p.source_available!==p.runtime_version){
+        opsText(body,'Для перехода на обновления V2 владелец подтверждает установку в консоли ноды.');
+        opsLink(actions,'Переход на V2','/new/agent-updates');
+      }else if(own&&p.source_available&&p.source_available!==p.runtime_version){
         if(p.source_target===p.source_available&&p.helper_state!=='restored')opsText(body,'Обновление Agent заказано. Ожидаем подтверждение версии от ноды.');
         else opsButton(actions,p.helper_state==='restored'?'Повторить обновление после отката':'Обновить Agent looksmm',async()=>{await opsWrite(path,'PUT',{agent:p.agent,source_target:p.source_available});if(live())await show();});
       }

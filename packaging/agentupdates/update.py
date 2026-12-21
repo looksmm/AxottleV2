@@ -14,9 +14,10 @@ from urllib.parse import urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 STATE = Path('/var/lib/axottle-agent')
-MANAGER_VERSION = '2026.12.15'
+MANAGER_VERSION = '2026.12.21'
 RUNTIME = 'looksmm'
-FORK_RELEASES = 'https://github.com/looksmm/AxottleV2/releases/download/'
+# A fixed diagnostic dependency, pinned below by architecture and digest.
+PROBE_RELEASES = 'https://github.com/looksmm/axottle/releases/download/'
 GITHUB = {'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 ARCH = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
 
@@ -37,6 +38,10 @@ def download(url, hosts, state=None, proof=None):
     if proof:
         headers['X-Axottle-Update-Proof'] = proof
         headers['X-Axottle-Manager-Version'] = MANAGER_VERSION
+        # A standalone schedule install does not replace the old driver.
+        driver = Path('/opt/axottle-looksmm/native/install.sh')
+        if driver.is_file() and b'# AXOTTLE_UPDATE_CHANNEL=axottlev2' in driver.read_bytes().splitlines():
+            headers['X-Axottle-Agent-Channel'] = 'axottlev2'
         if Path('/etc/systemd/system/timers.target.wants/axottle-region.timer').is_file(): headers['X-Axottle-Region-Check']='1'
         if state in ('current', 'disabled'):
             from_health = Path('/run/axottle-looksmm-agent/ready.json')
@@ -158,7 +163,7 @@ def setup_reality():
             continue
         with tempfile.TemporaryDirectory(dir=directory) as tmp:
             stage = Path(tmp)/'download'
-            with download(FORK_RELEASES + tag + '/' + name, GITHUB) as res, stage.open('wb') as out:
+            with download(PROBE_RELEASES + tag + '/' + name, GITHUB) as res, stage.open('wb') as out:
                 data = res.read(limit + 1)
                 if len(data) > limit or hashlib.sha256(data).hexdigest() != expected:
                     raise ValueError('invalid signed diagnostic asset')

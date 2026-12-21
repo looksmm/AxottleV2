@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/looksmm/AxottleV2/packaging/fork"
+	"github.com/looksmm/AxottleV2/internal/releasechannel"
 )
 
 //go:embed update.py
@@ -57,7 +57,7 @@ func SourceScript() string {
 
 func render(bootstrap string, extras []scriptFile) string {
 	var script = "#!/bin/sh\nset -eu\nwork=$(mktemp -d)\ntrap 'rm -rf -- \"$work\"' EXIT\n"
-	files := []scriptFile{{"release.pub", fork.PublicKey}, {"update.py", helper}, {"region.py", regionProbe}, {"install.sh", bootstrap}}
+	files := []scriptFile{{"release.pub", releasechannel.PublicKey}, {"update.py", helper}, {"region.py", regionProbe}, {"install.sh", bootstrap}}
 	for _, f := range append(files, extras...) {
 		script += fmt.Sprintf("cat >\"$work/%s\" <<'AXOTTLE_LOCAL_PAYLOAD'\n%s\nAXOTTLE_LOCAL_PAYLOAD\n", f.name, strings.TrimSuffix(f.content, "\n"))
 	}

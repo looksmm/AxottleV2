@@ -22,11 +22,19 @@ func Pinned(build, revision string) bool {
 	return sequence.MatchString(build) && commit.MatchString(revision)
 }
 
+// Never try the other trust anchor after a verification error.
+func signingKey(build, revision string) string {
+	if releasechannel.AgentRepository(build, revision) == releasechannel.Repository {
+		return releasechannel.PublicKey
+	}
+	return fork.PublicKey
+}
+
 func render(build, revision string) string {
 	return strings.NewReplacer(
 		"@SEQUENCE@", build, "@REVISION@", revision,
 		"@REPOSITORY@", releasechannel.AgentRepository(build, revision),
-		"@PUBLIC_KEY@", strings.TrimSpace(fork.PublicKey),
+		"@PUBLIC_KEY@", strings.TrimSpace(signingKey(build, revision)),
 	).Replace(template)
 }
 
@@ -41,7 +49,7 @@ func Script(build, revision string) string {
 // UpdateDriver is shipped inside signed node tools. It has no enrollment
 // target and cannot be used to replace the registration on an existing node.
 func UpdateDriver() string {
-	return render("0", "")
+	return strings.Replace(render("0", ""), "\n", "\n# AXOTTLE_UPDATE_CHANNEL=axottlev2\n", 1)
 }
 
 func Serve(w http.ResponseWriter, r *http.Request, build, revision string) {

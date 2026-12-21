@@ -19,14 +19,13 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2/internal/releasechannel"
-	"github.com/looksmm/AxottleV2/packaging/fork"
 )
 
 // SSHBundle returns a reader for a verified release. The cache is private to
 // this Core build, contains no invitations, and can hold only two architectures.
 func SSHBundle(build, revision string) func(context.Context, string) (io.Reader, error) {
 	repository := releasechannel.AgentRepository(build, revision)
-	return bundleSource(build, revision, fork.PublicKey, func(ctx context.Context, path string, limit int64) ([]byte, error) {
+	return bundleSource(build, revision, signingKey(build, revision), func(ctx context.Context, path string, limit int64) ([]byte, error) {
 		return download(ctx, repository, path, limit)
 	})
 }
