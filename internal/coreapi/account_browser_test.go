@@ -32,6 +32,29 @@ func TestAccountBrowserDB(t *testing.T) {
 	mux.Handle("/api/", h)
 	mux.Handle("/axottle-assets/", h)
 	mux.Handle("/status/", h)
+	// Only this loopback test server supplies the incoming order and request.
+	// Creation of the draft, all reads and settlement use the actual API.
+	mux.HandleFunc("POST /fixture/franchise-request", func(w http.ResponseWriter, r *http.Request) {
+		err := db.QueryRowContext(r.Context(), `WITH service AS (
+   SELECT id FROM franchise_services WHERE draft->>'Name'='Тест выплат'
+  ), customer AS (
+   INSERT INTO franchise_clients(service,chat) SELECT id,456 FROM service RETURNING service,chat
+  ), sale AS (
+   INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid,delivered)
+   SELECT 'test-sale',service,chat,'{"Name":"Месяц"}',90000,'RUB','delivered',now()-interval '8 days',now() FROM customer
+   RETURNING service,id
+  ), split AS (
+   INSERT INTO franchise_splits(order_id,service,beneficiary,basis_points,gross,discount,share,delay_days,partner_funded)
+   SELECT id,service,123456789,5000,100000,10000,40000,7,true FROM sale RETURNING service,beneficiary,share
+  ) INSERT INTO franchise_payouts(id,service,beneficiary,currency,amount,reference,actor,state,contact)
+    SELECT 'test-transfer',service,beneficiary,'RUB',share,'tg-test','partner','reserved','@partner_test' FROM split RETURNING id`).Scan(new(string))
+		if err != nil {
+			t.Errorf("preparing payout fixture: %v", err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	})
 	ui := coreui.Handler()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { authhttp.SecurityHeaders(w, true); ui.ServeHTTP(w, r) })
 	srv.StartTLS()
@@ -44,6 +67,11 @@ func TestAccountBrowserDB(t *testing.T) {
 	var count int
 	if err := db.QueryRow(`SELECT count(*) FROM projects WHERE name='Северная Европа' AND description='Связь с Хельсинки'`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("project edits not preserved", count, err)
+	}
+	var paid int
+	if err := db.QueryRow(`SELECT count(*) FROM franchise_payouts p JOIN franchise_services s ON s.id=p.service
+  WHERE p.id='test-transfer' AND p.state='paid' AND p.resolved_at IS NOT NULL AND p.amount=40000 AND s.published IS NULL`).Scan(&paid); err != nil || paid != 1 {
+		t.Fatal("manual transfer not recorded against unpublished draft", paid, err)
 	}
 	var actions string
 	if err := db.QueryRow(`SELECT string_agg(a.action, ',' ORDER BY a.id)

@@ -92,17 +92,24 @@ func (m partnerMenu) stale() reply {
 }
 func (m partnerMenu) callback(action string) (reply, error) {
 	name, arg, _ := strings.Cut(action, ":")
-	if name == "ok" || name == "rate" {
+	if name == "ok" || name == "rate" || name == "contact" {
 		d, err := m.load()
 		if err != nil {
 			return reply{}, err
 		}
 		token, value, _ := strings.Cut(arg, ":")
 		if d.Nonce == "" || d.Nonce != token {
+			if name == "ok" && len(token) == 32 && idRE.MatchString(token) {
+				return m.priorWithdrawal(token)
+			}
 			return m.stale(), nil
 		}
 		if name == "rate" && d.Step == "percent" {
 			return m.input(d, value)
+		}
+		if name == "contact" && d.Step == "confirm" && d.Action == "withdraw" {
+			d.Step, d.Contact, d.Nonce = "contact", "", ""
+			return m.askContact(d)
 		}
 		if name != "ok" || d.Step != "confirm" {
 			return m.stale(), nil
@@ -140,7 +147,7 @@ func (m partnerMenu) callback(action string) (reply, error) {
 		page, _ := strconv.Atoi(arg)
 		return m.codes(max(0, min(page, 19)))
 	case "new":
-		if m.promoLimit() == 0 {
+		if m.c.Business.promoLimit() == 0 {
 			return m.codes(0)
 		}
 		d := partnerDraft{Action: "promoAdd", Step: "code"}
@@ -157,20 +164,72 @@ func (m partnerMenu) callback(action string) (reply, error) {
 	return m.stale(), nil
 }
 
-func (m partnerMenu) promoLimit() int {
-	b := m.c.Business
-	if !b.partnerPromos() {
-		return 0
+// A published rate override can keep an old code valid on a subset of
+// plans, even when it could no longer be created at the new base rate.
+func (m partnerMenu) eligible(percent int, uses, spent int64) int {
+	available := 0
+	for _, plan := range m.c.Plans {
+		if discount, _ := m.c.Business.promoDiscount(plan, percent, uses, spent); discount > 0 {
+			available++
+		}
 	}
-	return min(b.MaxDiscount, b.Rate/100)
+	return available
 }
+
+func (m partnerMenu) preview(percent int) (string, error) {
+	b := m.c.Business
+	var uses, spent int64
+	if b.PromoUses > 0 || b.Budget > 0 {
+		var err error
+		uses, spent, err = discountUsage(m.ctx, m.tx, m.id)
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(m.c.Plans) == 0 {
+		return "Нет платных тарифов. Код можно подготовить заранее.", nil
+	}
+	var out strings.Builder
+	n := m.eligible(percent, uses, spent)
+	if n == 0 {
+		out.WriteString("Сейчас код не подходит ни к одному тарифу.")
+	} else {
+		fmt.Fprintf(&out, "Доступно тарифов · %d из %d. Скидка вычитается из вашей доли.", n, len(m.c.Plans))
+	}
+	// A Telegram text is limited to 4096 characters. Keep the full
+	// calculation for the first example, compact the other 24 plans.
+	detailed := false
+	for _, p := range m.c.Plans {
+		discount, reason := b.promoDiscount(p, percent, uses, spent)
+		if discount == 0 {
+			fmt.Fprintf(&out, "\n%s · %s", p.Name, reason)
+			continue
+		}
+		share := partnerShare(p.Kopecks, b.rate(p))
+		price, platform, partner := rub(p.Kopecks-discount), rub(p.Kopecks-share), rub(share-discount)
+		if !detailed {
+			fmt.Fprintf(&out, "\n\n%s · %s\nКлиент заплатит %s\nПлатформе %s\nВам %s\n", p.Name, rub(p.Kopecks), price, platform, partner)
+			if n > 1 {
+				out.WriteString("\nКлиент / платформа / вам")
+			}
+			detailed = true
+		} else {
+			fmt.Fprintf(&out, "\n%s · %s / %s / %s", p.Name, price, platform, partner)
+		}
+	}
+	if n > 0 {
+		out.WriteString("\n\nПример для одной покупки в рублях без личной скидки. Остатки лимитов проверяются при выставлении счёта.")
+	}
+	return out.String(), nil
+}
+
 func (m partnerMenu) codes(page int) (reply, error) {
 	b := m.c.Business
 	count, spent, err := discountUsage(m.ctx, m.tx, m.id)
 	if err != nil {
 		return reply{}, err
 	}
-	text := fmt.Sprintf("Промокоды · %s\n\nСкидка до %d%% · ваша доля %.2f%%\nАктивации за месяц · %d", m.c.Name, m.promoLimit(), float64(b.Rate)/100, count)
+	text := fmt.Sprintf("Промокоды · %s\n\nНовые коды до %d%% · базовая доля %.2f%%\nАктивации за месяц · %d", m.c.Name, b.promoLimit(), float64(b.Rate)/100, count)
 	if b.PromoUses > 0 {
 		text += fmt.Sprintf(" из %d", b.PromoUses)
 	} else {
@@ -182,12 +241,12 @@ func (m partnerMenu) codes(page int) (reply, error) {
 	if b.Floor > 0 {
 		text += "\nМинимальная цена · " + rub(b.Floor)
 	}
-	text += "\n\nСкидка целиком вычитается из вашей доли. На тарифах с меньшей долей код не сработает."
+	text += "\n\nСкидка целиком вычитается из вашей доли. Нажмите на код, чтобы увидеть расчёт по тарифам."
 	if b.Budget > 0 || b.PromoUses > 0 {
 		text += " Месячные лимиты общие для всех кодов и обновляются по Москве."
 	}
 	var rows [][]obj
-	if m.promoLimit() > 0 {
+	if b.promoLimit() > 0 {
 		rows = append(rows, m.back("Создать промокод", "fp:new"))
 		if (b.PromoUses > 0 && count >= int64(b.PromoUses)) || (b.Budget > 0 && spent >= b.Budget) {
 			text += "\n\nЛимит на этот месяц исчерпан. Новые коды можно подготовить заранее."
@@ -220,8 +279,10 @@ func (m partnerMenu) codes(page int) (reply, error) {
 		label := fmt.Sprintf("%s · %d%%", p.Code, p.Percent)
 		if !p.Enabled {
 			label += " · пауза"
-		} else if p.Percent > m.promoLimit() || strings.EqualFold(b.Promo, p.Code) {
+		} else if n := m.eligible(p.Percent, count, spent); n == 0 || strings.EqualFold(b.Promo, p.Code) {
 			label += " · недоступен"
+		} else if n < len(m.c.Plans) {
+			label += fmt.Sprintf(" · %d из %d", n, len(m.c.Plans))
 		}
 		rows = append(rows, m.back(label, "fp:code:"+p.Code))
 	}
@@ -255,10 +316,9 @@ func (m partnerMenu) codeAction(action, code string) (reply, error) {
 		return reply{}, err
 	}
 	d := partnerDraft{Code: p.Code, Percent: p.Percent}
-	if action == "edit" {
-		if m.promoLimit() == 0 {
-			return m.codes(0)
-		}
+	b := m.c.Business
+	occupied := strings.EqualFold(b.Promo, p.Code)
+	if action == "edit" && !occupied && b.promoLimit() > 0 {
 		d.Action = "promoEdit"
 		return m.chooseRate(d)
 	}
@@ -266,12 +326,34 @@ func (m partnerMenu) codeAction(action, code string) (reply, error) {
 	if !p.Enabled {
 		label, cmd = "Возобновить", "resume"
 	}
-	if action == "code" {
-		text := fmt.Sprintf("%s · скидка %d%%\nПотолок скидки · %d%%\nИзменения действуют на новые счета.", code, p.Percent, m.promoLimit())
+	canResume := !occupied && p.Percent <= b.promoLimit()
+	if action == "code" || action == "edit" || action == "resume" && !canResume {
+		text := fmt.Sprintf("%s · скидка %d%%\n", code, p.Percent)
+		var rows [][]obj
 		if !p.Enabled {
-			text += "\nНа паузе."
+			text += "На паузе. "
 		}
-		return m.page(text, m.back("Изменить скидку", "fp:edit:"+code), m.back(label, "fp:"+cmd+":"+code), m.back("Удалить", "fp:remove:"+code), m.back("Все промокоды", "fp:codes")), nil
+		if occupied {
+			text += "Этот код занят промокодом платформы. Для своей скидки создайте другой код."
+		} else {
+			if !p.Enabled && !canResume {
+				text += "Возобновить код с этой скидкой нельзя. "
+			}
+			text += fmt.Sprintf("Создание и изменение · до %d%%. Изменения действуют на новые счета.", b.promoLimit())
+			calc, err := m.preview(p.Percent)
+			if err != nil {
+				return reply{}, err
+			}
+			text += "\n\n" + calc
+			if b.promoLimit() > 0 {
+				rows = append(rows, m.back("Изменить скидку", "fp:edit:"+code))
+			}
+		}
+		if p.Enabled || canResume {
+			rows = append(rows, m.back(label, "fp:"+cmd+":"+code))
+		}
+		rows = append(rows, m.back("Удалить", "fp:remove:"+code), m.back("Все промокоды", "fp:codes"))
+		return m.page(text, rows...), nil
 	}
 	if action != cmd && action != "remove" {
 		return m.stale(), nil
@@ -280,11 +362,15 @@ func (m partnerMenu) codeAction(action, code string) (reply, error) {
 		label = "Удалить"
 	}
 	d.Action = map[string]string{"pause": "promoPause", "resume": "promoResume", "remove": "promoRemove"}[action]
-	return m.confirm(d, fmt.Sprintf("%s промокод %s со скидкой %d%%?\nУже выставленные счета не изменятся.", label, code, p.Percent), label)
+	text := fmt.Sprintf("%s промокод %s со скидкой %d%%?\nУже выставленные счета не изменятся.", label, code, p.Percent)
+	if action == "pause" && !canResume {
+		text += "\nПо текущим условиям возобновить код с этой скидкой не получится."
+	}
+	return m.confirm(d, text, label)
 }
 
 func (m partnerMenu) chooseRate(d partnerDraft) (reply, error) {
-	limit := m.promoLimit()
+	limit := m.c.Business.promoLimit()
 	d.Step, d.Nonce = "percent", uid()
 	text := fmt.Sprintf("%s · выберите скидку\n\nВведите целое число от 1 до %d или нажмите кнопку. Скидка целиком уменьшит ваше начисление.", d.Code, limit)
 	var options []obj
@@ -301,7 +387,11 @@ func (m partnerMenu) chooseRate(d partnerDraft) (reply, error) {
 }
 func (m partnerMenu) confirm(d partnerDraft, text, caption string) (reply, error) {
 	d.Step, d.Nonce = "confirm", uid()
-	return m.page(text+"\n\nПодтверждение действует 10 минут.", m.back(caption, "fp:ok:"+d.Nonce), m.cancel()), m.save(d)
+	rows := [][]obj{m.back(caption, "fp:ok:"+d.Nonce)}
+	if d.Action == "withdraw" {
+		rows = append(rows, m.back("Изменить контакт", "fp:contact:"+d.Nonce))
+	}
+	return m.page(text+"\n\nПодтверждение действует 10 минут.", append(rows, m.cancel())...), m.save(d)
 }
 func (m partnerMenu) input(d partnerDraft, text string) (reply, error) {
 	b := m.c.Business
@@ -321,20 +411,15 @@ func (m partnerMenu) input(d partnerDraft, text string) (reply, error) {
 		return m.chooseRate(d)
 	case "percent":
 		n, err := strconv.Atoi(strings.TrimSuffix(text, "%"))
-		if err != nil || n < 1 || n > m.promoLimit() {
-			return m.page(fmt.Sprintf("Недопустимая скидка. Введите целое число от 1 до %d.", m.promoLimit()), m.cancel()), nil
+		if err != nil || n < 1 || n > b.promoLimit() {
+			return m.page(fmt.Sprintf("Недопустимая скидка. Введите целое число от 1 до %d.", b.promoLimit()), m.cancel()), nil
 		}
 		d.Percent = n
-		body := fmt.Sprintf("%s · скидка %d%%\n\nСкидка вычитается из вашей доли. На тарифах с меньшей долей или ценой ниже минимума код не сработает.", d.Code, n)
-		for _, p := range m.c.Plans {
-			discount := p.Kopecks * int64(n) / 100
-			if discount <= 0 || !b.allowsDiscount(p, n) || p.Kopecks-discount < b.Floor {
-				continue
-			}
-			share := p.Kopecks * int64(b.rate(p)) / 10000
-			body += fmt.Sprintf("\n\n%s · %s\nКлиент заплатит %s\nПлатформе %s\nВам %s", p.Name, rub(p.Kopecks), rub(p.Kopecks-discount), rub(p.Kopecks-share), rub(share-discount))
-			break
+		calc, err := m.preview(n)
+		if err != nil {
+			return reply{}, err
 		}
+		body := fmt.Sprintf("%s · скидка %d%%\n\n%s", d.Code, n, calc)
 		return m.confirm(d, body, "Сохранить промокод")
 	case "contact":
 		if !telegramContact.MatchString(text) {
@@ -348,9 +433,40 @@ func (m partnerMenu) input(d partnerDraft, text string) (reply, error) {
 
 func partnerMoney(amount int64, currency string) string {
 	if currency == "RUB" {
-		return fmt.Sprintf("%.2f ₽", float64(amount)/100)
+		if amount < 0 {
+			return "-" + rub(-amount)
+		}
+		return rub(amount)
 	}
 	return fmt.Sprintf("%d ★", amount)
+}
+
+func payoutStatus(state string) string {
+	switch state {
+	case "reserved":
+		return "на рассмотрении"
+	case "paid":
+		return "оплачено"
+	case "cancelled":
+		return "отменено"
+	}
+	return "статус неизвестен"
+}
+
+// A replay with a new Telegram update ID must neither reserve again nor
+// consume the partner's current draft. Report only their original request.
+func (m partnerMenu) priorWithdrawal(token string) (reply, error) {
+	var currency, state, contact string
+	var amount int64
+	err := m.tx.QueryRowContext(m.ctx, `SELECT currency,amount,state,contact FROM franchise_payouts
+	WHERE service=$1 AND beneficiary=$2 AND reference=$3 AND actor=$4`, m.id, m.from.ID, "tg-"+token, "telegram:"+m.c.Business.Partner).Scan(&currency, &amount, &state, &contact)
+	if err == sql.ErrNoRows {
+		return m.stale(), nil
+	}
+	if err != nil {
+		return reply{}, ErrUnavailable
+	}
+	return m.page("Заявка уже отправлена. Повторная заявка не создана.\n\n"+partnerMoney(amount, currency)+" · "+payoutStatus(state)+"\nTelegram · "+contact, m.back("Мои выплаты", "fp:funds")), nil
 }
 
 func (m partnerMenu) funds() (reply, error) {
@@ -358,7 +474,7 @@ func (m partnerMenu) funds() (reply, error) {
 	if err != nil {
 		return reply{}, err
 	}
-	payouts, err := listPayouts(m.ctx, m.tx, m.id, m.from.ID)
+	payouts, err := recentPayouts(m.ctx, m.tx, m.id, m.from.ID, 5)
 	if err != nil {
 		return reply{}, err
 	}
@@ -369,28 +485,31 @@ func (m partnerMenu) funds() (reply, error) {
 	}
 	for _, v := range list {
 		money := func(x int64) string { return partnerMoney(x, v.Currency) }
-		text += fmt.Sprintf("\n\nДоступно · %s\nОжидает · %s\nВ резерве · %s\nВыплачено · %s", money(v.Available), money(v.Waiting), money(v.Reserved), money(v.Paid))
-		if v.Waiting > 0 {
-			var next sql.NullTime
-			err = m.tx.QueryRowContext(m.ctx, `SELECT min(t) FROM (SELECT (CASE WHEN x.partner_funded THEN coalesce(o.paid,o.delivered) ELSE o.delivered END)+x.delay_days*interval '24 hours' AS t
-    FROM franchise_splits x JOIN franchise_orders o ON o.id=x.order_id WHERE x.service=$1 AND x.beneficiary=$2 AND o.currency=$3 AND o.status='delivered' AND o.delivered IS NOT NULL AND x.share>0) q WHERE t>now()`, m.id, m.from.ID, v.Currency).Scan(&next)
-			if err != nil {
-				return reply{}, err
-			}
-			if next.Valid {
-				text += "\nБлижайшее начисление · " + next.Time.In(time.FixedZone("MSK", 10800)).Format("02.01.2006 15:04") + " МСК"
-			}
+		if v.Available < 0 {
+			text += "\n\nДолг · " + money(-v.Available)
+		} else {
+			text += "\n\nДоступно · " + money(v.Available)
+		}
+		text += fmt.Sprintf("\nОжидает · %s\nВ резерве · %s\nВыплачено · %s", money(v.Waiting), money(v.Reserved), money(v.Paid))
+		if v.Next != nil {
+			text += "\nБлижайшее начисление · " + v.Next.In(time.FixedZone("MSK", 10800)).Format("02.01.2006 15:04") + " МСК"
+		} else if v.Waiting > 0 {
+			text += "\nИдёт проверка возврата. Дата начисления ещё не определена."
 		}
 		if v.Available > 0 && v.Reserved == 0 {
 			rows = append(rows, m.back("Запросить "+money(v.Available), "fp:withdraw:"+v.Currency))
+		} else if v.Available > 0 && v.Reserved > 0 {
+			text += "\nНовая заявка в этой валюте будет доступна после решения по текущей."
 		}
 	}
 	if len(payouts) > 0 {
 		text += "\n\nПоследние заявки · МСК"
 	}
-	for _, p := range payouts[:min(5, len(payouts))] {
-		state := map[string]string{"reserved": "на рассмотрении", "paid": "оплачено", "cancelled": "отменено"}[p.State]
-		text += "\n" + p.Created.In(time.FixedZone("MSK", 10800)).Format("02.01") + " · " + partnerMoney(p.Amount, p.Currency) + " · " + state
+	for _, p := range payouts {
+		text += "\n" + p.Created.In(time.FixedZone("MSK", 10800)).Format("02.01.06") + " · " + partnerMoney(p.Amount, p.Currency) + " · " + payoutStatus(p.State)
+		if p.State == "reserved" && p.Contact != "" {
+			text += "\nTelegram · " + p.Contact
+		}
 	}
 	rows = append(rows, []obj{m.c.key("Обновить", "fp:funds"), m.c.key("Кабинет партнёра", "partner")})
 	return m.page(text, rows...), nil
@@ -408,10 +527,14 @@ func (m partnerMenu) withdraw(currency string) (reply, error) {
 		if telegramContact.MatchString(d.Contact) {
 			return m.confirmWithdrawal(d)
 		}
-		return m.page("Для связи по выплате пришлите свой контакт Telegram в формате @username.", m.cancel()), m.save(d)
+		return m.askContact(d)
 	}
 	return m.page("Доступный остаток изменился или по этой валюте уже есть заявка.", m.back("Мои выплаты", "fp:funds")), nil
 }
+func (m partnerMenu) askContact(d partnerDraft) (reply, error) {
+	return m.page("Заявка на "+partnerMoney(d.Amount, d.Currency)+"\n\nДля связи по выплате пришлите свой контакт Telegram в формате @username.", m.cancel()), m.save(d)
+}
+
 func (m partnerMenu) confirmWithdrawal(d partnerDraft) (reply, error) {
 	return m.confirm(d, fmt.Sprintf("Заявка на выплату · %s\n\nСумма · %s\nTelegram · %s\nВаш ID · %d\n\nСумма будет зарезервирована. Владелец платформы свяжется с вами в Telegram и выполнит перевод вручную.", m.c.Name, partnerMoney(d.Amount, d.Currency), d.Contact, m.from.ID), "Отправить заявку")
 }

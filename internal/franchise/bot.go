@@ -219,6 +219,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	var ref int64
 	if m := u.Message; m != nil && m.Chat.Type == "private" && m.Chat.ID == m.From.ID {
 		from = m.From
+		if command := strings.TrimSpace(m.Text); command == "/partner" || username != "" && strings.EqualFold(command, "/partner@"+strings.TrimPrefix(username, "@")) {
+			m.Text = "/partner"
+		}
 		action = strings.TrimPrefix(m.Text, "/")
 		if strings.HasPrefix(m.Text, "/start ") {
 			ref, _ = strconv.ParseInt(strings.TrimPrefix(m.Text, "/start ref_"), 10, 64)
@@ -260,6 +263,11 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if action == "servers" {
 		action = "home"
 	}
+	if action == "partner" || strings.HasPrefix(action, "fp:") || chat == partnerID(c.Business.Partner) {
+		if r, handled, err := partnerChat(ctx, tx, id, c, from, action, u); handled || err != nil {
+			return r, err
+		}
+	}
 	var used, active bool
 	var expires sql.NullTime
 	if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND (currency='TRIAL' OR currency='XTR' AND status<>'pending' OR currency='RUB' AND paid IS NOT NULL)),coalesce(max(expires)>now(),false),max(expires) FROM franchise_access WHERE service=$1 AND chat=$2 AND slot='main'`, id, chat).Scan(&used, &active, &expires); e != nil {
@@ -267,11 +275,6 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	fallback := func(t string) reply {
 		return keyboard(message(chat, t), [][]obj{{c.key("Назад", "home")}})
-	}
-	if action == "partner" || strings.HasPrefix(action, "fp:") || chat == partnerID(c.Business.Partner) {
-		if r, handled, err := partnerChat(ctx, tx, id, c, from, action, u); handled || err != nil {
-			return r, err
-		}
 	}
 	if action == "trial" {
 		if c.cabinet() {

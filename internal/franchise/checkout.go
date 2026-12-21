@@ -41,6 +41,35 @@ func (s Service) merchant(ctx context.Context, id, provider string) (merchant, e
 	return m, nil
 }
 
+// The partner's preview and checkout use the same published prices,
+// integer rounding and monthly reservations. Personal offers do not use
+// a promo activation, but do count towards the shared budget.
+func (b Business) discountFor(p Plan, percent int, spent int64) (int64, string) {
+	if !b.allowsDiscount(p, percent) {
+		if percent > b.MaxDiscount {
+			return 0, "превышен потолок скидки"
+		}
+		return 0, "скидка больше доли по тарифу"
+	}
+	discount := p.Kopecks * int64(percent) / 100
+	switch {
+	case discount <= 0:
+		return 0, "скидка меньше копейки"
+	case p.Kopecks-discount < b.Floor:
+		return 0, "цена ниже минимума"
+	case b.Budget > 0 && discount > b.Budget-spent:
+		return 0, "недостаточно бюджета на месяц"
+	}
+	return discount, ""
+}
+
+func (b Business) promoDiscount(p Plan, percent int, uses, spent int64) (int64, string) {
+	if b.PromoUses > 0 && uses >= int64(b.PromoUses) {
+		return 0, "исчерпан лимит активаций за месяц"
+	}
+	return b.discountFor(p, percent, spent)
+}
+
 // Discounts never stack. A tie consumes only the personal benefit. The
 // invoice reservation and the budget query share the service row lock.
 func quote(ctx context.Context, tx *sql.Tx, id string, chat int64, v Business, p Plan, code string) (int64, bool, error) {
@@ -88,15 +117,13 @@ func quote(ctx context.Context, tx *sql.Tx, id string, chat int64, v Business, p
 			return 0, false, err
 		}
 	}
-	if promo && (v.PromoUses == 0 || uses < int64(v.PromoUses)) {
-		discount := p.Kopecks * int64(v.PromoPercent) / 100
-		if discount > 0 && p.Kopecks-discount >= v.Floor && (v.Budget == 0 || spent+discount <= v.Budget) {
+	if promo {
+		if discount, _ := v.promoDiscount(p, v.PromoPercent, uses, spent); discount > 0 {
 			return p.Kopecks - discount, true, nil
 		}
 	}
 	if personal > 0 {
-		discount := p.Kopecks * int64(personal) / 100
-		if discount > 0 && p.Kopecks-discount >= v.Floor && (v.Budget == 0 || spent+discount <= v.Budget) {
+		if discount, _ := v.discountFor(p, personal, spent); discount > 0 {
 			return p.Kopecks - discount, false, nil
 		}
 	}

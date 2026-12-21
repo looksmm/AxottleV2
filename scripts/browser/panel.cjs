@@ -5,6 +5,7 @@ const { protectionScenarios } = require('./protection-scenarios.cjs');
 const { onboardingScenarios, setupStatus } = require('./onboarding-scenarios.cjs');
 const { workspaceScenarios } = require('./workspace-scenarios.cjs');
 const { editorScenarios, routingSnapshot } = require('./editor-scenarios.cjs');
+const { franchiseScenarios } = require('./franchise-scenarios.cjs');
 const { accountScenarios } = require('./account-scenarios.cjs');
 const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
@@ -248,8 +249,8 @@ const fixtures = {
           Currency: 'RUB',
           Available: 250500,
           Waiting: 0,
-          Earned: 250500,
-          Reserved: 0,
+          Earned: 290500,
+          Reserved: 40000,
           Paid: 0,
           Beneficiary: '123456789',
         },
@@ -378,17 +379,38 @@ const fixtures = {
         fixtures[k].settings = { ...next, revision: 2 };
         return r.fulfill({ json: fixtures[k] });
       }
+      if (k === '/api/v1/franchises/status') {
+        assert.equal(r.request().headers()['x-axottle-project'], 'p');
+        assert.equal(r.request().method(), 'GET');
+        const { project, canBill, nodes, items } = fixtures['/api/v1/franchises'];
+        const status = items.map(({ ID, Revision, Running, Published, Last, Fault='', Deleting=false }) =>
+          ({ ID, Revision, Running, Published, Last, Fault, Deleting }));
+        return r.fulfill({ json: { project, canBill, nodes, items:status, now:new Date().toISOString() } });
+      }
+      if (k === '/api/v1/franchises/overview') {
+        assert.equal(r.request().headers()['x-axottle-project'], 'p');
+        assert.equal(r.request().method(), 'GET');
+        const { Merchants, Payouts, ...metrics } = fixtures['/api/v1/franchises/business'].summary;
+        const summaries = fixtures['/api/v1/franchises'].items.map(({ ID }) => ({
+          ...metrics, ID, Pending: ID === 'studio' ? Payouts.filter(p => p.State === 'reserved').length : 0,
+        }));
+        return r.fulfill({ json: { project: 'p', canBill: true, summaries } });
+      }
       if (k === '/api/v1/franchises/payouts') {
         assert.equal(r.request().headers()['x-axottle-project'], 'p');
         const payouts = fixtures[k];
         const Items = fixtures['/api/v1/franchises'].items.length && payouts.State === u.searchParams.get('state') ? [payouts] : [];
-        return r.fulfill({ json: { project: 'p', payouts: { Items, Pending: payouts.State === 'reserved' ? 1 : 0, Total: Items.length } } });
+        return r.fulfill({ json: { project: 'p', payouts: { Items, Pending: fixtures['/api/v1/franchises'].items.length && payouts.State === 'reserved' ? 1 : 0, Total: Items.length } } });
       }
       if (k === '/api/v1/franchises/settle') {
         assert.deepEqual(r.request().postDataJSON(), { ID: 'studio', Payment: 'p1', Revision: 1, Project: 'p' });
         const item = fixtures['/api/v1/franchises/payouts'];
         assert.equal(item.State, 'reserved');
         item.State = 'paid';
+        const summary = fixtures['/api/v1/franchises/business'].summary;
+        summary.Payouts[0].State = 'paid';
+        summary.Balances[0].Reserved -= item.Amount;
+        summary.Balances[0].Paid += item.Amount;
         return r.fulfill({ json: { project: 'p', accepted: true } });
       }
       if (nativeFranchises && k === '/api/v1/franchises/merchant') {
@@ -447,15 +469,7 @@ const fixtures = {
         });
     }
     const nativeFranchises = process.env.AXOTTLE_NATIVE_FRANCHISES === '1';
-    // Current exports load page-specific modules instead of the legacy global
-    // Flow script. Exercise actual React hydration and the page-level CSP.
-    if (process.env.AXOTTLE_PANEL_FIXTURE === 'embedded') {
-      fixtures['/api/v1/core/presentation'] = {
-        name: 'AxottleV2',
-        language: 'ru',
-        timezone: 'UTC',
-        workspace_tools: 'enabled',
-      };
+    if (nativeFranchises || process.env.AXOTTLE_PANEL_FIXTURE === 'embedded') {
       fixtures['/api/v1/franchises/business'].summary.Payouts = [
         {
           ID: 'p1',
@@ -471,6 +485,16 @@ const fixtures = {
       fixtures['/api/v1/franchises/payouts'] = {
         ...fixtures['/api/v1/franchises/business'].summary.Payouts[0],
         Name: 'Nordline', Bot: 'nord_bot', Service: 'studio', Revision: 1,
+      };
+    }
+    // Current exports load page-specific modules instead of the legacy global
+    // Flow script. Exercise actual React hydration and the page-level CSP.
+    if (process.env.AXOTTLE_PANEL_FIXTURE === 'embedded') {
+      fixtures['/api/v1/core/presentation'] = {
+        name: 'AxottleV2',
+        language: 'ru',
+        timezone: 'UTC',
+        workspace_tools: 'enabled',
       };
       const country = async () => {
         await btn('Страна', modal).click();
@@ -544,131 +568,7 @@ const fixtures = {
         } else if (route === 'new/statuspage' || route === 'new/subscription-page') {
           await page.waitForFunction((tag) => !!customElements.get(tag), selector.split('[')[0]);
         } else if (route === 'new/franchises') {
-          const payouts = page.locator('[data-payouts]');
-          await btn('Оплачено', payouts).waitFor();
-          await capture('payout-queue');
-          unavailable = '/api/v1/franchises/payouts';
-          await btn('Обновить заявки', payouts).click();
-          await payouts.getByRole('alert').waitFor();
-          assert.equal(await btn('Оплачено', payouts).count(), 0);
-          unavailable = '';
-          await btn('Обновить заявки', payouts).click();
-          await btn('Оплачено', payouts).click();
-          await btn('Назад', payouts).click();
-          assert.equal(fixtures['/api/v1/franchises/payouts'].State, 'reserved');
-          await page.setViewportSize({ width: 320, height: 800 });
-          await btn('Оплачено', payouts).click();
-          await btn('Подтвердить оплату', payouts).scrollIntoViewIfNeeded();
-          await payouts.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-          assert(await payouts.evaluate((n) => n.scrollWidth <= n.clientWidth + 1), 'payout confirmation at 320px');
-          await controlGap(payouts.getByRole('group', { name: 'Статус выплаты' }).locator('button'), 8, 'Payout tabs');
-          await capture('payout-queue-mobile');
-          await btn('Подтвердить оплату', payouts).click();
-          await payouts.getByText('Нет заявок на рассмотрении').waitFor();
-          await btn('Оплаченные', payouts).click();
-          await payouts.getByText('@example_user').waitFor();
-          await page.setViewportSize({ width: 1440, height: 960 });
-          await btn('Заявки на вывод').click();
-          await btn('Оплачено').waitFor();
-          await page.waitForURL(/section=payouts/);
-          await navigate();
-          await btn('Оплачено').waitFor();
-          assert.equal(
-            await page.getByText('@example_user').getAttribute('href'),
-            'https://t.me/example_user',
-          );
-          await page.setViewportSize({ width: 390, height: 844 });
-          await btn('Оплачено').scrollIntoViewIfNeeded();
-          await capture('mobile-payout');
-          await page.setViewportSize({ width: 1440, height: 960 });
-          await btn('Тарифы').click();
-          await page.waitForURL(/section=plans/);
-          await navigate();
-          await page.locator('button[aria-pressed=true]').filter({ hasText: 'Тарифы' }).waitFor();
-          for (const [label, expected] of [
-            ['Клиент платит', '900'],
-            ['Партнёру', '400'],
-            ['Вам до расходов', '500'],
-          ]) {
-            const row = page
-              .locator('[data-franchises] div:has(> b)')
-              .filter({ hasText: label })
-              .locator(':scope > b')
-              .last();
-            assert((await row.innerText()).includes(expected), label);
-          }
-          for (const tab of [
-            'Обзор',
-            'Тарифы',
-            'Кассы',
-            'Выплаты',
-            'Домен и сайт',
-            'Telegram',
-            'Оформление',
-            'Ноды',
-            'История',
-          ]) {
-            await btn(tab).click();
-            if (tab === 'Домен и сайт') {
-              const iframe = page.locator('iframe[title="Предпросмотр страницы подписки"]');
-              assert.equal(await iframe.getAttribute('sandbox'), 'allow-scripts');
-              const preview = iframe.contentFrame();
-              await preview.locator('#horizon[aria-busy=false]').waitFor();
-              assert.equal(await preview.locator('#brand').textContent(), 'Nordline');
-            }
-            await page.setViewportSize({ width: 320, height: 780 });
-            await page.evaluate(() => document.fonts.ready);
-            const issues = await page.locator('[data-franchises]').evaluate((root) => {
-              const results = [];
-              if (document.documentElement.scrollWidth > innerWidth + 1)
-                results.push('document ' + document.documentElement.scrollWidth);
-              const buttons = Array.from(root.querySelectorAll('button')).filter(
-                (b) => b.offsetWidth && b.offsetHeight && b.checkVisibility(),
-              );
-              for (const [i, b] of buttons.entries()) {
-                const r = b.getBoundingClientRect();
-                const name = b.innerText.trim().slice(0, 25);
-                if (b.scrollWidth > b.clientWidth + 2 && getComputedStyle(b).overflowX === 'visible')
-                  results.push(name + ' overflows');
-                for (const a of buttons.slice(i + 1)) {
-                  const other = a.getBoundingClientRect();
-                  if (
-                    Math.min(r.right, other.right) - Math.max(r.left, other.left) > 1 &&
-                    Math.min(r.bottom, other.bottom) - Math.max(r.top, other.top) > 1
-                  )
-                    results.push(
-                      (name || b.outerHTML.slice(0, 144)) +
-                        ' / ' +
-                        (a.innerText.trim().slice(0, 25) || a.outerHTML.slice(0, 144)),
-                    );
-                }
-              }
-              return results;
-            });
-            assert.deepEqual(issues, [], 'Layout at 320px · ' + tab);
-            if (tab === 'Telegram') {
-              await btn('Генератор оформления').evaluate((n) => n.scrollIntoView({ block: 'center' }));
-            }
-            if (tab === 'Оформление') {
-              await controlGap(page.locator('[aria-label="Увеличить · Главное меню"], [aria-label="Скачать · Главное меню"]'), 8, 'Banner preview and download');
-            }
-            await capture('narrow-' + tab);
-            await page.setViewportSize({ width: 1440, height: 960 });
-          }
-          await btn('Все франшизы').click();
-          await btn('Открыть').waitFor();
-          await page.waitForURL((url) => !url.searchParams.has('franchise'));
-          await navigate();
-          await btn('Открыть').waitFor();
-          assert(!new URL(page.url()).searchParams.has('franchise'));
-          const original = fixtures['/api/v1/franchises'];
-          fixtures['/api/v1/franchises'] = { ...original, items: [] };
-          await navigate(base + '/new/franchises?franchise=studio&section=payouts');
-          await page.waitForURL((url) => !url.searchParams.has('franchise'));
-          assert.equal(await btn('Оплачено').count(), 0);
-          fixtures['/api/v1/franchises'] = original;
-          await navigate();
-          await btn('Открыть').waitFor();
+          await franchiseScenarios(page, fixtures, navigate, base, capture, controlGap, path => { unavailable = path; });
         } else if (route === 'new/security') {
           const server = page.getByRole('tab', { name: 'Сервер и SSH' });
           await server.click();
@@ -1252,6 +1152,7 @@ const fixtures = {
         await tokens.last().waitFor();
         assert.equal(await tokens.count(), 3);
         await tokens.first().fill('dummy-sandbox-key');
+        page.once('dialog', d => d.accept());
         await btn('Тарифы', page.locator(tag)).click();
         await btn('Кассы', page.locator(tag)).click();
         assert.equal(await tokens.first().inputValue(), '');

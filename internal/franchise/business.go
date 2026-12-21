@@ -80,6 +80,7 @@ type MerchantView struct {
 type Balance struct {
 	Beneficiary, Currency                      string
 	Earned, Waiting, Reserved, Paid, Available int64
+	Next                                       *time.Time `json:"-"`
 }
 type Payout struct {
 	ID, Beneficiary, Currency, Reference, State, Contact string
@@ -87,11 +88,9 @@ type Payout struct {
 	Created                                              time.Time
 }
 type Summary struct {
-	ID                                                 string
-	Clients, NewClients, FirstOrders, Active, RUB, XTR int64
-	Balances                                           []Balance
-	Merchants                                          []MerchantView
-	Payouts                                            []Payout
+	Overview
+	Merchants []MerchantView
+	Payouts   []Payout
 }
 
 func merchantKey(id, name string) string { return "franchise:billing:" + id + ":" + name }
@@ -103,64 +102,64 @@ type rowsDB interface {
 // Recompute from the immutable order terms. A partial return reduces the
 // original share proportionally and a full return cancels it exactly.
 func balances(ctx context.Context, db rowsDB, id string, who int64) ([]Balance, error) {
+	ledger, err := serviceBalances(ctx, db, []string{id}, who)
+	return ledger[id], err
+}
+
+func serviceBalances(ctx context.Context, db rowsDB, ids []string, who int64) (map[string][]Balance, error) {
 	rows, e := db.QueryContext(ctx, `WITH movements AS (
- SELECT x.beneficiary,o.currency,
+ SELECT x.service,x.beneficiary,o.currency,
  CASE WHEN o.status='refunded' THEN 0
  WHEN x.partner_funded THEN ((o.amount-coalesce(r.total,0))*x.share/nullif(o.amount,0))::bigint
  ELSE ((o.amount-coalesce(r.total,0))*x.basis_points/10000)::bigint END AS earned,
- (CASE WHEN x.partner_funded THEN coalesce(o.paid,o.delivered) ELSE o.delivered END)+x.delay_days*interval '24 hours'>now() OR o.status='refund_check' AS waiting,0::bigint AS reserved,0::bigint AS paid
- FROM franchise_splits x JOIN franchise_orders o ON o.id=x.order_id
+ (CASE WHEN x.partner_funded THEN coalesce(o.paid,o.delivered) ELSE o.delivered END)+x.delay_days*interval '24 hours' AS unlock_at,
+ o.status='refund_check' AS checking,0::bigint AS reserved,0::bigint AS paid
+ FROM franchise_splits x JOIN franchise_orders o ON o.id=x.order_id AND o.service=x.service
  LEFT JOIN LATERAL(SELECT sum(amount)::bigint total FROM franchise_reversals WHERE order_id=o.id) r ON true
- WHERE x.service=$1 AND o.delivered IS NOT NULL AND o.status IN ('delivered','refunded','refund_check')
+ WHERE x.service=ANY($1::text[]) AND o.delivered IS NOT NULL AND o.status IN ('delivered','refunded','refund_check')
  UNION ALL
- SELECT beneficiary,currency,0,false,CASE WHEN state='reserved' THEN amount ELSE 0 END,CASE WHEN state='paid' THEN amount ELSE 0 END FROM franchise_payouts WHERE service=$1
- ) SELECT beneficiary::text,currency,sum(earned),coalesce(sum(earned) FILTER(WHERE waiting),0),sum(reserved),sum(paid)
- FROM movements WHERE beneficiary>0 AND ($2::bigint=0 OR beneficiary=$2) GROUP BY beneficiary,currency ORDER BY beneficiary,currency`, id, who)
+ SELECT service,beneficiary,currency,0,NULL,false,CASE WHEN state='reserved' THEN amount ELSE 0 END,CASE WHEN state='paid' THEN amount ELSE 0 END FROM franchise_payouts WHERE service=ANY($1::text[])
+ ) SELECT service,beneficiary::text,currency,sum(earned),coalesce(sum(earned) FILTER(WHERE unlock_at>now() OR checking),0),sum(reserved),sum(paid),
+ min(unlock_at) FILTER(WHERE earned>0 AND unlock_at>now() AND NOT checking)
+ FROM movements WHERE beneficiary>0 AND ($2::bigint=0 OR beneficiary=$2) GROUP BY service,beneficiary,currency ORDER BY service,beneficiary,currency`, ids, who)
 	if e != nil {
 		return nil, ErrUnavailable
 	}
 	defer rows.Close()
-	var out []Balance
+	out := make(map[string][]Balance, len(ids))
 	for rows.Next() {
+		var service string
 		var b Balance
-		if rows.Scan(&b.Beneficiary, &b.Currency, &b.Earned, &b.Waiting, &b.Reserved, &b.Paid) != nil {
+		if rows.Scan(&service, &b.Beneficiary, &b.Currency, &b.Earned, &b.Waiting, &b.Reserved, &b.Paid, &b.Next) != nil {
 			return nil, ErrUnavailable
 		}
 		b.Available = b.Earned - b.Waiting - b.Paid - b.Reserved
-		out = append(out, b)
+		out[service] = append(out[service], b)
 	}
 	if rows.Err() != nil {
 		return nil, ErrUnavailable
 	}
 	return out, nil
 }
+
 func (s Service) Summary(ctx context.Context, pid, id string) (Summary, error) {
 	var v Summary
-	v.ID = id
+	if pid == "" || id == "" {
+		return v, ErrAccess
+	}
 	tx, e := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if e != nil {
 		return v, ErrUnavailable
 	}
 	defer tx.Rollback()
-	e = tx.QueryRowContext(ctx, `SELECT
- (SELECT count(*) FROM franchise_clients WHERE service=$1),
- (SELECT count(*) FROM franchise_clients WHERE service=$1 AND joined>now()-interval '30 days'),
- (SELECT count(*) FROM (SELECT chat FROM franchise_orders WHERE service=$1 AND delivered IS NOT NULL AND amount>0 GROUP BY chat HAVING min(delivered)>now()-interval '30 days') t),
- (SELECT count(*) FROM franchise_access WHERE service=$1 AND slot='main' AND expires>now()),
- coalesce(sum(o.amount-coalesce(r.total,0)) FILTER(WHERE currency='RUB'),0),coalesce(sum(o.amount) FILTER(WHERE currency='XTR'),0)
- FROM franchise_services s LEFT JOIN franchise_orders o ON o.service=s.id AND o.status='delivered'
- LEFT JOIN LATERAL(SELECT sum(amount) total FROM franchise_reversals WHERE order_id=o.id) r ON true
- WHERE s.project_id=$2 AND s.id=$1 GROUP BY s.id`, id, pid).Scan(&v.Clients, &v.NewClients, &v.FirstOrders, &v.Active, &v.RUB, &v.XTR)
-	if e == sql.ErrNoRows {
-		return v, ErrAccess
-	}
-	if e != nil {
-		return v, ErrUnavailable
-	}
-	v.Balances, e = balances(ctx, tx, id, 0)
+	overview, e := readOverview(ctx, tx, pid, id)
 	if e != nil {
 		return v, e
 	}
+	if len(overview) != 1 {
+		return v, ErrAccess
+	}
+	v.Overview = overview[0]
 	rows, e := tx.QueryContext(ctx, `SELECT provider,shop,enabled FROM franchise_merchants WHERE service=$1 ORDER BY provider`, id)
 	if e != nil {
 		return v, ErrUnavailable
@@ -323,9 +322,13 @@ func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, 
 	return nil
 }
 
+func partnerShare(gross int64, basisPoints int) int64 {
+	return gross * int64(basisPoints) / 10000
+}
+
 func recordTerms(ctx context.Context, tx *sql.Tx, id, order string, b Business, plan Plan, gross, discount int64, code string) error {
 	rate := b.rate(plan)
-	share := gross * int64(rate) / 10000
+	share := partnerShare(gross, rate)
 	if b.Partner != "" {
 		if discount > share {
 			return errLimit
@@ -355,12 +358,7 @@ func partnerReport(ctx context.Context, tx *sql.Tx, id string, chat int64, c Con
 		}
 	}
 	for _, b := range list {
-		format := func(v int64) string {
-			if b.Currency == "RUB" {
-				return fmt.Sprintf("%.2f ₽", float64(v)/100)
-			}
-			return fmt.Sprintf("%d ★", v)
-		}
+		format := func(v int64) string { return partnerMoney(v, b.Currency) }
 		text += fmt.Sprintf("\n\nНачислено · %s\nОжидает · %s\nВ резерве · %s\nВыплачено · %s\nБаланс · %s", format(b.Earned), format(b.Waiting), format(b.Reserved), format(b.Paid), format(b.Available))
 	}
 	if len(list) == 0 {
@@ -383,20 +381,21 @@ func partnerReport(ctx context.Context, tx *sql.Tx, id string, chat int64, c Con
 			text += "\n\nПоследние выплаты · МСК"
 			first = false
 		}
-		price := fmt.Sprintf("%d ★", amount)
-		if cur == "RUB" {
-			price = rub(amount)
-		}
+		price := partnerMoney(amount, cur)
 		text += "\n" + at.Format("02.01.06") + " · " + price + " · " + map[string]string{"reserved": "в резерве", "paid": "выплачено", "cancelled": "отменено"}[state]
 	}
 	if rows.Err() != nil {
 		return reply{}, ErrUnavailable
 	}
 	text += fmt.Sprintf("\n\nСрок ожидания новых начислений · %d дн. с оплаты. Скидка вычитается из вашей доли.", c.Business.Hold)
-	rowsUI := [][]obj{
-		{c.key("Промокоды", "fp:codes"), c.key("Выплаты", "fp:funds")},
-		{c.key("Обновить", "partner"), c.key("Главное меню", "home")},
+	var rowsUI [][]obj
+	if limit := c.Business.promoLimit(); limit > 0 {
+		text += fmt.Sprintf("\nНовые промокоды · до %d%%.", limit)
+		rowsUI = append(rowsUI, []obj{c.key("Создать промокод", "fp:new")})
 	}
+	rowsUI = append(rowsUI,
+		[]obj{c.key("Промокоды", "fp:codes"), c.key("Выплаты", "fp:funds")},
+		[]obj{c.key("Обновить", "partner"), c.key("Главное меню", "home")})
 	return keyboard(message(chat, text), rowsUI), nil
 }
 func liveConfig(raw []byte) (Config, error) {

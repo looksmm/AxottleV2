@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2/internal/franchise"
@@ -54,6 +55,53 @@ func TestFranchisePayoutInboxPostgres(t *testing.T) {
 	}
 	const queue = "payouts?state=reserved&page=0"
 	const settle = `{"ID":"a","Revision":3,"Payment":"w1","Project":"p"}`
+	request("", "status", "", 401)
+	exec("UPDATE franchise_services SET running=true,published=2,seen=now(),media_fault='photo' WHERE id='a'")
+	for _, token := range []string{"owner-test", "operator-test"} {
+		body := request(token, "status", "", 200)
+		var response struct {
+			Now     time.Time
+			Items   []franchise.BotStatus
+			CanBill bool
+			Nodes   []struct{ ID string }
+		}
+		if err := json.Unmarshal([]byte(body), &response); err != nil || response.Now.IsZero() || len(response.Items) != 2 || len(response.Nodes) != 1 || response.CanBill != (token == "owner-test") {
+			t.Fatal(body, err)
+		}
+		a, b := response.Items[0], response.Items[1]
+		if a.ID != "a" || b.ID != "b" || a.Last == nil || !a.Running || a.Fault != "photo" || a.Revision != 3 || a.Published != 2 || b.Last != nil || b.Published != 0 || b.Running {
+			t.Fatal(body)
+		}
+		for _, unneeded := range []string{"Draft", "First", "defaults", "connections", "icons", "Balances"} {
+			if strings.Contains(body, unneeded) {
+				t.Fatal(body)
+			}
+		}
+	}
+	request("", "overview", "", 401)
+	request("operator-test", "overview", "", 403)
+	checkOverview := func(pending int64) {
+		t.Helper()
+		body := request("owner-test", "overview", "", 200)
+		var response struct {
+			Project   string
+			CanBill   bool
+			Summaries []franchise.Overview
+		}
+		if err := json.Unmarshal([]byte(body), &response); err != nil || response.Project != "p" || !response.CanBill || len(response.Summaries) != 2 {
+			t.Fatal(body, err)
+		}
+		for _, detail := range []string{"Payouts", "Merchants", "Contact", "@partner_test", "Reference"} {
+			if strings.Contains(body, detail) {
+				t.Fatal("project overview contains detail data", detail)
+			}
+		}
+		a, b := response.Summaries[0], response.Summaries[1]
+		if a.ID != "a" || b.ID != "b" || a.Pending != pending || b.Pending != 10 || len(a.Balances) != 1 || a.Balances[0].Reserved != 40000*pending {
+			t.Fatal(body)
+		}
+	}
+	checkOverview(1)
 	request("", queue, "", 401)
 	request("operator-test", queue, "", 403)
 	request("operator-test", "settle", settle, 403)
@@ -80,6 +128,7 @@ func TestFranchisePayoutInboxPostgres(t *testing.T) {
 	request("owner-test", "settle", strings.Replace(settle, `"w1"`, `"w12"`, 1), 409)
 	request("owner-test", "settle", settle, 200)
 	request("owner-test", "cancel", settle, 409)
+	checkOverview(0)
 	b := request("owner-test", "payouts?state=paid&page=0", "", 200)
 	if !strings.Contains(b, `"ID":"w1"`) || !strings.Contains(b, `"Pending":10`) {
 		t.Fatal(b)

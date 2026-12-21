@@ -27,6 +27,14 @@ func (b Business) partnerPromos() bool {
 	return partnerID(b.Partner) > 0 && b.MaxDiscount > 0
 }
 
+// Creation uses the base rate. At checkout each plan can override it.
+func (b Business) promoLimit() int {
+	if !b.partnerPromos() {
+		return 0
+	}
+	return min(b.MaxDiscount, b.Rate/100)
+}
+
 // Discounts for a franchise must never consume the platform's part of a plan.
 // A shop without a beneficiary can still run its own campaigns.
 func (b Business) allowsDiscount(p Plan, percent int) bool {
@@ -86,16 +94,16 @@ func (s Service) partnerCabinet(ctx context.Context, o owner, q accountRequest) 
 	if rows.Err() != nil || tx.Commit() != nil {
 		return nil, ErrUnavailable
 	}
-	limit := 0
-	if b.partnerPromos() {
-		limit = min(b.MaxDiscount, b.Rate/100)
-	}
-	return obj{"Balances": list, "Payouts": payouts, "Promos": promos, "Rate": b.Rate, "Hold": b.Hold, "MaxDiscount": limit, "PromoUses": b.PromoUses}, nil
+	return obj{"Balances": list, "Payouts": payouts, "Promos": promos, "Rate": b.Rate, "Hold": b.Hold, "MaxDiscount": b.promoLimit(), "PromoUses": b.PromoUses}, nil
 }
 
 func listPayouts(ctx context.Context, tx *sql.Tx, id string, who int64) ([]Payout, error) {
+	return recentPayouts(ctx, tx, id, who, 100)
+}
+
+func recentPayouts(ctx context.Context, tx *sql.Tx, id string, who int64, limit int) ([]Payout, error) {
 	rows, e := tx.QueryContext(ctx, `SELECT id,beneficiary::text,currency,reference,state,amount,created_at,contact FROM franchise_payouts
- WHERE service=$1 AND ($2::bigint=0 OR beneficiary=$2) ORDER BY (state='reserved') DESC, created_at DESC LIMIT 100`, id, who)
+ WHERE service=$1 AND ($2::bigint=0 OR beneficiary=$2) ORDER BY (state='reserved') DESC, created_at DESC, id LIMIT $3`, id, who, limit)
 	if e != nil {
 		return nil, ErrUnavailable
 	}
@@ -128,7 +136,7 @@ func changePartner(ctx context.Context, tx *sql.Tx, service string, chat int64, 
 		if len(code) > 32 || !idRE.MatchString(code) {
 			return errors.New("Укажите до 32 латинских букв, цифр, дефисов или подчёркиваний.")
 		}
-		if q.Action != "promoRemove" && q.Action != "promoPause" && (!b.partnerPromos() || !b.allowsDiscount(Plan{}, q.Percent) || strings.EqualFold(b.Promo, code)) {
+		if q.Action != "promoRemove" && q.Action != "promoPause" && (q.Percent < 1 || q.Percent > b.promoLimit() || strings.EqualFold(b.Promo, code)) {
 			return errLimit
 		}
 		var r sql.Result

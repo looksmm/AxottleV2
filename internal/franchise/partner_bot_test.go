@@ -7,10 +7,65 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2-sdk/botpoll"
 )
+
+func TestPartnerPromoRules(t *testing.T) {
+	b := Business{Partner: "123", Rate: 5000, Hold: 7, MaxDiscount: 30}
+	p := Plan{Name: "Месяц", Kopecks: 100001}
+	for _, tt := range []struct {
+		name                string
+		rate, percent, uses int
+		floor, budget       int64
+		want                int64
+		reason              string
+	}{
+		{"unlimited", 5000, 30, 0, 0, 0, 30000, ""},
+		{"owner limit", 7500, 31, 0, 0, 0, 0, "потолок"},
+		{"strict rate before rounding", 2999, 30, 0, 0, 0, 0, "доли"},
+		{"zero rate", 0, 1, 0, 0, 0, 0, "доли"},
+		{"exact thresholds", 3000, 30, 3, 70001, 40000, 30000, ""},
+		{"activation", 5000, 30, 2, 0, 0, 0, "активаций"},
+		{"remaining budget", 5000, 30, 0, 0, 39999, 0, "бюджета"},
+		{"minimum", 5000, 30, 0, 70002, 0, 0, "минимума"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, terms := p, b
+			plan.PartnerRate = &tt.rate
+			terms.PromoUses, terms.Floor, terms.Budget = tt.uses, tt.floor, tt.budget
+			got, reason := terms.promoDiscount(plan, tt.percent, 2, 10000)
+			if got != tt.want || !strings.Contains(reason, tt.reason) || got > 0 && reason != "" {
+				t.Fatal(got, reason)
+			}
+		})
+	}
+	m := partnerMenu{c: Config{Business: b, Plans: []Plan{p}}}
+	body, err := m.preview(10)
+	if err != nil || !strings.Contains(body, "Клиент заплатит 900,01 ₽\nПлатформе 500,01 ₽\nВам 400,00 ₽") {
+		t.Fatal(body, err)
+	}
+	if got := partnerMoney(-1, "RUB"); got != "-0,01 ₽" {
+		t.Fatal(got)
+	}
+	if got := partnerMoney(71, "XTR"); got != "71 ★" {
+		t.Fatal(got)
+	}
+}
+
+func TestPartnerPromoLargeCatalog(t *testing.T) {
+	name := strings.Repeat("🟢", 32)
+	m := partnerMenu{c: Config{Business: Business{Partner: "123", Rate: 5000, MaxDiscount: 30}}}
+	for range 25 {
+		m.c.Plans = append(m.c.Plans, Plan{Name: name, Kopecks: 100000000})
+	}
+	body, err := m.preview(10)
+	if err != nil || strings.Count(body, name) != 25 || len(utf16.Encode([]rune(body))) > 4096-256 {
+		t.Fatalf("preview must leave room for the code header and confirmation: %v, %d bytes", err, len(body))
+	}
+}
 
 // Exercise the actual agent event, cursor, transactional reply and accounting
 // paths. No Telegram account, browser session or payment provider is used.
@@ -57,6 +112,7 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	c := Config{Name: "Тест", Node: "n", Business: b, Plans: []Plan{p}}
 	exec("INSERT INTO projects(id,name) VALUES($1,$1)", pid)
 	defer func() {
+		exec("DELETE FROM franchise_reversals WHERE order_id=$1", orderID)
 		exec("DELETE FROM franchise_payouts WHERE service=$1", id)
 		exec("DELETE FROM projects WHERE id=$1", pid)
 	}()
@@ -65,10 +121,11 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	must(vault.Put(ctx, botKey(id), "franchise_telegram", []byte("123456:"+strings.Repeat("x", 36)), nil))
 	var seq int
 	who := 123
+	username := "partner123"
 	send := func(text string, callback bool) reply {
 		t.Helper()
 		seq++
-		from := obj{"id": who, "username": "partner123"}
+		from := obj{"id": who, "username": username}
 		chat := obj{"id": who, "type": "private"}
 		u := obj{"update_id": seq}
 		if callback {
@@ -118,7 +175,12 @@ func TestPartnerTelegramJourney(t *testing.T) {
 		return ""
 	}
 	has(send("/start", false), "Кабинет партнёра")
-	has(send("/partner", false), "fp:funds")
+	home := send("/partner", false)
+	has(home, "fp:funds")
+	has(home, "fp:new")
+	has(home, "7 дн.")
+	exec("UPDATE franchise_services SET username='exampleBot' WHERE id=$1", id)
+	has(send(" /partner@ExampleBot ", false), "Кабинет партнёра")
 	has(press("fp:codes"), "Создать промокод")
 	press("fp:new")
 	has(send("не код", false), "латинских")
@@ -151,7 +213,9 @@ func TestPartnerTelegramJourney(t *testing.T) {
 		}
 	}
 	check(90000)
-	has(press("fp:code:SALE10"), "Изменить скидку")
+	detail := press("fp:code:SALE10")
+	has(detail, "Изменить скидку")
+	has(detail, "Вам 400,00 ₽")
 	press(key(press("fp:pause:SALE10"), "fp:ok:"))
 	check(0)
 	press(key(press("fp:resume:SALE10"), "fp:ok:"))
@@ -177,6 +241,11 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	pay := key(req, "fp:ok:")
 	exec("UPDATE franchise_partner_dialogs SET expires=now()-interval '1 minute' WHERE service=$1", id)
 	has(press(pay), "истёк")
+	username = ""
+	has(press("fp:withdraw:RUB"), "пришлите свой контакт")
+	has(send("https://t.me/invalid", false), "в формате @username")
+	has(send("@manual", false), "Telegram · @manual")
+	username = "partner123"
 	pay = key(press("fp:withdraw:RUB"), "fp:ok:")
 	// A browser confirmation can race the Telegram button. Both see the
 	// same available amount, and exactly one must reserve it.
@@ -192,7 +261,11 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	if err := <-web; (err == nil) == sent {
 		t.Fatal("expected one successful submission", sent, err)
 	}
-	has(press(pay), "истёк")
+	if sent {
+		has(press(pay), "на рассмотрении")
+	} else {
+		has(press(pay), "истёк")
+	}
 	reserved, err := s.ProjectPayouts(ctx, pid, "reserved", 0)
 	must(err)
 	if len(reserved.Items) != 1 {
@@ -200,14 +273,28 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	}
 	must(s.BusinessChange(ctx, pid, "admin", "cancel", BusinessInput{Project: pid, ID: id, Revision: 1, Payment: reserved.Items[0].ID}))
 	has(press("fp:funds"), "отменено")
-	pay = key(press("fp:withdraw:RUB"), "fp:ok:")
+	req = press("fp:withdraw:RUB")
+	old := key(req, "fp:ok:")
+	edit := key(req, "fp:contact:")
+	has(press(edit), "пришлите свой контакт")
+	has(press(old), "истёк")
+	has(send("@bad", false), "в формате @username")
+	pay = key(send("@replacement", false), "fp:ok:")
+	has(press(edit), "истёк")
+	has(press(old), "истёк")
 	has(press(pay), "отправлена")
-	has(press(pay), "истёк")
+	has(press(pay), "Повторная заявка не создана")
+	funds := press("fp:funds")
+	has(funds, "В резерве · 400,00 ₽")
+	has(funds, "@replacement")
+	if strings.Contains(string(Encode(funds)), "fp:withdraw:") {
+		t.Fatal("duplicate payout offered", funds)
+	}
 	report, err := s.Summary(ctx, pid, id)
 	must(err)
 	queue, err := s.ProjectPayouts(ctx, pid, "reserved", 0)
 	must(err)
-	if queue.Pending != 1 || len(queue.Items) != 1 || queue.Items[0].Service != id || queue.Items[0].Contact != "@partner123" {
+	if queue.Pending != 1 || len(queue.Items) != 1 || queue.Items[0].Service != id || queue.Items[0].Contact != "@replacement" {
 		t.Fatal(queue)
 	}
 	other, err := s.ProjectPayouts(ctx, uid(), "reserved", 0)
@@ -215,7 +302,7 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	if other.Pending != 0 || len(other.Items) != 0 {
 		t.Fatal("cross-project payout")
 	}
-	if len(report.Payouts) != 2 || report.Payouts[0].Amount != 40000 || report.Payouts[0].Beneficiary != "123" || report.Payouts[0].Contact != "@partner123" {
+	if len(report.Payouts) != 2 || report.Payouts[0].Amount != 40000 || report.Payouts[0].Beneficiary != "123" || report.Payouts[0].Contact != "@replacement" {
 		t.Fatal(report)
 	}
 	in := BusinessInput{Project: pid, ID: id, Payment: report.Payouts[0].ID, Revision: 1}
@@ -229,6 +316,53 @@ func TestPartnerTelegramJourney(t *testing.T) {
 		t.Fatal("double settlement")
 	}
 	has(press("fp:funds"), "оплачено")
+	has(press(pay), "оплачено")
+	// A one-kopeck change must invalidate an old confirmation. Reserving
+	// rubles blocks another ruble request, but not a withdrawal in Stars.
+	credit := func(currency string) {
+		t.Helper()
+		order := uid()
+		exec(`INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid,delivered)
+ VALUES($1,$2,456,$3,2,$4,'delivered',now()-interval '7 days',now())`, order, id, Encode(p), currency)
+		exec(`INSERT INTO franchise_splits(order_id,service,beneficiary,basis_points,gross,discount,share,delay_days,partner_funded)
+ VALUES($1,$2,123,5000,2,0,1,7,true)`, order, id)
+	}
+	credit("RUB")
+	small := press("fp:withdraw:RUB")
+	has(small, "0,01 ₽")
+	credit("RUB")
+	has(press(key(small, "fp:ok:")), "Сумма изменилась")
+	small = press("fp:withdraw:RUB")
+	has(small, "0,02 ₽")
+	tiny := key(small, "fp:ok:")
+	has(press(tiny), "отправлена")
+	credit("RUB")
+	credit("XTR")
+	funds = press("fp:funds")
+	has(funds, "В резерве · 0,02 ₽")
+	has(funds, "Доступно · 0,01 ₽")
+	has(funds, "после решения по текущей")
+	has(funds, "fp:withdraw:XTR")
+	if strings.Contains(string(Encode(funds)), "fp:withdraw:RUB") {
+		t.Fatal("duplicate reserve in the same currency", funds)
+	}
+	has(press("fp:withdraw:RUB"), "уже есть заявка")
+	stars := press("fp:withdraw:XTR")
+	has(stars, "1 ★")
+	has(press(key(stars, "fp:ok:")), "отправлена")
+	smallQueue, err := s.ProjectPayouts(ctx, pid, "reserved", 0)
+	must(err)
+	if len(smallQueue.Items) != 2 || smallQueue.Pending != 2 {
+		t.Fatal("incorrect reservation count", smallQueue)
+	}
+	for _, pending := range smallQueue.Items {
+		must(s.BusinessChange(ctx, pid, "admin", "cancel", BusinessInput{Project: pid, ID: id, Revision: 1, Payment: pending.ID}))
+	}
+	has(press(tiny), "отменено")
+	funds = press("fp:funds")
+	has(funds, "Доступно · 0,03 ₽")
+	has(funds, "Доступно · 1 ★")
+	has(funds, "В резерве · 0,00 ₽")
 	press(key(press("fp:remove:SALE10"), "fp:ok:"))
 	check(0)
 	setRules := func(b Business) {
@@ -239,6 +373,7 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	setRules(b)
 	has(press("fp:codes"), "без лимита")
 	press("fp:new")
+	has(press(pay), "оплачено") // Replaying the old payout must preserve the new code draft.
 	send("sale10", false)
 	has(send("31", false), "от 1 до 30")
 	preview = send("30", false)
@@ -252,14 +387,47 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	press("fp:new")
 	send("sale10", false)
 	approve = key(send("30%", false), "fp:ok:")
+	exec("UPDATE franchise_partner_dialogs SET epoch=epoch+1 WHERE service=$1", id)
+	has(press(approve), "истёк")
+	check(0)
+	press("fp:new")
+	send("sale10", false)
+	approve = key(send("30%", false), "fp:ok:")
 	has(press(approve), "создан")
 	check(70000)
 	// Each optional cap must also work in isolation.
 	b.Budget = 31000
 	check(0)
+	setRules(b)
+	has(press("fp:code:SALE10"), "недостаточно бюджета")
+	has(press("fp:codes"), "недоступен")
 	b.Budget, b.PromoUses = 0, 1
 	check(0)
+	setRules(b)
+	has(press("fp:code:SALE10"), "исчерпан лимит активаций")
 	b.PromoUses = 0
+	check(70000)
+	// A lowered base rate doesn't replace an override on an existing plan.
+	b.Rate = 2500
+	high := 5000
+	p.PartnerRate = &high
+	c.Plans = []Plan{{Name: "Младший", Kopecks: 100000}, p}
+	setRules(b)
+	check(70000)
+	has(press("fp:codes"), "30% · 1 из 2")
+	detail = press("fp:code:SALE10")
+	has(detail, "до 25%")
+	has(detail, "Младший · скидка больше доли")
+	has(detail, "Вам 200,00 ₽")
+	pause := press("fp:pause:SALE10")
+	has(pause, "возобновить код с этой скидкой не получится")
+	press(key(pause, "fp:ok:"))
+	check(0)
+	has(press("fp:resume:SALE10"), "Возобновить код с этой скидкой нельзя")
+	b.Rate, p.PartnerRate = 5000, nil
+	c.Plans = []Plan{p}
+	setRules(b)
+	press(key(press("fp:resume:SALE10"), "fp:ok:"))
 	check(70000)
 	tx, e = db.BeginTx(ctx, nil)
 	must(e)
@@ -283,4 +451,11 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	setRules(b)
 	has(press("fp:codes"), "потолок скидки")
 	check(0)
+	exec(`INSERT INTO franchise_reversals(order_id,reference,amount,actor) VALUES($1,'partial',9,'admin')`, orderID)
+	funds = press("fp:funds")
+	has(funds, "Долг · 0,01 ₽")
+	has(funds, "fp:withdraw:XTR")
+	if strings.Contains(string(Encode(funds)), "fp:withdraw:RUB") {
+		t.Fatal("withdrawal offered on a negative balance", funds)
+	}
 }

@@ -59,17 +59,7 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 	}
 	if r.Method == "GET" {
 		switch path {
-		case "":
-			services, e := s.List(ctx, pid)
-			if e != nil {
-				fail(503, "Не удалось получить франшизы.")
-				return
-			}
-			connections, e := a.pageConnections(ctx, pid)
-			if e != nil {
-				fail(503, "Не удалось получить подключения.")
-				return
-			}
+		case "", "status":
 			rows, e := a.db.QueryContext(ctx, `SELECT n.id,n.name,n.node_type='bot_runner',EXISTS(SELECT FROM agents a WHERE a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true') FROM nodes n WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' ORDER BY n.name`, pid)
 			if e != nil {
 				fail(503, "Не удалось получить ноды.")
@@ -93,13 +83,35 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 				fail(503, "Не удалось получить все ноды.")
 				return
 			}
+			result["nodes"] = nodes
+			if path == "status" {
+				items, err := s.Status(ctx, pid)
+				if err != nil {
+					fail(503, "Не удалось обновить состояние ботов.")
+					return
+				}
+				result["items"] = items
+				result["now"] = time.Now().UTC()
+				break
+			}
+			services, e := s.List(ctx, pid)
+			if e != nil {
+				fail(503, "Не удалось получить франшизы.")
+				return
+			}
+			connections, e := a.pageConnections(ctx, pid)
+			if e != nil {
+				fail(503, "Не удалось получить подключения.")
+				return
+			}
 			if op.IsBootstrapSuperuser {
 				result["edge"] = franchise.PartnerDNS(services)
 			}
+			result["now"] = time.Now().UTC()
 			result["defaults"] = franchise.Defaults()
 			result["icons"] = franchise.ButtonIcons()
 			result["zones"] = franchise.ManagedZones(pid)
-			result["items"], result["connections"], result["nodes"] = services, connections, nodes
+			result["items"], result["connections"] = services, connections
 		case "payouts":
 			if !op.IsBootstrapSuperuser {
 				fail(403, "Заявки доступны владельцу платформы.")
@@ -120,14 +132,29 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 				return
 			}
 			result["payouts"] = out
+		case "overview":
+			if !op.IsBootstrapSuperuser {
+				fail(403, "Расчёты доступны главному администратору.")
+				return
+			}
+			summaries, err := s.ProjectOverview(ctx, pid)
+			if err != nil {
+				fail(503, "Не удалось получить сводку проекта.")
+				return
+			}
+			result["summaries"] = summaries
 		case "business":
 			if !op.IsBootstrapSuperuser {
 				fail(403, "Расчёты доступны главному администратору.")
 				return
 			}
 			data, e := s.Summary(ctx, pid, r.URL.Query().Get("id"))
+			if errors.Is(e, franchise.ErrAccess) {
+				fail(404, "Франшиза не найдена в этом проекте.")
+				return
+			}
 			if e != nil {
-				fail(404, "Не удалось получить сводку франшизы.")
+				fail(503, "Не удалось получить сводку франшизы.")
 				return
 			}
 			result["summary"] = data
