@@ -10,13 +10,15 @@ import (
 // A reason belongs to a single read-only security.check, and survives a
 // restart. A failed retry cannot schedule another retry of its own.
 const (
-	securityReadReason  = "panel_security"
-	securityRetryReason = "panel_security_retry"
-	securityTimeout     = 5 * time.Minute
+	securityReadReason   = "panel_security"
+	securityRetryReason  = "panel_security_retry"
+	securityManualReason = "panel_security_manual"
+	securityManualRetry  = "panel_security_manual_retry"
+	securityTimeout      = 5 * time.Minute
 )
 
 func (n *securityNode) retryStatus() string {
-	if n.checkReason != securityRetryReason || n.check.agent.String != n.agent {
+	if (n.checkReason != securityRetryReason && n.checkReason != securityManualRetry) || n.check.agent.String != n.agent {
 		return ""
 	}
 	switch n.Check {
@@ -31,7 +33,7 @@ func (n *securityNode) retryStatus() string {
 // Manual requests have their usual one-minute cooldown. A schedule allows
 // one extra read between regular checks, never a service or firewall change.
 func (n *securityNode) retryDue(now time.Time) bool {
-	if n.checkReason != securityReadReason || n.check.agent.String != n.agent {
+	if (n.checkReason != securityReadReason && n.checkReason != securityManualReason) || n.check.agent.String != n.agent {
 		return false
 	}
 	switch n.Check {
@@ -84,7 +86,7 @@ func queueSecurityRead(ctx context.Context, tx *sql.Tx, project, actor string, n
 		res, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',finished_at=clock_timestamp(),
    updated_at=clock_timestamp(),lease_expires_at=NULL,error_message='Истёк срок ожидания ответа на проверку.'
    WHERE node_id=$1 AND agent_id=$2 AND kind=$3 AND finished_at IS NULL
-   AND ((kind='security.check' AND payload_json->>'reason' IN ('panel_security','panel_security_retry','panel_security_verify'))
+   AND ((kind='security.check' AND payload_json->>'reason' IN ('panel_security','panel_security_retry','panel_security_verify','panel_security_manual','panel_security_manual_retry'))
         OR kind='egress_guard.status')
    AND status IN ('pending','leased','running') AND created_at<=now()-interval '5 minutes'
    AND (lease_expires_at IS NULL OR lease_expires_at<=now())
@@ -107,6 +109,9 @@ func queueSecurityRead(ctx context.Context, tx *sql.Tx, project, actor string, n
 	}
 	if retry {
 		payload = []byte(`{"reason":"panel_security_retry"}`)
+		if n.checkReason == securityManualReason {
+			payload = []byte(`{"reason":"panel_security_manual_retry"}`)
+		}
 	}
 	id := "tk_" + randomHex(12)
 	if err = validateTaskSize(id, kind, payload); err != nil {
@@ -118,8 +123,8 @@ func queueSecurityRead(ctx context.Context, tx *sql.Tx, project, actor string, n
   AND status IN ('pending','leased','running'))
  AND (NOT $7::boolean OR EXISTS(
   SELECT FROM agent_tasks WHERE id=$8 AND node_id=$2 AND agent_id=$3 AND kind='security.check'
-  AND payload_json->>'reason'='panel_security' AND status=$9))`, id, n.ID, n.agent, kind, payload, actor, retry, n.checkID,
-		retrySourceStatus(n))
+  AND payload_json->>'reason'=$10 AND status=$9))`, id, n.ID, n.agent, kind, payload, actor, retry, n.checkID,
+		retrySourceStatus(n), n.checkReason)
 	if err != nil {
 		return false, err
 	}

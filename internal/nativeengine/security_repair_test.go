@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func repairFixture(t *testing.T) agentModeFixture {
@@ -85,6 +86,65 @@ func TestSecurityRepairAuthorizedPostgres(t *testing.T) {
 	}
 	f.check("SELECT count(*)=1 FROM agent_tasks WHERE kind='security.recover'")
 	f.check("SELECT count(*)=5 FROM audit_log WHERE action LIKE 'security.recovery.%'")
+}
+
+func TestSecurityRepairViewPostgres(t *testing.T) {
+	f := repairFixture(t)
+	initial := currentRepair(f, "off")
+	if initial.LastAttempt != nil || initial.CooldownUntil != nil || initial.Unit != "" {
+		t.Fatal("unexpected recovery history", initial)
+	}
+	repairAPI(f, "fail2ban", initial.Revision, 200)
+	if currentRepair(f, "armed").Unit != "healthy" {
+		t.Fatal("missing service reading")
+	}
+	f.exec("UPDATE agent_tasks SET updated_at=now()-interval '3 minutes',finished_at=now()-interval '3 minutes',created_at=now()-interval '4 minutes'")
+	if view := currentRepair(f, "armed"); view.Unit != "" || len(view.Eligible) != 0 {
+		t.Fatal("stale reading presented as current", view)
+	}
+	serviceReport(f, "failure", "failed")
+	runConcurrentSecurityCycles(t, f)
+	view := currentRepair(f, "queued")
+	if view.Unit != "failed" || view.LastAttempt == nil || view.CooldownUntil == nil ||
+		view.CooldownUntil.Sub(*view.LastAttempt) != 24*time.Hour {
+		t.Fatal("missing attempt or cooldown", view)
+	}
+	repairAPI(f, "", view.Revision, 200)
+	off := currentRepair(f, "off")
+	if off.Unit != "" || off.CooldownUntil == nil || !off.CooldownUntil.Equal(*view.CooldownUntil) {
+		t.Fatal("revocation must not reset cooldown", off)
+	}
+	n := &securityNode{repair: &repairPolicy{LastAttempt: *view.LastAttempt}}
+	if expired := n.repairView(*view.CooldownUntil); expired.LastAttempt == nil || expired.CooldownUntil != nil {
+		t.Fatal("incorrect cooldown boundary", expired)
+	}
+}
+
+func TestSecurityRepairConcurrentReadPostgres(t *testing.T) {
+	f := pendingRepair(t)
+	f.exec("UPDATE agent_tasks SET status='succeeded', finished_at=now() WHERE kind='security.recover'")
+	runConcurrentSecurityCycles(t, f)
+	currentRepair(f, "verifying")
+	// The check ran for over a minute. A manual read is normally eligible
+	// immediately, even though its result has just arrived.
+	f.exec(`UPDATE agent_tasks SET status='succeeded',finished_at=now(),updated_at=now(),
+ result_json=(SELECT result_json FROM agent_tasks WHERE id='baseline')
+ WHERE payload_json->>'reason'='panel_security_verify';
+ UPDATE agent_tasks SET created_at=created_at-interval '70 seconds' WHERE kind='security.check'`)
+	for _, id := range []string{"n", ""} {
+		_, err := securityChange(t.Context(), f.db, f.agents, securityRequest{Project: "p", Node: id, Revision: "test"}, securityTestActor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.check("SELECT count(*)=0 FROM agent_tasks WHERE kind='security.check' AND status='pending'")
+	}
+	runConcurrentSecurityCycles(t, f)
+	currentRepair(f, "recovered")
+	_, err := securityChange(t.Context(), f.db, f.agents, securityRequest{Project: "p", Node: "n", Revision: "test"}, securityTestActor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.check("SELECT count(*)=1 FROM agent_tasks WHERE kind='security.check' AND status='pending'")
 }
 
 func TestSecurityRepairPermissionsPostgres(t *testing.T) {
@@ -200,7 +260,7 @@ func TestSecurityRepairSchedulePausePostgres(t *testing.T) {
 				repairAPI(f, "", currentRepair(f, "queued").Revision, 409)
 			}
 			zero := 0
-			_, err := securityChange(t.Context(), f.db, f.agents, securityRequest{Project: "p", Revision: "test", Minutes: &zero}, "alice", false)
+			_, err := securityChange(t.Context(), f.db, f.agents, securityRequest{Project: "p", Revision: "test", Minutes: &zero}, securityTestActor)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -12,6 +12,7 @@ const { availabilityScenarios } = require('./availability-scenarios.cjs');
 const { eventScenarios } = require('./event-scenarios.cjs');
 const { securityScenarios } = require('./security-scenarios.cjs');
 const { infrastructureScenarios } = require('./infrastructure-scenarios.cjs');
+const { managementScenarios } = require('./management-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
 const base = process.argv[2];
 const op = {
@@ -101,7 +102,7 @@ const traffic = {
 const fixtures = {
   '/api/v1/panel/security': {
     at: minute, storage_ok: true, notification: 'ready', ssh_guard: 'active',
-    ssh: { at: minute, failed: 31, accepted: 2, sources: 7, peak: 12, fail2ban: true, crowdsec: false },
+    ssh: { at: minute, partial: false, failed: 31, accepted: 2, sources: 7, peak: 12, fail2ban: true, crowdsec: false },
     metrics: { cpu_percent: 28, ram_percent: 48, disk_percent: 35, rx_bytes_sec: 1530000, tx_bytes_sec: 921600 },
     settings: { revision: 1, login_rps: 1, api_rps: 60, web_rps: 100, ssh_threshold: 10,
       login_threshold: 10, denied_threshold: 20, limited_threshold: 1, telegram: true, protection_paused: false },
@@ -112,6 +113,7 @@ const fixtures = {
   '/api/v1/security/overview': {
     project: 'p',
     can_view: true,
+    now: new Date().toISOString(),
     schedule: { revision: 'sc1', minutes: 30 },
     nodes: [],
   },
@@ -676,7 +678,7 @@ const fixtures = {
           const protection = page.getByRole('switch', { name: 'Автоматическая защита' });
           const card = page.locator('[data-protection]');
           const security = fixtures['/api/v1/panel/security'];
-          security.ssh = { at: minute };
+          security.ssh = { at: minute, partial: false, failed: 0, accepted: 0, sources: 0, peak: 0, fail2ban: true, crowdsec: false };
           await navigate();
           await card.getByText('Правило включено').waitFor();
           assert.equal(await protection.getAttribute('aria-checked'), 'true');
@@ -1101,6 +1103,9 @@ const fixtures = {
       await workspaceScenarios(page, fixtures, op).run(navigate, base, capture);
       await editorScenarios(page, fixtures, op, navigate, base, capture);
       await infrastructureScenarios(page, fixtures, node, navigate, base, capture);
+      availability.prepare();
+      eventChecks.prepare();
+      await managementScenarios(page, fixtures, navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;

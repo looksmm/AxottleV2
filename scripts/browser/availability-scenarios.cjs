@@ -137,6 +137,14 @@ function availabilityScenarios(page, fixtures) {
       await page.locator('.av-recent li').first().waitFor();
       await themes('availability-independent', '.av-target', checkWidths);
       await themes('availability-history', '.av-history', checkWidths);
+      const recent = page.locator('.av-recent');
+      await recent.locator('.av-history-source').selectOption('xray');
+      await recent.locator('.av-history-outcome').selectOption('failed');
+      assert.equal(await recent.locator('li').count(), 1);
+      await recent.locator('.av-history-source').selectOption('core');
+      assert.equal(await recent.locator('li').count(), 0);
+      await recent.locator('.av-clear-history').click();
+      assert.equal(await recent.locator('li').count(), 2);
       assert.equal(await page.locator('.av-peers').count(), 0);
       assert(requests.some(([method, path]) => method === 'GET' && path.includes('/health/availability?node_id=wl')));
       assert.deepEqual(requests.filter(([method, path]) =>

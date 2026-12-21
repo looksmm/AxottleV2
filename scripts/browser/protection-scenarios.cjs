@@ -64,6 +64,7 @@ function protectionScenarios(page, fixtures, initialTraffic) {
   }
   async function checkRepair(navigate, widths) {
     const previous = overview.nodes;
+    overview.now = new Date().toISOString();
     overview.can_authorize_recovery = true;
     overview.nodes = [{
       node_id: 'edge', node_name: 'Edge-NL', online: true, check_status: 'ok',

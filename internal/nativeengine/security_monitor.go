@@ -107,8 +107,16 @@ func (a *APIPlane) securityPanel(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "invalid security request"})
 		return
 	}
-	v, err := securityChange(ctx, a.db, a.agents, req, op.Username, false)
+	v, err := securityChange(ctx, a.db, a.agents, req, func(tx *sql.Tx) (string, bool) {
+		locked, _, ok := a.authenticateOperator(r, tx)
+		if !ok || locked.ID != op.ID || !canCheckSecurity(locked) || !locked.allowsResource(r, pid) {
+			return "", false
+		}
+		return locked.Username, true
+	})
 	switch {
+	case errors.Is(err, errSecurityPermission):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "security permission required"})
 	case errors.Is(err, errSecurityRevision):
 		writeJSON(w, 409, map[string]string{"error": "security schedule changed"})
 	case errors.Is(err, sql.ErrNoRows):
@@ -120,6 +128,7 @@ func (a *APIPlane) securityPanel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var errSecurityPermission = errors.New("security permission required")
 var errSecurityRevision = errors.New("security schedule changed")
 
 type securityResult struct {
@@ -127,7 +136,7 @@ type securityResult struct {
 	Queued   int              `json:"queued"`
 }
 
-func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req securityRequest, actor string, automatic bool) (securityResult, error) {
+func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req securityRequest, authorize func(*sql.Tx) (string, bool)) (securityResult, error) {
 	var result securityResult
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -138,6 +147,17 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 	_, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1,0))", securityPrefix+req.Project)
 	if err != nil {
 		return result, err
+	}
+	// Only internal ticks omit the operator. Refresh the session and grants
+	// after any wait, holding the resulting share locks through commit.
+	automatic := authorize == nil
+	actor := "axottle-security"
+	if !automatic {
+		var ok bool
+		actor, ok = authorize(tx)
+		if !ok {
+			return result, errSecurityPermission
+		}
 	}
 	cfg, err := readSchedule(ctx, tx, req.Project)
 	if err != nil {
@@ -212,8 +232,15 @@ func securityChange(ctx context.Context, db *sql.DB, p *AgentPlane, req security
 				}
 				return err
 			}
-			if n.capable {
-				if err = queue("security.check", []byte(`{"reason":"panel_security"}`)); err != nil {
+			// A second security.check would replace the verification report
+			// in the latest-attempt snapshot before the monitor can consume it.
+			// Egress Guard has an independent history and can still be checked.
+			if n.capable && !inProgress {
+				payload := []byte(`{"reason":"panel_security"}`)
+				if !automatic {
+					payload = []byte(`{"reason":"panel_security_manual"}`)
+				}
+				if err = queue("security.check", payload); err != nil {
 					return result, err
 				}
 			}
@@ -287,7 +314,7 @@ func (p *AgentPlane) securityCycle(ctx context.Context) error {
 	}
 	var failed error
 	for _, pid := range projects {
-		if _, err = securityChange(ctx, p.db, p, securityRequest{Project: pid}, "axottle-security", true); err != nil {
+		if _, err = securityChange(ctx, p.db, p, securityRequest{Project: pid}, nil); err != nil {
 			failed = err
 		}
 	}

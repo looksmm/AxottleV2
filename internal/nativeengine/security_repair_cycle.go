@@ -123,7 +123,7 @@ func advanceRepair(ctx context.Context, tx *sql.Tx, n *securityNode) (handled, q
 	p.Verify = ""
 	p.LastAttempt = now
 	body, _ := json.Marshal(map[string]any{"service": p.Service, "confirmed": true, "expires_at": now.Add(repairLifetime).Unix(), "axottle_expected_agent_id": p.Agent})
-	// A manual check shares the diagnostic reason with scheduled checks.
+	// A manual check and its retry have distinct reasons. Also check the issuer.
 	// Only the scheduler's own evidence from this schedule can trigger a start.
 	result, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,created_by)
  SELECT $1,$2,$3,$4,$5::jsonb,'axottle-security'

@@ -102,7 +102,7 @@ func TestSecurityRecoveryFailureAndCooldownPostgres(t *testing.T) {
 	expectRetry(t, f, "exhausted")
 	f.check("SELECT count(*)=2 FROM agent_tasks")
 	f.exec("UPDATE agent_tasks SET created_at=now()-interval '2 minutes' WHERE id<>'old'")
-	res, err := securityChange(t.Context(), f.db, f.agents, securityRequest{Project: "p", Node: "n", Revision: "test"}, "alice", false)
+	res, err := securityChange(t.Context(), f.db, f.agents, securityRequest{Project: "p", Node: "n", Revision: "test"}, securityTestActor)
 	if err != nil || res.Queued != 1 {
 		t.Fatal(res, err)
 	}

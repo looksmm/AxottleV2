@@ -65,6 +65,12 @@ func TestAccountBrowserDB(t *testing.T) {
 		t.Fatalf("browser failed %v\n%s", err, strings.ReplaceAll(string(out), token, "[bootstrap]"))
 	}
 	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM audit_log a JOIN projects p ON p.id=a.resource_id
+		WHERE p.name='Северная Европа' AND a.resource_type='project'
+		AND a.metadata_json->>'project_id'=p.id AND a.status='ok'
+		AND a.action='security.schedule.updated'`).Scan(&count); err != nil || count != 2 {
+		t.Fatal("expected schedule activation and pause in project audit", count, err)
+	}
 	if err := db.QueryRow(`SELECT count(*) FROM projects WHERE name='Северная Европа' AND description='Связь с Хельсинки'`).Scan(&count); err != nil || count != 1 {
 		t.Fatal("project edits not preserved", count, err)
 	}

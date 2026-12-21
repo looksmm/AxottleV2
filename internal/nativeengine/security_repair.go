@@ -35,13 +35,16 @@ type repairPolicy struct {
 }
 
 type securityRepairView struct {
-	Revision  string     `json:"revision"`
-	State     string     `json:"state"`
-	Service   string     `json:"service,omitempty"`
-	Reason    string     `json:"reason,omitempty"`
-	Changed   *time.Time `json:"changed_at,omitempty"`
-	Supported bool       `json:"supported"`
-	Eligible  []string   `json:"eligible"`
+	Revision      string     `json:"revision"`
+	State         string     `json:"state"`
+	Service       string     `json:"service,omitempty"`
+	Reason        string     `json:"reason,omitempty"`
+	Changed       *time.Time `json:"changed_at,omitempty"`
+	LastAttempt   *time.Time `json:"last_attempt_at,omitempty"`
+	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	Unit          string     `json:"unit_state,omitempty"`
+	Supported     bool       `json:"supported"`
+	Eligible      []string   `json:"eligible"`
 }
 
 func knownUnit(unit string) string {
@@ -101,8 +104,20 @@ func (n *securityNode) repairView(now time.Time) *securityRepairView {
 	if n.repair != nil && !n.repair.Changed.IsZero() {
 		view.Changed = &n.repair.Changed
 	}
+	// Authorization persists across checks. Never present an earlier successful
+	// recovery as evidence that the unit is still running.
+	if !p.LastAttempt.IsZero() {
+		view.LastAttempt = &p.LastAttempt
+		if until := p.LastAttempt.Add(repairCooldown); now.Before(until) {
+			view.CooldownUntil = &until
+		}
+	}
 	for _, service := range []string{"fail2ban", "crowdsec"} {
-		if n.unitState(service, now) == "healthy" {
+		state := n.unitState(service, now)
+		if p.Service == service {
+			view.Unit = state
+		}
+		if state == "healthy" {
 			view.Eligible = append(view.Eligible, service)
 		}
 	}
