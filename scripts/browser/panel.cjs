@@ -6,6 +6,7 @@ const { onboardingScenarios, setupStatus } = require('./onboarding-scenarios.cjs
 const { workspaceScenarios } = require('./workspace-scenarios.cjs');
 const { editorScenarios, routingSnapshot } = require('./editor-scenarios.cjs');
 const { franchiseScenarios } = require('./franchise-scenarios.cjs');
+const { accountWorkflows } = require('./account-workflows.cjs');
 const { accountScenarios } = require('./account-scenarios.cjs');
 const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
@@ -969,9 +970,12 @@ const fixtures = {
           await checkWidths('sessions', '[data-account-sessions]');
           const closeOthers = btn('Завершить другие сеансы', sessions);
           await closeOthers.click();
+          const revoke = page.locator('[data-session-revoke]');
+          await revoke.locator('[data-action=cancel]').click();
+          await revoke.waitFor({ state: 'detached' });
           assert.equal(revocations, 0);
-          page.once('dialog', (d) => d.accept());
           await closeOthers.click();
+          await revoke.locator('[data-action=confirm]').click();
           await closeOthers.waitFor({ state: 'detached' });
           await sessions.getByText('Этот сеанс', { exact: true }).waitFor();
           assert.equal(revocations, 1);
@@ -1112,6 +1116,8 @@ const fixtures = {
       availability.prepare();
       monitoringSettings.prepare();
       await settingsWorkflows(page, fixtures, navigate, base, capture);
+      accountChecks.prepare();
+      await accountWorkflows(page, fixtures, navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;

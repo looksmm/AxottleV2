@@ -13,7 +13,10 @@ import (
 )
 
 func TestAuditFeedFilter(t *testing.T) {
-	for _, raw := range []string{"before_id=-1", "before_id=0", "before_id=9223372036854775808", "limit=0", "limit=101",
+	for _, raw := range []string{
+		"project_id=", "project_id=%20p", "project_id=a&project_id=b", "project_id=%00", "project_id=%ff",
+		"project_id=a%09b", "project_id=a%7fb", "project_id=" + strings.Repeat("x", 257),
+		"before_id=-1", "before_id=0", "before_id=9223372036854775808", "limit=0", "limit=101",
 		"outcome=other", "q=" + strings.Repeat("я", 129), "q=%00", "q=%1f", "q=%ff", "q=abc&action_alias=", "q=x&action_alias=" + strings.Repeat("x", 129),
 		"q=abc" + strings.Repeat("&action_alias=demo", 65)} {
 		q, _ := url.ParseQuery(raw)
@@ -60,8 +63,15 @@ func TestAuditFeedPostgres(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &p); err != nil || p.Entries == nil || p.HasMore != (p.NextBefore != "") {
 			t.Fatalf("invalid page %v", err)
 		}
+		params, _ := url.ParseQuery(query)
+		if p.ProjectID != params.Get("project_id") {
+			t.Fatal("missing filter confirmation")
+		}
 		var ids []int64
 		for _, e := range p.Entries {
+			if p.ProjectID != "" && e.ProjectID != p.ProjectID {
+				t.Fatal("different project", e.ID)
+			}
 			ids = append(ids, e.ID)
 		}
 		if !reflect.DeepEqual(ids, want) {
@@ -81,6 +91,8 @@ func TestAuditFeedPostgres(t *testing.T) {
 	if p := page("limit=2&before_id=105", 102, 101); p != "" {
 		t.Fatal("final page", p)
 	}
+	page("project_id=p&outcome=failed", 107, 102)
+	page("project_id=other&q=missing&action_alias=node.edit")
 	page("outcome=failed", 107, 102)
 	page("outcome=unknown", 105)
 	page("outcome=ok", 106, 101)
@@ -102,6 +114,9 @@ func TestAuditFeedPostgres(t *testing.T) {
 	page("q=missing&action_alias=node.edit")
 	exec("UPDATE admins SET global_projects=true WHERE id='u'")
 	page("outcome=ok", 106, 104, 103, 101)
+	page("project_id=other", 103)
+	page("project_id=p&limit=2&before_id=106", 105, 102)
+	page("project_id=p&outcome=ok", 106, 101)
 	exec(`INSERT INTO audit_log(id,actor_type,actor_id,action,resource_name) VALUES (9223372036854775807,'admin','owner','node.view','Ёлка')`)
 	if p := page("limit=1", 9223372036854775807); p != "9223372036854775807" {
 		t.Fatal("cursor lost precision", p)

@@ -278,12 +278,61 @@ const assert = require('node:assert/strict');
     await next();
     const row = locate('[data-account-id]').filter({ hasText: 'qa_editor' });
     await row.waitFor();
-    phase = 'edit display name';
+    phase = 'concurrent profile and grant edits';
+    const grants = await owner.context().newPage();
+    grants.setDefaultTimeout(7500);
+    await grants.route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
+    await grants.goto(base + '/new/accounts');
+    const same = grants.locator('[data-account-id]').filter({ hasText: 'qa_editor' });
+    await same.locator('[data-action=edit]').click();
+    await grants.locator('[data-next]').click();
+    await grants.locator('[data-grant="nodes.edit"] input').check();
+    await grants.locator('[data-next]').click();
     await row.locator('[data-action=edit]').click();
     await locate('#account-name').fill('Сменный оператор');
     await next();
     await next();
+    // Delay the PATCH after the directory preflight. The other window
+    // commits real project permissions before the first request reaches Core.
+    const edited = r => r.request().method() === 'PATCH' && r.url().includes('/auth/accounts/');
+    const editPath = '**/api/v1/auth/accounts/*';
+    const release = Promise.withResolvers();
+    await owner.route(editPath, async r => {
+      if (r.request().method() !== 'PATCH') return r.fallback();
+      await release.promise;
+      return r.continue();
+    });
+    const reached = owner.waitForRequest(req => req.method() === 'PATCH' && req.url().includes('/auth/accounts/'));
+    const firstEdit = owner.waitForResponse(edited);
     await next();
+    try {
+      await reached;
+      const saved = grants.waitForResponse(edited);
+      await grants.locator('[data-next]').click();
+      assert.equal((await saved).status(), 200);
+    } finally {
+      release.resolve();
+    }
+    const rejected = await firstEdit;
+    assert.equal(rejected.status(), 409);
+    assert.equal((await rejected.json()).code, 'account_changed');
+    const old = rejected.request().postDataJSON();
+    assert.deepEqual(Object.keys(old).sort(), ['display_name', 'revision']);
+    await owner.unroute(editPath);
+    await grants.close();
+    await locate('[data-account-conflict] [data-account-resolution=name]').click();
+    assert.equal(await locate('#account-name').inputValue(), 'Сменный оператор');
+    await next();
+    assert(await locate('[data-grant="nodes.edit"] input').isChecked());
+    await next();
+    const retried = owner.waitForResponse(edited);
+    await next();
+    const updated = await retried;
+    assert.equal(updated.status(), 200);
+    const patch = updated.request().postDataJSON();
+    assert.deepEqual(Object.keys(patch).sort(), ['display_name', 'revision']);
+    assert.notEqual(patch.revision, old.revision);
+    assert.deepEqual((await updated.json()).permissions.sort(), ['nodes.edit','nodes.view']);
     await row.getByText('Сменный оператор', { exact: true }).waitFor();
     phase = 'operator sign-in';
     const member = await login('qa_editor', 'local-editor-placeholder');
@@ -317,9 +366,41 @@ const assert = require('node:assert/strict');
     await member.reload();
     const list = member.locator('[data-account-sessions]');
     await list.locator('li[data-current=false]').waitFor();
-    member.once('dialog', d => d.accept());
+    phase = 'new session after confirmation';
+    const revokePath = '**/api/v1/auth/sessions/others';
+    const allowRevoke = Promise.withResolvers();
+    await member.route(revokePath, async route => {
+      await allowRevoke.promise;
+      return route.continue();
+    });
     await list.getByRole('button', { name: 'Завершить другие сеансы' }).click();
-    await list.locator('li[data-current=false]').waitFor({ state: 'detached' });
+    const revokeRequest = member.waitForRequest(revokePath);
+    const revokeConflict = member.waitForResponse(revokePath);
+    await member.locator('[data-session-revoke] [data-action=confirm]').click();
+    let third;
+    try {
+      const req = await revokeRequest;
+      assert.equal(req.method(), 'DELETE');
+      assert.match(req.headers()['x-axottle-session-revision'], /^[0-9a-f]{64}$/);
+      third = await login('qa_editor', 'local-new-placeholder');
+    } finally {
+      allowRevoke.resolve();
+    }
+    const refused = await revokeConflict;
+    assert.equal(refused.status(), 409);
+    assert.equal((await refused.json()).code, 'sessions_changed');
+    await member.unroute(revokePath);
+    await list.locator('[data-session-total="3"]').waitFor();
+    await member.getByText(/Список сеансов изменился/).waitFor();
+    for (const tab of [member, other, third])
+      assert.equal((await tab.request.get(base + '/api/v1/auth/me')).status(), 200);
+    phase = 'confirm updated session list';
+    await list.getByRole('button', { name: 'Завершить другие сеансы' }).click();
+    await member.locator('[data-session-count="2"]').waitFor();
+    await member.locator('[data-session-revoke] [data-action=confirm]').click();
+    await list.locator('[data-session-total="1"]').waitFor();
+    assert.equal(await list.locator('li[data-current=false]').count(), 0);
+    assert.equal((await third.request.get(base + '/api/v1/auth/me')).status(), 401);
     assert.equal((await other.request.get(base + '/api/v1/auth/me')).status(), 401);
     assert.equal((await member.request.get(base + '/api/v1/auth/me')).status(), 200);
     phase = 'delete user';
@@ -331,6 +412,13 @@ const assert = require('node:assert/strict');
     phase = 'owner journal';
     await go('audit-log');
     await locate('[data-audit=ready][data-audit-mode=feed]').waitFor();
+    await locate('[data-audit-scope=current]').click();
+    await owner.waitForFunction(id => {
+      const events = [...document.querySelectorAll('[data-entry-id]')];
+      return events.length > 0 && events.every(e => e.dataset.entryProject === id);
+    }, projectID);
+    await locate('[data-audit-scope=all]').click();
+    await locate('[data-audit=ready]').waitFor();
     await locate('[data-audit-search]').fill('Создан пользователь');
     await locate('[data-audit-search]').press('Enter');
     await locate('[data-entry-id]').filter({ hasText: 'Создан пользователь' }).first().waitFor();

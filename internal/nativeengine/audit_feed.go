@@ -7,12 +7,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 // The journal only shows a short projection of an event. In particular,
 // request URLs, IPs, snapshots and arbitrary metadata stay out of this view.
 type journalEntry struct {
+	ProjectID    string    `json:"project_id"`
 	ID           int64     `json:"id,string"`
 	ActorType    string    `json:"actor_type"`
 	ActorID      string    `json:"actor_id"`
@@ -27,6 +29,7 @@ type journalEntry struct {
 }
 
 type journalPage struct {
+	ProjectID  string         `json:"scope_project_id"`
 	Entries    []journalEntry `json:"entries"`
 	Limit      int            `json:"limit"`
 	HasMore    bool           `json:"has_more"`
@@ -34,6 +37,7 @@ type journalPage struct {
 }
 
 type journalFilter struct {
+	project string
 	maxID   int64
 	limit   int
 	outcome string
@@ -43,6 +47,17 @@ type journalFilter struct {
 
 func parseJournalFilter(q url.Values) (journalFilter, bool) {
 	f := journalFilter{limit: 25, maxID: math.MaxInt64, outcome: q.Get("outcome")}
+	if values, ok := q["project_id"]; ok {
+		if len(values) != 1 {
+			return f, false
+		}
+		project := values[0]
+		if project == "" || len(project) > 256 || !utf8.ValidString(project) ||
+			strings.TrimSpace(project) != project || strings.IndexFunc(project, unicode.IsControl) >= 0 {
+			return f, false
+		}
+		f.project = project
+	}
 	if raw := q.Get("limit"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 || n > 100 {
@@ -92,10 +107,11 @@ func parseJournalFilter(q url.Values) (journalFilter, bool) {
 const journalSelect = `
  SELECT id, actor_type, actor_id, action, coalesce(category,''),
         coalesce(resource_type,''), coalesce(resource_id,''), coalesce(resource_name,''),
-        coalesce(summary,''), coalesce(status,''), created_at
+        coalesce(summary,''), coalesce(status,''), created_at, coalesce(metadata_json->>'project_id','')
  FROM audit_log
  WHERE id <= $1 AND ($2 OR metadata_json->>'project_id' IN
        (SELECT project_id FROM admin_projects WHERE admin_id=$3))
+   AND ($8='' OR metadata_json->>'project_id'=$8)
    AND ($4='' OR $4=CASE
            WHEN status IN ('ok','success') THEN 'ok'
            WHEN status IN ('failed','error','denied') THEN 'failed'
@@ -128,13 +144,13 @@ func (a *APIPlane) auditFeed(w http.ResponseWriter, r *http.Request, op *Operato
 		}
 	}
 	rows, err := a.db.QueryContext(r.Context(), query, f.maxID,
-		op.IsBootstrapSuperuser || op.GlobalProjects, op.ID, f.outcome, f.term, f.aliases, f.limit+1)
+		op.IsBootstrapSuperuser || op.GlobalProjects, op.ID, f.outcome, f.term, f.aliases, f.limit+1, f.project)
 	if err != nil {
 		storageFailure(w)
 		return
 	}
 	defer rows.Close()
-	page := journalPage{Entries: make([]journalEntry, 0, f.limit), Limit: f.limit}
+	page := journalPage{ProjectID: f.project, Entries: make([]journalEntry, 0, f.limit), Limit: f.limit}
 	for rows.Next() {
 		if len(page.Entries) == f.limit {
 			page.HasMore = true
@@ -143,7 +159,7 @@ func (a *APIPlane) auditFeed(w http.ResponseWriter, r *http.Request, op *Operato
 		}
 		var e journalEntry
 		if err := rows.Scan(&e.ID, &e.ActorType, &e.ActorID, &e.Action, &e.Category,
-			&e.ResourceType, &e.ResourceID, &e.ResourceName, &e.Summary, &e.Status, &e.Created); err != nil {
+			&e.ResourceType, &e.ResourceID, &e.ResourceName, &e.Summary, &e.Status, &e.Created, &e.ProjectID); err != nil {
 			storageFailure(w)
 			return
 		}

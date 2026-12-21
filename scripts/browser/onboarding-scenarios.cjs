@@ -20,7 +20,7 @@ function examples() {
   return Array.from({ length: 60 }, (_, i) => {
     const [action, actor_id, resource_type, resource_name, summary, outcome] = events[i % events.length];
     return { id: 150 - i, action, actor_type: 'admin', actor_id, resource_type, resource_id: 'id-' + (150-i),
-      resource_name, category: 'panel', summary, status: outcome, created_at: new Date(Date.UTC(2026, 11, 20, 10, 54-i)).toISOString() };
+      resource_name, project_id: i%3===0 ? 'p' : '', category: 'panel', summary, status: outcome, created_at: new Date(Date.UTC(2026, 11, 20, 10, 54-i)).toISOString() };
   });
 }
 
@@ -39,18 +39,19 @@ function onboardingScenarios(page, fixtures) {
     assert.equal(params.get('view'), 'feed');
     const before = Number(params.get('before_id') || Infinity);
     const limit = Number(params.get('limit'));
+    const project = params.get('project_id') || '';
     const term = (params.get('q') || '').toLowerCase();
     const actions = params.getAll('action_alias');
     const outcome = params.get('outcome');
     const matches = rows.filter(e => {
       const result = ['success','ok'].includes(e.status) ? 'ok' : e.status ? 'failed' : 'unknown';
-      if (e.id >= before || (outcome && outcome !== result)) return false;
+      if ((project && e.project_id !== project) || e.id >= before || (outcome && outcome !== result)) return false;
       return actions.includes(e.action) || [e.action, e.actor_id, e.summary, e.resource_name, e.resource_id]
         .some(value => value.toLowerCase().includes(term));
     });
     const entries = matches.slice(0, limit).map(e => ({ ...e, id: String(e.id) }));
     const more = matches.length > limit;
-    return r.fulfill({ json: { entries, limit, has_more: more, next_before: more ? entries.at(-1).id : '' } });
+    return r.fulfill({ json: { entries, scope_project_id: project, limit, has_more: more, next_before: more ? entries.at(-1).id : '' } });
   }
 
   async function layout(label) {
@@ -150,6 +151,20 @@ function onboardingScenarios(page, fixtures) {
       await first(93);
       assert.equal((await ids()).length, 10);
     }
+    await action('clear');
+    await first(151);
+    await click('[data-audit-scope=current]');
+    await first(93);
+    assert.equal((await ids()).length, 21);
+    assert.equal(await locate('[data-entry-id]:not([data-entry-project=p])').count(), 0);
+    await locate('[data-entry-id="93"] summary').click();
+    await locate('[data-entry-id="93"] [data-audit-related=action]').click();
+    await first(93);
+    await wait('[data-audit=ready]');
+    assert.equal((await ids()).length, 10);
+    assert.equal(await locate('[data-audit-search]').inputValue(), 'auth.account.created');
+    assert.equal(await locate('[data-audit-scope=current]').getAttribute('aria-pressed'), 'true');
+    await capture('detail-journal-scope');
     auditStatus = 503;
     await action('refresh');
     await wait('[data-audit] [data-action=retry]');
@@ -191,7 +206,11 @@ function onboardingScenarios(page, fixtures) {
     await submit();
     const checklist = api + 'workspace/checklist';
     fixtures[checklist] = {};
-    await locate('#totp').fill('123456');
+    await locate('#totp').fill('1234567');
+    await submit();
+    assert.equal(fields.length, 2);
+    await locate('#totp').fill('123 456');
+    await wait('[data-login-code-state=complete]');
     await submit();
     await page.waitForURL(/\/new\/?$/);
     const error = locate('[role=alert]').filter({ hasText: 'Не удалось прочитать шаги' });
@@ -228,6 +247,7 @@ function onboardingScenarios(page, fixtures) {
     const key = 'aB7C'.repeat(16);
     const pass = 'setup-fixture-only';
     await locate('#setup-token').fill(key);
+    await wait('[data-setup-key-state=valid]');
     await submit();
     await locate('#setup-user').fill('owner');
     await submit();
@@ -236,6 +256,8 @@ function onboardingScenarios(page, fixtures) {
     await submit();
     await wait('#setup-error');
     await locate('#setup-repeat').fill(pass);
+    await wait('[data-setup-password-state=valid]');
+    await wait('[data-setup-match=match]');
     await submit();
     await wait('[data-setup=review]');
     await layout('setup review');
@@ -243,6 +265,15 @@ function onboardingScenarios(page, fixtures) {
     const stored = await page.evaluate(() => JSON.stringify([localStorage,sessionStorage,document.body.innerText]));
     assert(!stored.includes(pass) && !stored.includes(key));
     await capture('detail-setup');
+    await click('[data-setup-edit-user]');
+    assert.equal(await locate('#setup-user').inputValue(), 'owner');
+    await submit();
+    assert.equal(await locate('#setup-password').inputValue(), '');
+    assert.equal(await locate('#setup-repeat').inputValue(), '');
+    await locate('#setup-password').fill(pass);
+    await locate('#setup-repeat').fill(pass);
+    await submit();
+    await wait('[data-setup=review]');
 
     // The server might have committed the first owner before losing the response.
     let writes = 0;

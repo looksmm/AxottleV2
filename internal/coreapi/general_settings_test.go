@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-type preferenceUpload func([]byte) (int, error)
+type requestBodyReader func([]byte) (int, error)
 
-func (f preferenceUpload) Read(buf []byte) (int, error) { return f(buf) }
+func (f requestBodyReader) Read(buf []byte) (int, error) { return f(buf) }
 
 // The initial middleware has already authenticated the request by the time
 // the body is read. Both HTTP entry points must refresh grants before commit.
@@ -38,7 +38,7 @@ func TestGeneralSettingsAccessDB(t *testing.T) {
 				}
 				sent := false
 				payload := strings.NewReader(`{"settings":{"panel.name":"Uncommitted"}}`)
-				body := preferenceUpload(func(b []byte) (int, error) {
+				body := requestBodyReader(func(b []byte) (int, error) {
 					if !sent {
 						sent = true
 						if _, err := p.db.Exec(change); err != nil {
