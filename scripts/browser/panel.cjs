@@ -2,6 +2,7 @@
 const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const { protectionScenarios } = require('./protection-scenarios.cjs');
+const { accountScenarios } = require('./account-scenarios.cjs');
 const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
 const { eventScenarios } = require('./event-scenarios.cjs');
@@ -304,6 +305,7 @@ const fixtures = {
       merchantPosts = [];
     const nodes = nodeScenarios(page, fixtures, node);
     const protectionChecks = protectionScenarios(page, fixtures, traffic);
+    const accountChecks = accountScenarios(page, fixtures, op);
     const monitoringSettings = settingsScenarios(page, fixtures);
     const availability = availabilityScenarios(page, fixtures);
     const eventChecks = eventScenarios(page, fixtures);
@@ -904,15 +906,6 @@ const fixtures = {
       // Exercise the real Next exports. All responses are local, including
       // optional features which the server can hide for individual projects.
       Object.assign(fixtures, {
-        '/api/v1/auth/accounts': { accounts: [op] },
-        '/api/v1/auth/permissions': { groups: [] },
-        '/api/v1/auth/totp': { enabled: false },
-        '/api/v1/auth/sessions': {
-          total: 2,
-          items: [true, false].map((current) => ({
-            current, started_at: '2026-03-10T09:00:00Z', expires_at: '2026-03-17T09:00:00Z',
-          })),
-        },
         '/api/v1/audit-log': { entries: [] },
         '/api/v1/workspace/checklist': {
           steps: [
@@ -920,7 +913,6 @@ const fixtures = {
             { id: 'flows', done: false },
           ],
         },
-        '/api/v1/workspace/telegram': { configured: false, can_manage: true, enabled: false },
         '/api/v1/workspace/keys': { keys: [] },
         '/api/v1/workspace/archives': { archives: [], can_create: true, can_restore: true },
         '/api/v1/workspace/fleet': { nodes: [], history: [], ready: true },
@@ -956,6 +948,7 @@ const fixtures = {
         '/api/v1/abuse/service-identities': { items: [] },
         '/api/v1/abuse/qos-overrides': { items: [] },
       });
+      accountChecks.prepare();
       const checkWidths = async (label, selector = '[data-section-art]') => {
         await page.locator(selector).first().waitFor();
         await page.evaluate(() => document.fonts.ready);
@@ -1193,6 +1186,8 @@ const fixtures = {
           await btn('Переключить тему').click();
         }
       }
+      await accountChecks.run(navigate, base, capture);
+      assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;
     }

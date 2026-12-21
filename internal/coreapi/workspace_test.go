@@ -119,3 +119,74 @@ func TestWorkspaceIntegrationDB(t *testing.T) {
 	}
 	callAPI("POST", "telegram/finish", "{}", 401)
 }
+
+// Use the same cookie and request bodies as the sign-in tab. Stop at the
+// authorization URL. No external service or real Telegram account is needed.
+func TestSignInMethodsDB(t *testing.T) {
+	app, cfg, db, token := panelDB(t, true)
+	const owner = `{"username":"owner","password":"workspace-test-pass"}`
+	req := httptest.NewRequest("POST", "/api/v1/setup/admin", strings.NewReader(owner))
+	req.Header.Set("X-Axottle-Setup-Token", token)
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
+	if rec.Code != 201 {
+		t.Fatal(rec.Code)
+	}
+	session := panelLogin(t, app, owner)
+	if _, err := db.Exec("INSERT INTO projects(id,name) VALUES ('p','Sandbox')"); err != nil {
+		t.Fatal(err)
+	}
+	const member = `{"username":"reader","password":"example-reader-password","project_ids":["p"],"permissions":["nodes.view"]}`
+	if r := call(app, "POST", "/api/v1/auth/accounts", member, session, cfg.PublicURL); r.Code != 201 {
+		t.Fatal("account creation", r.Code)
+	}
+	reader := panelLogin(t, app, `{"username":"reader","password":"example-reader-password"}`)
+	check := func(actor, path, body string, status int) map[string]any {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		r := httptest.NewRequest(method, cfg.PublicURL+"/api/v1/workspace/telegram"+path, strings.NewReader(body))
+		r.Header.Set("Origin", cfg.PublicURL)
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(&http.Cookie{Name: "axo_session", Value: actor})
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		if w.Code != status || strings.Contains(w.Body.String(), "example-test-secret") || strings.Contains(w.Body.String(), "client_secret") {
+			t.Fatalf("unexpected sign-in response for %s %s, status %d, want %d", method, path, w.Code, status)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+			t.Fatal("invalid sign-in response")
+		}
+		return payload
+	}
+	const enable = `{"enabled":true,"client_id":"123456789","client_secret":"example-test-secret","password":"workspace-test-pass","totp_code":""}`
+	const disable = `{"enabled":false,"password":"workspace-test-pass","totp_code":""}`
+	if v := check(session, "", enable, 200); v["configured"] != true || v["enabled"] != true || v["can_manage"] != true {
+		t.Fatal("provider not enabled")
+	}
+	if v := check(reader, "", "", 200); v["can_manage"] != false || v["linked"] != false || v["enabled"] != true {
+		t.Fatal("personal binding and provider configuration must be distinct")
+	}
+	const confirm = `{"password":"example-reader-password","totp_code":""}`
+	check(reader, "", `{"enabled":false,"password":"example-reader-password"}`, 403)
+	v := check(reader, "/link", confirm, 200)
+	address, _ := v["url"].(string)
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host != "oauth.telegram.org" || u.Path != "/auth" || u.Query().Get("state") == "" {
+		t.Fatal("invalid account binding URL")
+	}
+	if v := check(reader, "", "", 200); v["linked"] != false {
+		t.Fatal("starting the browser flow must not mark the account as linked")
+	}
+	if v := check(session, "", disable, 200); v["enabled"] != false || v["configured"] != true || v["client_id"] != "123456789" {
+		t.Fatal("disable must preserve the configured client")
+	}
+	check(reader, "/link", confirm, 409)
+	check(session, "", `{"enabled":true,"client_id":"987654321","client_secret":"","password":"workspace-test-pass"}`, 400)
+	if v := check(session, "", `{"enabled":true,"client_id":"123456789","client_secret":"","password":"workspace-test-pass"}`, 200); v["enabled"] != true {
+		t.Fatal("the existing client must be re-enabled without resending the stored key")
+	}
+}

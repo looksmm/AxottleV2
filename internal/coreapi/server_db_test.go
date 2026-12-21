@@ -20,6 +20,11 @@ import (
 
 func panelDB(t *testing.T, workspace bool) (*coreapi.Server, coreapi.Config, *sql.DB, string) {
 	t.Helper()
+	return panelDBAt(t, workspace, "")
+}
+
+func panelDBAt(t *testing.T, workspace bool, origin string) (*coreapi.Server, coreapi.Config, *sql.DB, string) {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set")
@@ -41,6 +46,9 @@ func panelDB(t *testing.T, workspace bool) (*coreapi.Server, coreapi.Config, *sq
 	cfg := coreapi.Config{NativeWorkspace: workspace, DataDir: t.TempDir(), DatabaseURL: registered, SecretKey: strings.Repeat("a", 64), PublicURL: "http://core.example", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if workspace {
 		cfg.PublicURL = "https://admin.example"
+	}
+	if origin != "" {
+		cfg.PublicURL = origin
 	}
 	s, err := coreapi.Open(t.Context(), cfg)
 	if err != nil {
