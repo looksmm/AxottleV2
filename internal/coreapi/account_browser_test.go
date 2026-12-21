@@ -29,13 +29,6 @@ func TestAccountBrowserDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	r := httptest.NewRequest("POST", "/api/v1/setup/admin", strings.NewReader(`{"username":"owner","password":"workspace-test-pass"}`))
-	r.Header.Set("X-Axottle-Setup-Token", token)
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != 201 {
-		t.Fatal("setup", w.Code)
-	}
 	if _, err := db.Exec("INSERT INTO projects(id,name) VALUES ('p','Sandbox')"); err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +37,10 @@ func TestAccountBrowserDB(t *testing.T) {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { authhttp.SecurityHeaders(w, true); ui.ServeHTTP(w, r) })
 	srv.StartTLS()
 	cmd := exec.CommandContext(t.Context(), "node", "../../scripts/browser/account-db.cjs", srv.URL)
+	// Supply the temporary bootstrap key only on the private input pipe.
+	cmd.Stdin = strings.NewReader(token)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("browser failed %v\n%s", err, out)
+		t.Fatalf("browser failed %v\n%s", err, strings.ReplaceAll(string(out), token, "[bootstrap]"))
 	}
 	var count int
 	if err := db.QueryRow("SELECT count(*) FROM admins WHERE username='qa_editor'").Scan(&count); err != nil || count != 0 {

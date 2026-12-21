@@ -158,6 +158,7 @@ func (a *APIPlane) handleUpdateSettings(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	op, ok := a.requireOperator(w, r)
 	if !ok {
 		return
@@ -167,6 +168,10 @@ func (a *APIPlane) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	if q.Get("view") == "feed" {
+		a.auditFeed(w, r, op, q)
+		return
+	}
 	limit := 100
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {

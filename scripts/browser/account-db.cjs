@@ -10,9 +10,9 @@ const assert = require('node:assert/strict');
   const browser = await chromium.launch();
   const errors = [];
   const failures = [];
-  let phase = 'login';
+  let phase = 'bootstrap';
   try {
-    async function login(username, password) {
+    async function openPage() {
       const page = await browser.newPage({ locale: 'ru-RU', ignoreHTTPSErrors: true });
       page.setDefaultTimeout(7500);
       page.on('pageerror', e => errors.push(e.name));
@@ -20,6 +20,10 @@ const assert = require('node:assert/strict');
         if (r.status() >= 400) failures.push(r.status() + ' ' + new URL(r.url()).pathname);
       });
       await page.route('**/*', r => new URL(r.request().url()).origin === base ? r.continue() : r.abort());
+      return page;
+    }
+    async function login(username, password, page) {
+      page ??= await openPage();
       await page.goto(base + '/login/');
       await page.locator('#username').fill(username);
       await page.locator('#password').fill(password);
@@ -27,9 +31,26 @@ const assert = require('node:assert/strict');
       await page.waitForURL(/\/new\/?$/);
       return page;
     }
-    const owner = await login('owner', 'workspace-test-pass');
+    const owner = await openPage();
     const locate = selector => owner.locator(selector);
     const go = path => owner.goto(base + '/new/' + path);
+    const advance = () => locate('[data-setup] button[type=submit]').click();
+    await owner.goto(base + '/login/');
+    await locate('#setup-token').fill(require('node:fs').readFileSync(0, 'utf8').trim());
+    await advance();
+    await locate('#setup-user').fill('owner');
+    await advance();
+    await locate('#setup-password').fill('workspace-test-pass');
+    await locate('#setup-repeat').fill('workspace-test-pass');
+    await advance();
+    const created = owner.waitForResponse(r => r.url().endsWith('/api/v1/setup/admin'));
+    await owner.getByRole('button', { name: 'Создать владельца' }).click();
+    assert.equal((await created).status(), 201);
+    await locate('#username').waitFor();
+    await owner.goto(base + '/setup/');
+    await locate('#username').waitFor();
+    phase = 'owner login';
+    await login('owner', 'workspace-test-pass', owner);
     phase = 'general preferences';
     await go('settings');
     await locate('[data-general-panel][data-state=ready]').waitFor();
@@ -69,6 +90,10 @@ const assert = require('node:assert/strict');
     await member.locator('[data-binding=unlinked]').waitFor();
     assert.equal(await member.locator('[data-provider-login]').count(), 0);
     assert.equal(await member.locator('a[href="/new/accounts"]').count(), 0);
+    phase = 'restricted journal';
+    await member.goto(base + '/new/audit-log');
+    await member.locator('[data-audit=denied]').waitFor();
+    assert.equal(await member.locator('[data-entry-id]').count(), 0);
     phase = 'profile';
     await member.goto(base + '/new/profile');
     await member.locator('[data-account-totp][data-state=off]').waitFor();
@@ -98,6 +123,13 @@ const assert = require('node:assert/strict');
     await next();
     await row.waitFor({ state: 'detached' });
     assert.equal((await member.request.get(base + '/api/v1/auth/me')).status(), 401);
+    phase = 'owner journal';
+    await go('audit-log');
+    await locate('[data-audit=ready][data-audit-mode=feed]').waitFor();
+    await locate('[data-audit-search]').fill('Создан пользователь');
+    await locate('[data-audit-search]').press('Enter');
+    await locate('[data-entry-id]').filter({ hasText: 'Создан пользователь' }).first().waitFor();
+    await owner.waitForFunction(() => document.querySelectorAll('[data-entry-id]').length === 1);
     assert.deepEqual(errors, []);
   } catch (e) {
     console.error('Failed at', phase, 'HTTP errors', failures);

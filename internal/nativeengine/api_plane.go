@@ -92,6 +92,9 @@ type APIPlane struct {
 	agents    *AgentPlane
 	install   *nodeInstaller
 
+	journalOnce sync.Once
+	journalUTF8 bool
+
 	regionMu         sync.Mutex
 	pendingRegions   map[string]*RegionCheckJob
 	regionLastPoll   map[string]time.Time

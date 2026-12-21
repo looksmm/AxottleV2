@@ -2,6 +2,7 @@
 const { chromium, firefox, webkit } = require('playwright');
 const assert = require('node:assert/strict');
 const { protectionScenarios } = require('./protection-scenarios.cjs');
+const { onboardingScenarios, setupStatus } = require('./onboarding-scenarios.cjs');
 const { accountScenarios } = require('./account-scenarios.cjs');
 const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
@@ -143,6 +144,7 @@ const fixtures = {
   '/api/v1/nodes': { nodes: [node], items: [node] },
   '/api/v1/nodes/wl': node,
   '/api/v1/nodes/wl/agent/services': { services: [], items: [] },
+  '/api/v1/workspace/telegram/status': { enabled: true },
   '/api/v1/setup/status': {
     setup_complete: true,
     admin_created: true,
@@ -521,7 +523,7 @@ const fixtures = {
       }
       for (const [route, selector] of [
         ['login', '#username'],
-        ['setup', '[role=dialog]'],
+        ['setup', '[data-setup=token]'],
         ['new/statuspage', 'axottle-statuspage[data-project="p"]'],
         ['new/subscription-page', 'axottle-subpage[data-project="p"]'],
         ['new/franchises', '[data-franchises]'],
@@ -530,7 +532,7 @@ const fixtures = {
         ['new/nodes', '.core-shell'],
         ['new/nodes/wl', '[aria-label="Все разделы"]'],
       ]) {
-        fixtures['/api/v1/setup/status'].setup_complete = route !== 'setup';
+        fixtures['/api/v1/setup/status'] = setupStatus(route !== 'setup');
         const response = await navigate(base + '/' + route);
         assert.equal(response.status(), 200, route);
         const policies = await response.headerValues('content-security-policy');
@@ -1187,6 +1189,7 @@ const fixtures = {
         }
       }
       await accountChecks.run(navigate, base, capture);
+      await onboardingScenarios(page, fixtures).run(navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;
