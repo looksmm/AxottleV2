@@ -2,8 +2,15 @@ package nativeengine
 
 import (
 	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/looksmm/AxottleV2-sdk/cdnsite"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 func TestCDNInstallation(t *testing.T) {
@@ -50,4 +57,112 @@ func TestCDNExpiry(t *testing.T) {
 			t.Fatal(tc.end, err)
 		}
 	}
+}
+
+// Run the actual publish script against a temporary distro layout. Mock the
+// package inventory, TLS and service calls, but keep the Linux file operations.
+func TestCDNAccessLog(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the installer requires Linux flock and GNU coreutils")
+	}
+	const stock = "error_log /var/log/nginx/error.log;\nhttp {\n\taccess_log /var/log/nginx/access.log;\n}\n"
+	const tools = `
+dpkg-query() {
+    if [[ "$*" == *nginx-common* ]]; then
+        echo " $main $stock_digest"
+    else
+        echo "$version"
+    fi
+}
+openssl() { return 0; }
+step() {
+    if [[ "$failure" == "$1" && -f "$conf" ]]; then
+        echo "$1" > "$fixture/failed"
+        return 1
+    fi
+}
+nginx() { step syntax; }
+systemctl() { step reload; }
+curl() { step probe && echo "$endpoint:ready"; }
+sleep() { :; }
+`
+	y := flowconfig.NewYandexOrigin("node", "origin.example.org", "edge.example.org")
+	for _, scenario := range []string{"stock", "http2", "custom", "syntax", "reload", "probe"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "conf.d"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			main := filepath.Join(dir, "nginx.conf")
+			base := stock
+			version := "1.24.0"
+			if scenario == "http2" {
+				version = "1.26.0"
+				base = strings.Replace(stock, "access.log;", "access.log combined;", 1)
+			}
+			before := base
+			if scenario == "custom" {
+				before += "# operator edit\n"
+			}
+			if err := os.WriteFile(main, []byte(before), 0640); err != nil {
+				t.Fatal(err)
+			}
+			script := strings.NewReplacer("/etc/nginx", "$fixture", "/run/axottle-cdn.lock", "$fixture/lock").Replace(installCDN)
+			cmd := exec.Command("bash", "-c", tools+script)
+			cmd.Env = []string{"fixture=" + dir, "failure=" + scenario, "version=" + version,
+				"stock_digest=" + cdnPackageDigest(t, base)}
+			cmd.Stdin = strings.NewReader("publish\n" + y.Origin + "\n" + y.Address + "\n" + y.Path + "\n")
+			result, err := cmd.CombinedOutput()
+			read := func(name string) string {
+				b, e := os.ReadFile(name)
+				if e != nil {
+					t.Fatal(e)
+				}
+				return string(b)
+			}
+			vhost := filepath.Join(dir, "conf.d", "axottle-cdn-"+y.Origin+".conf")
+			if info, e := os.Stat(main); e != nil || info.Mode().Perm() != 0640 {
+				t.Fatal("nginx.conf permissions changed")
+			}
+			if scenario != "stock" && scenario != "http2" {
+				if err == nil || read(main) != before || strings.Contains(string(result), "AXO_CDN_OK") {
+					t.Fatalf("unexpected success or failed rollback: %s", result)
+				}
+				if _, e := os.Lstat(vhost); !os.IsNotExist(e) {
+					t.Fatal("failed publication left a vhost")
+				}
+				if strings.Contains(string(result), "AXO_CDN_LOG_CONFIG") != (scenario == "custom") {
+					t.Fatalf("unexpected failure: %s", result)
+				}
+				if scenario != "custom" && read(filepath.Join(dir, "failed")) != scenario+"\n" {
+					t.Fatal("wrong rollback stage")
+				}
+				return
+			}
+			if err != nil || string(result) != "AXO_CDN_OK\n" {
+				t.Fatalf("publish: %v %s", err, result)
+			}
+			config := read(main)
+			if !strings.Contains(config, "map $server_name $axottle_cdn_loggable {") ||
+				!strings.Contains(config, "default 1;") || !strings.Contains(config, y.Origin+" 0;") ||
+				!strings.Contains(config, "access_log /var/log/nginx/access.log combined if=$axottle_cdn_loggable;") ||
+				strings.Count(config, "access_log ") != 1 || !strings.Contains(config, "error_log /var/log/nginx/error.log;") {
+				t.Fatal(config)
+			}
+			if _, ok := cdnsite.Rewrite(read(vhost), y, "", "/srv/site/current"); !ok {
+				t.Fatal("agent rejected the installer output")
+			}
+		})
+	}
+}
+
+func cdnPackageDigest(t *testing.T, data string) string {
+	t.Helper()
+	cmd := exec.Command("md5sum")
+	cmd.Stdin = strings.NewReader(data)
+	b, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(b))[0]
 }

@@ -67,6 +67,9 @@ func (j *setupJob) cdnSSH(ctx context.Context, action string, report setupTail) 
 	}
 	args := strings.Join([]string{action, y.Origin, y.Address, y.Path, ""}, "\n")
 	if err := setupRun(ctx, j.client, j.q.User, installCDN, strings.NewReader(args), report); err != nil || !strings.HasSuffix(string(report), "AXO_CDN_OK\n") {
+		if strings.HasSuffix(string(report), "AXO_CDN_LOG_CONFIG\n") {
+			return errors.New("Для CDN нужен штатный nginx.conf из пакета nginx-common. Не удалось подтвердить настройки журнала запросов. Существующая конфигурация сохранена.")
+		}
 		if action == "issue" {
 			return errors.New("Не удалось подтвердить сертификат источника CDN. Проверьте DNS, доступность TCP/80 для HTTP-01 и журнал Certbot.")
 		}
