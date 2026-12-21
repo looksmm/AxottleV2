@@ -24,7 +24,6 @@ func (a *APIPlane) FranchisesUnavailable() bool {
 
 func (a *APIPlane) FranchiseStore(w http.ResponseWriter, r *http.Request) {
 	if a.FranchisesUnavailable() {
-		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "franchises_unavailable"})
 		return
 	}

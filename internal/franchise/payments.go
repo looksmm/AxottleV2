@@ -40,6 +40,21 @@ type bill struct {
 }
 
 func providerName(s string) bool { return s == "cardlink" || s == "rollypay" || s == "cryptobot" }
+
+// Require the entire HTTP body and exactly one JSON value before using any
+// provider result. An EOF from a size-limited decoder is not proof that the
+// provider finished sending the response.
+func readProviderJSON(res *http.Response, limit int64, dst any) bool {
+	if res.ContentLength > limit {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || int64(len(data)) > limit || (res.ContentLength > 0 && int64(len(data)) != res.ContentLength) {
+		return false
+	}
+	return json.Unmarshal(data, dst) == nil
+}
+
 func (m merchant) request(ctx context.Context, path string, body any, dst any) error {
 	var base string
 	switch m.provider {
@@ -90,8 +105,7 @@ func (m merchant) request(ctx context.Context, path string, body any, dst any) e
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return errProvider
 	}
-	dec := json.NewDecoder(io.LimitReader(res.Body, 128<<10))
-	if dec.Decode(dst) != nil || dec.Decode(new(any)) != io.EOF {
+	if !readProviderJSON(res, 128<<10, dst) {
 		return errProvider
 	}
 	return nil

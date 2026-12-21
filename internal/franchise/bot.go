@@ -109,6 +109,7 @@ func (s Service) Lease(ctx context.Context, pid, node, owner string) ([]botpoll.
 
 type obj = map[string]any
 type reply struct {
+	epoch                     int64 // set only when dispatching a persisted reply
 	Chat, Message             int64
 	Current                   photoSize
 	Text, Image, ImageVersion string
@@ -116,6 +117,7 @@ type reply struct {
 	Entities                  []messageEntity `json:",omitempty"`
 	Account                   bool
 	Manage                    string `json:",omitempty"`
+	LoginDigest               string `json:",omitempty"`
 	Invoice, Check            obj
 }
 

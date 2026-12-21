@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,65 @@ import (
 func enqueue(ctx context.Context, tx *sql.Tx, id string, epoch, updateID int64, r reply) error {
 	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_replies(service,update_id,epoch,payload) VALUES($1,$2,$3,$4)`, id, updateID, epoch, Encode(r))
 	return e
+}
+
+// Older outboxes contain the rendered login text and fully formed buttons.
+// Check the original credentials without issuing a replacement on a retry.
+var legacyLogin = regexp.MustCompile(`(?s)^Вход в .*\n\n([A-F0-9]{20})\n\nКод действует `)
+var errCheckReply = errors.New("cannot verify queued reply")
+
+func (s Service) currentReply(ctx context.Context, id string, r *reply) (bool, error) {
+	if r.LoginDigest == "" {
+		if code := legacyLogin.FindStringSubmatch(r.Text); code != nil {
+			r.LoginDigest = hash(code[1])
+		}
+	}
+	if r.LoginDigest != "" {
+		var ok bool
+		err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_login l
+ JOIN franchise_services f ON f.id=l.service AND f.published=l.epoch
+ WHERE l.service=$1 AND l.chat=$2 AND l.epoch=$3 AND l.digest=$4 AND l.expires>now()
+ AND f.running AND f.deletion IS NULL AND f.live#>'{Cabinet,Enabled}'='true'::jsonb)`,
+			id, r.Chat, r.epoch, r.LoginDigest).Scan(&ok)
+		if err != nil || !ok {
+			return false, err
+		}
+	}
+	// One active shop session per chat. Discard just stale payment buttons,
+	// preserving other actions in the same row and the rest of the message.
+	var domain, digest string
+	var checked bool
+	rows := r.Rows[:0]
+	for _, row := range r.Rows {
+		buttons := row[:0]
+		for _, button := range row {
+			link, _ := button["url"].(string)
+			if host, code, shop := strings.Cut(link, "/shop#code="); shop {
+				if !checked {
+					err := s.DB.QueryRowContext(ctx, `SELECT f.live->>'Domain',t.digest FROM franchise_store_sessions t
+ JOIN franchise_services f ON f.id=t.service AND f.published=t.epoch
+ WHERE t.service=$1 AND t.chat=$2 AND t.epoch=$3 AND t.expires>now() AND f.running AND f.deletion IS NULL`,
+						id, r.Chat, r.epoch).Scan(&domain, &digest)
+					if err != nil && err != sql.ErrNoRows {
+						return false, err
+					}
+					checked = true
+				}
+				if digest == "" || host != "https://"+domain {
+					continue
+				}
+				if got, err := s.paymentDigest(domain, code); err != nil || got != digest {
+					continue
+				}
+			}
+			buttons = append(buttons, button)
+		}
+		if len(buttons) > 0 {
+			rows = append(rows, buttons)
+		}
+	}
+	r.Rows = rows
+	return true, nil
 }
 
 func (s Service) flush(parent context.Context, service string) bool {
@@ -92,7 +153,11 @@ func (s Service) flush(parent context.Context, service string) bool {
 			button["url"] = renewURL
 		}
 	}
+	msg.epoch = epoch
 	err = s.send(ctx, id, key, msg)
+	if errors.Is(err, errCheckReply) {
+		return false // leave the leased reply for another database read
+	}
 	// An expired request context must not replay an invoice or an already
 	// accepted send. Telegram provides no idempotency key for sendMessage.
 	finish, done := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)

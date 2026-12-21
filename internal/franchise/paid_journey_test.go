@@ -213,7 +213,12 @@ func paidTelegramOrder(t *testing.T, reverse bool) {
 			}
 			res, err := response(success)
 			if checks == 1 {
-				res.StatusCode = http.StatusServiceUnavailable
+				if reverse {
+					// The response ended while the gateway was still writing.
+					res.ContentLength = int64(len(success) + 1)
+				} else {
+					res.StatusCode = http.StatusServiceUnavailable
+				}
 			}
 			return res, err
 		default:
@@ -312,6 +317,12 @@ func paidTelegramOrder(t *testing.T, reverse bool) {
 			}
 			if !recovered {
 				confirmFailures++
+				if reverse {
+					// A partial response must not credit the partner.
+					res, err := respond(200, obj{"response": remoteUser})
+					res.ContentLength = int64(len(Encode(obj{"response": remoteUser})) + 1)
+					return res, err
+				}
 				return respond(503, obj{})
 			}
 			return respond(200, obj{"response": remoteUser})

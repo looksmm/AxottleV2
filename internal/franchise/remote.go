@@ -53,7 +53,7 @@ func (r remote) call(ctx context.Context, method, path string, body, out any) er
 		Response  json.RawMessage
 		ErrorCode string
 	}
-	if json.NewDecoder(io.LimitReader(res.Body, 12<<20)).Decode(&env) != nil {
+	if !readProviderJSON(res, 12<<20, &env) {
 		return errRemote
 	}
 	if res.StatusCode == 404 && (env.ErrorCode == "A063" || env.ErrorCode == "A025" && strings.HasPrefix(path, "/users/")) {

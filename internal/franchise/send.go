@@ -232,6 +232,20 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 		if err := lane.wait(ctx); err != nil {
 			return err
 		}
+		if r.epoch > 0 {
+			ok, err := s.currentReply(ctx, id, &r)
+			if err != nil {
+				return errCheckReply
+			}
+			if !ok {
+				return nil // consume the invalid login without a Telegram call
+			}
+			if len(r.Rows) == 0 {
+				delete(data, "reply_markup")
+			} else if markup, ok := data["reply_markup"].(obj); ok {
+				markup["inline_keyboard"] = r.Rows
+			}
+		}
 		var sent struct{ Photo []photoSize }
 		err := callBot(ctx, token, method, payload, &sent)
 		var retry *botpoll.RetryAfter

@@ -101,13 +101,16 @@ func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad s
 }
 func loginCode(ctx context.Context, tx *sql.Tx, id string, chat int64, c Config) (reply, error) {
 	raw := strings.ToUpper(uid()[:20])
+	digest := hash(raw)
 	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_login(service,chat,digest,epoch,expires)
  SELECT id,$2,$3,published,now()+interval '5 minutes' FROM franchise_services WHERE id=$1 AND running
- ON CONFLICT(service,chat) DO UPDATE SET digest=$3,epoch=excluded.epoch,expires=excluded.expires`, id, chat, hash(raw))
+ ON CONFLICT(service,chat) DO UPDATE SET digest=$3,epoch=excluded.epoch,expires=excluded.expires`, id, chat, digest)
 	if e != nil {
 		return reply{}, e
 	}
-	return message(chat, fmt.Sprintf("Вход в %s\n\n%s\n\nКод действует 5 минут и только один раз. Вводите его только на %s. Если вы не запрашивали вход, никому не передавайте код.", c.Name, raw, c.Domain)), nil
+	msg := message(chat, fmt.Sprintf("Вход в %s\n\n%s\n\nКод действует 5 минут и только один раз. Вводите его только на %s. Если вы не запрашивали вход, никому не передавайте код.", c.Name, raw, c.Domain))
+	msg.LoginDigest = digest
+	return msg, nil
 }
 func (s Service) exchange(ctx context.Context, o owner, code string) (string, error) {
 	code = strings.ToUpper(strings.TrimSpace(code))
