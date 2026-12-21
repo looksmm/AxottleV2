@@ -79,12 +79,19 @@ func TestAvailabilityViewFreshness(t *testing.T) {
 	if len(n.State.Sources) != 4 || n.State.Sources["xray"].Stale {
 		t.Fatal("reading the view changed stored state")
 	}
+	recovery := bad
+	recovery.OK, recovery.Passed, recovery.Code = 1, 1, "ok"
+	n.State.Sources["core"] = recovery
+	item = availabilityView(n, p, now, peers, false, false)
+	if !slices.Equal(item["recovering_sources"].([]string), []string{"core"}) || !item["expires_at"].(time.Time).After(now) {
+		t.Fatal(item)
+	}
 	for _, age := range []time.Duration{4 * time.Minute, -2 * time.Minute, 0} {
 		n.Updated = now.Add(-age)
 		n.Paused = age == 0
 		item = availabilityView(n, p, now, peers, false, false)
 		if item["stale"] != true || item["signal"].(availability.Signal).Status != "unknown" ||
-			len(item["incident_sources"].([]string)) != 0 || item["sources"] != nil {
+			len(item["incident_sources"].([]string)) != 0 || item["sources"] != nil || item["expires_at"] != nil {
 			t.Fatal(item)
 		}
 	}
@@ -203,6 +210,15 @@ func TestAvailabilityViewPostgres(t *testing.T) {
 	n := get("p", "n", 200).Nodes[0]
 	if n.Mode != "axottle_managed" || !slices.Equal(n.Peers, []string{"peer"}) || len(n.Sources) != 1 || n.Updated == nil {
 		t.Fatal(n)
+	}
+	items := []map[string]any{{"id": "n", "management_mode": n.Mode}}
+	f.directoryAvailability(t.Context(), "p", &Operator{Permissions: []string{"nodes.view"}}, items)
+	if items[0]["availability"] != nil {
+		t.Fatal("summary without permission", items)
+	}
+	f.directoryAvailability(t.Context(), "p", &Operator{Permissions: []string{"nodes.view", "health.view"}}, items)
+	if a, ok := items[0]["availability"].(map[string]any); !ok || a["status"] != "incident" || a["expires_at"] == nil {
+		t.Fatal(items)
 	}
 	f.exec(`UPDATE nodes SET management_mode='agentless',node_type='relay' WHERE id='n';
 		UPDATE system_settings SET value_json=jsonb_set(value_json,'{sources,core}',value_json#>'{sources,xray}') WHERE key='availability.v1.n';

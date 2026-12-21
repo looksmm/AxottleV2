@@ -77,13 +77,14 @@ func TestAgentlessRegion(t *testing.T) {
 
 func TestAgentlessMixedFlow(t *testing.T) {
 	f := newAgentModeFixture(t)
-	for _, table := range strings.Fields("node_config_contributions connection_bundles connection_bundle_versions health_unit_status core_flow_apply_operations node_groups node_group_members external_probe_results external_probe_providers synthetic_probes connection_bundle_nodes health_incident_mutes") {
+	for _, table := range strings.Fields("node_services node_config_contributions connection_bundles connection_bundle_versions health_unit_status core_flow_apply_operations node_groups node_group_members external_probe_results external_probe_providers synthetic_probes connection_bundle_nodes health_incident_mutes") {
 		f.exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
 	f.exec(`INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id)VALUES('flow','p','Flow','applied','applied','v');
  INSERT INTO nodes(id,project_id,name,ip,status,management_mode) VALUES ('stub','p','Stub','192.0.2.3','active','agentless');
  INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,status,applied_at) VALUES('contrib','n','flow','v','entry','active',now()-interval '2 hours'),('other','stub','flow','v','exit','active',now()-interval '2 hours');
  UPDATE agents SET last_metrics_at=now() WHERE id='a';
+ INSERT INTO node_metrics(node_id,agent_id,cpu_percent,ts) VALUES ('n','a',15,now());
  INSERT INTO node_current_status(node_id,cpu_percent,updated_at) VALUES('n',15,now())`)
 	w := httptest.NewRecorder()
 	f.writeFlowAnalytics(w, t.Context(), "p", "flow")
@@ -96,14 +97,25 @@ func TestAgentlessMixedFlow(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Flows) != 1 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if response.Flows[0].Applied != 2 || response.Flows[0].Capacity["code"] != "capacity_ok" || response.Flows[0].Capacity["expected_evidence"] != float64(1) {
-		t.Error(response.Flows[0].Capacity)
+	capacity := response.Flows[0].Capacity
+	if response.Flows[0].Applied != 2 || capacity["code"] != "capacity_ok" || capacity["expected_evidence"] != float64(1) ||
+		capacity["agentless_nodes"] != float64(1) || capacity["max_utilization_node_id"] != "n" || capacity["max_utilization_node_name"] != "Node" {
+		t.Error(capacity)
+	}
+	f.exec(`UPDATE agents SET enrolled_at=now()-interval '1 day',last_heartbeat_at=now(),status='online';
+ UPDATE node_metrics SET ts=now()-interval '20 minutes'`)
+	w = httptest.NewRecorder()
+	f.writeFlowAnalytics(w, t.Context(), "p", "flow")
+	response.Flows = nil
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || len(response.Flows) != 1 ||
+		response.Flows[0].Capacity["code"] != "capacity_stale" || response.Flows[0].Capacity["max_utilization_node_id"] != nil {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }
 
 func TestAgentlessPool(t *testing.T) {
 	f := newAgentModeFixture(t)
-	for _, table := range strings.Fields("node_config_contributions connection_bundles connection_bundle_versions node_groups node_group_members") {
+	for _, table := range strings.Fields("node_services node_config_contributions connection_bundles connection_bundle_versions node_groups node_group_members") {
 		f.exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
 	f.exec(`INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id)VALUES('flow','p','Flow','applied','applied','v');
@@ -122,7 +134,29 @@ func TestAgentlessPool(t *testing.T) {
 	f.panel("POST", "/n/agent-mode", modeWithAgent, 200)
 	out, err = f.poolCoverage(t.Context(), "p", "flow")
 	if err != nil || out["flow"]["status"] != "critical" {
-		t.Error(out, err)
+		t.Fatal(out, err)
+	}
+	f.exec(`INSERT INTO nodes(id,project_id,name,ip,status,management_mode) VALUES ('stub','p','Stub','192.0.2.3','active','agentless');
+ INSERT INTO node_group_members(node_id,group_id) VALUES('stub','pool');
+ INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,status,applied_at) VALUES('other','stub','flow','v','transit','active',now()-interval '2 hours');
+ UPDATE agents SET last_heartbeat_at=now(),status='online';
+ INSERT INTO node_services(node_id,agent_id,name,state) VALUES('n','a','docker:remnanode','active')`)
+	out, err = f.poolCoverage(t.Context(), "p", "flow")
+	if err != nil || out["flow"]["code"] != "pool_ok" || out["flow"]["expected_evidence"] != 1 || out["flow"]["available_evidence"] != 1 {
+		t.Fatal(out, err)
+	}
+	detail := out["flow"]["pools"].([]flowCell)[0]
+	if detail["agentless_members"] != 1 || detail["unknown_runtime_members"] != 0 {
+		t.Fatal(detail)
+	}
+	f.exec(`UPDATE node_services SET state='failed'`)
+	out, err = f.poolCoverage(t.Context(), "p", "flow")
+	if err != nil || out["flow"]["code"] != "pool_member_degraded" {
+		t.Fatal(out, err)
+	}
+	ids := out["flow"]["pools"].([]flowCell)[0]["failed_node_ids"].([]string)
+	if len(ids) != 1 || ids[0] != "n" {
+		t.Fatal(ids)
 	}
 }
 

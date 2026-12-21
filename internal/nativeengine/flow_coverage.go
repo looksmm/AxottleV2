@@ -3,6 +3,7 @@ package nativeengine
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"time"
 )
 
@@ -18,22 +19,33 @@ func (a *APIPlane) poolCoverage(ctx context.Context, pid, filter string) (map[st
  THEN v.graph_snapshot_json->'blocks' ELSE '[]' END) x
  WHERE b.project_id=$1 AND b.status<>'archived' AND b.work_state<>'archived'
  AND x->>'type'='transit_node' AND coalesce(x#>>'{data,node_group_id}','')<>''
+ ), usage AS (
+ SELECT gid,count(distinct flow) AS blast FROM refs GROUP BY gid
  ), inventory AS (
  SELECT r.*,g.name,CASE WHEN g.policy_json->>'minimum_healthy' ~ '^[1-9][0-9]{0,5}$'
  THEN (g.policy_json->>'minimum_healthy')::int ELSE 1 END AS minimum,
  m.enabled,m.drained,n.status='removed' AS removed,
  n.id IS NOT NULL AND m.enabled AND NOT m.drained AND n.status<>'removed' AS eligible,
- c.id IS NOT NULL AS applied,a.last_heartbeat_at,
+ c.id IS NOT NULL AS applied,n.id AS node_id, n.management_mode='agentless' AS agentless,
+ usage.blast, `+nodeHeartbeat+` AS last_heartbeat_at,
  CASE WHEN a.id IS NULL OR a.last_heartbeat_at IS NULL THEN 'unknown'
- WHEN a.status<>'online' OR a.last_heartbeat_at<now()-interval '120 seconds' THEN 'offline'
- WHEN s.updated_at IS NULL OR s.updated_at<now()-interval '3 minutes' THEN 'unknown'
- WHEN s.services_json->>'docker:remnanode'='active' OR s.services_json->>'remnanode.service'='active' THEN 'ok'
- WHEN s.services_json->>'docker:remnanode' IN ('inactive','failed') THEN 'offline' ELSE 'unknown' END AS state
- FROM refs r LEFT JOIN node_groups g ON g.id=r.gid AND g.project_id=$1
+ WHEN a.status='offline' THEN 'offline'
+ WHEN (`+nodeHeartbeat+`) IS NULL THEN 'unknown'
+ WHEN NOT (`+nodeOnline+`) THEN 'offline'
+ WHEN svc.state='active' THEN 'ok'
+ WHEN svc.state IN ('inactive','failed') THEN 'offline' ELSE 'unknown' END AS state
+ FROM refs r JOIN usage ON usage.gid=r.gid LEFT JOIN node_groups g ON g.id=r.gid AND g.project_id=$1
  LEFT JOIN node_group_members m ON m.group_id=g.id
  LEFT JOIN nodes n ON n.id=m.node_id AND n.project_id=$1
  LEFT JOIN node_config_contributions c ON c.node_id=n.id AND c.bundle_id=r.flow AND c.version_id=r.version AND c.status='active' AND c.profile_role='transit'
- LEFT JOIN agents a ON a.node_id=n.id AND n.management_mode<>'agentless' LEFT JOIN node_current_status s ON s.node_id=a.node_id
+ LEFT JOIN agents a ON a.node_id=n.id AND n.management_mode<>'agentless'
+ LEFT JOIN LATERAL (
+   SELECT state FROM node_services
+   WHERE node_id=a.node_id AND agent_id=a.id AND ts>=a.enrolled_at
+    AND ts BETWEEN now()-interval '3 minutes' AND now()+interval '1 minute'
+    AND name IN ('docker:remnanode','remnanode.service')
+   ORDER BY ts DESC,(state='active') DESC,(name='docker:remnanode') DESC LIMIT 1
+ ) svc ON true
  WHERE ($2='' OR r.flow=$2)
  )
  SELECT flow,block,gid,coalesce(name,''),minimum,
@@ -41,7 +53,8 @@ func (a *APIPlane) poolCoverage(ctx context.Context, pid, filter string) (map[st
  count(*) FILTER(WHERE applied AND state='ok'),count(*) FILTER(WHERE applied AND state='offline'),
  count(*) FILTER(WHERE NOT enabled),count(*) FILTER(WHERE drained),count(*) FILTER(WHERE removed),
  max(last_heartbeat_at) FILTER(WHERE applied),
- (SELECT count(distinct flow) FROM refs r WHERE r.gid=i.gid),
+ max(blast),count(*) FILTER(WHERE applied AND agentless),
+ coalesce(json_agg(node_id ORDER BY node_id) FILTER(WHERE applied AND state='offline'),'[]'),
  count(*) FILTER(WHERE applied IS DISTINCT FROM eligible)
  FROM inventory i GROUP BY flow,block,gid,name,minimum ORDER BY flow,block`, pid, filter)
 	if err != nil {
@@ -51,30 +64,37 @@ func (a *APIPlane) poolCoverage(ctx context.Context, pid, filter string) (map[st
 	cells := map[string]flowCell{}
 	for rows.Next() {
 		var id, block, gid, name string
-		var minCount, eligible, applied, online, failed, disabled, drained, removed, blast, changed int
+		var minCount, eligible, applied, online, failed, disabled, drained, removed, blast, agentless, changed int
+		var failedJSON []byte
 		var at sql.NullTime
-		if err := rows.Scan(&id, &block, &gid, &name, &minCount, &eligible, &applied, &online, &failed, &disabled, &drained, &removed, &at, &blast, &changed); err != nil {
+		if err := rows.Scan(&id, &block, &gid, &name, &minCount, &eligible, &applied, &online, &failed, &disabled, &drained, &removed, &at, &blast, &agentless, &failedJSON, &changed); err != nil {
 			return nil, err
 		}
 		status, code := "ok", "pool_ok"
-		unknown := applied - online - failed
+		var failedIDs []string
+		if err := json.Unmarshal(failedJSON, &failedIDs); err != nil {
+			return nil, err
+		}
+		expected := applied - agentless
+		unknown := expected - online - failed
 		switch {
 		case name == "":
 			status, code = "warning", "pool_catalog_missing"
 		case eligible < minCount:
 			status, code = "warning", "pool_catalog_below_minimum"
-		case applied == 0:
+		case expected == 0:
 			status, code = "unknown", "pool_runtime_unavailable"
-		case online+unknown < minCount:
+		case online+unknown+agentless < minCount:
 			status, code = "critical", "pool_runtime_below_minimum"
 		case failed > 0:
 			status, code = "warning", "pool_member_degraded"
 		case changed > 0:
 			status, code = "warning", "pool_changes_waiting"
-		case unknown > 0:
+		case unknown > 0 || online < minCount:
 			status, code = "unknown", "pool_runtime_partial"
 		}
-		detail := cell(status, code, at, online+failed, applied)
+		detail := cell(status, code, at, online+failed, expected)
+		detail["agentless_members"], detail["failed_node_ids"] = agentless, failedIDs
 		detail["block_id"], detail["group_id"], detail["group_name"] = block, gid, name
 		detail["minimum_healthy"], detail["eligible_members"], detail["applied_members"] = minCount, eligible, applied
 		detail["healthy_runtime_members"], detail["failed_runtime_members"] = online, failed
@@ -87,13 +107,13 @@ func (a *APIPlane) poolCoverage(ctx context.Context, pid, filter string) (map[st
 			cells[id] = agg
 		}
 		rank := map[string]int{"critical": 3, "warning": 2, "unknown": 1, "ok": 0}
-		if rank[status] > rank[agg["status"].(string)] {
+		if rank[status] > rank[agg["status"].(string)] || (code == "pool_member_degraded" && agg["status"] == "warning") {
 			agg["status"], agg["code"] = status, code
 		}
 		agg["pools"] = append(agg["pools"].([]flowCell), detail)
-		agg["expected_evidence"] = agg["expected_evidence"].(int) + applied
+		agg["expected_evidence"] = agg["expected_evidence"].(int) + expected
 		agg["available_evidence"] = agg["available_evidence"].(int) + online + failed
-		if at.Valid {
+		if prev, _ := agg["observed_at"].(time.Time); at.Valid && at.Time.After(prev) {
 			agg["observed_at"] = at.Time
 		}
 		agg["freshness"] = "fresh"

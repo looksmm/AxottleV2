@@ -11,13 +11,16 @@ import (
 )
 
 func TestFlowOverview(t *testing.T) {
-	db := engineFixture(t, `nodes agents node_current_status node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks
+	db := engineFixture(t, `nodes agents node_services node_metrics node_current_status node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks
  synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions connection_bundle_versions
  system_settings node_groups node_group_members flow_graphs flow_blocks flow_balancers external_probe_results external_probe_providers flow_destination_failure_windows audit_log`)
 	fixtureSQL(t, db, tcprelay.Schema)
 	fixtureSQL(t, db, `INSERT INTO projects(id,name) VALUES ('outside','Outside');
  INSERT INTO nodes(id,project_id,name,ip,status) VALUES ('n','project','Entry','192.0.2.1','active'),('import','project','Imported','192.0.2.2','imported');
  INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('a','n','dummy','online',now());
+ UPDATE agents SET last_metrics_at=now() WHERE id='a';
+ INSERT INTO node_services(node_id,agent_id,name,state,ts) VALUES('n','a','docker:remnanode','active',now());
+ INSERT INTO node_metrics(node_id,agent_id,ts,cpu_percent,mem_total_bytes,mem_used_bytes) VALUES ('n','a',now(),2,100,80);
  INSERT INTO node_current_status(node_id,services_json,cpu_percent,mem_percent,disk_percent) VALUES('n','{"docker:remnanode":"active"}',2,80,10);
  INSERT INTO connection_bundles(id,project_id,name,status,work_state,active_version_id,draft_version_id) VALUES
  ('first','project','First','applied','applied','v1','d1'),('second','project','Second','draft','dirty','v2','d2'),

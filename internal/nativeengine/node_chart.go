@@ -8,10 +8,13 @@ import (
 // Enrolling a replacement updates the existing agent in place. Its id alone
 // cannot distinguish readings from the previous installation.
 const metricReceived = `coalesce((m.extra_json->>'received_at')::timestamptz,a.last_metrics_at)`
+
+// Bound each reading by the earlier of receipt and server time. A separate
+// upper bound on ts can make a fleet query scan the global time index once
+// per node instead of looking up each node in (node_id, ts).
 const currentMetric = `m.agent_id=a.id AND m.ts>=a.enrolled_at
- AND m.ts<=now()+interval '1 minute'
  AND ` + metricReceived + ` BETWEEN a.enrolled_at AND now()+interval '1 minute'
- AND m.ts<=` + metricReceived + `+interval '1 minute'`
+ AND m.ts<=least(now(),` + metricReceived + `)+interval '1 minute'`
 const validCPU = `CASE WHEN m.cpu_percent BETWEEN 0 AND 100 AND m.extra_json->>'cpu_missing' IS DISTINCT FROM 'true'
  THEN m.cpu_percent END`
 const validMemory = `CASE WHEN m.mem_total_bytes>0 AND m.mem_used_bytes BETWEEN 0 AND m.mem_total_bytes

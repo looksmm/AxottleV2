@@ -114,6 +114,9 @@ func versionInfo(s channelState) map[string]any {
 		"build":   map[string]string{"release": "axottle@" + currentVersion, "commit": version.Commit, "dist": runtime.GOOS + "-" + runtime.GOARCH},
 		"current": current,
 	}
+	if manualRelease() {
+		current["install_mode"] = "manual"
+	}
 	if !stamped {
 		current["blocked_reason"] = devUpdateReason
 		return info

@@ -249,6 +249,9 @@ func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if query == nodeDirectoryList {
+		a.directoryAvailability(r.Context(), pid, op, list)
+	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, map[string]any{"nodes": list, "items": list})
 }

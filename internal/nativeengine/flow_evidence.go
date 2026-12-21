@@ -13,10 +13,14 @@ import (
 // Only expose the node label, counters and security mode. Contributions can
 // include server keys, and are never forwarded to the browser.
 type flowEvidence struct {
-	members             []flowCell
-	certExpected, certs int
-	certAt              sql.NullTime
-	days                sql.NullInt64
+	members                    []flowCell
+	certExpected, certs        int
+	certAt                     sql.NullTime
+	days                       sql.NullInt64
+	measured                   map[string]bool
+	measuredAt                 sql.NullTime
+	peak                       float64
+	peakID, peakName, resource string
 }
 
 // Keep the member, configuration and certificate in the Flow. Only managed
@@ -27,9 +31,8 @@ const flowAgentJoins = ` LEFT JOIN agents a ON a.node_id=n.id AND n.management_m
 func (a *APIPlane) flowEvidence(ctx context.Context, pid, filter string) (map[string]*flowEvidence, error) {
 	rows, err := a.db.QueryContext(ctx, `SELECT b.id,n.name,c.profile_role,c.body_fragment_json,c.inbound_tags_json,
  coalesce(st.value_json#>>'{signal,status}'='incident',false),n.id,
- n.cert_days_left,n.cert_checked_at,s.cpu_percent,s.mem_percent,s.disk_percent,
- coalesce(a.last_metrics_at,s.updated_at) BETWEEN now()-interval '15 minutes' AND now()+interval '1 minute'
- AND coalesce(a.last_metrics_at,s.updated_at)>=coalesce(c.applied_at,'-infinity') AS recent
+ n.cert_days_left,n.cert_checked_at,`+validCPU+`,`+validMemory+`,`+validDisk+`,m.ts,
+ (`+nodeMetricFresh+`) AND m.ts>=coalesce(c.applied_at,'-infinity') AS recent
  FROM connection_bundles b JOIN node_config_contributions c ON c.bundle_id=b.id AND c.status='active'
  AND c.version_id=b.active_version_id JOIN nodes n ON n.id=c.node_id AND n.project_id=b.project_id AND n.status<>'removed'
  LEFT JOIN system_settings st ON st.key='availability.v1.'||n.id AND st.value_json->>'project'=b.project_id
@@ -37,7 +40,8 @@ func (a *APIPlane) flowEvidence(ctx context.Context, pid, filter string) (map[st
  AND st.value_json->>'host'=lower(trim(trailing '.' from coalesce(n.domain,'')))
  AND n.management_mode='axottle_managed' AND n.status='active'
  AND NOT EXISTS(SELECT FROM node_suppressions su WHERE su.node_id=n.id AND su.state='active' AND su.revoked_at IS NULL AND (su.expires_at IS NULL OR su.expires_at>now()) AND su.suppress_health)
- `+flowAgentJoins+`
+ LEFT JOIN agents a ON a.node_id=n.id AND n.management_mode IS DISTINCT FROM 'agentless'
+ `+nodeLatestMetric+`
  WHERE b.project_id=$1 AND ($2='' OR b.id=$2) ORDER BY b.id,c.profile_role,n.name`, pid, filter)
 	if err != nil {
 		return nil, err
@@ -49,10 +53,10 @@ func (a *APIPlane) flowEvidence(ctx context.Context, pid, filter string) (map[st
 		var incident bool
 		var raw, tags []byte
 		var days sql.NullInt64
-		var at sql.NullTime
+		var at, measuredAt sql.NullTime
 		var cpu, mem, disk sql.NullFloat64
 		var recent sql.NullBool
-		if err := rows.Scan(&id, &name, &role, &raw, &tags, &incident, &nid, &days, &at, &cpu, &mem, &disk, &recent); err != nil {
+		if err := rows.Scan(&id, &name, &role, &raw, &tags, &incident, &nid, &days, &at, &cpu, &mem, &disk, &measuredAt, &recent); err != nil {
 			return nil, err
 		}
 		if all[id] == nil {
@@ -63,10 +67,24 @@ func (a *APIPlane) flowEvidence(ctx context.Context, pid, filter string) (map[st
 		if incident {
 			m["availability_node"] = nid
 		}
+		if measuredAt.Valid && measuredAt.Time.After(e.measuredAt.Time) {
+			e.measuredAt = measuredAt
+		}
 		if recent.Bool {
-			for k, v := range map[string]sql.NullFloat64{"cpu": cpu, "memory": mem, "disk": disk} {
-				if v.Valid {
-					m[k] = v.Float64
+			// One measured member can appear in more than one role. Keep the
+			// identity, resource and value of the peak from the same observation.
+			for i, v := range []sql.NullFloat64{cpu, mem, disk} {
+				if !v.Valid {
+					continue
+				}
+				k := [3]string{"cpu", "memory", "disk"}[i]
+				m[k] = v.Float64
+				if e.measured == nil {
+					e.measured = map[string]bool{}
+				}
+				e.measured[nid] = true
+				if e.peakID == "" || v.Float64 > e.peak || v.Float64 == e.peak && nid < e.peakID {
+					e.peak, e.resource, e.peakID, e.peakName = v.Float64, k, nid, name
 				}
 			}
 		}

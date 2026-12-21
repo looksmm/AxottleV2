@@ -112,7 +112,8 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 	if n.Relay != nil && n.Relay.SNI != "" {
 		state.Signal.Title = strings.Replace(state.Signal.Title, " через "+n.Relay.SNI, "", 1)
 	}
-	incidents := []string{}
+	incidents, recovering := []string{}, []string{}
+	expires := n.Updated.Add(3 * time.Minute)
 	if stale {
 		state.Signal = availability.Signal{Status: "unknown"}
 	}
@@ -126,7 +127,16 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 		if !r.Stale && r.OK < r.Total && state.Signal.Status == "ok" {
 			state.Signal.Status = "pending"
 		}
+		if !r.Stale && r.Total > 0 && (r.Alarm || r.Failed > 0 || r.OK < r.Total) {
+			// SDK observations remain valid through the final whole second.
+			if until := time.Unix(r.At+availability.SourceTTL(key, p)+1, 0).UTC(); until.Before(expires) {
+				expires = until
+			}
+		}
 		if !r.Stale && r.Total > 0 && r.Alarm {
+			if r.Passed > 0 && r.OK == r.Total && r.Code == "ok" {
+				recovering = append(recovering, key)
+			}
 			incidents = append(incidents, key)
 			if independent && r.At < state.Signal.Since {
 				state.Signal.Since = r.At
@@ -134,11 +144,15 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 		}
 	}
 	slices.Sort(incidents)
+	slices.Sort(recovering)
 	item := map[string]any{
 		"id": n.ID, "name": n.Name, "host": n.Host, "management_mode": mode, "relay": relay,
 		"has_agent": n.Agent != "", "live": n.Live, "capable": n.Capable, "paused": n.Paused,
 		"supported": supported, "stale": stale, "updated_at": updated, "signal": state.Signal,
-		"incident_sources": incidents,
+		"incident_sources": incidents, "recovering_sources": recovering, "heartbeat_at": n.HeartbeatAt,
+	}
+	if !stale {
+		item["expires_at"] = expires
 	}
 	if detail {
 		item["ip"] = n.IP
@@ -192,7 +206,7 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !op.Can("nodes.view") || !(op.Can("health.view") || op.Can("health.manage") || op.Can("settings.view") || op.Can("settings.manage")) {
+	if !canViewAvailability(op) {
 		writeJSON(w, 403, map[string]string{"error": "nodes and health permissions required"})
 		return
 	}
@@ -213,7 +227,7 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 		storageFailure(w)
 		return
 	}
-	list, e := availability.Inventory(ctx, a.db, pid)
+	list, e := availability.InventoryForReport(ctx, a.db, pid, id)
 	if e != nil {
 		storageFailure(w)
 		return
@@ -269,5 +283,55 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "unknown managed node"})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"nodes": items, "names": names, "now": now, "project": pid, "scheduler": p.Scheduler, "https": p.Front, "peers": p.Peers, "pair": p.Pair, "days": p.History, "confirm": p.Failures, "recover": p.Recoveries})
+	writeJSON(w, 200, map[string]any{"nodes": items, "names": names, "now": now, "project": pid, "scheduler": p.Scheduler, "https": p.Front, "peers": p.Peers, "pair": p.Pair, "days": p.History, "confirm": p.Failures, "recover": p.Recoveries, "source_ttl": map[string]int64{
+		"core": availability.SourceTTL("core", p), "xray": availability.SourceTTL("xray", p), "peers": availability.SourceTTL("peers", p)}})
+}
+
+func canViewAvailability(op *Operator) bool {
+	return op.Can("nodes.view") && (op.Can("health.view") || op.Can("health.manage") || op.Can("settings.view") || op.Can("settings.manage"))
+}
+
+// The directory uses the same validated observations as the availability tab.
+// Only attach actionable summaries. Optional health data never blocks access
+// to the directory and is not fetched for users without health permissions.
+func (a *APIPlane) directoryAvailability(ctx context.Context, pid string, op *Operator, items []map[string]any) {
+	if len(items) == 0 || !canViewAvailability(op) {
+		return
+	}
+	p, _, err := healthpolicy.Load(ctx, a.db)
+	if err != nil || !p.Scheduler {
+		return
+	}
+	list, err := availability.Inventory(ctx, a.db, pid)
+	if err != nil {
+		return
+	}
+	peers := make(map[string]string, len(list))
+	byID := make(map[string]map[string]any, len(items))
+	for _, item := range items {
+		if id, ok := item["id"].(string); ok && item["management_mode"] == "axottle_managed" {
+			byID[id] = item
+		}
+	}
+	for _, n := range list {
+		if !n.Paused && n.Relay == nil {
+			peers[n.ID] = n.Name
+		}
+	}
+	now := time.Now().UTC()
+	for _, n := range list {
+		item := byID[n.ID]
+		if item == nil || n.Paused || n.Updated.IsZero() {
+			continue
+		}
+		v := availabilityView(n, p, now, peers, false, false)
+		status := v["signal"].(availability.Signal).Status
+		if status != "incident" && status != "pending" {
+			continue
+		}
+		if alarms := len(v["incident_sources"].([]string)); alarms > 0 && alarms == len(v["recovering_sources"].([]string)) {
+			status = "recovering"
+		}
+		item["availability"] = map[string]any{"status": status, "updated_at": v["updated_at"], "expires_at": v["expires_at"]}
+	}
 }
