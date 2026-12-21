@@ -45,27 +45,40 @@ func (o owner) isPartner() bool {
 	return !o.Guest && o.Chat > 0 && o.Session != "" && o.Chat == partnerID(o.Live.Business.Partner)
 }
 
-// The session, published version and service lock are shared with checkout.
-// The browser never supplies a service, partner ID, rate, hold or budget.
+// Read the session, publication and ledger in one snapshot. Only mutations
+// need to serialize with checkout on the service and session rows.
 func (s Service) partnerCabinet(ctx context.Context, o owner, q accountRequest) (any, error) {
 	if !o.isPartner() {
 		return nil, ErrAccess
 	}
-	tx, e := s.DB.BeginTx(ctx, nil)
+	readOnly := q.Action == "partner"
+	var opts *sql.TxOptions
+	if readOnly {
+		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	tx, e := s.DB.BeginTx(ctx, opts)
 	if e != nil {
 		return nil, ErrUnavailable
 	}
 	defer tx.Rollback()
-	if !lockOwner(ctx, tx, o) {
-		return nil, ErrAccess
-	}
 	b := o.Live.Business
-	if err := changePartner(ctx, tx, o.Service, o.Chat, b, q); err != nil {
-		return nil, err
-	}
-	// A browser can replace a code between the preview and confirmation in
-	// Telegram. Never apply that old confirmation to a newly created code.
-	if q.Action != "partner" {
+	if readOnly {
+		var ok int
+		err := tx.QueryRowContext(ctx, registeredOwner, o.Service, o.Epoch, o.Session, o.Chat).Scan(&ok)
+		if err == sql.ErrNoRows {
+			return nil, ErrAccess
+		}
+		if err != nil {
+			return nil, ErrUnavailable
+		}
+	} else {
+		if !lockOwner(ctx, tx, o) {
+			return nil, ErrAccess
+		}
+		if err := changePartner(ctx, tx, o.Service, o.Chat, b, q); err != nil {
+			return nil, err
+		}
+		// Invalidate outstanding Telegram confirmations after a browser change.
 		if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_partner_dialogs WHERE service=$1 AND chat=$2", o.Service, o.Chat); e != nil {
 			return nil, ErrUnavailable
 		}

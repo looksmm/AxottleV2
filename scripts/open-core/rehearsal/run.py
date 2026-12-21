@@ -158,6 +158,14 @@ def partner_schema(db):
     """)
 
 
+def order_index_count(db):
+    return sql(db, """
+        SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+        WHERE i.indrelid='public.franchise_orders'::regclass AND i.indisvalid AND i.indisready
+          AND c.relname IN ('franchise_order_history','franchise_open_orders','franchise_reconcile_due')
+    """)
+
+
 def change_name(db):
     label = "Rehearsal-" + secrets.token_hex(8)
     sql(db, f"""INSERT INTO system_settings(key,value_json) VALUES('panel.name','"{label}"'::jsonb)
@@ -334,6 +342,30 @@ def restore(root, cluster, expected):
     return recovered, db
 
 
+def compare_distribution(root, cluster, db, restored_db, cutoff):
+    """Test the operator's per-partner comparison, including offsetting errors."""
+    args = (sys.executable, "-IB", HERE / "check_totals.py", "--local", db["PGHOST"], db["PGDATABASE"])
+    result = command(*args, restored_db["PGDATABASE"], str(cutoff))
+    require(result == "Partner balances match.", "partner recovery was not confirmed")
+
+    # Keep both the upgraded and the recovered databases intact. Only a
+    # separate throwaway copy of the synthetic dump gets incorrect payouts.
+    changed = cluster.create()
+    command("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
+            "--dbname", changed["PGDATABASE"], root / "backup/db.dump", env=changed)
+    sql(changed, """UPDATE franchise_payouts SET amount=30000-amount
+                    WHERE id IN ('north-RUB-paid','south-RUB-paid')""")
+    snapshot_totals(changed, root, "swapped", cutoff)
+    try:
+        command(*args, changed["PGDATABASE"], str(cutoff))
+    except subprocess.CalledProcessError as error:
+        require(error.returncode == 1 and (error.stdout or "").strip() == "Partner balances differ."
+                and not (error.stderr or "").strip(), "failed to compare partner data")
+    else:
+        raise RuntimeError("incorrectly distributed payouts were accepted")
+    print("Partner balances match after recovery. Swapped payouts detected at unchanged totals.", flush=True)
+
+
 def rehearse(args, root, cluster):
     old = verified(root, "previous", args.before, args.before_commit, args.key)
     new = verified(root, "candidate", args.after, args.after_commit, args.key)
@@ -365,6 +397,7 @@ def rehearse(args, root, cluster):
         label = change_name(db)
         check_name(label)
     previous_partner_schema = partner_schema(db)
+    previous_order_indexes = order_index_count(db)
     versions = schema(db)
     require(versions, "missing schema version")
     backup = snapshot(root, db, live)
@@ -380,6 +413,10 @@ def rehearse(args, root, cluster):
         upgraded = schema(db)
         require(upgraded[:len(versions)] == versions, "unexpected migration history")
         require(partner_schema(db) == "t|t", "missing franchise migrations")
+        deadline = time.monotonic() + 10
+        while order_index_count(db) != "3":
+            require(time.monotonic() < deadline, "order indexes did not become ready")
+            time.sleep(0.1)
         require(sql(db, "SELECT count(*) FROM franchise_promos WHERE enabled") == "2",
                 "existing promotions were not preserved")
         require(balances(db) == initial and digest(key) == original_key, "upgrade changed state")
@@ -407,12 +444,14 @@ def rehearse(args, root, cluster):
         check_name(label)
         require(schema(restored_db) == versions, "migration history differs")
         require(partner_schema(restored_db) == previous_partner_schema, "franchise rollback incomplete")
+        require(order_index_count(restored_db) == previous_order_indexes, "order index rollback incomplete")
         require(not (restored / "data/after-update-only").exists(), "data rollback incomplete")
         require(digest(restored / "data/secret.key") == original_key, "installation key changed")
         require(balances(restored_db) == initial, "restored balances differ")
         snapshot_totals(restored_db, root, "restored", cutoff)
     require(sql(db, "SELECT value_json #>> '{}' FROM system_settings WHERE key='panel.name'") == changed_label,
             "previous database was overwritten")
+    compare_distribution(root, cluster, db, restored_db, cutoff)
     require(inventory(root / "backup") == backup, "original backup was modified")
     print(json.dumps({"result": "passed", "arch": ARCH, "before": args.before_commit,
                       "after": args.after_commit, "schema_before": versions,

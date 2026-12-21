@@ -1,15 +1,21 @@
-"""Compare two local ledger_totals.sql results without printing values or paths."""
+"""Compare two local snapshots or two isolated copies. Never display rows or paths."""
 
+from contextlib import contextmanager
+from itertools import zip_longest
 import json
 import os
+from pathlib import Path
+import re
 import stat
+import subprocess
 import sys
 
 
 LIMIT = 4096
 COLUMNS = frozenset("orders payouts charged discount returned platform earned waiting "
                     "reserved paid cancelled available".split())
-USAGE = "Usage: check_totals.py BEFORE.json AFTER.json"
+USAGE = ("Usage: check_totals.py BEFORE.json AFTER.json\n"
+         "       check_totals.py --local SOCKET_DIRECTORY BEFORE_DB AFTER_DB HOLD_AT")
 
 
 def require(condition):
@@ -29,10 +35,34 @@ def reject_number(_):
     raise ValueError("integer values only")
 
 
-def validate(raw):
+def decode(raw):
     require(0 < len(raw) <= LIMIT)
-    document = json.loads(raw.decode("ascii"), object_pairs_hook=unique_fields,
-                          parse_float=reject_number, parse_constant=reject_number)
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields,
+                      parse_float=reject_number, parse_constant=reject_number)
+
+
+def validate_row(row):
+    require(type(row) is dict and row.keys() == COLUMNS | {"currency"})
+    require(row["currency"] in ("RUB", "XTR"))
+    for field in COLUMNS:
+        value = row[field]
+        require(type(value) is int and abs(value) < 10**38)
+        # A return after a payout can make the available balance negative.
+        require(field == "available" or value >= 0)
+    require(row["orders"] + row["payouts"] > 0)
+    require(row["waiting"] <= row["earned"])
+    require(row["charged"] == row["platform"] + row["earned"] + row["returned"])
+    require(row["available"] == row["earned"] - row["waiting"] - row["reserved"] - row["paid"])
+    if row["orders"]:
+        require(row["charged"] >= row["orders"])
+    else:
+        require(row["charged"] == row["discount"] == 0)
+    outgoing = row["reserved"] + row["paid"] + row["cancelled"]
+    require(outgoing >= row["payouts"] if row["payouts"] else outgoing == 0)
+
+
+def validate(raw):
+    document = decode(raw)
     require(type(document) is dict and document.keys() == {"version", "hold_at", "currencies"})
     require(type(document["version"]) is int and document["version"] == 1)
     cutoff = document["hold_at"]
@@ -41,24 +71,9 @@ def validate(raw):
     require(type(rows) is list and 1 <= len(rows) <= 2)
     totals = {}
     for row in rows:
-        require(type(row) is dict and row.keys() == COLUMNS | {"currency"})
+        validate_row(row)
         currency = row["currency"]
-        require(currency in ("RUB", "XTR") and currency not in totals)
-        for field in COLUMNS:
-            value = row[field]
-            require(type(value) is int and abs(value) < 10**38)
-            # A return after a payout can make the available balance negative.
-            require(field == "available" or value >= 0)
-        require(row["orders"] + row["payouts"] > 0)
-        require(row["waiting"] <= row["earned"])
-        require(row["charged"] == row["platform"] + row["earned"] + row["returned"])
-        require(row["available"] == row["earned"] - row["waiting"] - row["reserved"] - row["paid"])
-        if row["orders"]:
-            require(row["charged"] >= row["orders"])
-        else:
-            require(row["charged"] == row["discount"] == 0)
-        outgoing = row["reserved"] + row["paid"] + row["cancelled"]
-        require(outgoing >= row["payouts"] if row["payouts"] else outgoing == 0)
+        require(currency not in totals)
         totals[currency] = row
     return cutoff, totals
 
@@ -76,10 +91,102 @@ def read_snapshot(path):
     return (info.st_dev, info.st_ino), epoch, totals
 
 
+def local_query():
+    # Keep the standalone SQL safe for export. The private projection only
+    # travels over pipes from two psql children, never through an output file.
+    sql = Path(__file__).with_name("ledger_totals.sql").read_text(encoding="utf-8")
+    prefix, marker, _ = sql.partition("-- End of shared calculation.")
+    require(marker and ";" not in prefix and "\\" not in prefix)
+    # Start with SELECT so psql streams the result with FETCH_COUNT.
+    return ("SELECT row_to_json(entry) FROM (\n" + prefix + """
+    SELECT d.*, charged - returned - earned AS platform,
+           earned - waiting - reserved - paid AS available
+    FROM distribution d
+    WHERE current_database() = :'expected_db' AND current_user = 'panel'
+      AND inet_server_addr() IS NULL AND current_setting('transaction_read_only') = 'on'
+) AS entry
+ORDER BY service COLLATE "C", beneficiary, currency COLLATE "C";
+""").encode()
+
+
+def private_socket(directory):
+    # Commas in a libpq host list would allow fallback to a different host.
+    require(os.path.isabs(directory) and "," not in directory)
+    folder = Path(directory).resolve(strict=True)
+    require("," not in str(folder))
+    owner = folder.stat()
+    require(owner.st_uid == os.geteuid() and stat.S_IMODE(owner.st_mode) == 0o700)
+    socket = (folder / ".s.PGSQL.5432").lstat()
+    require(socket.st_uid == owner.st_uid and stat.S_ISSOCK(socket.st_mode))
+    return str(folder)
+
+
+@contextmanager
+def local_reader(directory, database, cutoff, query):
+    # No inherited libpq settings, user startup scripts, credentials or prompts.
+    env = dict(PATH=os.environ.get("PATH", os.defpath), PGHOST=directory, PGPORT="5432",
+               PGUSER="panel", PGDATABASE=database, PGPASSFILE=os.devnull, PGCONNECT_TIMEOUT="5",
+               PGCLIENTENCODING="UTF8", PGOPTIONS="-c default_transaction_read_only=on "
+               "-c row_security=off -c search_path=pg_catalog -c statement_timeout=60s")
+    args = ["psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", "FETCH_COUNT=128",
+            "-v", "hold_at=" + cutoff, "-v", "expected_db=" + database, "-f", "-"]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=env) as process:
+        try:
+            process.stdin.write(query)
+            process.stdin.close()
+            yield process.stdout
+            require(process.wait(timeout=5) == 0)
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
+def partner_rows(stream):
+    previous = None
+    while raw := stream.readline(LIMIT + 1):
+        require(raw.endswith(b"\n"))
+        row = decode(raw)
+        require(type(row) is dict and row.pop("valid", None) is True)
+        service, who = row.pop("service", None), row.pop("beneficiary", None)
+        require(type(service) is str and service and type(who) is int and 0 < who < 2**63)
+        validate_row(row)
+        key = service.encode("utf-8"), who, row["currency"]
+        require(previous is None or previous < key)
+        previous = key
+        yield key, row
+    require(previous is not None)
+
+
+def local_match(directory, first, second, cutoff):
+    require(first != second and all(re.fullmatch(r"axottle_rehearsal_[0-9a-f]{16}", name)
+                                    for name in (first, second)))
+    require(re.fullmatch(r"[1-9][0-9]{0,11}", cutoff) and int(cutoff) < 253402300800)
+    socket = private_socket(directory)
+    query = local_query()
+    match = True
+    with local_reader(socket, first, cutoff, query) as left, local_reader(socket, second, cutoff, query) as right:
+        # Drain and validate both streams even on a mismatch. A late psql error
+        # or truncated result must invalidate the comparison.
+        for before, after in zip_longest(partner_rows(left), partner_rows(right)):
+            if before != after:
+                match = False
+    return match
+
+
 def main(args):
     if args in (["--help"], ["-h"]):
         print(USAGE)
         return 0
+    if args[:1] == ["--local"]:
+        try:
+            require(len(args) == 5)
+            equal = local_match(*args[1:])
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            print("Cannot compare local partner balances.", file=sys.stderr)
+            return 2
+        print("Partner balances match." if equal else "Partner balances differ.")
+        return 0 if equal else 1
     if len(args) != 2:
         print(USAGE, file=sys.stderr)
         return 2

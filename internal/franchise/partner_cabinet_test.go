@@ -1,10 +1,12 @@
 package franchise
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
@@ -49,10 +51,61 @@ func TestPartnerAccounting(t *testing.T) {
 	o := owner{order: order{Service: id, Chat: 123, Live: c}, Epoch: 1, Session: session}
 	call := func(o owner, q accountRequest) error { _, err := s.accountAction(ctx, o, q); return err }
 	add := accountRequest{Action: "promoAdd", Code: "test10", Percent: 10}
+	t.Run("read committed data while checkout holds the service", func(t *testing.T) {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err = tx.ExecContext(ctx, "UPDATE franchise_services SET running=false WHERE id=$1", id); err != nil {
+			t.Fatal(err)
+		}
+		read, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if _, err = s.partnerCabinet(read, o, accountRequest{Action: "partner"}); err != nil {
+			t.Fatalf("read waited for a concurrent service change: %v", err)
+		}
+		write, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+		defer stop()
+		if _, err = s.partnerCabinet(write, o, add); err == nil || write.Err() != context.DeadlineExceeded {
+			t.Fatal("promo mutation did not wait for service lock", err)
+		}
+	})
+	t.Run("background updates leave the session row untouched", func(t *testing.T) {
+		token := uid() + uid()
+		key := hash(token)
+		exec("INSERT INTO franchise_sessions(digest,service,chat,epoch,touched) VALUES($1,$2,456,1,now()-interval '1 hour')", key, id)
+		defer exec("DELETE FROM franchise_sessions WHERE digest=$1", key)
+		version := func() string {
+			var xmin string
+			if err := db.QueryRowContext(ctx, "SELECT xmin::text FROM franchise_sessions WHERE digest=$1", key).Scan(&xmin); err != nil {
+				t.Fatal(err)
+			}
+			return xmin
+		}
+		start := version()
+		browser := owner{order: order{Service: id}, Epoch: 1}
+		for _, action := range []string{"poll", "state"} {
+			if err := s.session(ctx, &browser, token, action); err != nil || browser.Chat != 456 || version() != start {
+				t.Fatal(action, "must read without issuing an update", err)
+			}
+		}
+		if err := s.session(ctx, &browser, token, "partner"); err != nil || version() == start {
+			t.Fatal("active request did not update session")
+		}
+		for _, ages := range []string{"touched=now()-interval '8 days'", "touched=now(), issued=now()-interval '31 days'"} {
+			exec("UPDATE franchise_sessions SET "+ages+" WHERE digest=$1", key)
+			for _, action := range []string{"poll", "state", "partner"} {
+				if err := s.session(ctx, &browser, token, action); err != errSession {
+					t.Fatal(action, "accepted expired session")
+				}
+			}
+		}
+	})
 	for _, change := range []func(*owner){func(o *owner) { o.Guest = true }, func(o *owner) { o.Chat = 456 }, func(o *owner) { o.Epoch = 2 }, func(o *owner) { o.Service = uid() }, func(o *owner) { o.Session = uid() }} {
 		other := o
 		change(&other)
-		if call(other, add) == nil {
+		if call(other, add) == nil || call(other, accountRequest{Action: "partner"}) == nil {
 			t.Fatal("unauthorized partner action")
 		}
 	}

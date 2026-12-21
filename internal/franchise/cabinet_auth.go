@@ -142,9 +142,13 @@ func (s Service) session(ctx context.Context, o *owner, token, action string) er
 	o.Session = hash(token)
 	var issued time.Time
 	// Background reconciliation must not keep an abandoned browser signed in.
-	touch := action != "poll" && action != "state"
-	e := s.DB.QueryRowContext(ctx, `UPDATE franchise_sessions SET touched=CASE WHEN $4 THEN now() ELSE touched END
- WHERE digest=$1 AND service=$2 AND epoch=$3 AND touched>now()-$5*interval '1 second' AND issued>now()-$6*interval '1 second' RETURNING chat,issued`, o.Session, o.Service, o.Epoch, touch, idleLifetime.Seconds(), ownerLifetime.Seconds()).Scan(&o.Chat, &issued)
+	const active = ` WHERE digest=$1 AND service=$2 AND epoch=$3
+ AND touched>now()-$4*interval '1 second' AND issued>now()-$5*interval '1 second'`
+	query := "UPDATE franchise_sessions SET touched=now()" + active + " RETURNING chat,issued"
+	if action == "poll" || action == "state" {
+		query = "SELECT chat,issued FROM franchise_sessions" + active
+	}
+	e := s.DB.QueryRowContext(ctx, query, o.Session, o.Service, o.Epoch, idleLifetime.Seconds(), ownerLifetime.Seconds()).Scan(&o.Chat, &issued)
 	if e != nil {
 		return errSession
 	}

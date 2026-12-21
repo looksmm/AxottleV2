@@ -28,7 +28,7 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',CASE WHEN cancel_requested AND status='invoiced' THEN 'cancelling' ELSE status END,currency,coalesce(provider,''),amount,created_at,coalesce(purchase->>'Kind','subscription'),
  CASE WHEN status='invoiced' AND NOT cancel_requested AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
  (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id), coalesce(client_request,'')
- FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY (status IN ('creating','review','invoiced','paid','verify')) DESC,created_at DESC LIMIT 50`, o.Service, o.Chat, o.Gift != "", o.digestOf(o.Request))
+ FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY (status IN ('creating','review','invoiced','paid','verify')) DESC,created_at DESC,id LIMIT 50`, o.Service, o.Chat, o.Gift != "", o.digestOf(o.Request))
 	if e != nil {
 		return nil, ErrUnavailable
 	}
@@ -232,6 +232,10 @@ func (s Service) startTrial(ctx context.Context, o owner) (any, error) {
 	}
 	return obj{}, nil
 }
+
+const registeredOwner = `SELECT 1 FROM franchise_services s JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published
+ WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND t.digest=$3 AND t.chat=$4`
+
 func lockOwner(ctx context.Context, tx *sql.Tx, o owner) bool {
 	var n int
 	if o.Guest {
@@ -240,8 +244,7 @@ func lockOwner(ctx context.Context, tx *sql.Tx, o owner) bool {
 		}
 		return tx.QueryRowContext(ctx, `SELECT 1 FROM franchise_services s WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND ($3='' OR EXISTS(SELECT FROM franchise_gifts WHERE service=s.id AND digest=$3 AND chat=$4 AND epoch=s.published AND expires>now())) FOR UPDATE`, o.Service, o.Epoch, o.Gift, o.Chat).Scan(&n) == nil
 	}
-	return tx.QueryRowContext(ctx, `SELECT 1 FROM franchise_services s JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published
- WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND t.digest=$3 AND t.chat=$4 FOR UPDATE OF s,t`, o.Service, o.Epoch, o.Session, o.Chat).Scan(&n) == nil
+	return tx.QueryRowContext(ctx, registeredOwner+" FOR UPDATE OF s,t", o.Service, o.Epoch, o.Session, o.Chat).Scan(&n) == nil
 }
 
 var errOpenOrder = errors.New("Уже есть незавершённый заказ. Проверьте его состояние в платежах.")

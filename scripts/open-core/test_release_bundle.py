@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zlib
@@ -128,6 +129,157 @@ class OfflineBundles(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             bundle.prepare_index(argparse.Namespace(archives=self.work, output=args.index,
                                                   key=self.private, sequence=43, commit=COMMIT))
+
+    def test_install_set_cli_only_verifies_by_default(self):
+        args = self.prepare()
+        scratch = self.work / "runner tmp"
+        scratch.mkdir()
+        command = [sys.executable, "-I", SCRIPT, "install-set", "--index", "index",
+                   "--archive", args.archive.name, "--key", self.public, "--sequence", "42",
+                   "--arch", "arm64", "--commit", COMMIT]
+
+        def invoke(argv):
+            return subprocess.run(argv, cwd=self.work, env=dict(os.environ, TMPDIR=str(scratch)),
+                                  capture_output=True)
+
+        result = invoke(command)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Check only", result.stdout)
+        self.assertIn(b"sequence=42", result.stdout)
+        for flag, value in (("--sequence", "41"), ("--sequence", "43"), ("--arch", "amd64"),
+                            ("--commit", "a" * 40), ("--commit", COMMIT[:7]), ("--key", self.source)):
+            with self.subTest(flag=flag, value=value):
+                bad = command.copy()
+                bad[bad.index(flag) + 1] = value
+                self.assertNotEqual(invoke(bad).returncode, 0)
+        self.assertEqual(invoke(command + ["--app"]).returncode, 2)
+        self.assertFalse(self.output.exists())
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_install_set_pins_the_key_and_executes_only_the_verified_private_copy(self):
+        args = self.prepare()
+        args.command, args.sequence, args.apply, args.installed_sequence = "install-set", 42, True, 0
+        args.key = self.work / "trusted.pem"
+        args.key.write_bytes(self.public.read_bytes())
+        original = bundle.dgst
+        original_data = args.archive.read_bytes()
+        temporary = tempfile.TemporaryDirectory
+        seen = []
+
+        def verify(*values):
+            result = original(*values)
+            args.key.write_bytes(b"replaced")
+            args.archive.write_bytes(b"replaced")
+            return result
+
+        def install(stage):
+            seen.append(stage)
+            self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((stage / "LICENSE").read_bytes(), b"LICENSE")
+            self.assertEqual((stage / "packaging/security/install_local.py").read_bytes(),
+                             b"packaging/security/install_local.py")
+            return 2
+
+        def private_stage(prefix, dir):
+            self.assertEqual(dir, "/var/tmp")
+            return temporary(prefix=prefix, dir=self.work)
+
+        # No privileged commands run. Use the normal local OpenSSL for fixture signatures.
+        with patch.object(bundle.sys, "platform", "linux"), \
+                patch.object(bundle.sys, "flags", SimpleNamespace(isolated=1)), \
+                patch.object(bundle.os, "geteuid", return_value=0), \
+                patch.object(bundle.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
+                patch.object(Path, "is_dir", return_value=True), \
+                patch.object(tempfile, "TemporaryDirectory", side_effect=private_stage), \
+                patch.object(bundle, "HOST_ENV", {"PATH": os.environ["PATH"]}), \
+                patch.object(bundle, "first_install", side_effect=install) as installer, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(bundle.os, "uname", return_value=SimpleNamespace(machine="x86_64")):
+                with self.assertRaisesRegex(ValueError, "host architecture"):
+                    bundle.install_set(args)
+            args.archive.write_bytes(archive("amd64"))
+            with self.assertRaisesRegex(ValueError, "index mismatch"):
+                bundle.install_set(args)
+            installer.assert_not_called()
+            args.archive.write_bytes(original_data)
+            with patch.object(bundle, "dgst", side_effect=verify):
+                self.assertEqual(bundle.install_set(args), 2)
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(seen[0].parent.exists())
+
+    def fresh_host(self):
+        root = self.work / "host"
+        client = root / "usr/bin/fail2ban-client"
+        client.parent.mkdir(parents=True)
+        client.touch()
+        settings = root / "etc/axottlev2/core.env"
+        settings.parent.mkdir(mode=0o700, parents=True)
+        settings.write_text("AXOTTLE_DB_URL=postgresql://axottlev2@/panel?host=/run/axottle-test-pg&sslmode=disable\n"
+                            "AXOTTLE_HOST=127.0.0.1\nAXOTTLE_PORT=18080\n")
+        settings.chmod(0o600)
+        isolation = root / "etc/systemd/system/axottlev2.service.d/test.conf"
+        isolation.parent.mkdir(parents=True)
+        isolation.write_text("[Service]\nPrivateNetwork=yes\n")
+        return root
+
+    def test_first_install_checks_the_socket_database_before_invoking_python(self):
+        root = self.fresh_host()
+        stage = self.work / "bundle"
+        outputs = [subprocess.CompletedProcess([], 0, b""), subprocess.CompletedProcess([], 0, b"t\n"),
+                   subprocess.CompletedProcess([], 2)]
+        with patch.object(bundle.subprocess, "run", side_effect=outputs) as run:
+            self.assertEqual(bundle.first_install(stage, root), 2)
+        system, database, install = run.call_args_list
+        self.assertEqual(system.args[0][:2], ["/usr/bin/systemctl", "list-units"])
+        self.assertEqual(database.args[0][:5], ["/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql"])
+        self.assertIn("/run/axottle-test-pg", database.args[0])
+        self.assertIn("panel", database.args[0])
+        self.assertIn("default_transaction_read_only=on", database.kwargs["env"]["PGOPTIONS"])
+        self.assertEqual(install.args[0], ["/usr/bin/python3", "-I", stage / "packaging/security/install_local.py",
+                                           "--local"])
+        self.assertEqual(install.kwargs["cwd"], "/")
+        self.assertNotIn("TMPDIR", install.kwargs["env"])
+
+    def test_first_install_refuses_existing_service_files_and_data(self):
+        root = self.fresh_host()
+        with patch.object(bundle.subprocess, "run", side_effect=AssertionError("unexpected command")):
+            for name in ("var/lib/axottlev2-core", "usr/local/lib/axottlev2", "etc/axottle",
+                         "usr/lib/systemd/system/axottlev2.service", "etc/systemd/system/axottle-ssh.timer",
+                         "etc/systemd/system/axottlev2.service.d/other.conf"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"preserve")
+                with self.subTest(path=name), self.assertRaises(ValueError):
+                    bundle.first_install(self.work, root)
+                self.assertEqual(path.read_bytes(), b"preserve")
+                path.unlink()
+            (root / "var/lib/axottlev2-core").symlink_to(root / "absent")
+            with self.assertRaises(ValueError):
+                bundle.first_install(self.work, root)
+
+    def test_first_install_fails_closed_on_unknown_service_or_database_state(self):
+        root = self.fresh_host()
+        for outputs in (((0, b"active"),), ((1, b""),), ((0, b""), (1, b"t\n")),
+                        ((0, b""), (0, b"f\n")), ((0, b""), (0, b""))):
+            results = [subprocess.CompletedProcess([], code, stdout) for code, stdout in outputs]
+            with self.subTest(outputs=outputs), patch.object(bundle.subprocess, "run", side_effect=results) as run:
+                with self.assertRaises(ValueError):
+                    bundle.first_install(self.work, root)
+                self.assertEqual(run.call_count, len(outputs))
+
+    def test_first_install_does_not_expose_loopback_password_in_commands_or_errors(self):
+        entry = "AXOTTLE_DB_URL=postgres://panel:s3cr%40t@127.0.0.1:5433/test?sslmode=disable"
+        cmd, env = bundle.database_check(entry)
+        self.assertEqual(cmd[0], "/usr/bin/psql")
+        self.assertIn("5433", cmd)
+        self.assertEqual(env["PGPASSWORD"], "s3cr@t")
+        self.assertNotIn("s3cr", " ".join(cmd))
+        for invalid in (entry + "&host=/run/pg", entry + "&dbname=other", entry + "\n" + entry,
+                        entry + "\nAXOTTLE_LOCAL_DB_ENDPOINT=other", entry.replace("127.0.0.1", "other"),
+                        entry.replace(":5433", ":invalid")):
+            with self.assertRaises(ValueError) as err:
+                bundle.database_check(invalid)
+            self.assertNotIn("s3cr", str(err.exception))
 
     def test_mixed_architectures_or_commits_cannot_create_an_index(self):
         for data in (archive("amd64"), archive(mutate=lambda files: files[0].__setitem__(

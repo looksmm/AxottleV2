@@ -6,7 +6,7 @@ WITH reversed_orders AS (
     FROM public.franchise_reversals
     GROUP BY order_id
 ), sales AS (
-    SELECT o.currency, o.amount::numeric AS charged, s.discount,
+    SELECT s.service, s.beneficiary, o.currency, o.amount::numeric AS charged, s.discount,
            CASE WHEN o.status = 'refunded' THEN o.amount ELSE coalesce(r.total, 0) END AS returned,
            s.partner_funded, s.share, s.basis_points,
            o.status = 'refund_check' OR
@@ -22,31 +22,42 @@ WITH reversed_orders AS (
       AND o.status IN ('delivered', 'refunded', 'refund_check')
 ), earnings AS (
     -- As in serviceBalances, prorate after summing returns, then truncate per sale.
-    SELECT currency, charged, discount, returned, held, valid,
+    SELECT service, beneficiary, currency, charged, discount, returned, held, valid,
            CASE WHEN partner_funded THEN div((charged - returned) * share, nullif(charged, 0))
                 ELSE div((charged - returned) * basis_points, 10000) END AS earned
     FROM sales
 ), movements AS (
-    SELECT currency, valid, true AS sale, charged, discount, returned, earned,
+    SELECT service, beneficiary, currency, valid, true AS sale, charged, discount, returned, earned,
            CASE WHEN held THEN earned ELSE 0 END AS waiting,
            0::bigint AS reserved, 0::bigint AS paid, 0::bigint AS cancelled
     FROM earnings
     UNION ALL
-    SELECT currency, amount > 0 AND state IN ('reserved', 'paid', 'cancelled'),
+    SELECT service, beneficiary, currency, amount > 0 AND state IN ('reserved', 'paid', 'cancelled'),
            false, 0, 0, 0, 0, 0,
            CASE WHEN state = 'reserved' THEN amount ELSE 0 END,
            CASE WHEN state = 'paid' THEN amount ELSE 0 END,
            CASE WHEN state = 'cancelled' THEN amount ELSE 0 END
     FROM public.franchise_payouts
     WHERE beneficiary > 0
-), totals AS (
-    SELECT currency, bool_and(valid IS TRUE) AS valid,
+), distribution AS (
+    SELECT service COLLATE "C" AS service, beneficiary, currency COLLATE "C" AS currency,
+           bool_and(valid IS TRUE) AS valid,
            count(*) FILTER (WHERE sale) AS orders,
            count(*) FILTER (WHERE NOT sale) AS payouts,
            sum(charged) AS charged, sum(discount) AS discount, sum(returned) AS returned,
            sum(earned) AS earned, sum(waiting) AS waiting, sum(reserved) AS reserved,
            sum(paid) AS paid, sum(cancelled) AS cancelled
     FROM movements
+    GROUP BY 1, 2, 3
+)
+-- End of shared calculation. Only check_totals.py --local reads distribution directly.
+, totals AS (
+    SELECT currency, bool_and(valid) AS valid,
+           sum(orders) AS orders, sum(payouts) AS payouts,
+           sum(charged) AS charged, sum(discount) AS discount, sum(returned) AS returned,
+           sum(earned) AS earned, sum(waiting) AS waiting, sum(reserved) AS reserved,
+           sum(paid) AS paid, sum(cancelled) AS cancelled
+    FROM distribution
     GROUP BY currency
 )
 -- Never include identifiers or arbitrary database strings in the result.

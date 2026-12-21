@@ -71,9 +71,30 @@ check_install() {
   [[ $(sudo stat -c '%a:%U' /etc/axottlev2/core.env) = 600:root ]]
 }
 
-sudo bash "$lab/amd64/install.sh" --local
+installer=(/usr/bin/python3 -I "$bundle" install-set --key "$lab/public" --archive "$after"
+           --index "$lab/index" --arch amd64 --commit "$GITHUB_SHA" --sequence 2)
+"${installer[@]}"
+[[ ! -e /usr/local/lib/axottlev2 && ! -e /var/lib/axottlev2-core ]]
+fixture_sql=(sudo -u postgres "$pg/psql" -XwqAt -v ON_ERROR_STOP=1 -h "$socket" -d panel -c)
+"${fixture_sql[@]}" 'CREATE TABLE previous_installation (id int)'
+if sudo "${installer[@]}" --apply > "$lab/occupied.log" 2>&1; then
+  echo "Unexpected setup with a nonempty database" >&2
+  exit 1
+fi
+grep -q 'cannot confirm an empty PostgreSQL database' "$lab/occupied.log"
+[[ ! -e /usr/local/lib/axottlev2 && ! -e /var/lib/axottlev2-core ]]
+"${fixture_sql[@]}" 'DROP TABLE previous_installation'
+sudo "${installer[@]}" --apply
 check_install
 sudo cp -- /var/lib/axottlev2-core/secret.key "$lab/first-key"
+if sudo "${installer[@]}" --apply > "$lab/repeat.log" 2>&1; then
+  echo "Unexpected second installation" >&2
+  exit 1
+fi
+grep -q 'existing installation or service' "$lab/repeat.log"
+check_install
+echo 'Signed setup verified. Nonempty database and repeated installation refused.'
+# The original local setup has a separate idempotency contract.
 sudo bash "$lab/amd64/install.sh" --local
 sudo systemctl restart axottlev2.service
 check_install

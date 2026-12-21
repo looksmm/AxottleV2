@@ -2,13 +2,16 @@
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from importlib.util import module_from_spec, spec_from_file_location
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import MagicMock, patch
 
 
 ROOT = Path(__file__).with_name("rehearsal")
@@ -151,6 +154,112 @@ class CompareTotals(unittest.TestCase):
         projection = sql.split("SELECT json_build_object(", 1)[1].split("FROM totals", 1)[0]
         self.assertEqual(set(re.findall(r"'(\w+)'\s*,", projection)),
                          set(EXAMPLE) | set(EXAMPLE["currencies"][0]))
+
+
+class ComparePartners(unittest.TestCase):
+    def setUp(self):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        self.directory = private.name
+        self.args = ["--local", self.directory, "axottle_rehearsal_" + "a" * 16,
+                     "axottle_rehearsal_" + "b" * 16, str(EXAMPLE["hold_at"])]
+        self.socket = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
+        self.first = dict(EXAMPLE["currencies"][0], valid=True, service="private-a", beneficiary=2**53)
+        self.second = dict(self.first, beneficiary=2**53 + 1, paid=30001, available=80998)
+
+    @staticmethod
+    def stream(*rows):
+        return b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+
+    def result(self, want, *responses, args=None, exit_status=0):
+        children = []
+        for i, data in enumerate(responses):
+            child = MagicMock()
+            child.__enter__.return_value = child
+            child.stdout = BytesIO(data)
+            child.wait.return_value = exit_status if i == 0 else 0
+            children.append(child)
+        output = StringIO()
+        with patch.object(Path, "lstat", return_value=self.socket), \
+                patch.object(check.subprocess, "Popen", side_effect=children) as start, \
+                redirect_stdout(output), redirect_stderr(output):
+            code = check.main(args or self.args)
+        self.assertEqual(code, want)
+        self.assertEqual(start.call_count, len(children))
+        self.assertEqual(output.getvalue().strip(), (
+            "Partner balances match.", "Partner balances differ.", "Cannot compare local partner balances."
+        )[want])
+        return list(zip(children, start.call_args_list))
+
+    def test_scoped_read_only_psql_consumes_only_checked_in_query(self):
+        rows = self.stream(self.first, self.second)
+        inherited = dict(PGSERVICE="outside", PGHOSTADDR="192.0.2.1", PGPASSWORD="private",
+                         PSQLRC="outside", PGOPTIONS="private")
+        with patch.dict(os.environ, inherited):
+            children = self.result(0, rows, rows)
+        for database, (child, start) in zip(self.args[2:4], children):
+            env = start.kwargs["env"]
+            self.assertEqual(env["PGHOST"], str(Path(self.directory).resolve()))
+            self.assertEqual((env["PGDATABASE"], env["PGUSER"], env["PGPORT"]), (database, "panel", "5432"))
+            self.assertEqual(env["PGPASSFILE"], os.devnull)
+            self.assertIn("default_transaction_read_only=on", env["PGOPTIONS"])
+            self.assertIn("row_security=off", env["PGOPTIONS"])
+            self.assertFalse(any(env.get(k) == v for k, v in inherited.items()))
+            self.assertEqual(start.kwargs["stderr"], check.subprocess.DEVNULL)
+            args = start.args[0]
+            for value in ("-XqAtw", "ON_ERROR_STOP=1", "FETCH_COUNT=128", "hold_at=" + self.args[-1],
+                          "expected_db=" + database):
+                self.assertIn(value, args)
+            sql = child.stdin.write.call_args.args[0].decode()
+            self.assertIn("FROM distribution", sql)
+            self.assertIn("current_database() = :'expected_db'", sql)
+            self.assertIn("inet_server_addr() IS NULL", sql)
+            self.assertIn("current_setting('transaction_read_only') = 'on'", sql)
+            self.assertEqual(sql.count(";"), 1)
+            self.assertNotIn("\\", sql)
+            child.wait.assert_called_once()
+
+    def test_swapping_one_unit_between_owners_or_franchises_preserves_totals_but_fails_comparison(self):
+        for second in (self.second, dict(self.second, service="private-b", beneficiary=self.first["beneficiary"])):
+            before = self.first, second
+            after = (dict(self.first, paid=second["paid"], available=second["available"]),
+                     dict(second, paid=self.first["paid"], available=self.first["available"]))
+            for field in check.COLUMNS:
+                self.assertEqual(sum(r[field] for r in before), sum(r[field] for r in after))
+            self.result(1, self.stream(*before), self.stream(*after))
+
+    def test_changed_key_or_lost_tail(self):
+        one = self.stream(self.first)
+        self.result(1, one, self.stream(dict(self.first, service="private-b")))
+        self.result(1, self.stream(self.first, self.second), one)
+        self.result(1, one, self.stream(self.first, self.second))
+
+    def test_bad_rows_or_process_failure_override_matches_and_mismatches(self):
+        one = self.stream(self.first)
+        for bad in (b"", one[:-1], one + one, self.stream(self.second, self.first),
+                    self.stream(dict(self.first, beneficiary=True)), self.stream(dict(self.first, valid=False)),
+                    self.stream(dict(self.first, currency="private")), self.stream(dict(self.first, paid=0)),
+                    b"X" * check.LIMIT + b"\n", b"private\n"):
+            self.result(2, bad, bad)
+        self.result(2, one, one, exit_status=1)
+        self.result(2, one, self.stream(self.second), exit_status=3)
+        self.result(2, one, self.stream(self.second) + b"partial")
+
+    def test_reject_remote_or_shared_connection_inputs_before_launch(self):
+        for position, supplied in ((1, "postgres://outside"), (1, self.directory + ",outside"),
+                                   (2, "host=outside"), (3, "postgres://outside"), (3, self.args[2]),
+                                   (4, "0"), (4, "253402300800"), (4, "1; select 1")):
+            args = self.args.copy()
+            args[position] = supplied
+            self.result(2, args=args)
+        self.socket.st_mode = stat.S_IFLNK
+        self.result(2)
+        self.socket.st_mode = stat.S_IFSOCK
+        self.socket.st_uid += 1
+        self.result(2)
+        self.socket.st_uid -= 1
+        os.chmod(self.directory, 0o755)
+        self.result(2)
 
 
 if __name__ == "__main__":

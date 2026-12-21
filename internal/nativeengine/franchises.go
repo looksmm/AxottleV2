@@ -31,6 +31,11 @@ func (a *APIPlane) StartFranchises(ctx context.Context) {
 		return
 	}
 	go s.Run(ctx)
+	go func() {
+		if err := s.EnsureOrderIndexes(ctx); err != nil && ctx.Err() == nil {
+			log.Print("franchises: check optional order indexes")
+		}
+	}()
 }
 func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path string) {
 	w.Header().Set("Cache-Control", "private, no-store")

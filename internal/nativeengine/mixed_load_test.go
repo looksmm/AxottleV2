@@ -29,9 +29,11 @@ import (
 )
 
 const (
-	mixedSites  = 4
-	mixedRounds = 40
-	mixedJobs   = 6
+	mixedSites = 4
+	mixedJobs  = 6
+	soakRounds = 3000
+	soakPeriod = 60 * time.Millisecond
+	soakWindow = 200
 )
 
 var mixedRoutes = [...]string{"partner", "invoice_history", "invoice_create", "agent_poll"}
@@ -40,10 +42,14 @@ type mixedSite struct {
 	service, host, squad, agentToken string
 	partner                          int
 	forms                            []string
+	longHistory                      bool
 }
 
 // Keep every outbound request in this test process, including unexpected ones.
-type mixedCashier struct{ calls atomic.Int64 }
+type mixedCashier struct {
+	calls atomic.Int64
+	delay time.Duration
+}
 
 func (c *mixedCashier) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method != "POST" || req.URL.String() != "https://cardlink.link/api/v1/bill/create" {
@@ -55,12 +61,19 @@ func (c *mixedCashier) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("unexpected bill")
 	}
 	c.calls.Add(1)
+	if c.delay > 0 {
+		select {
+		case <-time.After(c.delay):
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	}
 	data := fmt.Sprintf(`{"success":true,"bill_id":"%s","link_page_url":"https://pay.invalid/%s/%s"}`, id, req.FormValue("shop_id"), id)
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 }
 
 // Different payers keep the history queries independent of new purchases.
-func (s *mixedSite) prepareCheckout(t *testing.T, store franchise.Service) {
+func (s *mixedSite) prepareCheckout(t *testing.T, store franchise.Service, rounds int) {
 	t.Helper()
 	ctx := t.Context()
 	plan := franchise.Plan{Name: "Month", Days: 30, Devices: 3, Kopecks: 100000}
@@ -80,7 +93,7 @@ func (s *mixedSite) prepareCheckout(t *testing.T, store franchise.Service) {
 		s.service, franchise.Encode([]franchise.Plan{plan}))
 	exec(`INSERT INTO franchise_merchants(service,provider,shop,token_digest,enabled)
  VALUES($1,'cardlink',$1,$2,true)`, s.service, fmt.Sprintf("%x", sha256.Sum256([]byte(token))))
-	for i := range mixedRounds + 1 {
+	for i := range rounds + 1 {
 		chat := s.partner + 10 + i
 		raw := randomHex(16)
 		code, err := store.Vault.SealPaymentID(s.host, raw)
@@ -164,7 +177,7 @@ func seedMixedSites(t *testing.T, exec func(string)) []mixedSite {
  INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,provider,created_at,paid,delivered)
  SELECT chat||'-'||i,service,chat,'{"Name":"Month","Kopecks":100000}',90000,'RUB',
    CASE WHEN i=0 THEN 'invoiced' ELSE 'delivered' END,'cardlink',
-   now()-age,CASE WHEN i>0 THEN now()-age END,CASE WHEN i>0 THEN now()-age END
+   now()-CASE WHEN i=0 THEN interval '1100 days' ELSE age END,CASE WHEN i>0 THEN now()-age END,CASE WHEN i>0 THEN now()-age END
  FROM franchise_clients CROSS JOIN (
    SELECT i, CASE WHEN i<2 THEN i ELSE i+7 END * interval '24 hours' AS age FROM generate_series(0,10)i
  ) history WHERE service='%[1]s' AND chat<>%[4]d;
@@ -266,13 +279,19 @@ func (s mixedSite) run(ctx context.Context, store franchise.Service, agents *Age
 				ID, Currency, Status string
 				Amount               int64
 			}
-			if json.Unmarshal(w.Body.Bytes(), &bills) != nil || len(bills) != 11 {
+			limit := 11
+			if s.longHistory {
+				limit = 50
+			}
+			if json.Unmarshal(w.Body.Bytes(), &bills) != nil || len(bills) != limit {
 				out.err = fmt.Errorf("invalid invoice history")
 			} else {
 				for i, v := range bills {
 					status := "delivered"
 					if i == 0 {
 						status = "invoiced"
+					} else if i > 10 {
+						status = "failed"
 					}
 					if v.ID != fmt.Sprintf("%d-%d", chat, i) || v.Amount != 90000 || v.Currency != "RUB" || v.Status != status {
 						out.err = fmt.Errorf("wrong invoice at index %d", i)
@@ -295,6 +314,18 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 	if os.Getenv("AXOTTLE_TEST_MIXED_LOAD") != "1" {
 		t.Skip("set AXOTTLE_TEST_MIXED_LOAD=1 for the bounded mixed workload")
 	}
+	mixedLoad(t, 40)
+}
+
+func TestSustainedCoreLoadPostgres(t *testing.T) {
+	if os.Getenv("AXOTTLE_TEST_SUSTAINED") != "1" {
+		t.Skip("set AXOTTLE_TEST_SUSTAINED=1 for the three-minute local workload")
+	}
+	mixedLoad(t, soakRounds)
+}
+
+func mixedLoad(t *testing.T, mixedRounds int) {
+	sustained := mixedRounds == soakRounds
 	if !localLoadDatabase(os.Getenv("TEST_ENGINE_DATABASE_URL")) {
 		t.Fatal("TEST_ENGINE_DATABASE_URL must use a disposable Unix socket or numeric loopback address")
 	}
@@ -302,7 +333,11 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 	const workers = mixedSites * len(mixedRoutes)
 	db.SetMaxOpenConns(workers)
 	db.SetMaxIdleConns(workers)
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	timeout := 30 * time.Second
+	if sustained {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	exec(`CREATE TABLE projects (LIKE public.projects INCLUDING ALL);
  CREATE TABLE secrets (LIKE public.secrets INCLUDING ALL);
@@ -315,18 +350,35 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 	if err := store.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.EnsureOrderIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
 	agents := NewAgentPlane(db, nil)
 	cashier := &mixedCashier{}
 	previous := http.DefaultTransport
 	http.DefaultTransport = cashier
 	defer func() { http.DefaultTransport = previous }()
 	sites := seedMixedSites(t, exec)
+	if sustained {
+		cashier.delay = 20 * time.Millisecond
+		// 16 customers with an extra 1,000 old orders each. Failed orders
+		// make history large without changing the amount owed to partners.
+		exec(`INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,provider,created_at)
+ SELECT chat||'-'||i,service,chat,'{"Name":"Month","Kopecks":100000}',90000,'RUB','failed',
+ 'cardlink',now()-(i+7)*interval '24 hours' FROM franchise_clients CROSS JOIN generate_series(11,1010)i
+ WHERE chat%100 BETWEEN 1 AND 4;
+ ANALYZE franchise_orders;ANALYZE franchise_splits`)
+	}
 	for i := range sites {
-		sites[i].prepareCheckout(t, store)
+		sites[i].longHistory = sustained
+		sites[i].prepareCheckout(t, store, mixedRounds)
 	}
 	// Warm authentication, verify all handlers before sampling, and
 	// make each round contain the same mix even when one path is much faster.
-	var results [len(mixedRoutes)][mixedSites * mixedRounds]mixedSample
+	var results [len(mixedRoutes)][]mixedSample
+	for i := range results {
+		results[i] = make([]mixedSample, mixedSites*mixedRounds)
+	}
 	runRound := func(round int) {
 		var group sync.WaitGroup
 		start := make(chan struct{})
@@ -363,12 +415,43 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 	peak := before.HeapAlloc
 	heap := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
 	start := time.Now()
+	windowStart := start
 	rounds := 0
 	for rounds < mixedRounds && ctx.Err() == nil {
+		begin := time.Now()
 		runRound(rounds)
 		rounds++
 		metrics.Read(heap)
 		peak = max(peak, heap[0].Value.Uint64())
+		if !sustained {
+			continue
+		}
+		if rounds == mixedJobs {
+			// Acknowledge the fixture tasks before their leases expire.
+			exec(`UPDATE agent_tasks SET status='succeeded', finished_at=now(), lease_expires_at=NULL
+ WHERE status='leased' AND node_id=agent_id`)
+		}
+		if rounds%soakWindow == 0 {
+			var p95 [len(mixedRoutes)]time.Duration
+			for route := range results {
+				samples := results[route][(rounds-soakWindow)*mixedSites : rounds*mixedSites]
+				ordered := make([]time.Duration, len(samples))
+				for i, v := range samples {
+					if v.err != nil {
+						t.Fatalf("%s at round %d: %v", mixedRoutes[route], rounds-soakWindow+i/mixedSites+1, v.err)
+					}
+					ordered[i] = v.latency
+				}
+				slices.Sort(ordered)
+				p95[route] = ordered[(95*len(ordered)-1)/100]
+			}
+			stats := db.Stats()
+			t.Logf("window=%d rounds=%d elapsed_ms=%d window_ms=%d heap_B=%d connections=%d db_waits=%d p95_us=%d,%d,%d,%d",
+				rounds/soakWindow, rounds, time.Since(start).Milliseconds(), time.Since(windowStart).Milliseconds(),
+				heap[0].Value.Uint64(), stats.OpenConnections, stats.WaitCount, p95[0].Microseconds(), p95[1].Microseconds(), p95[2].Microseconds(), p95[3].Microseconds())
+			windowStart = time.Now()
+		}
+		time.Sleep(soakPeriod - time.Since(begin))
 	}
 	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)
@@ -406,11 +489,15 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 		t.Logf("%s requests=%d errors=%d p50=%s p95=%s p99=%s max=%s", name, len(samples), len(samples)-len(times), p(50), p(95), p(99), p(100))
 	}
 	var leased, invoices int
+	wantState := "leased"
+	if sustained {
+		wantState = "succeeded"
+	}
 	err = db.QueryRowContext(ctx, `SELECT
- (SELECT count(*) FROM agent_tasks WHERE status='leased' AND node_id=agent_id),
- (SELECT count(*) FROM franchise_orders WHERE status='invoiced')`).Scan(&leased, &invoices)
-	const expected = mixedSites * (mixedRounds + 1) // includes warmup
-	if err != nil || leased != mixedSites*mixedJobs || invoices != mixedSites*4+expected || cashier.calls.Load() != expected {
+ (SELECT count(*) FROM agent_tasks WHERE status=$1 AND node_id=agent_id),
+ (SELECT count(*) FROM franchise_orders WHERE status='invoiced')`, wantState).Scan(&leased, &invoices)
+	expected := mixedSites * (mixedRounds + 1) // includes warmup
+	if err != nil || leased != mixedSites*mixedJobs || invoices != mixedSites*4+expected || cashier.calls.Load() != int64(expected) {
 		t.Errorf("after workload: leased=%d open_invoices=%d creates=%d err=%v", leased, invoices, cashier.calls.Load(), err)
 	}
 	// Match each rendered checkout to the payer and beneficiary in one batch

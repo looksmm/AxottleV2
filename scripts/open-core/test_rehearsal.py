@@ -1,6 +1,7 @@
 """Negative checks for the rehearsal itself. No postgres or network access."""
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -34,6 +35,24 @@ class RehearsalChecks(unittest.TestCase):
         with patch.object(lab.shutil, "copytree", side_effect=lambda src, dst: dst.mkdir()):
             with self.assertRaisesRegex(RuntimeError, "backup files differ"):
                 self.snapshot()
+
+    @patch.object(lab, "snapshot_totals")
+    @patch.object(lab, "sql")
+    def test_comparison_crash_is_not_a_detected_mismatch(self, _sql, _totals):
+        cluster = Mock()
+        cluster.create.return_value = {"PGDATABASE": "swapped"}
+        db = {"PGHOST": "local", "PGDATABASE": "candidate"}
+        for code, output, errors in [(1, "", "Traceback"), (1, "", ""),
+                                     (1, "Partner balances differ.", "unexpected stderr"),
+                                     (2, "Partner balances differ.", "")]:
+            failure = subprocess.CalledProcessError(code, "check", output=output, stderr=errors)
+            with self.subTest(code=code, output=output, errors=errors), patch.object(
+                    lab, "command", side_effect=["Partner balances match.", "", failure]):
+                with self.assertRaisesRegex(RuntimeError, "failed to compare partner data"):
+                    lab.compare_distribution(self.root, cluster, db, {"PGDATABASE": "restored"}, 1)
+        with patch.object(lab, "command", return_value=""):
+            with self.assertRaisesRegex(RuntimeError, "recovery was not confirmed"):
+                lab.compare_distribution(self.root, cluster, db, {"PGDATABASE": "restored"}, 1)
 
     def test_changed_dump_stops_before_creating_database(self):
         snapshot = self.snapshot()
