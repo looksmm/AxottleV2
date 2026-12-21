@@ -422,3 +422,189 @@ test('an earlier server report cannot grant delivery actions after page deployme
   assert.equal(confirm.length, 0);
   assert.equal(calls.length, 0);
 });
+
+const noManagement = () => ({
+  project_id: 'p',
+  connection_id: 'c',
+  can_inspect: true,
+  manage: false,
+  server: null,
+  delivery: { domain: 'sub.example.org', prefix: 'sub', check_only: true },
+  partners: [{ id: 'one', domain: 'partner.example.org' }],
+});
+const inspection = (partner = '') => ({
+  project_id: 'p',
+  connection_id: 'c',
+  partner,
+  inspection: {
+    domain: partner ? 'partner.example.org' : 'sub.example.org',
+    prefix: partner ? '' : 'sub',
+    checked: 1893456000,
+    certificate: '2031-01-01T00:00:00Z',
+    settings: {
+      version: '3.4.11',
+      pages: 1,
+      remarks: { EXPIRED: true, DISABLED: true, LIMITED: false },
+      custom: true,
+      squad: partner ? 'linked' : undefined,
+    },
+    gateway: partner ? true : undefined,
+    probe: 'checked',
+    status: 'EXPIRED',
+    direct: partner ? { browser: 'html', client: 'remarks' } : undefined,
+    public: { browser: 'html', client: 'remarks' },
+  },
+});
+function deliveryView(editor) {
+  const slot = {
+    innerHTML: '',
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    insertAdjacentHTML(_, html) {
+      this.innerHTML += html;
+    },
+  };
+  editor.querySelector = (selector) => (selector === '[data-delivery]' ? slot : null);
+  delete editor.delivery;
+  editor.delivery();
+  return slot;
+}
+test('check-only inventory shows published partners separately and never enables SSH or DNS actions', async () => {
+  const { editor, calls, state } = fixture();
+  state.next = () => reply(noManagement());
+  await editor.serverStatus();
+  const slot = deliveryView(editor);
+  assert.match(slot.innerHTML, /Check only/);
+  assert.match(slot.innerHTML, /partner.example.org/);
+  assert.match(slot.innerHTML, /data-delivery-inspect="main"/);
+  assert.doesNotMatch(slot.innerHTML, /data-server-action="(move|rollback|install|update)"/);
+  await editor.serverStatus('install');
+  assert.equal(calls.length, 1);
+  editor.lang = 'ru';
+  state.next = () => reply(inspection('one'));
+  await editor.inspect('partner');
+  assert.match(calls[1].url, /connection_id=c&view=inspect&partner=one$/);
+  assert.equal(calls[1].method, 'GET');
+  assert.equal(calls[1].body, undefined);
+  assert.doesNotMatch(calls[1].url, /example.org/);
+  assert.match(slot.innerHTML, /Прямая выдача/);
+  assert.match(slot.innerHTML, /Через шлюз/);
+  assert.match(slot.innerHTML, /Сообщение совпало/);
+  assert.match(slot.innerHTML, /Пустой текст/);
+  editor.lang = 'en';
+  editor.delivery();
+  assert.match(slot.innerHTML, /Via gateway/);
+});
+test('read-only probes preserve the page draft, reject duplicates and forget stale results on refresh', async () => {
+  const { editor, calls, state, change } = fixture();
+  editor.server = noManagement();
+  change();
+  const wait = Promise.withResolvers();
+  state.next = () => wait.promise;
+  const checking = editor.inspect('main');
+  await editor.inspect('main');
+  await editor.serverStatus();
+  assert.equal(calls.length, 1);
+  wait.resolve(reply(inspection()));
+  await checking;
+  assert.match(editor.report('main'), /Message matches/);
+  assert.ok(editor.dirty);
+  assert.equal(editor.settings.brand, 'Draft');
+  const late = Promise.withResolvers();
+  state.next = () => late.promise;
+  const previous = editor.inspect('main');
+  editor.clear('empty');
+  late.resolve(reply(inspection()));
+  await previous;
+  assert.equal(editor.report('main'), '');
+  assert.equal(editor.inspecting, '');
+});
+test('limited permissions and changed domain, project or connection cannot confirm delivery', async () => {
+  const { editor, calls, state } = fixture();
+  editor.server = { ...noManagement(), can_inspect: false };
+  await editor.inspect('main');
+  assert.equal(calls.length, 0);
+  editor.server = noManagement();
+  for (const mutate of [
+    (r) => (r.project_id = 'wrong'),
+    (r) => (r.connection_id = 'wrong'),
+    (r) => (r.partner = 'one'),
+    (r) => (r.inspection.domain = 'foreign.example.org'),
+    (r) => (r.inspection.prefix = 'wrong'),
+    (r) => (r.inspection.status = 'unknown'),
+    (r) => (r.inspection.public = null),
+  ]) {
+    const payload = inspection();
+    mutate(payload);
+    state.next = () => reply(payload);
+    await editor.inspect('main');
+    assert.equal(editor.results.main, false);
+  }
+  state.next = () => reply({}, 403);
+  await editor.inspect('main');
+  assert.equal(editor.state, 'denied');
+  assert.equal(editor.server, null);
+  assert.equal(editor.data, null);
+});
+test('diagnostics do not infer missing permissions or display raw upstream messages', async () => {
+  const { editor, state } = fixture();
+  editor.server = noManagement();
+  const data = inspection();
+  data.inspection.settings = { pages: 1, customRemarks: { expiredUsers: ['do-not-expose'] } };
+  data.inspection.probe = 'unset';
+  delete data.inspection.public;
+  delete data.inspection.status;
+  state.next = () => reply(data);
+  await editor.inspect('main');
+  assert.match(editor.report('main'), /Some data is unavailable/);
+  assert.doesNotMatch(editor.report('main'), /do-not-expose|Text configured|Empty text/);
+});
+test('a missing page API does not hide delivery controls', async () => {
+  const { editor, calls, state } = fixture();
+  const inputs = [
+    reply({ project_id: 'p', connections: [{ id: 'c', name: 'Primary' }] }),
+    reply({}, 502),
+    reply(noManagement()),
+  ];
+  state.next = () => inputs.shift();
+  await editor.load('', '');
+  await tick();
+  assert.equal(editor.state, 'error');
+  assert.equal(calls.length, 3);
+  assert.match(deliveryView(editor).innerHTML, /Check only/);
+});
+
+test('an inactive subscription with endpoints is flagged and disappears after renewal on the same link', async () => {
+  const { editor, state, calls } = fixture();
+  editor.server = noManagement();
+  const data = inspection();
+  data.inspection.public = { browser: 'mismatch', client: 'endpoints' };
+  state.next = () => reply(data);
+  await editor.inspect('main');
+  assert.match(editor.report('main'), /inactive subscription still lists/);
+  assert.match(editor.report('main'), /Check API synchronization/);
+  data.inspection.status = 'ACTIVE';
+  data.inspection.public.browser = 'matched';
+  await editor.inspect('main');
+  assert.equal(calls[0].url, calls[1].url);
+  assert.doesNotMatch(editor.report('main'), /inactive subscription still lists/);
+  assert.match(editor.report('main'), /Status matches API/);
+});
+
+test('a late inspection cannot verify a new page revision or an unverified partner', async () => {
+  const { editor, state } = fixture();
+  editor.server = noManagement();
+  const pending = Promise.withResolvers();
+  state.next = () => pending.promise;
+  const read = editor.inspect('main');
+  editor.accept({ ...page(), revision: 'v2' });
+  pending.resolve(reply(inspection()));
+  await read;
+  assert.equal(editor.results.main, false);
+  editor.partner = 'one';
+  const data = inspection('one');
+  data.inspection.gateway = false;
+  state.next = () => reply(data);
+  await editor.inspect('partner');
+  assert.equal(editor.results.partner, false);
+});

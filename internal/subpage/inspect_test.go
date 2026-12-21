@@ -1,0 +1,206 @@
+package subpage
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/looksmm/AxottleV2/internal/remnapage"
+)
+
+type inspectTransport func(*http.Request) (*http.Response, error)
+
+func (f inspectTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDeliveryReadOnly(t *testing.T) {
+	s := Server{Project: "p", Connection: "c", Domain: "sub.example.org", Prefix: "sub", CheckOnly: true, ProbeUser: "fixture"}
+	if !s.valid() {
+		t.Fatal("SSH should not be required")
+	}
+	for _, op := range []string{"check", "install", "update", "move", "rollback"} {
+		if _, e := s.run(t.Context(), op, "revision", s.Domain, func(context.Context, bool, string) (remoteState, error) {
+			t.Fatal("SSH not permitted")
+			return remoteState{}, nil
+		}); e == nil {
+			t.Fatal("accepted management request")
+		}
+	}
+	for _, domain := range []string{"127.0.0.1", "https://sub.example.org", "localhost", "sub.example.org:443", "sub.example.org/user", "user@sub.example.org"} {
+		invalid := s
+		invalid.Domain = domain
+		if invalid.valid() {
+			t.Fatal("invalid inventory host")
+		}
+	}
+	for _, name := range []string{"..", "name/key", "name?query"} {
+		invalid := s
+		invalid.ProbeUser = name
+		if invalid.valid() {
+			t.Fatal("invalid account")
+		}
+	}
+}
+
+func TestDeliveryInspect(t *testing.T) {
+	const squad = "11111111-1111-1111-1111-111111111111"
+	const partner = "partner.example.org"
+	inventory := Server{Project: "project", Connection: "c", Domain: "sub.example.org", Prefix: "sub", CheckOnly: true, ProbeUser: "main", PartnerProbes: &map[string]string{partner: "partner"}}
+	c := remnapage.Client{Base: "https://api.example.org", Token: "fixture"}
+	oldPublic, oldAPI := publicCheck.Transport, http.DefaultTransport
+	t.Cleanup(func() { publicCheck.Transport = oldPublic; http.DefaultTransport = oldAPI })
+	source, stage := "", "ACTIVE"
+	probes, lookups := 0, 0
+	http.DefaultTransport = inspectTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.example.org" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Fatal("unexpected authenticated request")
+		}
+		w := httptest.NewRecorder()
+		var body any
+		switch r.URL.Path {
+		case "/api/subscription-page-configs":
+			body = map[string]any{"configs": []remnapage.Page{}}
+		case "/api/system/metadata":
+			body = map[string]any{"version": "3.4.11"}
+		case "/api/external-squads":
+			body = map[string]any{"externalSquads": []map[string]any{{"uuid": squad}}}
+		case "/api/subscription-settings":
+			body = map[string]any{"isShowCustomRemarks": true, "customRemarks": map[string][]string{"expiredUsers": {"Expired"}, "limitedUsers": {"Limit"}, "disabledUsers": {"Disabled"}}}
+		case "/api/users/by-username/main", "/api/users/by-username/partner":
+			lookups++
+			name := strings.TrimPrefix(r.URL.Path, "/api/users/by-username/")
+			if (name == "main") != (source == "") {
+				t.Fatal("wrong probe account")
+			}
+			body = map[string]any{"username": name, "externalSquadUuid": source, "status": stage, "subscriptionUrl": "https://sub.example.org/sub/probeid", "shortUuid": "probeid", "hwidDeviceLimit": 0}
+		default:
+			t.Fatal("unexpected endpoint")
+		}
+		json.NewEncoder(w).Encode(map[string]any{"response": body})
+		return w.Result(), nil
+	})
+	publicCheck.Transport = inspectTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || r.URL.Scheme != "https" || r.URL.RawQuery != "" {
+			t.Fatal("credentials in public request")
+		}
+		w := httptest.NewRecorder()
+		if r.Method == "HEAD" && r.URL.Path == "/" {
+			w.WriteHeader(204)
+		} else {
+			if r.Method != "GET" || r.URL.Host+r.URL.Path != "sub.example.org/sub/probeid" && r.URL.Host+r.URL.Path != "partner.example.org/probeid" {
+				t.Fatal("untrusted public URL")
+			}
+			probes++
+			switch r.Header.Get("Accept") {
+			case "text/html":
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				if r.URL.Host == partner {
+					fmt.Fprintf(w, `<html><script id="account-data">{"Status":%q}</script></html>`, stage)
+				} else {
+					user := fmt.Sprintf(`{"response":{"isFound":true,"user":{"shortUuid":"probeid","userStatus":%q}}}`, stage)
+					fmt.Fprintf(w, `<html><div data-panel="%s"></div></html>`, base64.StdEncoding.EncodeToString([]byte(user)))
+				}
+			default:
+				address := "0.0.0.0:1"
+				if stage == "ACTIVE" {
+					address = "edge.example.org:443"
+				}
+				msg := map[string]string{"EXPIRED": "Expired", "LIMITED": "Limit", "DISABLED": "Disabled"}[stage]
+				raw := fmt.Sprintf("vless://test@%s#%s", address, msg)
+				io.WriteString(w, base64.StdEncoding.EncodeToString([]byte(raw)))
+			}
+		}
+		response := w.Result()
+		response.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{NotAfter: time.Now().Add(time.Hour)}}}
+		return response, nil
+	})
+	for _, p := range []string{"", partner} {
+		var verified *bool
+		if p != "" {
+			ok := true
+			verified = &ok
+			source = squad
+		}
+		for _, status := range []string{"ACTIVE", "EXPIRED", "ACTIVE", "LIMITED", "DISABLED"} {
+			stage = status
+			d := inventory.Inspect(t.Context(), c, p, source, "", verified, true)
+			want := "remarks"
+			if status == "ACTIVE" {
+				want = "endpoints"
+			}
+			if d.Status != stage || d.Certificate == nil || d.Public == nil || d.Public.Client != want || d.Public.Browser != "matched" || p != "" && (d.Direct == nil || *d.Direct != *d.Public) {
+				t.Fatalf("missing check for %s", status)
+			}
+			output, _ := json.Marshal(d)
+			if strings.Contains(string(output), "probeid") || strings.Contains(string(output), "edge.example.org") || strings.Contains(string(output), squad) {
+				t.Fatal("subscriber data exposed")
+			}
+		}
+	}
+	if probes != 30 || lookups != 10 {
+		t.Fatal("extra or missing probes")
+	}
+	for _, allow := range []bool{false, true} {
+		ok := !allow
+		d := inventory.Inspect(t.Context(), c, partner, squad, "", &ok, allow)
+		if d.Public != nil || probes != 30 || lookups != 10 {
+			t.Fatal("unverified account used")
+		}
+	}
+}
+
+func TestDeliveryNoRedirectOrInternalHeaders(t *testing.T) {
+	old := publicCheck.Transport
+	t.Cleanup(func() { publicCheck.Transport = old })
+	for _, kind := range []string{"redirect", "headers"} {
+		publicCheck.Transport = inspectTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "public.example.org" {
+				t.Fatal("redirect followed")
+			}
+			w := httptest.NewRecorder()
+			if kind == "redirect" {
+				w.Header().Set("Location", "https://other.example.org/sub")
+				w.WriteHeader(302)
+			} else {
+				w.Header().Set("Profile-Web-Page-Url", "http://page:3010/sub")
+			}
+			return w.Result(), nil
+		})
+		if value := publicResponse(t.Context(), "https://public.example.org/sub", "GET", "Happ", &Inspection{}); value != kind {
+			t.Fatalf("expected %s, got %s", kind, value)
+		}
+	}
+}
+
+func TestDeliveryClientFormats(t *testing.T) {
+	for input, want := range map[string]string{
+		"<html>existing site</html>":                                             "html",
+		`<script id="account-data">{"Status":"ACTIVE"}</script>`:                 "mismatch",
+		`<script id="account-data">{"Status":"EXPIRED","Preview":true}</script>`: "mismatch",
+		`<div data-panel="` + base64.StdEncoding.EncodeToString([]byte(`{"response":{"isFound":true,"user":{"shortUuid":"wrong","userStatus":"EXPIRED"}}}`)) + `"></div>`: "mismatch",
+	} {
+		if got := browserContent(input, "/sub/probeid", "EXPIRED"); got != want {
+			t.Fatalf("invalid browser result %s", got)
+		}
+	}
+	const msg = `{"remarks":"Expired","outbounds":[{"settings":{"vnext":[{"address":"0.0.0.0","port":1}]}}]}`
+	for input, want := range map[string]string{
+		msg: "remarks", "[" + msg + "]": "remarks", "[{}, " + msg + "]": "unknown",
+		"vless://test@0.0.0.0:1#Expired":                                         "remarks",
+		"vless://test@0.0.0.0:1#Other":                                           "placeholder",
+		"vless://test@0.0.0.0:1#Expired\nvless://test@edge.example.org:443#Live": "endpoints",
+		"<html>proxy error</html>":                                               "unknown", "{}": "unknown",
+	} {
+		if value := clientContent([]byte(input), "EXPIRED", []string{"Expired"}); value != want {
+			t.Fatalf("unexpected result %s", value)
+		}
+	}
+}

@@ -164,13 +164,21 @@ func (s *AgentPolicies) rolloutPolicy(project, node, id, prefix string) (string,
 	case p.Node != "" && (p.Node != node || p.Project != project):
 		return "", nodePolicy{}, "registration"
 	case v2AgentChannel() && !p.V2Channel:
-		return "", nodePolicy{}, "migration_required"
+		return "", p, "migration_required"
 	case p.Enabled:
-		return "", nodePolicy{}, "auto_update"
+		return "", p, "auto_update"
 	case p.SourceTarget != "":
-		return "", nodePolicy{}, "scheduled"
+		return "", p, "scheduled"
 	}
 	return key, p, ""
+}
+
+// RolloutStatus reads both fields from the same policy snapshot.
+func (s *AgentPolicies) RolloutStatus(project, node, id, prefix string) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, p, reason := s.rolloutPolicy(project, node, id, prefix)
+	return reason, p.Enabled
 }
 
 func (s *AgentPolicies) CheckRollout(project, node, id, prefix string) string {

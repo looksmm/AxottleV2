@@ -14,6 +14,9 @@ import (
 )
 
 type readinessChange struct {
+	GuardID  string       `json:"guard_id"`
+	SSHPort  int          `json:"ssh_port"`
+	Backup   bool         `json:"backup_confirmed"`
 	Project  string       `json:"project"`
 	ID       string       `json:"node_id"`
 	Action   string       `json:"action"`
@@ -110,6 +113,18 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	var q readinessChange
+	if r.Method != "GET" {
+		if r.Method != "POST" || decodeJSONLimit(r, &q, 2048) != nil || q.Project != pid || q.ID == "" {
+			fail(400, "Проверьте параметры")
+			return
+		}
+		switch q.Action {
+		case "ssh_plan", "ssh_apply", "ssh_status", "ssh_confirm":
+			a.guardedSSH(w, r, op, q)
+			return
+		}
+	}
 	nodes, e := availability.Inventory(ctx, a.db, pid)
 	if e != nil {
 		storageFailure(w)
@@ -171,11 +186,6 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"nodes": out, "project": pid, "now": now.Unix(), "iw_available": iwErr == nil, "can_check": canCheckSecurity(current), "edit": canCheckSecurity(current) && current.Can("nodes.edit")})
-		return
-	}
-	var q readinessChange
-	if r.Method != "POST" || decodeJSONLimit(r, &q, 2048) != nil || q.Project != pid || q.ID == "" {
-		fail(400, "Проверьте параметры")
 		return
 	}
 	var n availability.Node

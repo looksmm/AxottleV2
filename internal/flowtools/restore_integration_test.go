@@ -80,6 +80,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	var observedPort atomic.Int32
 	var expectRelay atomic.Bool
 	var hostPositionNow atomic.Int32
+	var lastHost atomic.Pointer[remnaHostSummary]
 	var mutations atomic.Int32
 	var manual atomic.Bool
 	var assigned atomic.Pointer[remnaConfigProfile]
@@ -136,7 +137,10 @@ func TestRestoreCompileAndApply(t *testing.T) {
 		case "GET /api/hosts":
 			result = []any{}
 			if pos := hostPositionNow.Load(); pos != 0 {
-				result = []any{map[string]any{"uuid": "host", "viewPosition": pos}, map[string]any{"uuid": "other", "viewPosition": 2}}
+				h := *lastHost.Load()
+				position := int(pos)
+				h.ViewPosition = &position
+				result = []any{h, map[string]any{"uuid": "other", "viewPosition": 2}}
 			}
 		case "POST /api/hosts/actions/reorder":
 			var body struct{ Hosts []hostPosition }
@@ -149,8 +153,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			result = map[string]bool{"isUpdated": true}
 		case "POST /api/hosts", "PATCH /api/hosts":
 			var host struct {
-				Address, SNI   string
-				Port           int
+				remnaHostSummary
 				Fingerprint    string
 				InternalSquads json.RawMessage
 				ViewPosition   json.RawMessage
@@ -185,6 +188,8 @@ func TestRestoreCompileAndApply(t *testing.T) {
 				// Simulate Remnawave moving an existing host to the end on save.
 				hostPositionNow.Store(298)
 			}
+			host.UUID = "host"
+			lastHost.Store(&host.remnaHostSummary)
 			observedPort.Store(int32(host.Port))
 			// Remnawave has the host but the original browser request ends
 			// just before Core commits the Flow version.
@@ -288,9 +293,19 @@ func TestRestoreCompileAndApply(t *testing.T) {
 		if !api.Handle(w, fixtureRequest("POST", root+"compile", "{}")) || w.Code != 200 || countPlans() != beforePlans+1 {
 			t.Fatal("compile-plan", w.Code, w.Body.String())
 		}
-		var plan struct{ ID, Revision, Status string }
+		var plan struct {
+			ID, Revision, Status string
+			Entries              []entryEndpoint `json:"entry_endpoints"`
+			Applied              []entryEndpoint `json:"applied_entries"`
+		}
 		if err := json.Unmarshal(w.Body.Bytes(), &plan); err != nil || plan.ID == "obsolete" || plan.Status != "compiled" {
 			t.Fatal("plan", w.Body.String())
+		}
+		if len(plan.Entries) != 1 || plan.Entries[0].ClientPort != tc.port || plan.Entries[0].XrayPort != tc.port || plan.Entries[0].Target != "entry.example:443" {
+			t.Fatalf("entry plan disagrees with draft port %d: %+v", tc.port, plan.Entries)
+		}
+		if tc.path == "rollback" && (len(plan.Applied) != 1 || plan.Applied[0].ClientPort != 8443 || plan.Applied[0].XrayPort != 8443) {
+			t.Fatalf("previous publication missing: %+v", plan.Applied)
 		}
 		payload, _ := json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
 		if tc.path == "discard-draft" {
@@ -316,6 +331,23 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			t.Fatal("unprotected manual profile", w.Code, w.Body.String())
 		}
 		manual.Store(false)
+		service.PostTask = func(_ *http.Request, _ string, body, resp any) int {
+			if cloneMap(body)["kind"] != "listener.inspect" {
+				t.Fatal("unexpected task before port conflict")
+			}
+			*resp.(*firewallTask) = firewallTask{ID: "inspect", Node: "node", Kind: "listener.inspect", Status: "succeeded", Result: json.RawMessage(fmt.Sprintf(`{"targets":[{"port":%d,"protocol":"tcp","free":false},{"port":2053,"protocol":"tcp","free":true}]}`, tc.port))}
+			return 200
+		}
+		w = httptest.NewRecorder()
+		service.SharedTransitApply(w, fixtureRequest("POST", root+"apply", string(payload)), read, http.NotFoundHandler())
+		service.PostTask = nil
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "flow.entry_port_conflict") || mutations.Load() != beforeConflict {
+			t.Fatal("conflicting port must not change remote state", w.Code, w.Body.String())
+		}
+		var pending int
+		if err := db.QueryRow("SELECT count(*) FROM core_flow_apply_operations WHERE flow_id='flow' AND status='reconciliation_required'").Scan(&pending); err != nil || pending != 0 {
+			t.Fatal("conflict recorded a write intent", pending, err)
+		}
 		for _, failure := range []struct{ table, column, message string }{
 			{"axottle_flow_configurator", "mode", "read flow configurator"},
 			{"node_config_contributions", "body_fragment_json", "load active transit inbounds"},

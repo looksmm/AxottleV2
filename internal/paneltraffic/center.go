@@ -109,6 +109,7 @@ type Center struct {
 	monitor                       *Monitor
 	dir                           string
 	guardPath                     string
+	backupPath                    string
 	store                         archive
 	settings                      Settings
 	storageOK                     bool
@@ -161,7 +162,7 @@ func writeFile(path string, data any) error {
 }
 
 func OpenCenter(m *Monitor, dir, token, chat string) *Center {
-	c := &Center{monitor: m, dir: dir, guardPath: guardStatusFile, settings: Defaults(), notification: "unconfigured"}
+	c := &Center{monitor: m, dir: dir, guardPath: guardStatusFile, backupPath: backupStatusFile, settings: Defaults(), notification: "unconfigured"}
 	r := telegram.Recipient{Chat: chat}
 	if token != "" && r.Valid() {
 		c.notification = "ready"
@@ -245,6 +246,7 @@ func (c *Center) save(next Settings) int {
 }
 
 type Overview struct {
+	Backup       backupStatus         `json:"backup"`
 	SSHGuard     string               `json:"ssh_guard"`
 	At           int64                `json:"at"`
 	SSH          *hostsecurity.SSH    `json:"ssh"`
@@ -257,11 +259,14 @@ type Overview struct {
 }
 
 func (c *Center) Overview(days int) Overview {
-	guard := readGuardStatus(c.guardPath, time.Now().Unix())
+	now := time.Now().Unix()
+	guard := readGuardStatus(c.guardPath, now)
+	backup := readBackupStatus(c.backupPath, now)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := Overview{At: c.at, SSH: c.ssh, Metrics: c.metrics, Settings: c.settings, Storage: c.storageOK && !c.invalidPolicy && !c.invalidHistory, Notification: c.notification, Events: []event{}}
 	v.SSHGuard = guard
+	v.Backup = backup
 	if days != 7 && days != 30 {
 		days = 1
 	}

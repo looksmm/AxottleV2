@@ -296,6 +296,8 @@ class Editor extends HTMLElement {
     this.cid = this.pid = '';
     this.connections = this.pages = [];
     this.data = this.settings = this.latest = this.server = null;
+    this.partner = this.inspecting = '';
+    this.results = {};
     this.note = this.serverError = this.problem = this.busy = '';
     this.dirty = this.saving = this.confirming = this.checking = this.previewing = false;
     this.app = 0;
@@ -334,6 +336,7 @@ class Editor extends HTMLElement {
       if (rejected(e)) return this.denied();
       this.state = 'error';
       this.draw();
+      if (this.cid) void this.serverStatus();
     }
   }
   empty() {
@@ -343,6 +346,7 @@ class Editor extends HTMLElement {
   }
   accept(data) {
     this.state = 'ready';
+    if (this.data?.revision !== data.revision) this.results = {};
     this.data = data;
     this.settings = structuredClone(data.settings);
     this.latest = null;
@@ -640,7 +644,7 @@ class Editor extends HTMLElement {
                 : t('В этом подключении нет страниц подписок.', 'This connection has no subscription pages.');
     this.innerHTML = `<style>${panelStyle}</style><div role="status" data-progress></div>
       <div class="stack" data-subpage="${state}">
-        ${this.closest('[data-editor-page]') ? '' : `<h1 class="legacy-name">${t('Страница подписок', 'Subscription page')}</h1>`}
+        ${this.closest('[data-editor-page]') ? '' : `<h1 class="legacy-name">${t('Выдача подписок', 'Subscription delivery')}</h1>`}
         <section class="stack toolbar">
           <div class="row"><div class="sub-heading">
             <h2>Remnawave</h2>
@@ -680,8 +684,8 @@ class Editor extends HTMLElement {
         </section>
         <div class="stack" data-feedback hidden></div>
         <div data-alert hidden></div>
+        ${this.cid ? '<section class="stack" data-delivery></section>' : ''}
         ${data ? this.form(d) : ''}
-        ${this.cid && state !== 'error' ? '<section class="stack" data-delivery></section>' : ''}
       </div>`;
     decoratePanel(this);
     this.lock(this.busy);
@@ -952,20 +956,274 @@ class Editor extends HTMLElement {
   canManageServer() {
     // Managing delivery also requires the page deployment grant. An older
     // server report cannot restore a permission that the page just lost.
-    return this.server?.manage === true && (!this.data || this.data.deploy === true);
+    return (
+      this.server?.manage === true &&
+      !this.server.delivery?.check_only &&
+      (!this.data || this.data.deploy === true)
+    );
+  }
+  metric(label, value, tone = '') {
+    return `<div class="${tone}"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`;
+  }
+  report(kind) {
+    const { t, metric } = this;
+    if (this.inspecting === kind)
+      return `<p role="status">${t('Проверяем выдачу…', 'Checking delivery…')}</p>`;
+    const d = this.results[kind];
+    if (d === false)
+      return `<div class="notice" role="alert">${t('Не удалось подтвердить результат. Обновите список серверов и повторите проверку.', 'Could not verify the result. Refresh the server list and retry.')}</div>`;
+    if (!d) return '';
+    const missing = t('Нет данных', 'No data');
+    const fact = (label, value, yes, no) =>
+      metric(label, value === true ? yes : value === false ? no : missing, value === true ? 'ok' : 'warn');
+    const a = d.settings;
+    const labels = {
+      html: t('HTML без подтверждения статуса', 'HTML, status unconfirmed'),
+      matched: t('Статус совпал с API', 'Status matches API'),
+      mismatch: t('Проверьте синхронизацию с API', 'Check API synchronization'),
+      error: t('Ответ не подтверждён', 'Response unconfirmed'),
+      redirect: t('Перенаправление остановлено', 'Redirect stopped'),
+      headers: t('Проверьте адреса в заголовках', 'Review header URLs'),
+      endpoints: t('Точки подключения', 'Connection endpoints'),
+      remarks: t('Сообщение совпало', 'Message matches'),
+      placeholder: t('Заглушка, текст не подтверждён', 'Placeholder, unverified text'),
+      unknown: t('Формат не распознан', 'Unrecognized format'),
+    };
+    const response = (source, label) => {
+      if (!source) return '';
+      const card = (key, caption, expected) =>
+        metric(
+          caption,
+          Object.hasOwn(labels, source[key]) ? labels[source[key]] : missing,
+          source[key] === expected ? 'ok' : 'warn',
+        );
+      return `<div class="stack" data-response><h3>${label}</h3><div class="delivery-info">
+        ${card('browser', t('Браузер', 'Browser'), 'matched')}${card('client', 'Happ', d.status === 'ACTIVE' ? 'endpoints' : 'remarks')}
+      </div></div>`;
+    };
+    const squad = {
+      default: t('Страница по умолчанию', 'Default page'),
+      linked: t('Страница привязана', 'Page linked'),
+      missing: t('Сквад не найден', 'Squad not found'),
+      missing_page: t('Страница удалена', 'Missing page'),
+      changed: t('Привязка изменена', 'Page link changed'),
+    };
+    const instant = (ms) => new Date(ms).toLocaleString(t('ru-RU', 'en-GB'));
+    const cert = Date.parse(d.certificate);
+    const ok = Number.isSafeInteger(a.pages) && a.pages > 0;
+    const sections = [
+      metric('Remnawave', a.version || missing),
+      metric(
+        t('Страницы по API', 'Pages via API'),
+        ok
+          ? String(a.pages)
+          : a.pages === 0
+            ? t('Нет страниц', 'No pages')
+            : t('Доступ не подтверждён', 'Access unconfirmed'),
+        ok ? 'ok' : 'warn',
+      ),
+    ];
+    if (d.domain)
+      sections.push(
+        metric(
+          t('Сертификат HTTPS до', 'HTTPS certificate expires'),
+          Number.isFinite(cert) ? instant(cert) : missing,
+          cert > d.checked * 1000 ? 'ok' : 'warn',
+        ),
+      );
+    if (kind === 'partner') {
+      sections.push(
+        fact(
+          t('Шлюз', 'Gateway'),
+          d.gateway,
+          t('Домен подтверждён', 'Domain verified'),
+          t('Нет подтверждения', 'Unverified'),
+        ),
+      );
+      sections.push(
+        metric(
+          'External Squad',
+          Object.hasOwn(squad, a.squad) ? squad[a.squad] : missing,
+          ['default', 'linked'].includes(a.squad) ? 'ok' : 'warn',
+        ),
+      );
+    }
+    const notes = [
+      fact(
+        t('Сообщения вместо точек', 'Show status messages'),
+        a.custom,
+        t('Включены', 'Enabled'),
+        t('Выключены', 'Disabled'),
+      ),
+      ...['EXPIRED', 'LIMITED', 'DISABLED'].map((status) =>
+        fact(
+          status,
+          a.remarks?.[status],
+          t('Текст задан', 'Text configured'),
+          t('Пустой текст', 'Empty text'),
+        ),
+      ),
+    ];
+    const mismatch =
+      d.probe === 'checked' &&
+      d.status !== 'ACTIVE' &&
+      [d.public, d.direct].some((response) => response?.client === 'endpoints');
+    const hint =
+      d.probe === 'denied'
+        ? t(
+            'Для проверки ссылки нужны права управления подписчиками.',
+            'Subscriber management is required to test the link.',
+          )
+        : d.probe === 'unverified'
+          ? t(
+              'Ссылка не проверена. Сверьте служебную учётную запись без лимита устройств, домен, префикс и сквад.',
+              'Link not checked. Verify the service account has no device limit and check the domain, prefix and squad.',
+            )
+          : d.probe !== 'checked'
+            ? t(
+                'Синхронизация не проверена. Задайте служебную подписку на Core для проверки ссылки.',
+                'Sync unverified. Configure a service subscription on Core to check the link.',
+              )
+            : '';
+    return `<div class="stack delivery-report" data-inspection="${kind}" role="status">
+      <div class="row"><h3>${t('Результат проверки', 'Check result')}</h3><small>${esc(instant(d.checked * 1000))}</small></div>
+      <div class="delivery-info">${sections.join('')}</div>
+      <h3>${t('При окончании подписки', 'When access ends')}</h3>
+      ${kind === 'partner' ? `<p>${a.override ? t('Учтены настройки External Squad.', 'Includes External Squad settings.') : ['missing', 'unknown'].includes(a.squad) ? t('Показаны только общие настройки. Параметры сквада не подтверждены.', 'Global settings only. Squad settings are unconfirmed.') : t('Общие настройки Remnawave', 'Global Remnawave settings')}</p>` : ''}
+      <div class="delivery-info">${notes.join('')}</div>
+      ${a.custom === false ? `<p>${t('Для показа текста включите isShowCustomRemarks в Remnawave.', 'Enable isShowCustomRemarks in Remnawave to display the messages.')}</p>` : ''}
+      ${!ok || typeof a.custom !== 'boolean' || !a.version ? `<p>${t('Часть данных недоступна. Проверьте права токена и версию API.', 'Some data is unavailable. Check token permissions and API version.')}</p>` : ''}
+      ${hint ? `<p>${hint}</p>` : `<div class="sub-heading"><strong>${t('Служебная подписка', 'Service subscription')}</strong><span class="pill">${esc(d.status)}</span></div>`}
+      ${mismatch ? `<div class="notice" role="alert">${t('В профиле неактивной подписки остались точки подключения. Проверьте сообщения и правила ответа в Remnawave.', 'An inactive subscription still lists connection endpoints. Check the messages and response rules in Remnawave.')}</div>` : ''}
+      ${response(d.direct, t('Прямая выдача', 'Direct delivery'))}
+      ${response(d.public, kind === 'partner' ? t('Через шлюз', 'Via gateway') : t('По действующей ссылке', 'Current link'))}
+    </div>`;
+  }
+  deliveryTools(slot) {
+    const { t, server: s } = this;
+    const partners = s.partners || [];
+    if (!partners.some((p) => p.id === this.partner)) this.partner = partners[0]?.id || '';
+    const button = (kind) =>
+      `<button type="button" data-delivery-inspect="${kind}" data-icon="refresh" ${this.inspecting ? 'disabled' : ''}>${kind === 'main' ? t('Проверить выдачу', 'Check delivery') : t('Проверить домен', 'Check domain')}</button>`;
+    const guide = `<details class="instruction" data-block="delivery-guide">
+        <summary>${t('Как проверить действующую выдачу', 'How to check an existing server')}</summary>
+        <ol class="stack">
+          <li>${t('На Core задайте AXOTTLE_SUBSCRIPTION_SERVER — путь к закрытому файлу JSON с правами 0600.', 'On Core, point AXOTTLE_SUBSCRIPTION_SERVER at a private JSON file with mode 0600.')}</li>
+          <li>${t('Укажите Project, Connection, Domain, Prefix без слешей и CheckOnly со значением true. Ключ SSH не требуется.', 'Set Project, Connection, Domain and Prefix without slashes. Set CheckOnly to true. No SSH key is required.')}</li>
+          <li>${t('Для теста ссылки используйте служебную подписку без лимита устройств. В ProbeUser укажите логин без сквада. Для партнёра задайте в PartnerProbes пару из домена и логина его сквада.', 'To test a link, use a service account with no device limit. Set ProbeUser to a username without a squad. In PartnerProbes map each domain to a service username in its squad.')}</li>
+        </ol>
+      </details>`;
+    const partnerSection = partners.length
+      ? `<div class="delivery-partner">
+      ${select(
+        'delivery-partner',
+        t('Опубликованный домен', 'Published domain'),
+        partners.map((p) => [p.id, p.domain]),
+        this.partner,
+        !!this.inspecting,
+      )}
+      ${button('partner')}</div>${this.report('partner')}`
+      : s.partners_unavailable
+        ? `<p role="alert">${t('Не удалось получить список доменов. Обновите данные.', 'Could not load domains. Refresh to try again.')}</p>`
+        : `<p>${t('В этом подключении нет опубликованных доменов.', 'No published domains on this connection.')}</p>`;
+    slot.insertAdjacentHTML(
+      'beforeend',
+      `
+      ${s.can_inspect === true ? `<div class="row delivery-action">${button('main')}<p>${t('Только чтение. Ссылки и DNS останутся прежними.', 'Read only. Links and DNS stay unchanged.')}</p></div>${this.report('main')}${guide}` : s.can_inspect === false ? `<p>${t('Для проверки выдачи нужны права управления Remnawave.', 'Checking delivery requires permission to manage Remnawave.')}</p>` : ''}
+      ${
+        s.can_inspect === true && (Array.isArray(s.partners) || s.partners_unavailable)
+          ? `<div class="stack divider" data-delivery-partners>
+      <div class="sub-heading"><h2>${t('Домены партнёров', 'Partner domains')}</h2>${s.partners_unavailable ? '' : `<span class="pill">${partners.length}</span>`}</div>
+      ${partnerSection}</div>`
+          : ''
+      }`,
+    );
+    const picker = slot.querySelector('[name=delivery-partner]');
+    if (picker)
+      picker.onchange = () => {
+        if (this.inspecting) return;
+        this.partner = picker.value;
+        delete this.results.partner;
+        this.delivery();
+        slot.querySelector('[name=delivery-partner]')?.focus();
+      };
+    for (const button of slot.querySelectorAll('button[data-delivery-inspect]'))
+      button.onclick = () => void this.inspect(button.dataset.deliveryInspect);
+    if (this.inspecting)
+      slot.querySelectorAll('[data-server-action]').forEach((button) => (button.disabled = true));
+  }
+  async inspect(kind) {
+    const { cid, project, server, data } = this;
+    const { signal } = this.cancel;
+    if (
+      !this.active(signal) ||
+      this.busy ||
+      this.confirming ||
+      this.checking ||
+      this.inspecting ||
+      server?.can_inspect !== true ||
+      !['main', 'partner'].includes(kind)
+    )
+      return;
+    const partner = kind === 'partner' ? this.partner : '';
+    const target = kind === 'partner' ? server.partners?.find((row) => row.id === partner) : server.delivery;
+    if (kind === 'partner' && (!target || !partner)) return;
+    this.inspecting = kind;
+    delete this.results[kind];
+    this.delivery();
+    try {
+      const params = new URLSearchParams({ connection_id: cid, view: 'inspect' });
+      if (partner) params.set('partner', partner);
+      const response = await get(
+        '/api/v1/subscription-page/server?' + params,
+        { method: 'GET', signal, headers: { 'X-Axottle-Project': project } },
+        40000,
+      );
+      if (!this.active(signal)) return;
+      const d = response?.inspection;
+      if (
+        data?.revision !== this.data?.revision ||
+        response?.project_id !== project ||
+        response.connection_id !== cid ||
+        response.partner !== partner ||
+        d?.domain !== (target?.domain || '') ||
+        d.prefix !== (target?.prefix || '') ||
+        !Number.isSafeInteger(d.checked) ||
+        d.checked <= 0 ||
+        !object(d.settings) ||
+        !['checked', 'unset', 'unverified', 'denied'].includes(d.probe) ||
+        (partner && typeof d.gateway !== 'boolean') ||
+        (d.probe !== 'checked' && (d.status || d.public || d.direct)) ||
+        (d.probe === 'checked' &&
+          (!['ACTIVE', 'EXPIRED', 'LIMITED', 'DISABLED'].includes(d.status) ||
+            !object(d.public) ||
+            (partner ? !object(d.direct) || !d.gateway : d.direct !== undefined)))
+      )
+        throw Error();
+      this.results[kind] = d;
+    } catch (e) {
+      if (!this.active(signal)) return;
+      if (rejected(e)) return this.denied();
+      this.results[kind] = false;
+    } finally {
+      if (this.active(signal)) {
+        this.inspecting = '';
+        this.delivery();
+      }
+    }
   }
   delivery() {
     const slot = this.querySelector('[data-delivery]');
     if (!slot) return;
     const t = this.t;
-    const title = `<h2>${t('Сервер выдачи', 'Delivery server')}</h2>`;
-    const check = `<button type="button" data-server-action="" data-icon="refresh">${t('Проверить', 'Check')}</button>`;
+    const title = `<h2>${t('Основная выдача', 'Main delivery')}</h2>`;
+    const check = `<button type="button" data-server-action="" data-icon="refresh">${this.server?.delivery?.check_only ? t('Перечитать параметры', 'Reload settings') : t('Проверить', 'Check')}</button>`;
     const server = this.server?.server;
     if (this.checking || (!this.server && !this.serverError)) {
       slot.innerHTML = `${title}<p role="status">${
         this.busy === 'server'
           ? t('Ожидаем подтверждения…', 'Waiting for confirmation…')
-          : t('Проверяем DNS, HTTPS и синхронизацию…', 'Checking DNS, HTTPS and sync…')
+          : t('Читаем параметры выдачи…', 'Loading delivery settings…')
       }</p>`;
     } else if (this.serverError) {
       const problem =
@@ -978,10 +1236,15 @@ class Editor extends HTMLElement {
               )
             : t('Нет подтверждения от сервера выдачи.', 'No response from the delivery server.');
       slot.innerHTML = `<div class="row">${title}${check}</div><div role="alert" class="notice">${problem}</div>`;
+    } else if (this.server.delivery?.check_only) {
+      const { domain, prefix } = this.server.delivery;
+      slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span class="pill">${t('Только проверка', 'Check only')}</span></div>${check}</div>
+        <div class="delivery-info">${this.metric(t('Домен', 'Domain'), domain)}${this.metric(t('Префикс', 'Prefix'), '/' + prefix)}</div>
+        <p>${t('Используется действующая Subscription Page. Установка и смена DNS отключены.', 'Checks use the existing Subscription Page. Installation and DNS changes are disabled.')}</p>`;
     } else if (!server) {
       slot.innerHTML = `<div class="row"><div>${title}<p>${t(
-        'Выдачу обслуживает Remnawave. Внешний сервер не подключён.',
-        'Remnawave handles delivery. No external server is configured.',
+        'Домен не задан на Core. Для проверки действующего сервера достаточно домена и префикса в режиме CheckOnly.',
+        'No domain configured on Core. Use CheckOnly with the current domain and prefix to check an existing server.',
       )}</p></div>
         <a class="button" data-icon="open" target="_blank" rel="noopener noreferrer"
           href="https://github.com/looksmm/AxottleV2/blob/main/docs/subscription-page.md#сервер-выдачи">${t('Как подключить', 'Setup guide')}</a></div>`;
@@ -997,7 +1260,7 @@ class Editor extends HTMLElement {
           : s.origin_ready
             ? t('Готов к переносу', 'Ready to switch')
             : t('Перенос приостановлен', 'Switch paused');
-      const metric = (label, value) => `<div><small>${label}</small><strong>${esc(value)}</strong></div>`;
+      const metric = this.metric;
       const checked = Number.isFinite(s.checked) && s.checked > 0 ? new Date(s.checked * 1000) : null;
       const problem = s.problem ? t(s.problem, 'Check the delivery service, certificate and sync.') : '';
       slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span class="pill ${s.ready && (active || s.origin_ready) ? 'ok' : 'warn'}">${status}</span></div>
@@ -1015,8 +1278,10 @@ class Editor extends HTMLElement {
         }</div></div>
         <div class="delivery-info">
           ${metric(t('Домен подписок', 'Subscription domain'), s.domain)}
+          ${metric(t('Префикс', 'Prefix'), '/' + (s.prefix || ''))}
           ${metric(t('Сейчас в DNS', 'Current DNS'), s.current)}
           ${metric(t('Сервер выдачи', 'Delivery server'), s.target)}
+          ${metric(t('Возврат на исходный сервер', 'Rollback to origin'), s.origin_ready ? t('Доступен', 'Available') : t('Недоступен', 'Unavailable'))}
           ${metric('HTTPS', s.https ? s.days + t(' дн.', ' days') : t('Не подтверждён', 'Unconfirmed'))}
           ${metric('Remnawave', s.synced ? t('Синхронизировано · ', 'Synced · ') + s.pages : t('Нет синхронизации', 'Not synced'))}
         </div>
@@ -1050,6 +1315,7 @@ class Editor extends HTMLElement {
           'A switch affects every link on this domain. Franchise domains are configured separately.',
         )}</p>`;
     }
+    if (this.server && !this.checking) this.deliveryTools(slot);
     decoratePanel(slot);
     slot.querySelectorAll('button[data-server-action]').forEach((button) => {
       button.onclick = () => {
@@ -1060,7 +1326,7 @@ class Editor extends HTMLElement {
   async serverStatus(action = '') {
     const { cid, project, t } = this;
     const { signal } = this.cancel;
-    if (!this.active(signal) || this.checking || this.busy) return;
+    if (!this.active(signal) || this.checking || this.busy || this.inspecting) return;
     const previous = this.server?.server;
     if (action) {
       if (!previous || !this.canManageServer()) return;
@@ -1095,10 +1361,19 @@ class Editor extends HTMLElement {
         ))
       )
         return;
-      if (!this.active(signal) || this.checking || this.busy || previous !== this.server?.server) return;
+      if (
+        !this.active(signal) ||
+        this.checking ||
+        this.busy ||
+        this.inspecting ||
+        previous !== this.server?.server ||
+        !this.canManageServer()
+      )
+        return;
       this.lock('server');
     }
     this.serverError = '';
+    this.results = {};
     this.checking = true;
     this.moved = false;
     this.delivery();
@@ -1118,6 +1393,17 @@ class Editor extends HTMLElement {
       if (
         response?.project_id !== project ||
         response.connection_id !== cid ||
+        (response.delivery !== undefined &&
+          (!string(response.delivery?.domain) ||
+            !response.delivery.domain ||
+            !string(response.delivery.prefix) ||
+            typeof response.delivery.check_only !== 'boolean' ||
+            (response.delivery.check_only && (s !== null || response.manage !== false)))) ||
+        (response.partners !== undefined &&
+          (!Array.isArray(response.partners) ||
+            response.partners.some(
+              (row) => !string(row?.id) || !row.id || !string(row.domain) || !row.domain,
+            ))) ||
         (s !== null &&
           (!object(s) ||
             !['target', 'origin', 'current', 'domain', 'revision'].every((k) => string(s[k]) && s[k]) ||

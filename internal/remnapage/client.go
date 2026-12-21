@@ -35,6 +35,10 @@ var (
 )
 
 func (c Client) request(ctx context.Context, method, suffix string, body any, dst any) error {
+	return c.resource(ctx, method, path+suffix, body, dst)
+}
+
+func (c Client) resource(ctx context.Context, method, resource string, body any, dst any) error {
 	base := strings.TrimSuffix(strings.TrimRight(c.Base, "/"), "/api")
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || c.Token == "" || (u.Scheme != "https" && u.Scheme != "http") {
@@ -48,7 +52,7 @@ func (c Client) request(ctx context.Context, method, suffix string, body any, ds
 		}
 		input = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+"/api"+path+suffix, input)
+	req, err := http.NewRequestWithContext(ctx, method, base+"/api"+resource, input)
 	if err != nil {
 		return ErrInvalid
 	}

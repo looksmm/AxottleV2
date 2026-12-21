@@ -1,0 +1,245 @@
+package subpage
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/looksmm/AxottleV2/internal/geoassets"
+	"github.com/looksmm/AxottleV2/internal/remnapage"
+)
+
+// The public client has no cookies, API credentials, proxies or redirect
+// handling. Resolve and dial the same validated public IP for each request.
+var publicCheck = &http.Client{
+	Timeout:       7 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport:     &http.Transport{DialContext: geoassets.DialSubscription, DisableKeepAlives: true, MaxResponseHeaderBytes: 64 << 10},
+}
+
+type Inspection struct {
+	Domain      string                     `json:"domain"`
+	Prefix      string                     `json:"prefix"`
+	Checked     int64                      `json:"checked"`
+	Settings    remnapage.DeliverySettings `json:"settings"`
+	Gateway     *bool                      `json:"gateway,omitempty"`
+	Certificate *time.Time                 `json:"certificate,omitempty"`
+	Probe       string                     `json:"probe"`
+	Status      string                     `json:"status,omitempty"`
+	Public      *Responses                 `json:"public,omitempty"`
+	Direct      *Responses                 `json:"direct,omitempty"`
+}
+
+type Responses struct {
+	Browser string `json:"browser"`
+	Client  string `json:"client"`
+}
+
+// Only the administrator's private inventory names probe accounts. A gateway
+// domain must also be claimed and serve the current squad's challenge.
+func (s Server) Inspect(ctx context.Context, c remnapage.Client, partner, squad, page string, gateway *bool, allowProbe bool) Inspection {
+	d := Inspection{Domain: s.Domain, Prefix: s.Prefix, Probe: "unset", Gateway: gateway}
+	user := s.ProbeUser
+	if partner != "" {
+		d.Domain, d.Prefix, user = partner, "", ""
+		if s.PartnerProbes != nil {
+			user = (*s.PartnerProbes)[partner]
+		}
+	}
+	if deliveryDomain(d.Domain) {
+		publicResponse(ctx, "https://"+d.Domain+"/", "HEAD", "", &d)
+	}
+	d.Settings = c.Delivery(ctx, squad, page)
+	if user != "" && allowProbe {
+		d.Probe = "unverified"
+		if s.valid() && (partner == "" && squad == "" || partner != "" && squad != "" && gateway != nil && *gateway) {
+			base := "https://" + s.Domain + "/"
+			if s.Prefix != "" {
+				base += s.Prefix + "/"
+			}
+			short, status := c.ProbeAccount(ctx, user, squad, base)
+			if short != "" {
+				d.Status, d.Probe = status, "checked"
+				link := base + short
+				if partner != "" {
+					d.Direct = responses(ctx, link, &d)
+					link = "https://" + partner + "/" + short
+				}
+				d.Public = responses(ctx, link, &d)
+			}
+		}
+	} else if !allowProbe {
+		d.Probe = "denied"
+	}
+	d.Checked = time.Now().Unix()
+	return d
+}
+
+func responses(ctx context.Context, link string, d *Inspection) *Responses {
+	return &Responses{Browser: publicResponse(ctx, link, "GET", "Mozilla/5.0", d), Client: publicResponse(ctx, link, "GET", "Happ/1.0/android", d)}
+}
+
+func publicResponse(ctx context.Context, link, method, agent string, d *Inspection) string {
+	req, err := http.NewRequestWithContext(ctx, method, link, nil)
+	if err != nil {
+		return "error"
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+	req.Header.Set("User-Agent", agent)
+	browser := agent == "Mozilla/5.0"
+	if browser {
+		req.Header.Set("Accept", "text/html")
+	} else {
+		req.Header.Set("Accept", "*/*")
+	}
+	res, err := publicCheck.Do(req)
+	if err != nil {
+		return "error"
+	}
+	defer res.Body.Close()
+	if req.URL.Host == d.Domain && res.TLS != nil && len(res.TLS.PeerCertificates) > 0 {
+		until := res.TLS.PeerCertificates[0].NotAfter.UTC()
+		d.Certificate = &until
+	}
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return "redirect"
+	}
+	if res.StatusCode != 200 {
+		return "error"
+	}
+	for _, key := range []string{"Location", "Profile-Web-Page-Url", "Support-Url"} {
+		for _, raw := range res.Header.Values(key) {
+			u, e := url.Parse(raw)
+			if e != nil || u.Scheme != "https" || u.User != nil || !deliveryDomain(u.Hostname()) || u.Port() != "" && u.Port() != "443" ||
+				key != "Support-Url" && !strings.EqualFold(u.Hostname(), req.URL.Hostname()) {
+				return "headers"
+			}
+		}
+	}
+	body, e := io.ReadAll(io.LimitReader(res.Body, (2<<20)+1))
+	if e != nil || len(body) == 0 || len(body) > 2<<20 {
+		return "error"
+	}
+	if browser {
+		if strings.HasPrefix(strings.ToLower(res.Header.Get("Content-Type")), "text/html") &&
+			strings.Contains(strings.ToLower(string(body)), "<html") {
+			return browserContent(string(body), req.URL.Path, d.Status)
+		}
+		return "unknown"
+	}
+	return clientContent(body, d.Status, d.Settings.Messages(d.Status))
+}
+
+// Do not treat a generic HTML placeholder as proof of synchronization.
+// Read the same fields as horizon/web/{public,franchise}.js, then discard
+// the document. No scripts, assets or session cookies are replayed.
+func browserContent(body, path, status string) string {
+	var actual string
+	if _, rest, found := strings.Cut(body, `data-panel="`); found {
+		encoded, _, closed := strings.Cut(rest, `"`)
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		var data struct {
+			Response struct {
+				IsFound bool
+				User    struct{ ShortUUID, UserStatus string }
+			}
+		}
+		if !closed || err != nil || json.Unmarshal(raw, &data) != nil || !data.Response.IsFound ||
+			!strings.HasSuffix(path, "/"+data.Response.User.ShortUUID) {
+			return "mismatch"
+		}
+		actual = data.Response.User.UserStatus
+	} else if _, rest, found := strings.Cut(body, `id="account-data">`); found {
+		payload, _, closed := strings.Cut(rest, "</script>")
+		var account struct {
+			Status  string
+			Preview bool
+		}
+		if !closed || json.Unmarshal([]byte(payload), &account) != nil || account.Preview {
+			return "mismatch"
+		}
+		actual = account.Status
+	}
+	if actual == "" {
+		return "html"
+	}
+	if actual != status {
+		return "mismatch"
+	}
+	return "matched"
+}
+
+// Recognize Remnawave's placeholder endpoint in URI lists and Xray profiles.
+// Do not mark an unrecognized client format or templated remark as verified.
+func clientContent(body []byte, status string, messages []string) string {
+	raw := strings.TrimSpace(string(body))
+	if b, e := base64.StdEncoding.DecodeString(raw); e == nil {
+		raw = string(b)
+	}
+	var profiles []struct {
+		Remarks   string
+		Outbounds []struct {
+			Settings struct {
+				Vnext []struct {
+					Address string
+					Port    int
+				}
+			}
+		}
+	}
+	var remarks []string
+	if strings.HasPrefix(raw, "{") {
+		raw = "[" + raw + "]"
+	}
+	if json.Unmarshal([]byte(raw), &profiles) == nil {
+		for _, profile := range profiles {
+			before := len(remarks)
+			for _, out := range profile.Outbounds {
+				for _, host := range out.Settings.Vnext {
+					if host.Address == "" || host.Port <= 0 {
+						return "unknown"
+					}
+					if host.Address != "0.0.0.0" || host.Port != 1 {
+						return "endpoints"
+					}
+					remarks = append(remarks, profile.Remarks)
+				}
+			}
+			if len(remarks) == before {
+				return "unknown"
+			}
+		}
+	} else {
+		for line := range strings.SplitSeq(raw, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			u, e := url.Parse(line)
+			if e != nil || u.Scheme != "vless" || u.Hostname() == "" || u.Port() == "" {
+				return "unknown"
+			}
+			if u.Host != "0.0.0.0:1" {
+				return "endpoints"
+			}
+			remarks = append(remarks, u.Fragment)
+		}
+	}
+	if len(remarks) == 0 {
+		return "unknown"
+	}
+	if status == "ACTIVE" || len(remarks) != len(messages) {
+		return "placeholder"
+	}
+	for i, value := range messages {
+		if remarks[i] != value {
+			return "placeholder"
+		}
+	}
+	return "remarks"
+}

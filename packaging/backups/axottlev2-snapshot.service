@@ -1,0 +1,18 @@
+[Unit]
+Description=Encrypted daily copy of AxottleV2 Core and PostgreSQL
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/axottlev2/axottlev2-snapshot
+TimeoutStartSec=30min
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/backups/axottlev2/daily

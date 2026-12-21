@@ -59,3 +59,22 @@ axottle-subpage .preview.mobile iframe { max-width:390px }
   axottle-subpage .app-list .name { flex-basis:100% }
   axottle-subpage .app-list li>div { justify-content:space-between }
 }
+
+axottle-subpage [data-delivery] { container:delivery / inline-size }
+axottle-subpage [data-delivery] :is(button,a.button,select,label,div,p) { min-width:0; max-width:100%; overflow-wrap:anywhere }
+axottle-subpage [data-delivery] .delivery-info>div { display:grid; gap:5px; align-content:start }
+axottle-subpage [data-delivery] .delivery-info small { color:var(--axo-text-muted); line-height:1.45 }
+axottle-subpage [data-delivery] .delivery-info strong { line-height:1.45; font-weight:550; font-variant-numeric:tabular-nums }
+axottle-subpage [data-delivery] .delivery-info .warn { border-color:color-mix(in srgb,var(--axo-status-warn) 34%,var(--axo-border)) }
+axottle-subpage [data-delivery] .delivery-action { justify-content:flex-start; gap:12px }
+axottle-subpage .delivery-report { padding:16px; border:1px solid var(--axo-border); border-radius:var(--axo-radius-lg,18px); background:var(--axo-surface-2) }
+axottle-subpage .delivery-report .delivery-info>div { background:var(--axo-surface,var(--axo-card)) }
+axottle-subpage .delivery-partner { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:end }
+axottle-subpage .delivery-partner label { display:grid; gap:8px }
+axottle-subpage [data-block=delivery-guide] ol { list-style:decimal; margin:12px 0 0; padding-inline-start:22px; color:var(--axo-text-muted); line-height:1.55 }
+@container delivery (max-width:510px) {
+  axottle-subpage .delivery-partner { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage [data-delivery] :is(button,a.button) { flex:1 1 100%; padding-inline:10px }
+  axottle-subpage [data-delivery] .delivery-info { gap:10px }
+  axottle-subpage .delivery-report { padding:10px }
+}

@@ -3,6 +3,7 @@ package flowtools
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"net/http"
@@ -53,16 +54,19 @@ type injectTopology struct {
 }
 
 type remnaHostSummary struct {
-	Extra        map[string]any `json:"xhttpExtraParams"`
-	Address      string         `json:"address"`
-	Port         int            `json:"port"`
-	TemplateUUID string         `json:"xrayJsonTemplateUuid"`
-	IsDisabled   bool           `json:"isDisabled"`
-	UUID         string         `json:"uuid"`
-	ViewPosition *int           `json:"viewPosition"`
-	Remark       string         `json:"remark"`
-	IsHidden     bool           `json:"isHidden"`
-	VlessRouteID *int           `json:"vlessRouteId"`
+	SNI          string          `json:"sni"`
+	Host         string          `json:"host"`
+	ALPN         json.RawMessage `json:"alpn,omitempty"`
+	Extra        map[string]any  `json:"xhttpExtraParams"`
+	Address      string          `json:"address"`
+	Port         int             `json:"port"`
+	TemplateUUID string          `json:"xrayJsonTemplateUuid"`
+	IsDisabled   bool            `json:"isDisabled"`
+	UUID         string          `json:"uuid"`
+	ViewPosition *int            `json:"viewPosition"`
+	Remark       string          `json:"remark"`
+	IsHidden     bool            `json:"isHidden"`
+	VlessRouteID *int            `json:"vlessRouteId"`
 	Inbound      struct {
 		ProfileUUID string `json:"configProfileUuid"`
 		InboundUUID string `json:"configProfileInboundUuid"`
@@ -131,9 +135,16 @@ func (c *remnawaveClient) publishInjectHost(ctx context.Context, previous map[st
 	}
 	// Only retire previously recorded hosts, and only after the replacement
 	// succeeded. Retain the old record to allow recovery without data loss.
+	verified := false
 	for _, old := range duplicates {
 		if old == id {
 			continue
+		}
+		if !verified {
+			if err := c.verifyDelivery(ctx); err != nil {
+				return "", err
+			}
+			verified = true
 		}
 		if err := c.patchHost(ctx, old, map[string]any{"isDisabled": true}); err != nil {
 			return "", fmt.Errorf("disable duplicate Flow host: %w", err)
@@ -919,6 +930,10 @@ func reconcileConfiguratorClientDelivery(
 	// Clean up stale hidden hosts belonging to this Flow (e.g., when switching modes or removing a node).
 	for remark, h := range existingByRemark {
 		if !desiredRemarks[remark] && h.UUID != "" {
+			if rw.delivery != nil {
+				rw.delivery.retire = append(rw.delivery.retire, h.UUID)
+				continue
+			}
 			if err := rw.deleteHost(ctx, h.UUID); err != nil {
 				return "", 0, fmt.Errorf("не удалось удалить устаревший скрытый хост %s: %w", remark, err)
 			}

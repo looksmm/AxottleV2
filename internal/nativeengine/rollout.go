@@ -351,6 +351,7 @@ func (a *APIPlane) listRollouts(ctx context.Context, project string) ([]map[stri
 // Both the preview and the final admission check use the database clock.
 // Credentials are only used internally for registration, never in the preview.
 type rolloutCandidate struct {
+	Auto                                               *bool
 	ID, Prefix, Name, Version, Status, Reason, Message string
 	Heartbeat                                          sql.NullTime
 }
@@ -398,14 +399,31 @@ func (a *APIPlane) rolloutCandidates(ctx context.Context, pid string, ids []stri
 		return nil, err
 	}
 	if a.RolloutPolicy != nil {
+		reader, detailed := a.RolloutPolicy.(interface {
+			RolloutStatus(string, string, string, string) (string, bool)
+		})
 		for id, g := range out {
-			if g.Reason != "" {
+			if g.Reason != "" && (!detailed || g.ID == "") {
 				continue
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			g.Reason = a.RolloutPolicy.CheckRollout(pid, id, g.ID, g.Prefix)
+			if detailed {
+				reason, on := reader.RolloutStatus(pid, id, g.ID, g.Prefix)
+				if reason != "policy_error" && reason != "registration" {
+					g.Auto = &on
+				}
+				if g.Reason == "" {
+					g.Reason = reason
+				}
+				out[id] = g
+				if g.Reason != reason {
+					continue
+				}
+			} else {
+				g.Reason = a.RolloutPolicy.CheckRollout(pid, id, g.ID, g.Prefix)
+			}
 			switch g.Reason {
 			case "":
 				continue

@@ -4,6 +4,7 @@ GO_BUILD = go build -mod=readonly -trimpath -buildvcs=false
 VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 FLOW_PKG = github.com/looksmm/AxottleV2/internal/flowtools
 PAIRED_AGENT = -X $(FLOW_PKG).agentBuild=229 -X $(FLOW_PKG).agentCommit=391911a7c1b0d347cc82393686d273e30e1d4171
+RELEASE_AGENT = -X $(FLOW_PKG).agentBuild=230 -X $(FLOW_PKG).agentCommit=bd11245c1891b2e41f36afe82fbcb5bfb90f7ee0
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
 ENGINE = github.com/looksmm/AxottleV2-engine
@@ -70,7 +71,7 @@ migrate-1.9.5-amd64: web
 .PHONY: release-binaries
 release-binaries:
 	test -n "$(RELEASE_OUT)" && test -n "$(RELEASE_VERSION)" && test -n "$(RELEASE_COMMIT)" && test -n "$(RELEASE_BUILD)"
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) $(EMBEDDED) $(PAIRED_AGENT) -X $(FLOW_PKG).Build=$(RELEASE_BUILD) -X $(FLOW_PKG).distribution=archive-v1" -o "$(RELEASE_OUT)/axottle" ./cmd/axottle-core
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) $(EMBEDDED) $(RELEASE_AGENT) -X $(FLOW_PKG).Build=$(RELEASE_BUILD) -X $(FLOW_PKG).distribution=archive-v1" -o "$(RELEASE_OUT)/axottle" ./cmd/axottle-core
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP)" -o "$(RELEASE_OUT)/axottle-agent" $(AGENT)
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) -X $(VERSION_PKG).EngineBase=v2.0.5" -o "$(RELEASE_OUT)/axottle-engine" $(ENGINE)/cmd/axottle-engine
 

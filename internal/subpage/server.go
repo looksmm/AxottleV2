@@ -22,6 +22,10 @@ import (
 // No HTTP parameter can supply an address, credential, shell command or image.
 type Server struct {
 	Project, Connection, Domain, Prefix, Target, Origin, TargetKey, OriginKey, Identity string
+	CheckOnly                                                                           bool   `json:",omitempty"`
+	ProbeUser                                                                           string `json:",omitempty"`
+	// Keyed by the exact published domain. Never accept a probe account from HTTP.
+	PartnerProbes *map[string]string `json:",omitempty"`
 }
 
 type Report struct {
@@ -62,6 +66,7 @@ var (
 	fingerprint  = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/]{43}$`)
 	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	urlPrefix    = regexp.MustCompile(`^[a-zA-Z0-9_-]{0,100}$`)
+	probeUser    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
 func privateFile(path string) ([]byte, error) {
@@ -88,14 +93,34 @@ func LoadServer(project, connection string) (*Server, error) {
 	return &s, nil
 }
 
-func (s Server) valid() bool {
-	if s.Project == "" || s.Connection == "" || len(s.Domain) > 253 || !strings.Contains(s.Domain, ".") || !urlPrefix.MatchString(s.Prefix) || s.Target == s.Origin || !filepath.IsAbs(s.Identity) || !fingerprint.MatchString(s.TargetKey) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
+func deliveryDomain(domain string) bool {
+	if len(domain) > 253 || !strings.Contains(domain, ".") || net.ParseIP(domain) != nil {
 		return false
 	}
-	for _, label := range strings.Split(s.Domain, ".") {
+	for _, label := range strings.Split(domain, ".") {
 		if !dnsLabel.MatchString(label) {
 			return false
 		}
+	}
+	return true
+}
+
+func (s Server) valid() bool {
+	if s.Project == "" || s.Connection == "" || !deliveryDomain(s.Domain) || !urlPrefix.MatchString(s.Prefix) || s.ProbeUser != "" && !probeUser.MatchString(s.ProbeUser) {
+		return false
+	}
+	if s.PartnerProbes != nil {
+		for domain, name := range *s.PartnerProbes {
+			if !deliveryDomain(domain) || domain == s.Domain || !probeUser.MatchString(name) {
+				return false
+			}
+		}
+	}
+	if s.CheckOnly {
+		return true
+	}
+	if s.Target == s.Origin || !filepath.IsAbs(s.Identity) || !fingerprint.MatchString(s.TargetKey) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
+		return false
 	}
 	for _, ip := range []string{s.Target, s.Origin} {
 		a, err := netip.ParseAddr(ip)
@@ -181,6 +206,9 @@ func (s Server) Run(ctx context.Context, action, rev, domain string) (Report, er
 }
 
 func (s Server) run(ctx context.Context, action, rev, domain string, call remoteCall) (Report, error) {
+	if s.CheckOnly {
+		return Report{}, ErrInventory
+	}
 	r := Report{Domain: s.Domain, Target: s.Target, Origin: s.Origin, Prefix: s.Prefix}
 	switch action {
 	case "check", "install", "update", "move", "rollback":

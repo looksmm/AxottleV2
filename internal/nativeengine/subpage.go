@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/looksmm/AxottleV2/internal/franchise"
 	"github.com/looksmm/AxottleV2/internal/remnapage"
 	"github.com/looksmm/AxottleV2/internal/subpage"
 )
@@ -182,9 +183,96 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		fail(503, err.Error())
 		return
 	}
-	result := map[string]any{"project_id": pid, "connection_id": cid, "manage": manage, "server": nil}
-	if cfg == nil {
+	canInspect := op.Can("remnawave.manage")
+	canPartners := canInspect && op.Can("subscribers.manage") && op.Can("nodes.operate") && op.Can("settings.manage")
+	result := map[string]any{"project_id": pid, "connection_id": cid, "manage": manage && cfg != nil && !cfg.CheckOnly, "server": nil, "can_inspect": canInspect}
+	if cfg != nil {
+		result["delivery"] = map[string]any{"domain": cfg.Domain, "prefix": cfg.Prefix, "check_only": cfg.CheckOnly}
+	}
+	view, partner := r.URL.Query().Get("view"), r.URL.Query().Get("partner")
+	if view != "" && (view != "inspect" || r.Method != "GET") || partner != "" && view != "inspect" {
+		fail(400, "Неверные параметры проверки.")
+		return
+	}
+	if view == "inspect" && (!canInspect || partner != "" && !canPartners) {
+		fail(403, "Недостаточно прав для проверки выдачи.")
+		return
+	}
+	var selected franchise.DeliveryDomain
+	if canPartners && (view == "" || partner != "") {
+		var domains []franchise.DeliveryDomain
+		if !a.FranchisesUnavailable() {
+			domains, err = a.franchises().DeliveryDomains(r.Context(), pid, cid, partner)
+		}
+		if domains == nil || err != nil {
+			if partner != "" {
+				fail(503, "Не удалось сверить опубликованный домен.")
+				return
+			}
+			result["partners_unavailable"] = true
+		} else {
+			result["partners"] = domains
+			if partner != "" && len(domains) == 1 {
+				selected = domains[0]
+			}
+		}
+	}
+	if view == "inspect" {
+		if selected.ID != partner {
+			fail(409, "Привязка домена изменилась.")
+			return
+		}
+		if a.Secrets == nil {
+			fail(503, "Хранилище подключений недоступно.")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+		defer cancel()
+		found, base, token, revision, e := a.remnaSnapshot(ctx, pid, cid)
+		if e != nil || found != cid {
+			fail(503, "Проверьте подключение Remnawave.")
+			return
+		}
+		if cfg == nil {
+			cfg = &subpage.Server{}
+		}
+		var gateway *bool
+		if partner != "" {
+			ok := selected.CheckGateway(ctx)
+			gateway = &ok
+		}
+		report := cfg.Inspect(ctx, remnapage.Client{Base: base, Token: token}, selected.Domain, selected.Squad, selected.Page, gateway, op.Can("subscribers.manage"))
+		current, ok := a.requireOperator(w, r)
+		if !ok {
+			return
+		}
+		if current.ID != op.ID || !current.allowsResource(r, pid) || !current.Can("subscription_page.view") || !current.Can("remnawave.manage") ||
+			op.Can("subscribers.manage") && !current.Can("subscribers.manage") || partner != "" && (!current.Can("nodes.operate") || !current.Can("settings.manage")) {
+			fail(403, "Доступ к проверке изменился.")
+			return
+		}
+		var currentRevision string
+		if err := a.db.QueryRowContext(r.Context(), "SELECT xmin::text FROM remnawave_connections WHERE project_id=$1 AND id=$2", pid, cid).Scan(&currentRevision); err != nil || currentRevision != revision {
+			fail(409, "Подключение изменилось. Повторите проверку.")
+			return
+		}
+		if partner != "" {
+			// A publish or withdrawal can race the remote checks.
+			domains, err := a.franchises().DeliveryDomains(r.Context(), pid, cid, partner)
+			if err != nil || len(domains) != 1 || domains[0] != selected {
+				fail(409, "Привязка домена изменилась.")
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]any{"project_id": pid, "connection_id": cid, "partner": partner, "inspection": report})
+		return
+	}
+	if cfg == nil || cfg.CheckOnly {
 		if r.Method != "GET" {
+			if cfg != nil {
+				fail(403, "Доступна только проверка выдачи.")
+				return
+			}
 			fail(404, "Сервер выдачи не настроен.")
 			return
 		}

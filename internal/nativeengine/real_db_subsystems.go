@@ -623,6 +623,9 @@ func (a *APIPlane) handleListAgentRollouts(w http.ResponseWriter, r *http.Reques
 		preview := map[string]any{}
 		for id, g := range candidates {
 			info := map[string]any{"eligible": g.Reason == "", "agent_status": g.Status, "reason": g.Reason, "message": g.Message, "version": g.Version}
+			if g.Auto != nil {
+				info["auto_update"] = *g.Auto
+			}
 			if g.Reason == "migration_required" && op.IsBootstrapSuperuser && a.install != nil {
 				info["migration"] = a.install.migrationCommand(id, g.ID, g.Version, version)
 			}

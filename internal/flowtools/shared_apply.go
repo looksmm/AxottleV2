@@ -12,9 +12,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
-	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"io"
 	"log"
@@ -24,6 +24,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -534,6 +535,15 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if err != nil {
 		return true, fmt.Errorf("load draft graph: %w", err)
 	}
+	if recovering {
+		// Preflight the same frozen draft that will be recorded at commit.
+		err = lock.QueryRowContext(ctx, `SELECT draft_id,source_graph::text FROM core_flow_apply_operations
+			WHERE project_id=$1 AND flow_id=$2 AND plan_id=$3 AND revision=$4 AND status='reconciliation_required'`,
+			project, flow, planID, plan.Revision).Scan(&bundle.DraftVersionID, &draftGraphRaw)
+		if err != nil {
+			return true, err
+		}
+	}
 	if !recovering && plan.Compiler == "direct-go" {
 		current, found, err := loadDirectCompileInput(ctx, s.Database, project, flow)
 		if err != nil {
@@ -718,6 +728,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if err != nil {
 		return true, fmt.Errorf("remnawave list hosts: %w", err)
 	}
+	rw.delivery = newHostDelivery(hostsBefore)
 	if cfg.XHTTP.Managed && clientTransport.Network == "xhttp" {
 		rw.transport = cfg.XHTTP
 	}
@@ -730,7 +741,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	}
 	// Inspect all entries before modifying exit profiles or recording an apply.
 	draftPorts := draftGraphPorts(draftGraphRaw)
-	inspectedByNode := make(map[string]map[int]portInspectState)
+	reviewedPorts := make(map[string]int)
 	udpPorts := make(map[string]int)
 	for _, node := range entryProfile.NodeIDs {
 		if nodesByID[node].RemnawaveNodeID == "" {
@@ -747,6 +758,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 		}
 		port := intendedEntryPort(inbound, draftPorts[block])
+		reviewedPorts[node] = port
 		nm := nodesByID[node]
 		if y, planned := plan.Palette.Yandex[node]; planned || nm.CDN.Address != "" || cdnInbound(inbound) {
 			if !planned || y != nm.CDN || !nm.acceptsCDN(inbound) || !plan.Palette.ViaEntry || len(plan.Palette.Fronts[node]) > 0 || port != flowconfig.YandexPort || plan.Palette.WebPools != nil || len(entryProfile.NodeIDs) != 1 {
@@ -804,14 +816,18 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			if e != nil {
 				return true, e
 			}
+			if conflict := requestedPortConflict(draftPorts[block], selected, "UDP", nm, block); conflict != nil {
+				response(w, http.StatusConflict, conflict)
+				return true, nil
+			}
 			if starter != nil && (selected != port || !unclaimed(inspected[port])) {
 				return true, errors.New("Для первого подключения выберите свободный UDP-порт.")
 			}
 			udpPorts[node] = selected
+			reviewedPorts[node] = selected
 			continue
 		}
 		inspected := s.inspectNodePorts(r, read, node, candidates)
-		inspectedByNode[node] = inspected
 		if cdnInbound(inbound) {
 			st, known := inspected[port]
 			if !known || (!st.Free && (!st.OwnedByXray || rw.bindings[node].starter != nil)) || st.OccupiedByOther {
@@ -839,6 +855,11 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		guard := rw.bindings[node]
 		chosen, _ := resolveSafeEntryPort(port, guard.live.Config, nodesByID[node], inspected)
+		if conflict := requestedPortConflict(draftPorts[block], chosen, "TCP", nm, block); conflict != nil {
+			response(w, http.StatusConflict, conflict)
+			return true, nil
+		}
+		reviewedPorts[node] = chosen
 		if _, ok := approved[node]; ok && chosen != 443 {
 			return true, tcprelay.ErrBinding
 		}
@@ -876,7 +897,6 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	r = r.WithContext(ctx)
 	bundle.DraftVersionID = frozenDraft
 	draftGraphRaw = frozenGraph
-	draftPorts = draftGraphPorts(frozenGraph)
 	ha, haErr := s.beginHA(r, read, plan, priorHA)
 	if haErr != nil {
 		return true, haErr
@@ -933,6 +953,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 
 	// 2. Push entry profile(s) to Remnawave for each entry node.
 	var pushed []pushedEntry
+	var endpoints []entryEndpoint
 
 	// Compute deterministic vlessRouteId (61000..64999) for this Flow so unlimited Flows
 	// share ONE clean 0.0.0.0:<port> entry inbound per port on each entry node (exact RU-5 model),
@@ -959,30 +980,19 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			profileName = "axottle-entry-" + sanitizeProfileSuffix(nm.Name, entryNodeID)
 		}
 		existingProfCfg := liveProf.Config
-		// Restore user's intended port from draft (e.g. 443) if Engine bumped it (e.g. 1443),
-		// then verify via config signals + live agent listener.inspect that entryPort is not
-		// already occupied by a non-Xray process (e.g. nginx SelfSteal on exit nodes like PO-1).
-		entryPort := intendedEntryPort(rawInbound, draftPorts[blockID])
+		// Do not reselect after the first write. The live profile may have
+		// changed when this node also serves as a transit.
+		entryPort := reviewedPorts[entryNodeID]
 		rawInbound["port"] = entryPort
 		flowconfig.ConfigureXHTTPPing(rawInbound, cfg.DisableXHTTPPing)
-		inspectedPorts := inspectedByNode[entryNodeID]
 		if guard.starter != nil && !guard.starter.CDN {
 			if !guard.starter.Direct.present() {
 				setRealityTarget(rawInbound, localSiteTarget)
 			}
-		} else if chosen, udp := udpPorts[entryNodeID]; udp {
-			entryPort = chosen
-			rawInbound["port"] = chosen
 		} else if cdnInbound(rawInbound) {
 			if !nm.acceptsCDN(rawInbound) {
 				return true, errors.New("Изменился локальный вход CDN.")
 			}
-		} else if safePort, reason := resolveSafeEntryPort(entryPort, existingProfCfg, nm, inspectedPorts); safePort == 0 {
-			return true, fmt.Errorf("нода %s: нет доступного входного порта", nm.Name)
-		} else if safePort != entryPort {
-			log.Printf("shared-transit entry port adjusted on %s: %d -> %d (%s)", nm.Name, entryPort, safePort, reason)
-			entryPort = safePort
-			rawInbound["port"] = entryPort
 		}
 		if entryPort == 443 {
 			fixSelfLoopTarget(rawInbound, nm.Domain)
@@ -1152,7 +1162,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			EntryBlock:    entryProfile.InboundBlockIDs[origTag],
 			HostRemark:    remark,
 			HostAddress:   hostAddr,
-			SNI:           hostAddr,
+			SNI:           entrySNI(rawInbound, hostAddr),
 			HostPort:      entryPort,
 			TransportPath: entryPath(rawInbound),
 			XHTTPTLS:      isXHTTPTLS(rawInbound),
@@ -1160,6 +1170,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			InboundTags:   []string{activeTag},
 			OutboundTags:  outTags,
 		})
+		rw.delivery.transportHost[inboundUUID] = entryTransportHost(rawInbound)
 		if b, ok := approved[entryNodeID]; ok {
 			pushed[len(pushed)-1].setRelay(b)
 		}
@@ -1182,6 +1193,14 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			}
 			pe.SNI = pe.WSHost
 		}
+		pe := &pushed[len(pushed)-1]
+		endpoint := entryEndpointFor(rawInbound, nm, blockID)
+		endpoint.ClientAddress, endpoint.ClientPort, endpoint.SNI = pe.HostAddress, pe.HostPort, pe.SNI
+		if pe.CDN || pe.XHTTPTLS || pe.WSHost != "" {
+			endpoint.Host = pe.SNI
+		}
+		pe.ClientHost = endpoint.Host
+		endpoints = append(endpoints, endpoint)
 	}
 	_ = entryObsSelectors
 
@@ -1281,6 +1300,16 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, fmt.Errorf("remnawave upsert host: %w", err)
 		}
 		pe.HostUUID = hostUUID
+		pe.ClientHost = rw.delivery.expected[hostUUID].host
+		endpoints[i].Host = pe.ClientHost
+	}
+	if err := rw.verifyDelivery(ctx); err != nil {
+		return true, err
+	}
+	for _, id := range rw.delivery.retire {
+		if err := rw.deleteHost(ctx, id); err != nil {
+			return true, fmt.Errorf("не удалось удалить устаревшую скрытую запись: %w", err)
+		}
 	}
 	if err := rw.restorePublicHostOrder(ctx, hostsBefore, pushed, prevHostByNode, routeID, configMode != ConfiguratorModeServerBalancer); err != nil {
 		return true, fmt.Errorf("remnawave restore host order: %w", err)
@@ -1357,6 +1386,8 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		"configurator_mode": configMode,
 		"template_uuid":     templateUUID,
 		"hidden_hosts":      hiddenCount,
+		"verified_hosts":    len(rw.delivery.expected),
+		"entry_endpoints":   endpoints,
 		"cleanup_notes":     cleanupNotes,
 	})
 	return true, nil
@@ -2581,7 +2612,7 @@ func draftGraphPorts(raw string) map[string]int {
 			ID   string `json:"id"`
 			Data struct {
 				Advanced struct {
-					Port int `json:"port"`
+					Port any `json:"port"`
 				} `json:"advanced"`
 			} `json:"data"`
 		} `json:"blocks"`
@@ -2589,8 +2620,12 @@ func draftGraphPorts(raw string) map[string]int {
 	ports := map[string]int{}
 	if json.Unmarshal([]byte(raw), &g) == nil {
 		for _, b := range g.Blocks {
-			if b.Data.Advanced.Port > 0 {
-				ports[b.ID] = b.Data.Advanced.Port
+			port := intVal(b.Data.Advanced.Port)
+			if text, ok := b.Data.Advanced.Port.(string); ok {
+				port, _ = strconv.Atoi(strings.TrimSpace(text))
+			}
+			if port > 0 && port <= 65535 {
+				ports[b.ID] = port
 			}
 		}
 	}
@@ -2742,6 +2777,7 @@ type pushedEntry struct {
 	HostUUID      string
 	HostRemark    string
 	HostAddress   string
+	ClientHost    string
 	HostPort      int
 	TransportPath string
 	WSHost        string
@@ -2859,7 +2895,7 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 			id   string
 			meta map[string]any
 		}{
-			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID, "inbound_block": r.EntryBlock, "inbound_tag": r.InboundTag, "inbound_uuid": r.InboundUUID, "tcp_relay_id": r.RelayID, "ha_nodes": append([]string{}, p.HANodes...), "client_address": r.HostAddress, "client_port": r.HostPort, "client_sni": r.SNI}},
+			{"remnawave_config_profile", r.ProfileUUID, map[string]any{"name": r.ProfileName, "node_id": r.NodeID, "role": "entry", "connection_id": p.ConnectionID, "inbound_block": r.EntryBlock, "inbound_tag": r.InboundTag, "inbound_uuid": r.InboundUUID, "tcp_relay_id": r.RelayID, "ha_nodes": append([]string{}, p.HANodes...), "client_address": r.HostAddress, "client_port": r.HostPort, "client_sni": r.SNI, "client_host": r.ClientHost}},
 			{"remnawave_host", r.HostUUID, map[string]any{"name": r.HostRemark, "address": r.HostAddress, "port": r.HostPort, "role": "standard", "node_id": r.NodeID, "local_ref": r.NodeID, "inbound_tag": r.InboundTag, "inbound_uuid": r.InboundUUID, "profile_uuid": r.ProfileUUID, "connection_id": p.ConnectionID}},
 			{"remnawave_node", r.RemnaNodeID, map[string]any{"node_id": r.NodeID, "role": "entry", "configured": true, "connection_id": p.ConnectionID}},
 		} {
@@ -2961,6 +2997,7 @@ func commitSharedTransitApply(ctx context.Context, db *sql.DB, p commitParams) (
 // ---------- Remnawave API client ----------
 
 type remnawaveClient struct {
+	delivery     *hostDelivery
 	transport    flowconfig.XHTTP
 	inboundXHTTP map[string]flowconfig.XHTTP
 	extras       map[string]map[string]any
@@ -3263,6 +3300,9 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 	} else if p.WSHost == "" && p.Path != "" {
 		payload["path"] = p.Path
 	}
+	if c.delivery != nil {
+		c.delivery.setTransport(existingHostUUID, p, payload)
+	}
 	if p.VlessRouteID > 0 {
 		payload["vlessRouteId"] = p.VlessRouteID
 	} else {
@@ -3285,7 +3325,7 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 		if err := c.patchHost(ctx, existingHostUUID, payload); err != nil {
 			return "", err
 		}
-		return existingHostUUID, nil
+		return c.trackDelivery(existingHostUUID, p, payload)
 	}
 	var created struct {
 		UUID string `json:"uuid"`
@@ -3296,7 +3336,7 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 	if created.UUID == "" {
 		return "", errors.New("Remnawave did not return a host UUID")
 	}
-	return created.UUID, nil
+	return c.trackDelivery(created.UUID, p, payload)
 }
 
 func findInboundUUID(inbounds []remnaInboundRef, tag string) string {
@@ -3912,10 +3952,12 @@ func (s *LocalReality) inspectPorts(r *http.Request, read Reader, nodeID string,
 							eLow := strings.ToLower(own.Exe)
 							if strings.Contains(pLow, "xray") || strings.Contains(pLow, "rw-core") || strings.Contains(eLow, "xray") {
 								st.OwnedByXray = true
-								break
+							} else {
+								st.OccupiedByOther = true
 							}
 						}
-						if !st.OwnedByXray {
+						if !st.OwnedByXray || st.OccupiedByOther {
+							st.OwnedByXray = false
 							st.OccupiedByOther = true
 						}
 					}
@@ -3955,6 +3997,17 @@ func intendedEntryPort(inbound map[string]any, draft int) int {
 		return port
 	}
 	return 443
+}
+
+// Older plans without advanced.port retain automatic allocation. When a
+// specific listener is requested, an alternative requires a new reviewed plan.
+func requestedPortConflict(want, available int, protocol string, n nodeMeta, block string) map[string]any {
+	if want <= 0 || want == available {
+		return nil
+	}
+	msg := fmt.Sprintf("%s · %s/%d занят. Выберите другой порт в свойствах входа и заново проверьте план.", n.Name, protocol, want)
+	return map[string]any{"code": "flow.entry_port_conflict", "field": "advanced.port", "message": msg,
+		"node_id": n.ID, "block_id": block, "port": want}
 }
 
 func resolveSafeEntryPort(desiredPort int, liveCfg map[string]any, nm nodeMeta, inspected map[int]portInspectState) (int, string) {

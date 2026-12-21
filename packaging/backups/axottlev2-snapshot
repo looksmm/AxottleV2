@@ -1,0 +1,46 @@
+#!/bin/bash
+# Host profile for the embedded Core and the local axottle-db PostgreSQL container.
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+dest=/var/backups/axottlev2/daily
+age=/usr/local/lib/axottlev2/age
+recipients=/etc/axottlev2/backup-recipient.txt
+test -s "$recipients" && test -x "$age" || exit 1
+cd "$dest"
+exec 9>.lock
+flock -n 9
+test "$(df -Pk . | awk 'NR==2{print $4}')" -gt 2097152
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+name="core-$stamp.tar.age"
+test ! -e "$name"
+stage=$(mktemp -d .stage-XXXXXXXX)
+cleanup(){
+  rm -f -- "$stage"/{core.dump,config.tar.gz,axottle,SHA256SUMS,snapshot.tar.age}
+  rmdir -- "$stage"
+}
+trap cleanup EXIT
+docker exec axottle-db pg_dump -U axottle -d axottle -w -Fc -Z 2 --lock-wait-timeout=8s >"$stage/core.dump"
+pg_restore --list "$stage/core.dump" >/dev/null
+tar -C / -czf "$stage/config.tar.gz" etc/axottle etc/axottlev2 etc/systemd/system/axottle.service etc/systemd/system/axottle.service.d opt/axottle/data
+tar -tzf "$stage/config.tar.gz" >/dev/null
+cp /usr/local/lib/axottlev2/axottle "$stage/axottle"
+(
+ cd "$stage"
+ sha256sum core.dump config.tar.gz axottle >SHA256SUMS
+ tar -cf - core.dump config.tar.gz axottle SHA256SUMS | "$age" -R "$recipients" -o snapshot.tar.age
+ test -s snapshot.tar.age
+ sync -f snapshot.tar.age
+)
+mv -T "$stage/snapshot.tar.age" "$name"
+sha256sum "$name"
+# Keep the latest seven complete files. Never prune staging or manual release copies.
+python3 -I - <<'PY'
+from pathlib import Path
+import re
+snapshots = sorted(p for p in Path('.').glob('core-*.tar.age')
+                   if re.fullmatch(r'core-[0-9]{8}T[0-9]{6}Z\.tar\.age', p.name)
+                   and not p.is_symlink() and p.is_file())
+for old in snapshots[:-7]:
+    old.unlink()
+PY

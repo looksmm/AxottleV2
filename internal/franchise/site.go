@@ -340,7 +340,9 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 	if !browser {
 		w.Header().Set("Profile-Title", "base64:"+base64.StdEncoding.EncodeToString([]byte(v.Name)))
 		w.Header().Set("Profile-Web-Page-Url", link)
-		w.Header().Set("Support-Url", v.Support)
+		if publicSupport(v.Support) {
+			w.Header().Set("Support-Url", v.Support)
+		}
 		return false
 	}
 	if v.Cabinet && a.ID > 0 {

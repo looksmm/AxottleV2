@@ -67,6 +67,56 @@ func verifyGateway(ctx context.Context, c Config, proof string) error {
 
 // Remnawave authorizes subscription imports even when the optional shop is unavailable.
 type brandContext struct{}
+type subscriptionRoute struct {
+	host, short string
+	branded     bool
+}
+
+func publicSupport(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || !goodURL(raw) || u.Port() != "" && u.Port() != "443" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return domainRE.MatchString(host) && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".internal") && !strings.HasSuffix(host, ".localhost")
+}
+
+// Subscription responses are per user. Do not reuse a validator for an
+// earlier ACTIVE/EXPIRED response, or point a client at the internal page.
+func pageResponse(res *http.Response) error {
+	route, ok := res.Request.Context().Value(brandContext{}).(subscriptionRoute)
+	if !ok {
+		return nil // static assets
+	}
+	res.Header.Del("Cache-Control") // gate already sends private, no-store
+	res.Header.Del("ETag")
+	res.Header.Del("Last-Modified")
+	res.Header.Del("Content-Location")
+	res.Header.Del("Refresh")
+	if locations := res.Header.Values("Location"); len(locations) > 0 {
+		u, err := url.Parse(locations[0])
+		if len(locations) != 1 || err != nil || u.User != nil || strings.Contains(u.Path, "\\") ||
+			strings.HasPrefix(u.Path, "//") || (u.IsAbs() || u.Host != "") && (u.Scheme != "https" || !strings.EqualFold(u.Host, route.host)) {
+			return errRemote
+		}
+	}
+	if route.branded {
+		for _, k := range []string{"Profile-Title", "Profile-Web-Page-Url", "Support-Url"} {
+			res.Header.Del(k)
+		}
+		return nil
+	}
+	if len(res.Header.Values("Profile-Web-Page-Url")) != 0 {
+		res.Header.Set("Profile-Web-Page-Url", "https://"+route.host+"/"+route.short)
+	}
+	if values := res.Header.Values("Support-Url"); len(values) > 0 {
+		if len(values) != 1 || !publicSupport(values[0]) {
+			res.Header.Del("Support-Url")
+		}
+	}
+	return nil
+}
+
 type gate struct {
 	store      string
 	themes     *themeCache
@@ -192,11 +242,11 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.branded(w, r, host, squad, v) {
 		return
 	}
-	if w.Header().Get("Profile-Title") != "" {
-		r = r.WithContext(context.WithValue(r.Context(), brandContext{}, true))
-	}
+	route := subscriptionRoute{host, parts[0], w.Header().Get("Profile-Title") != ""}
+	r = r.Clone(context.WithValue(r.Context(), brandContext{}, route))
+	r.Header.Del("If-None-Match")
+	r.Header.Del("If-Modified-Since")
 	if g.prefix != "" {
-		r = r.Clone(r.Context())
 		r.URL.Path = "/" + g.prefix + r.URL.Path
 	}
 	g.page.ServeHTTP(w, r)
@@ -297,14 +347,7 @@ func RunGate(ctx context.Context) error {
 	if e != nil {
 		return invalid
 	}
-	proxy := &httputil.ReverseProxy{ModifyResponse: func(res *http.Response) error {
-		for _, k := range []string{"Profile-Title", "Profile-Web-Page-Url", "Support-Url"} {
-			if res.Request.Context().Value(brandContext{}) != nil {
-				res.Header.Del(k)
-			}
-		}
-		return nil
-	}, Rewrite: func(p *httputil.ProxyRequest) {
+	proxy := &httputil.ReverseProxy{ModifyResponse: pageResponse, Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(page)
 		p.Out.Host = p.In.Host
 		p.Out.Header.Del("X-Axottle-Brand")

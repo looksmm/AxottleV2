@@ -9,9 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
-	"github.com/looksmm/AxottleV2-engine/runtime/auth"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"log"
 	"maps"
@@ -335,6 +335,10 @@ func (s *LocalReality) compileFlowFromDB(r *http.Request, read Reader, project, 
 		s.reviewWebDelivery(ctx, project, doc, entries.WebDelivery, in.Nodes)
 	}
 	s.planBindings(r, read, project, in.Nodes, doc, &entries)
+	doc["entry_endpoints"] = plannedEntries(&entries, in.Nodes)
+	if prior, err := appliedEntries(ctx, db, project, flow); err == nil && len(prior) > 0 {
+		doc["applied_entries"] = prior
+	}
 	raw, err = json.Marshal(doc)
 	if err != nil {
 		return nil, true, err
