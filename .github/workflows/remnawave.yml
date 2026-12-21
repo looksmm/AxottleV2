@@ -3,7 +3,7 @@ name: Remnawave integration
 on:
   workflow_dispatch:
   push:
-    branches: [feature/staging-checks]
+    branches: [dev]
 
 permissions:
   contents: read

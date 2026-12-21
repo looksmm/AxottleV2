@@ -2,11 +2,13 @@
 export GOWORK := off
 GO_BUILD = go build -mod=readonly -trimpath -buildvcs=false
 VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
+FLOW_PKG = github.com/looksmm/AxottleV2/internal/flowtools
+PAIRED_AGENT = -X $(FLOW_PKG).agentBuild=229 -X $(FLOW_PKG).agentCommit=391911a7c1b0d347cc82393686d273e30e1d4171
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
 ENGINE = github.com/looksmm/AxottleV2-engine
 
-.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev verify-dev migrate-1.9.5-amd64
+.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev verify-dev package-release migrate-1.9.5-amd64
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
@@ -53,13 +55,27 @@ package-dev: linux
 verify-dev: package-dev
 	AXOTTLE_TEST_RELEASE_COMMIT="$$(git rev-parse --verify HEAD)" python3 -I scripts/open-core/test_release_bundle.py
 
+# Public packages are always rebuilt in isolation from bin/dev. Signing is a
+# separate offline operation. Never provide a signing key to a build job.
+package-release: web
+	python3 -I scripts/open-core/package_release.py
+
 # Preserve the signed Agent paired with the former 1.9.5 Core. This only
 # builds a standalone migration binary. The panel stays on the dev channel.
 migrate-1.9.5-amd64: web
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO_BUILD) -ldflags="-s -w $(EMBEDDED) \
-		-X github.com/looksmm/AxottleV2/internal/flowtools.agentBuild=229 \
-		-X github.com/looksmm/AxottleV2/internal/flowtools.agentCommit=391911a7c1b0d347cc82393686d273e30e1d4171" \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO_BUILD) -ldflags="-s -w $(EMBEDDED) $(PAIRED_AGENT)" \
 		-o bin/migration-1.9.5/linux-amd64/axottle ./cmd/axottle-core
+
+# Internal target. The Python packager has already validated the version and revision.
+.PHONY: release-binaries
+release-binaries:
+	test -n "$(RELEASE_OUT)" && test -n "$(RELEASE_VERSION)" && test -n "$(RELEASE_COMMIT)" && test -n "$(RELEASE_BUILD)"
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) $(EMBEDDED) $(PAIRED_AGENT) -X $(FLOW_PKG).Build=$(RELEASE_BUILD) -X $(FLOW_PKG).distribution=archive-v1" -o "$(RELEASE_OUT)/axottle" ./cmd/axottle-core
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP)" -o "$(RELEASE_OUT)/axottle-agent" $(AGENT)
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) -X $(VERSION_PKG).EngineBase=v2.0.5" -o "$(RELEASE_OUT)/axottle-engine" $(ENGINE)/cmd/axottle-engine
+
+STAMP = -s -w -X $(VERSION_PKG).Version=$(RELEASE_VERSION) -X $(VERSION_PKG).Commit=$(RELEASE_COMMIT) \
+	-X $(VERSION_PKG).Release=axottle@$(RELEASE_VERSION) -X $(VERSION_PKG).Dist=linux-$(RELEASE_ARCH)-$(RELEASE_COMMIT)
 
 linux-amd64 linux-arm64: web
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w $(EMBEDDED)" -o bin/$@/axottle ./cmd/axottle-core

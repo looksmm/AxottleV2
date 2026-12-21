@@ -35,19 +35,22 @@ def add(archive, name, data):
     return checksum(name, data)
 
 
-def build(folder, arch, commit):
-    label = f'AxottleV2-dev-linux-{arch}'
+def build(folder, arch, commit, *, version='dev', binaries=None):
+    label = f'AxottleV2-{version}-linux-{arch}'
     target = folder / (label + '.tar.gz')
-    notice = (
-        f'{label}\nhttps://github.com/looksmm/AxottleV2\nSource commit {commit}\n\n'
+    notice = f'{label}\nhttps://github.com/looksmm/AxottleV2\nSource commit {commit}\n\n'
+    notice += (
         'Unsigned development binaries for isolated testing only. Local setup in docs/server-security.ru.md.\n'
         'Тестовая сборка без подписи, Xray и обновлений. Локальная установка описана в docs/server-security.ru.md. '
         'Не устанавливайте поверх действующей версии.\n'
-    ).encode()
+    ) if version == 'dev' else (
+        'Verify the detached archive signature before extraction. Local setup is for fresh hosts only.\n'
+        'Инструкции по установке и обновлению см. в описании выпуска на GitHub.\n'
+    )
     with target.open('wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw,
                                                 mtime=0, compresslevel=6) as stream:
         with tarfile.open(fileobj=stream, mode='w') as archive:
-            sums = add(archive, 'BUILD.txt', notice)
+            sums = add(archive, 'BUILD.txt', notice.encode())
             for name in ('LICENSE', 'go.mod', 'go.sum', 'docs/components.ru.md', 'install.sh',
                          'docs/security.ru.md', 'docs/server-security.ru.md',
                          'packaging/security/install_local.py',
@@ -59,7 +62,7 @@ def build(folder, arch, commit):
                          'packaging/security/axottle-sshd.local'):
                 sums += add(archive, name, (ROOT / name).read_bytes())
             for name in PROGRAMS:
-                data = (ROOT / 'bin' / ('linux-' + arch) / name).read_bytes()
+                data = ((binaries or ROOT / 'bin') / ('linux-' + arch) / name).read_bytes()
                 if data[:6] != b'\x7fELF\x02\x01' or int.from_bytes(data[18:20], 'little') != MACHINES[arch]:
                     raise ValueError(f'Unexpected ELF architecture for {arch}/{name}')
                 sums += add(archive, name, data)

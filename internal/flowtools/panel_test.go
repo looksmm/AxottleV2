@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/version"
+	"github.com/looksmm/AxottleV2/internal/releasechannel"
 )
 
 func TestNativeUpdatesKeepSourcePinned(t *testing.T) {
@@ -276,4 +277,89 @@ func TestIndependentPanelAgentBuild(t *testing.T) {
 	if release != "looksmm-aaaaaaaaaaaa" || ref != "flow-138" || installedBuild() != 139 {
 		t.Fatal(release, ref)
 	}
+}
+
+func TestArchiveChannel(t *testing.T) {
+	oldMode, oldBuild, oldVersion, oldCommit := distribution, Build, version.Version, version.Commit
+	oldURL, oldClient, oldKey := releaseChannelURL, http.DefaultClient, releasechannel.PublicKey
+	oldState, oldRequest := statePath, requestPath
+	defer func() {
+		distribution, Build, version.Version, version.Commit = oldMode, oldBuild, oldVersion, oldCommit
+		releaseChannelURL, http.DefaultClient, releasechannel.PublicKey = oldURL, oldClient, oldKey
+		statePath, requestPath = oldState, oldRequest
+		checks.when = time.Time{}
+	}()
+	distribution, Build, version.Version, version.Commit = "archive-v1", "1", "1.0.0", strings.Repeat("c", 40)
+	dir := t.TempDir()
+	statePath, requestPath = filepath.Join(dir, "status"), filepath.Join(dir, "request")
+	if err := os.WriteFile(statePath, []byte(`{"base":"1.0.0","status":"available","latest":229}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasechannel.PublicKey = string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pub}))
+	m := releaseManifest{Purpose: "AxottleV2-release-v1", Repository: Repository, Version: version.Current(),
+		Commit: version.Commit, Sequence: 1, Base: version.Compatibility()}
+	broken := false
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := json.Marshal(m)
+		switch r.URL.Path {
+		case "/releases/latest/download/fork-manifest.json":
+			w.Write(raw)
+		case "/releases/download/v" + m.Version + "/fork-manifest.sig":
+			h := sha256.Sum256(raw)
+			signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, h[:])
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if broken {
+				signature[0] ^= 1
+			}
+			w.Write(signature)
+		default:
+			t.Error("unexpected release path", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer server.Close()
+	http.DefaultClient, releaseChannelURL = server.Client(), server.URL
+	request := func(method, path string, code int) string {
+		checks.when = time.Time{}
+		req := httptest.NewRequest(method, "https://panel.test/api/v1/panel/"+path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		if !PanelRoute(w, req, func(_ *http.Request, _ string, v any) int { v.(*session).Admin = true; return 200 }) || w.Code != code {
+			t.Fatalf("%s %d %s", path, w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	first := request("GET", "version", 200)
+	if !strings.Contains(first, `"current_version":"1.0.0"`) || strings.Contains(first, "latest_version") {
+		t.Fatal(first)
+	}
+	if raw := request("POST", "check", 200); !strings.Contains(raw, `"latest_version":"1.0.0"`) {
+		t.Fatal(raw)
+	}
+	m.Commit = strings.Repeat("b", 40)
+	request("POST", "check", 422)
+	m.Sequence, m.Version = 2, "1.0.1"
+	if raw := request("POST", "check", 200); !strings.Contains(raw, `"update_available":true`) || !strings.Contains(raw, `"can_apply":false`) {
+		t.Fatal(raw)
+	}
+	request("POST", "upgrade", 409)
+	if raw := request("GET", "upgrade/status", 200); !strings.Contains(raw, `"can_trigger":false`) {
+		t.Fatal(raw)
+	}
+	if _, err := os.Stat(requestPath); !os.IsNotExist(err) {
+		t.Fatal("archive build queued an installation")
+	}
+	broken = true
+	request("POST", "check", 422)
 }

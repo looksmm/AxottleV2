@@ -3,7 +3,7 @@ name: Core memory profile
 on:
   workflow_dispatch:
   push:
-    branches: [feature/staging-checks]
+    branches: [dev]
     paths:
       - .github/workflows/memory-profile.yml
       - internal/nativeengine/load_memory_test.go

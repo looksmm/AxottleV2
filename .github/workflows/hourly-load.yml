@@ -3,7 +3,7 @@ name: Hourly Core load
 on:
   workflow_dispatch:
   push:
-    branches: [feature/staging-checks]
+    branches: [dev]
     paths: [.github/workflows/hourly-load.yml]
 
 permissions:

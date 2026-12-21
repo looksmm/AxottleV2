@@ -49,7 +49,18 @@ jobs:
             web/admin/package-lock.json
             scripts/browser/package-lock.json
       - name: Build components, test the panel and verify both Linux packages with a temporary key
-        run: make check browser verify-dev
+        run: make check browser verify-dev package-release
+      - name: Check release version and extracted files
+        working-directory: bin/release
+        run: |
+          sha256sum --check SHA256SUMS
+          version="$(cat ../../VERSION)"
+          unpack="$(mktemp -d)"
+          tar -xzf "AxottleV2-$version-linux-amd64.tar.gz" -C "$unpack"
+          cd "$unpack"
+          bash install.sh --check
+          test "$(./axottle version)" = "$version"
+          grep -Fx "Source commit $GITHUB_SHA" BUILD.txt
       - name: Validate the panel, SSH and protection units without starting them
         run: |
           units="$(mktemp -d)"

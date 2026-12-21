@@ -3,7 +3,7 @@ name: Linux AMD64 rehearsal
 on:
   workflow_dispatch:
   push:
-    branches: [feature/production-readiness, feature/sustained-load, feature/checkout-recovery, feature/release-recovery, feature/staging-checks]
+    branches: [dev]
 
 permissions:
   contents: read

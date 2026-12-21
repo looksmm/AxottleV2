@@ -1,4 +1,4 @@
-"""Install the local dev panel and its default systemd protection on a fresh host."""
+"""Install the verified local panel and its default systemd protection on a fresh host."""
 import hashlib
 import os
 from pathlib import Path
@@ -207,7 +207,8 @@ def main():
         raise ValueError("Expected --check or --local")
     files = verified(BUNDLE)
     if sys.argv[1] == "--check":
-        print("AxottleV2 dev archive checksums OK")
+        kind = "dev " if files["BUILD.txt"].startswith(b"AxottleV2-dev-") else ""
+        print(f"AxottleV2 {kind}archive checksums OK")
         return 0
     if os.geteuid() != 0 or sys.platform != "linux" or not Path("/run/systemd/system").is_dir():
         raise RuntimeError("A Linux systemd test host and root access are required")

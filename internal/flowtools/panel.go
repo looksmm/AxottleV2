@@ -33,6 +33,13 @@ var requestPath = "/run/axottlev2/request"
 
 var releaseChannelURL = repositoryURL
 var releaseKeyPath = "/usr/local/lib/axottlev2/release.pub"
+
+// The signed archive supports release discovery without a privileged updater.
+// Never adopt a request queue or a channel journal from a previous installation.
+var distribution string
+
+func manualRelease() bool { return distribution == "archive-v1" }
+
 var errInvalidManifest = errors.New("release manifest verification failed")
 var errPendingUpdate = errors.New("a different release is already queued")
 
@@ -102,7 +109,7 @@ func versionInfo(s channelState) map[string]any {
 	currentVersion := installedLabel()
 	available := stamped && s.Latest > installed && s.Status != "offline"
 	current := map[string]any{"stamped": stamped, "current_version": currentVersion,
-		"update_available": available, "can_apply": available && s.Status == "available"}
+		"update_available": available, "can_apply": available && s.Status == "available" && !manualRelease()}
 	info := map[string]any{
 		"build":   map[string]string{"release": "axottle@" + currentVersion, "commit": version.Commit, "dist": runtime.GOOS + "-" + runtime.GOARCH},
 		"current": current,
@@ -112,7 +119,9 @@ func versionInfo(s channelState) map[string]any {
 		return info
 	}
 	if s.Latest == 0 {
-		current["blocked_reason"] = "Состояние канала обновлений недоступно."
+		if !manualRelease() {
+			current["blocked_reason"] = "Состояние канала обновлений недоступно."
+		}
 		return info
 	}
 	latest := s.label()
@@ -125,8 +134,7 @@ func versionInfo(s channelState) map[string]any {
 	return info
 }
 
-// The native Check button uses the same pinned release and signature as the system updater.
-// Parsing the untrusted head selects only a numeric tag on the fixed repository.
+// Release metadata always comes from the fixed repository.
 func fetchSmall(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
@@ -151,6 +159,7 @@ type releaseManifest struct {
 	Version          string `json:"version,omitempty"`
 	Repository, Base string
 	Sequence         int
+	Purpose, Commit  string
 }
 
 func getLatest(ctx context.Context) (int, string, error) {
@@ -162,13 +171,26 @@ func getLatest(ctx context.Context) (int, string, error) {
 	if json.Unmarshal(raw, &m) != nil || m.Repository != Repository || m.Base != version.Compatibility() || m.Sequence < 1 || m.Sequence > 999999 {
 		return 0, "", errInvalidManifest
 	}
-	sig, err := fetchSmall(ctx, releaseChannelURL+"/releases/download/"+tag(m.Sequence)+"/fork-manifest.sig", 1024)
+	ref := tag(m.Sequence)
+	if manualRelease() {
+		if !publicVersion(m.Version) || m.Purpose != "AxottleV2-release-v1" ||
+			m.Sequence < installedBuild() || len(m.Commit) != 40 || strings.Trim(m.Commit, "0123456789abcdef") != "" ||
+			(m.Sequence == installedBuild() && (m.Version != installedLabel() || m.Commit != version.CurrentCommit())) ||
+			(m.Sequence > installedBuild() && m.Version == installedLabel()) {
+			return 0, "", errInvalidManifest
+		}
+		ref = "v" + m.Version
+	}
+	sig, err := fetchSmall(ctx, releaseChannelURL+"/releases/download/"+ref+"/fork-manifest.sig", 1024)
 	if err != nil {
 		return 0, "", err
 	}
-	pub, err := os.ReadFile(releaseKeyPath)
-	if err != nil {
-		return 0, "", err
+	pub := []byte(releasechannel.PublicKey)
+	if !manualRelease() {
+		pub, err = os.ReadFile(releaseKeyPath)
+		if err != nil {
+			return 0, "", err
+		}
 	}
 	block, _ := pem.Decode(pub)
 	if block == nil {
@@ -376,7 +398,20 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 		}
 		return true
 	}
-	s, err := diskState()
+	var s channelState
+	var err error
+	if manualRelease() {
+		switch r.URL.Path {
+		case "/api/v1/panel/upgrade":
+			response(w, http.StatusConflict, map[string]string{"code": "manual_install", "error": "Установите проверенный архив вручную."})
+			return true
+		case "/api/v1/panel/upgrade/status":
+			response(w, http.StatusOK, map[string]any{"status": "", "phase": "", "can_trigger": false})
+			return true
+		}
+	} else {
+		s, err = diskState()
+	}
 	if err != nil {
 		if r.URL.Path == "/api/v1/panel/version" {
 			// The running binary carries its build number independently of the updater.

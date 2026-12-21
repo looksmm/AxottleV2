@@ -2,6 +2,14 @@
 // Component repositories hold sources. The panel distributes the tested set.
 package releasechannel
 
+import _ "embed"
+
+// PublicKey authenticates the signed release notes and archive digests
+// independently of the files served by GitHub or the installation directory.
+//
+//go:embed release-v1.pub
+var PublicKey string
+
 const (
 	Owner      = "looksmm"
 	Name       = "AxottleV2"
