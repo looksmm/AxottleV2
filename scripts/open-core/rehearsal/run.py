@@ -231,7 +231,8 @@ def request(path, body=None, headers=None, status=200, *, page=False, timeout=5)
                      None if body is None else json.dumps(body),
                      {"Content-Type": "application/json", **(headers or {})})
         response = conn.getresponse()
-        require(response.status == status, f"{path} returned {response.status}, expected {status}")
+        allowed = status if isinstance(status, tuple) else (status,)
+        require(response.status in allowed, f"{path} returned {response.status}, expected {status}")
         data = response.read()
         content_type = response.getheader("Content-Type", "").split(";")[0]
         if page:
@@ -285,6 +286,34 @@ def smoke(root, owner, *, first=False):
     return headers
 
 
+CABINET_PATH = "/franchise-store/account"
+CABINET_HEADERS = {"X-Subscription-Host": "north.test",
+                   "X-Subscription-Squad": "00000000-0000-4000-8000-000000000007",
+                   "Origin": "https://north.test"}
+OLD_TOKEN = "a" * 64
+
+
+def cabinet_poll(token, status):
+    headers = {**CABINET_HEADERS, "Cookie": "__Host-axottle-owner=" + token}
+    result, _ = request(CABINET_PATH, {"Action": "poll"}, headers, status)
+    if status == 200:
+        require(isinstance(result, list) and any(b["ID"] == "north-promo" for b in result),
+                "expected the test buyer's invoice history")
+
+
+def check_access(db, *, session=None, old_links=False, dialogs=False):
+    require(sql(db, "SELECT count(*) FROM franchise_access WHERE remote_id=7 AND slot='main' AND expires>now()") == "1",
+            "durable subscription lost")
+    expected = hashlib.sha256(session.encode()).hexdigest() if session else ""
+    require(sql(db, "SELECT digest FROM franchise_sessions") == expected, "unexpected cabinet sessions")
+    for table in ("franchise_login", "franchise_store_sessions", "franchise_gifts", "franchise_key_confirmations"):
+        require(sql(db, f"SELECT count(*) FROM {table}") == ("1" if old_links else "0"),
+                "unexpected temporary authorization")
+    if dialogs:
+        require(sql(db, "SELECT count(*) FROM franchise_partner_dialogs") == ("1" if old_links else "0"),
+                "unexpected pending confirmation")
+
+
 def panel_archive(cluster, db, headers, owner, initial):
     """Test the encrypted copy made through the same endpoints used by Web."""
     route = "/api/v1/workspace/archives"
@@ -293,6 +322,17 @@ def panel_archive(cluster, db, headers, owner, initial):
     require(info["can_create"] and not info["can_restore"] and info["restore_issue"] == "createdb",
             "incorrect archive capabilities for the restricted role")
     auth = {"password": owner["password"]}
+    # Only the upgraded ledger copy gets a local storefront. It has neither
+    # a bot credential nor a reachable external service.
+    sql(db, """UPDATE franchise_services SET running=true, published=1,
+                 live=draft||'{"Domain":"north.test","External":"00000000-0000-4000-8000-000000000007",
+                               "Cabinet":{"Enabled":true}}'::jsonb WHERE id='north';
+               INSERT INTO franchise_claims(resource,service)
+                 VALUES ('host:north.test','north'),('external:00000000-0000-4000-8000-000000000007','north');
+               INSERT INTO franchise_partner_dialogs(service,chat,epoch,draft,expires)
+               VALUES ('north',9000000000000001,1,'{}',now()+interval '10 minutes')""")
+    check_access(db, session=OLD_TOKEN, old_links=True, dialogs=True)
+    cabinet_poll(OLD_TOKEN, 200)
     created, _ = request(route, auth, headers, 201, timeout=90)
     archive = created["id"]
     require(re.fullmatch("[0-9a-f]{32}", archive), "invalid archive ID")
@@ -316,11 +356,48 @@ def panel_archive(cluster, db, headers, owner, initial):
     require(not info["can_restore"] and any(
         row["id"] == archive and row["restored_db"] == name and row["size_bytes"] > 0
         for row in info["archives"]), "panel restore not confirmed")
-    print("Encrypted panel archive restored separately. Balances match, sessions cleared", flush=True)
+    print("Encrypted panel archive restored separately. Balances match, admin sessions cleared", flush=True)
+    return copy
+
+
+def check_archive_startup(root, live, copy, candidate, owner, initial):
+    """Prove the first start clears the copy only, and the second keeps new logins."""
+    app = root / "archive-core"
+    shutil.copytree(live, app)
+    # Force one failed initialization after DELETE FROM franchise_sessions.
+    # Its transaction must roll back and the store must stay closed.
+    sql(copy, """CREATE FUNCTION block_reset() RETURNS trigger LANGUAGE plpgsql
+                 AS $$ BEGIN RAISE EXCEPTION 'fixture'; END $$;
+                 CREATE TRIGGER block_reset BEFORE DELETE ON franchise_login
+                 FOR EACH ROW EXECUTE FUNCTION block_reset()""")
+
+    def unblock():
+        cabinet_poll(OLD_TOKEN, 503)
+        check_access(copy, session=OLD_TOKEN, old_links=True, dialogs=True)
+        sql(copy, "DROP TRIGGER block_reset ON franchise_login; DROP FUNCTION block_reset()")
+
+    with serve(app, copy, candidate, on_blocked=unblock):
+        check_access(copy, dialogs=True)
+        cabinet_poll(OLD_TOKEN, 401)
+        request(CABINET_PATH, {"Action": "login", "Code": "A" * 20}, CABINET_HEADERS, 401)
+        check_ledger(smoke(app, owner), initial, overview=True)
+        code = secrets.token_hex(10).upper()
+        hashed = hashlib.sha256(code.encode()).hexdigest()
+        sql(copy, f"""INSERT INTO franchise_login(service,chat,digest,epoch,expires)
+                      VALUES ('north',9000000000000101,'{hashed}',1,now()+interval '5 minutes')""")
+        _, cookie = request(CABINET_PATH, {"Action": "login", "Code": code}, CABINET_HEADERS)
+        fresh = SimpleCookie(cookie)["__Host-axottle-owner"].value
+        cabinet_poll(fresh, 200)
+    with serve(app, copy, candidate):
+        check_access(copy, session=fresh, dialogs=True)
+        cabinet_poll(fresh, 200)
+        cabinet_poll(OLD_TOKEN, 401)
+        require(balances(copy) == initial, "restarting the copy changed partner balances")
+    print("Recovered cabinet logins cleared once. Subscription and new login survived restart.", flush=True)
 
 
 @contextmanager
-def serve(root, db, expected):
+def serve(root, db, expected, *, on_blocked=None):
     binary = root / "axottle"
     require(digest(binary) == expected, "wrong Core binary")
     config = dict(line.split("=", 1) for line in (root / "core.env").read_text().splitlines())
@@ -335,6 +412,18 @@ def serve(root, db, expected):
             while True:
                 require(proc.poll() is None, "Core exited before becoming ready")
                 try:
+                    if on_blocked:
+                        info, _ = request("/health", status=503)
+                        require(info["status"] == "franchises_unavailable", "incorrect startup failure")
+                        on_blocked()
+                        on_blocked = None
+                        while True:
+                            require(time.monotonic() < deadline, "franchise initialization did not recover")
+                            info, _ = request("/health", status=(200, 503))
+                            if info["status"] == "ok":
+                                break
+                            require(info["status"] == "franchises_unavailable", "unexpected health failure")
+                            time.sleep(0.1)
                     health()
                     break
                 except ConnectionRefusedError:
@@ -380,12 +469,64 @@ def restore(root, cluster, expected):
     db = cluster.create()
     command("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
             "--dbname", db["PGDATABASE"], backup / "db.dump", env=db)
-    # Do not revive logins from the earlier snapshot.
-    sql(db, "DELETE FROM sessions")
+    # This is the pre-upgrade binary and an external dump, not a workspace
+    # restore. Invalidate logins before any service opens the recovered DB.
+    sql(db, """BEGIN;
+        DELETE FROM sessions;
+        UPDATE core_mcp_access SET revoked_at=now() WHERE revoked_at IS NULL;
+        UPDATE agent_enrollment_tokens SET revoked_at=now() WHERE used_at IS NULL AND revoked_at IS NULL;
+        DELETE FROM core_telegram_binding;
+        DELETE FROM franchise_sessions;
+        DELETE FROM franchise_login;
+        DELETE FROM franchise_store_sessions;
+        DELETE FROM franchise_gifts;
+        DELETE FROM franchise_key_confirmations;
+        COMMIT;""")
+    check_access(db)
     recovered = root / "restored"
     shutil.copytree(backup / "files", recovered)
     require(inventory(recovered) == inventory(backup / "files"), "restored file mismatch")
     return recovered, db
+
+
+@contextmanager
+def detached_backup(root, expected):
+    """Make only a verified copy available during a cold restore on the same VM."""
+    require(root.is_dir() and not root.is_symlink() and root.stat().st_mode & 0o777 == 0o700,
+            "expected a private rehearsal directory")
+    source = root / "backup"
+    require(inventory(source) == expected, "source backup changed before transfer")
+    with tempfile.TemporaryDirectory(prefix="axottle-cold-", dir="/tmp") as work:
+        target = Path(work)
+        shutil.copytree(source, target / "backup", symlinks=True)
+        require(inventory(target / "backup") == expected, "backup transfer incomplete")
+        # main() requires an unprivileged user. No source database, original
+        # executable, data directory or release bundle is needed below.
+        root.chmod(0)
+        try:
+            require(not os.access(root, os.X_OK), "original files remain accessible")
+            yield target
+        finally:
+            root.chmod(0o700)
+
+
+def cold_restore(root, expected, baseline, owner, session, initial, label):
+    with detached_backup(root, expected) as target:
+        cluster = Cluster(target)
+        try:
+            cluster.start()
+            command("createuser", "--no-superuser", "--no-createdb", "--no-createrole", ROLE, env=cluster.env)
+            app, db = restore(target, cluster, expected)
+            with serve(app, db, baseline):
+                request("/api/v1/auth/me", headers=session, status=401)
+                check_name(label)
+                check_ledger(smoke(app, owner), initial)
+                require(balances(db) == initial, "cold restore lost transactions")
+                check_access(db)
+            require(inventory(target / "backup") == expected, "cold restore modified its backup")
+        finally:
+            cluster.stop()
+    print("Cold restore passed in a fresh PostgreSQL cluster with source directory inaccessible.", flush=True)
 
 
 def compare_distribution(root, cluster, db, restored_db, cutoff):
@@ -395,7 +536,7 @@ def compare_distribution(root, cluster, db, restored_db, cutoff):
     require(result == "Partner balances match.", "partner recovery was not confirmed")
 
     # Keep both the upgraded and the recovered databases intact. Only a
-    # separate throwaway copy of the synthetic dump gets incorrect payouts.
+    # separate throwaway copy of the synthetic dump gets incorrect records.
     changed = cluster.create()
     command("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
             "--dbname", changed["PGDATABASE"], root / "backup/db.dump", env=changed)
@@ -409,23 +550,46 @@ def compare_distribution(root, cluster, db, restored_db, cutoff):
                       created_at=b.created_at,resolved_at=b.resolved_at FROM franchise_payouts b
                       WHERE a.id IN ('north-RUB-paid','north-RUB-reserved')
                       AND b.id IN ('north-RUB-paid','north-RUB-reserved') AND a.id<>b.id""",
+        "reversal_amounts": """UPDATE franchise_reversals SET amount=9001-amount
+                               WHERE order_id='south-partial' AND reference IN ('first','second')""",
+        "merged_reversals": (
+            """WITH lost AS (
+                   DELETE FROM franchise_reversals WHERE order_id='south-partial' AND reference='second'
+                   RETURNING order_id, amount
+               )
+               UPDATE franchise_reversals r SET amount=r.amount+lost.amount FROM lost
+               WHERE r.order_id=lost.order_id AND r.reference='first'""",
+            """WITH restored AS (
+                   UPDATE franchise_reversals SET amount=4000
+                   WHERE order_id='south-partial' AND reference='first' AND amount=9001
+                   RETURNING order_id,actor,created_at
+               )
+               INSERT INTO franchise_reversals (order_id,reference,amount,actor,created_at)
+               SELECT order_id,'second',5001,actor,created_at+interval '24 hours' FROM restored""",
+        ),
     }
-    for kind, swap in swaps.items():
+    for kind, change in swaps.items():
+        swap, undo = change if isinstance(change, tuple) else (change, change)
         sql(changed, swap)
         snapshot_totals(changed, root, kind, cutoff)
         if kind != "recipients":
             require(balances(changed) == balances(restored_db), "swap affected a partner total")
+        if kind in ("reversal_amounts", "merged_reversals"):
+            expected = "2|9001" if kind == "reversal_amounts" else "1|9001"
+            require(sql(changed, """SELECT count(*),sum(amount) FROM franchise_reversals
+                                    WHERE order_id='south-partial'""") == expected,
+                    "unexpected reversal count or order total")
         try:
             command(*args, changed["PGDATABASE"], str(cutoff))
         except subprocess.CalledProcessError as error:
             require(error.returncode == 1 and (error.stdout or "").strip() == "Partner balances differ."
                     and not (error.stderr or "").strip(), "failed to compare partner data")
         else:
-            raise RuntimeError(f"undetected swap of {kind}")
-        sql(changed, swap)
+            raise RuntimeError(f"undetected change to {kind}")
+        sql(changed, undo)
         require(command(*args, changed["PGDATABASE"], str(cutoff)) == "Partner balances match.",
-                f"could not reverse swap of {kind}")
-        print(f"Detected swap of {kind} at unchanged totals. Reversal verified.", flush=True)
+                f"could not undo change to {kind}")
+        print(f"Detected change to {kind} at unchanged totals. Restoration verified.", flush=True)
 
 
 def rehearse(args, root, cluster):
@@ -487,7 +651,7 @@ def rehearse(args, root, cluster):
                 "existing promotions were not preserved")
         require(balances(db) == initial and digest(key) == original_key, "upgrade changed state")
         snapshot_totals(db, root, "after", cutoff)
-        panel_archive(cluster, db, headers, owner, initial)
+        archive_db = panel_archive(cluster, db, headers, owner, initial)
         print("Updated Core healthy. Login and partner balances verified", flush=True)
         # Leave unmistakable evidence that a restart against the live DB would not be a rollback.
         changed_label = change_name(db)
@@ -501,6 +665,8 @@ def rehearse(args, root, cluster):
     print("Simulated database outage returned 503. Starting isolated recovery", flush=True)
 
     cluster.start()
+    check_archive_startup(root, live, archive_db, candidate, owner, initial)
+    check_access(db, session=OLD_TOKEN, old_links=True, dialogs=True)
     restored, restored_db = restore(root, cluster, backup)
     require(db["PGDATABASE"] != restored_db["PGDATABASE"], "restore reused the failed database")
     with serve(restored, restored_db, baseline):
@@ -518,12 +684,15 @@ def rehearse(args, root, cluster):
     require(sql(db, "SELECT value_json #>> '{}' FROM system_settings WHERE key='panel.name'") == changed_label,
             "previous database was overwritten")
     compare_distribution(root, cluster, db, restored_db, cutoff)
+    current_schema = partner_schema(db)
+    cluster.stop()
+    cold_restore(root, backup, baseline, owner, old_session, initial, label)
     require(inventory(root / "backup") == backup, "original backup was modified")
     print(json.dumps({"result": "passed", "arch": ARCH, "before": args.before_commit,
                       "after": args.after_commit, "installed_sequence": args.installed_sequence,
                       "candidate_sequence": args.sequence, "schema_before": versions,
                       "schema_after": upgraded, "partner_schema_before": previous_partner_schema,
-                      "partner_schema_after": partner_schema(db), "balances": initial}, sort_keys=True))
+                      "partner_schema_after": current_schema, "balances": initial}, sort_keys=True))
 
 
 def main():

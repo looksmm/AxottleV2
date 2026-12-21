@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/auth"
@@ -74,6 +75,7 @@ func (o *Operator) CanAccessProject(projectID string) bool {
 type APIPlane struct {
 	franchiseReplies chan string
 	franchiseBilling chan struct{}
+	franchiseOffline atomic.Bool
 	Workspace        coredata.WorkspaceRuntime
 	PointJSON        *pointjson.Service
 	Commands         FlowCommands

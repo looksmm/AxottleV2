@@ -18,24 +18,58 @@ import (
 func (a *APIPlane) franchises() franchise.Service {
 	return franchise.Service{Replies: a.franchiseReplies, Billing: a.franchiseBilling, DB: a.db, Vault: a.Secrets, Resolve: a.resolveRemnawaveConn}
 }
-func (a *APIPlane) FranchiseStore(w http.ResponseWriter, r *http.Request) { a.franchises().Store(w, r) }
+func (a *APIPlane) FranchisesUnavailable() bool {
+	return a.franchiseOffline.Load()
+}
+
+func (a *APIPlane) FranchiseStore(w http.ResponseWriter, r *http.Request) {
+	if a.FranchisesUnavailable() {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "franchises_unavailable"})
+		return
+	}
+	a.franchises().Store(w, r)
+}
+
 func (a *APIPlane) StartFranchises(ctx context.Context) {
 	s := a.franchises()
 	if s.Vault == nil {
 		return
 	}
-	init, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	if s.Init(init) != nil {
-		log.Print("franchises: schema unavailable")
-		return
-	}
-	go s.Run(ctx)
-	go func() {
-		if err := s.EnsureOrderIndexes(ctx); err != nil && ctx.Err() == nil {
-			log.Print("franchises: check optional order indexes")
+	// Do not accept credentials from a restored snapshot until the schema
+	// transaction commits. A transient lock must not require restarting Core.
+	a.franchiseOffline.Store(true)
+	start := func() bool {
+		init, cancel := context.WithTimeout(ctx, 6*time.Second)
+		defer cancel()
+		if s.Init(init) != nil || ctx.Err() != nil {
+			return false
 		}
-	}()
+		go s.Run(ctx)
+		go func() {
+			if err := s.EnsureOrderIndexes(ctx); err != nil && ctx.Err() == nil {
+				log.Print("franchises: check optional order indexes")
+			}
+		}()
+		a.franchiseOffline.Store(false)
+		return true
+	}
+	if !start() && ctx.Err() == nil {
+		log.Print("franchises: schema unavailable, retrying")
+		go func() {
+			for delay := 2 * time.Second; ; delay = min(delay*2, time.Minute) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(delay):
+					if start() {
+						log.Print("franchises: initialization recovered")
+						return
+					}
+				}
+			}
+		}()
+	}
 }
 func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path string) {
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -51,6 +85,10 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 	}
 	s := a.franchises()
 	ctx := r.Context()
+	if a.FranchisesUnavailable() {
+		fail(503, "Франшизы ещё не запущены. Повторите запрос позже.")
+		return
+	}
 	if s.Vault == nil {
 		fail(503, "Хранилище секретов недоступно.")
 		return
@@ -274,7 +312,7 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 func (a *APIPlane) HandleFranchiseAgent(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	deny := func() { writeJSON(w, 403, map[string]string{"error": "forbidden"}) }
-	if a.agents == nil || a.Secrets == nil || r.Method != "POST" {
+	if a.FranchisesUnavailable() || a.agents == nil || a.Secrets == nil || r.Method != "POST" {
 		deny()
 		return
 	}

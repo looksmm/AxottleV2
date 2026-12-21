@@ -60,6 +60,15 @@ func paidJourneyService(t *testing.T) Service {
 }
 
 func TestPaidTelegramOrderRecovery(t *testing.T) {
+	paidTelegramOrder(t, false)
+}
+
+func TestPaidTelegramOrderReversal(t *testing.T) {
+	paidTelegramOrder(t, true)
+}
+
+func paidTelegramOrder(t *testing.T, reverse bool) {
+	t.Helper()
 	s := paidJourneyService(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
@@ -123,6 +132,7 @@ func TestPaidTelegramOrderRecovery(t *testing.T) {
 	}
 	send := func(chat int64, text string) botpoll.Request {
 		t.Helper()
+		before := sent
 		seq++
 		from := obj{"id": chat}
 		room := obj{"id": chat, "type": "private"}
@@ -136,7 +146,7 @@ func TestPaidTelegramOrderRecovery(t *testing.T) {
 		for range 2 {
 			must(s.Event(ctx, pid, "n", "lease", req))
 		}
-		if sent != seq || last.Chat != chat {
+		if sent != before+1 || last.Chat != chat {
 			t.Fatal("missing, duplicate or misdirected Telegram reply", seq, sent)
 		}
 		return req
@@ -168,6 +178,8 @@ func TestPaidTelegramOrderRecovery(t *testing.T) {
 	// A temporary outage during status lookup must leave the single bill open.
 	var orderID string
 	var creates, checks int
+	started, release := make(chan struct{}), make(chan struct{})
+	type slowCheck struct{}
 	billingHTTP = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Body != nil {
 			defer r.Body.Close()
@@ -181,11 +193,25 @@ func TestPaidTelegramOrderRecovery(t *testing.T) {
 			}
 			return response(`{"success":true,"bill_id":"bill1","link_page_url":"https://pay.invalid/bill1"}`)
 		case "GET /api/v1/bill/status":
+			if r.URL.Query().Get("id") != "bill1" {
+				t.Error("unexpected bill identifier")
+				return nil, errProvider
+			}
+			success := fmt.Sprintf(`{"success":true,"type":"NORMAL","id":"bill1","order_id":"%s","status":"SUCCESS","amount":"900.00","currency_in":"RUB"}`, orderID)
+			if r.Context().Value(slowCheck{}) != nil {
+				close(started)
+				select {
+				case <-release:
+					return response(success)
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				}
+			}
 			checks++
-			if r.URL.Query().Get("id") != "bill1" || checks > 2 {
+			if checks > 2 {
 				t.Fatal("unexpected reconciliation")
 			}
-			res, err := response(fmt.Sprintf(`{"success":true,"type":"NORMAL","id":"bill1","order_id":"%s","status":"SUCCESS","amount":"900.00","currency_in":"RUB"}`, orderID))
+			res, err := response(success)
 			if checks == 1 {
 				res.StatusCode = http.StatusServiceUnavailable
 			}
@@ -225,6 +251,27 @@ func TestPaidTelegramOrderRecovery(t *testing.T) {
 	work(s.pollAmount, true)
 	check(`SELECT status='invoiced' AND paid IS NULL AND charge IS NULL AND attempt=1 AND retry>checked_at FROM franchise_orders WHERE id=$1`, orderID)
 	work(s.next, false)
+	// Cardlink is polled. Simulate a stalled reader whose lease expires while
+	// a second worker confirms the same payment and delivers the subscription.
+	done := make(chan error, 1)
+	if reverse {
+		retry()
+		go func() {
+			ok, err := s.pollAmount(context.WithValue(ctx, slowCheck{}, true))
+			if !ok && err == nil {
+				err = fmt.Errorf("delayed poll did not claim the invoice")
+			}
+			done <- err
+		}()
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatal("delayed poll stopped before provider request", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		exec("UPDATE franchise_orders SET poll_until=now() WHERE id=$1", orderID)
+	}
 	retry()
 	work(s.pollAmount, true)
 	work(s.pollAmount, false)
@@ -336,11 +383,110 @@ func TestPaidTelegramOrderRecovery(t *testing.T) {
 		ledger[0].Next == nil || !ledger[0].Next.Equal(paid.Add(7*24*time.Hour)) {
 		t.Fatal("wrong credit or hold after delayed fulfilment", ledger)
 	}
+	if reverse {
+		close(release)
+		must(<-done)
+		work(worker.pollAmount, false)
+		work(worker.next, false)
+		check(`SELECT status='delivered' AND charge='cardlink:bill1' AND paid=$2 AND target=$3 AND notice IS NOT NULL
+ FROM franchise_orders WHERE id=$1`, orderID, paid, remoteUser.ExpireAt)
+		send(partner, "fp:funds")
+		if strings.Contains(string(Encode(last.Rows)), "fp:withdraw:RUB") || !strings.Contains(last.Text, "Ожидает · 400,00 ₽") {
+			t.Fatal("partner can withdraw before release or duplicate payment changed earnings")
+		}
+	}
 	// Advance only the payment timestamp. Delivery is still recent.
 	exec("UPDATE franchise_orders SET paid=now()-interval '168 hours' WHERE id=$1", orderID)
 	ledger, err = balances(ctx, s.DB, id, 0)
 	must(err)
 	if len(ledger) != 1 || ledger[0] != (Balance{Beneficiary: "123", Currency: "RUB", Earned: 40000, Available: 40000}) {
 		t.Fatal("partner credit did not mature exactly once from payment", ledger)
+	}
+	if reverse {
+		verifyReversals(t, ctx, s, pid, id, orderID, func(action string) reply {
+			send(partner, action)
+			return last
+		}, button)
+		work(worker.pollAmount, false)
+		work(worker.next, false)
+		if creates != 1 || writes != 1 || sent != seq+1 {
+			t.Fatal("duplicate invoice, access or message after return")
+		}
+	}
+}
+
+func verifyReversals(t *testing.T, ctx context.Context, s Service, pid, id, orderID string, send func(string) reply, button func(string, string) string) {
+	t.Helper()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	withdraw := func(want string) string {
+		t.Helper()
+		send("fp:funds")
+		send(button("callback_data", "fp:withdraw:RUB"))
+		last := send("@fixture_partner")
+		if !strings.Contains(last.Text, "Сумма · "+want) {
+			t.Fatal("incorrect withdrawal preview", want)
+		}
+		return button("callback_data", "fp:ok:")
+	}
+	change := func(action, payment, reference string, amount int64) error {
+		return s.BusinessChange(ctx, pid, "fixture", action, BusinessInput{
+			ID: id, Project: pid, Revision: 2, Payment: payment, Reference: reference, Amount: amount,
+		})
+	}
+	assertBalance := func(net, earned, reserved, paid int64) Summary {
+		t.Helper()
+		got, err := s.Summary(ctx, pid, id)
+		must(err)
+		want := Balance{Beneficiary: "123", Currency: "RUB", Earned: earned, Reserved: reserved, Paid: paid, Available: earned - reserved - paid}
+		if got.RUB != net || len(got.Balances) != 1 || got.Balances[0] != want {
+			t.Fatalf("net %d, balances %+v, want %d and %+v", got.RUB, got.Balances, net, want)
+		}
+		return got
+	}
+	// Reverse one quarter of the payment after the partner saw the full sum.
+	// The original 400 ₽ share falls proportionally to 300 ₽.
+	stale := withdraw("400,00 ₽")
+	must(change("reverse", orderID, "part", 22500))
+	if change("reverse", orderID, "part", 22500) == nil || change("reverse", orderID, "too-much", 67501) == nil {
+		t.Fatal("accepted replay or excessive reversal")
+	}
+	send(stale)
+	if got := assertBalance(67500, 30000, 0, 0); len(got.Payouts) != 0 {
+		t.Fatal("stale confirmation reserved a payout")
+	}
+	valid := withdraw("300,00 ₽")
+	send(valid)
+	send(valid)
+	got := assertBalance(67500, 30000, 30000, 0)
+	if got.Pending != 1 || len(got.Payouts) != 1 || got.Payouts[0].Amount != 30000 || got.Payouts[0].Contact != "@fixture_partner" {
+		t.Fatal("duplicate or misdirected partner request")
+	}
+	request := got.Payouts[0].ID
+	must(change("settle", request, "", 0))
+	if change("settle", request, "", 0) != ErrConflict {
+		t.Fatal("payout settled twice")
+	}
+	assertBalance(67500, 30000, 0, 30000)
+	// A full return after manual settlement is partner debt. The payment
+	// cannot be credited again or turn into another withdrawal.
+	must(change("reverse", orderID, "rest", 67500))
+	send("fp:withdraw:RUB")
+	send(valid)
+	if got := assertBalance(0, 0, 0, 30000); len(got.Payouts) != 1 || got.Pending != 0 || got.Payouts[0].State != "paid" {
+		t.Fatal("replayed withdrawal after return changed the settled payout")
+	}
+	last := send("fp:funds")
+	if strings.Contains(string(Encode(last.Rows)), "fp:withdraw:RUB") || !strings.Contains(last.Text, "Долг · 300,00 ₽") {
+		t.Fatal("wrong partner debt or withdrawal offered after full return")
+	}
+	report, err := s.Report(ctx, pid, id)
+	must(err)
+	if len(report.Orders) != 1 || report.Orders[0].Returned != 90000 || report.Orders[0].Amount != 90000 {
+		t.Fatal("wrong total returned in payment history")
 	}
 }

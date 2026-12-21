@@ -1,7 +1,7 @@
 """Compare two local snapshots or two isolated copies. Never display rows or paths."""
 
 from contextlib import contextmanager
-from itertools import zip_longest
+from itertools import groupby, zip_longest
 import json
 import os
 from pathlib import Path
@@ -97,17 +97,22 @@ def local_query():
     sql = Path(__file__).with_name("ledger_totals.sql").read_text(encoding="utf-8")
     prefix, marker, _ = sql.partition("-- End of shared calculation.")
     require(marker and ";" not in prefix and "\\" not in prefix)
-    # Start with SELECT so psql streams the result with FETCH_COUNT.
+    # Start with SELECT so psql streams the result with FETCH_COUNT. Split
+    # reversals into bounded rows only here, after the shared order arithmetic.
+    # Never export a reference, actor or the per-order fingerprints.
     return ("SELECT row_to_json(entry) FROM (\n" + prefix + """
     SELECT service, beneficiary, currency, entry_id, state, valid,
            sale::int AS orders, (NOT sale)::int AS payouts, charged, discount, returned,
            earned, waiting, reserved, paid, cancelled, charged - returned - earned AS platform,
-           earned - waiting - reserved - paid AS available
+           earned - waiting - reserved - paid AS available, reversal_count,
+           encode(sha256(convert_to(nullif(r.reference, ''), 'UTF8')), 'hex') AS reversal_key,
+           r.amount AS reversal_amount
     FROM movements
+    LEFT JOIN public.franchise_reversals r ON sale AND r.order_id = entry_id
     WHERE current_database() = :'expected_db' AND current_user = 'panel'
       AND inet_server_addr() IS NULL AND current_setting('transaction_read_only') = 'on'
 ) AS entry
-ORDER BY service COLLATE "C", beneficiary, currency COLLATE "C", orders, entry_id COLLATE "C";
+ORDER BY service COLLATE "C", beneficiary, currency COLLATE "C", orders, entry_id COLLATE "C", reversal_key COLLATE "C";
 """).encode()
 
 
@@ -144,8 +149,7 @@ def local_reader(directory, database, cutoff, query):
                 process.kill()
 
 
-def partner_rows(stream):
-    previous = None
+def movement_rows(stream):
     while raw := stream.readline(LIMIT + 1):
         require(raw.endswith(b"\n"))
         row = decode(raw)
@@ -154,19 +158,47 @@ def partner_rows(stream):
         require(type(service) is str and service and type(who) is int and 0 < who < 2**63)
         entry, state = row.pop("entry_id", None), row.pop("state", None)
         require(type(entry) is str and entry)
+        require({"reversal_count", "reversal_key", "reversal_amount"} <= row.keys())
+        count = row.pop("reversal_count")
+        token, amount = row.pop("reversal_key"), row.pop("reversal_amount")
+        require(type(count) is int and 0 <= count < 2**63)
         validate_row(row)
         require(row["orders"] + row["payouts"] == 1)
         if row["orders"]:
             require(state in ("delivered", "refunded", "refund_check"))
             require(row["waiting"] in (0, row["earned"]))
         else:
-            require(state in ("reserved", "paid", "cancelled") and
+            require(count == 0 and state in ("reserved", "paid", "cancelled") and
                     row[state] == row["reserved"] + row["paid"] + row["cancelled"])
         # A sale and a payout can share the same ID. Compare state as data.
         key = service.encode("utf-8"), who, row["currency"], row["orders"], entry.encode("utf-8")
+        yield key, state, row, count, token, amount
+
+
+def partner_rows(stream):
+    previous = None
+    for key, entries in groupby(movement_rows(stream), lambda item: item[0]):
         require(previous is None or previous < key)
         previous = key
-        yield key, state, row
+        last, total = "", 0
+        for n, (_, state, row, count, token, amount) in enumerate(entries, start=1):
+            if n == 1:
+                original = state, row, count
+            else:
+                require(original == (state, row, count))
+            if count:
+                require(n <= count and type(token) is str and re.fullmatch("[0-9a-f]{64}", token)
+                        and token > last and type(amount) is int and 0 < amount < 2**63)
+                last, total = token, total + amount
+            else:
+                require(n == 1 and token is None and amount is None)
+            yield key, state, row, token, amount
+        require(n == max(1, count))
+        # A refunded Stars order can be reversed by status alone.
+        if state == "refunded":
+            require(total <= row["returned"] == row["charged"])
+        else:
+            require(total == row["returned"])
     require(previous is not None)
 
 

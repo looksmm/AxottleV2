@@ -174,3 +174,29 @@ CREATE TABLE IF NOT EXISTS franchise_partner_dialogs (
  draft jsonb NOT NULL, expires timestamptz NOT NULL,
  FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
 );
+
+-- Workspace restores go to axottle_restore_<24 hex>. Never revive a login,
+-- a link or an unfinished partner confirmation from the time of the dump.
+-- Init runs before the workers start, under the schema transaction lock.
+-- Include the destination in the marker because archives can be nested.
+DO $restore$
+BEGIN
+ IF current_database() ~ '^axottle_restore_[a-f0-9]{24}$' THEN
+   CREATE TABLE IF NOT EXISTS franchise_restore_resets (
+     database_name name NOT NULL, database_oid oid NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY(database_name, database_oid)
+   );
+   INSERT INTO franchise_restore_resets(database_name, database_oid)
+   SELECT datname, oid FROM pg_database WHERE datname=current_database()
+   ON CONFLICT DO NOTHING;
+   IF FOUND THEN
+     DELETE FROM franchise_sessions;
+     DELETE FROM franchise_login;
+     DELETE FROM franchise_store_sessions;
+     DELETE FROM franchise_gifts;
+     DELETE FROM franchise_key_confirmations;
+     DELETE FROM franchise_partner_dialogs;
+   END IF;
+ END IF;
+END
+$restore$;

@@ -434,6 +434,9 @@ func (s *Server) serveRequest(w http.ResponseWriter, r, request *http.Request) {
 				code, status = http.StatusServiceUnavailable, "engine_unavailable"
 			}
 		}
+		if code == http.StatusOK && s.apiPlane != nil && s.apiPlane.FranchisesUnavailable() {
+			code, status = http.StatusServiceUnavailable, "franchises_unavailable"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(code)

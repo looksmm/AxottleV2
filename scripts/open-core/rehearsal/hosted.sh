@@ -160,6 +160,7 @@ grep -q 'expected a newer release sequence' "$lab/replay.log"
 [[ $("${clone_sql[@]}" 'SELECT value FROM release_probe') = 43 ]]
 check_install amd64
 echo 'Persistent release confirmed. Database copies independent, repeated update rejected.'
+bash scripts/open-core/rehearsal/proxy.sh
 sudo systemctl stop axottlev2-guard.timer axottle-ssh.timer axottlev2.service
 sudo -u postgres "$pg/pg_ctl" -D "$socket/db" -m fast -w stop
 echo 'Linux AMD64 clean installation, repeated setup and service restart passed'

@@ -138,6 +138,25 @@ class RehearsalChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "backup files differ"):
                 self.snapshot()
 
+    def test_partial_transfer_cannot_authorize_cold_restore(self):
+        snapshot = self.snapshot()
+        with patch.object(lab.shutil, "copytree", side_effect=lambda src, dst, **kw: dst.mkdir()):
+            with self.assertRaisesRegex(RuntimeError, "transfer incomplete"):
+                with lab.detached_backup(self.root, snapshot):
+                    self.fail("cold restore started from incomplete backup")
+        self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
+
+    def test_original_directory_available_after_cold_restore_error(self):
+        snapshot = self.snapshot()
+        with patch.object(lab.os, "access", return_value=False), self.assertRaisesRegex(RuntimeError, "restore failed"):
+            with lab.detached_backup(self.root, snapshot) as other:
+                self.assertEqual(self.root.stat().st_mode & 0o777, 0)
+                self.assertEqual(lab.inventory(other / "backup"), snapshot)
+                raise RuntimeError("restore failed")
+        self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(lab.inventory(self.root / "backup"), snapshot)
+        self.assertFalse(other.exists())
+
     @patch.object(lab, "snapshot_totals")
     @patch.object(lab, "sql")
     def test_comparison_crash_is_not_a_detected_mismatch(self, _sql, _totals):

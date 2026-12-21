@@ -3,7 +3,7 @@ name: Linux AMD64 rehearsal
 on:
   workflow_dispatch:
   push:
-    branches: [feature/production-readiness, feature/sustained-load, feature/checkout-recovery, feature/release-recovery]
+    branches: [feature/production-readiness, feature/sustained-load, feature/checkout-recovery, feature/release-recovery, feature/staging-checks]
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 25
     env:
       BASELINE: a729fc485f3dc025c213dc855150af4c3028667c
-      PREVIOUS: b590f53b822e80f5bf5ce00889c08aa10177592a
+      PREVIOUS: 0ed06b1da57255304875d3bd5cb17fa9acab9a20
       GOPRIVATE: github.com/looksmm/*
       NEXT_TELEMETRY_DISABLED: '1'
       GOWORK: 'off'
@@ -69,6 +69,11 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -y --no-install-recommends install postgresql-16 postgresql-client-16 fail2ban python3-systemd
+          # Extract just the binary. No packaged nginx service should start on the host.
+          cd "$RUNNER_TEMP"
+          apt-get download nginx
+          dpkg-deb --extract nginx_*.deb nginx-fixture
+          test -x nginx-fixture/usr/sbin/nginx
       - name: Rehearse installation, upgrade and rollback
         working-directory: candidate
         run: bash scripts/open-core/rehearsal/hosted.sh

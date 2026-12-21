@@ -84,10 +84,11 @@ SELECT id, service, beneficiary, 5000, gross, discount, gross / 2 - discount, 7,
 FROM terms JOIN orders USING (id);
 
 -- Aggregate the two partial returns before rounding the partner share down.
+-- References are unique within each order. Reuse "first" in a different sale.
 INSERT INTO public.franchise_reversals (order_id, reference, amount, actor, created_at)
 VALUES ('south-partial', 'first', 4000, 'rehearsal-admin', now() - interval '9 days'),
        ('south-partial', 'second', 5001, 'rehearsal-admin', now() - interval '8 days'),
-       ('south-full', 'full', 100000, 'rehearsal-admin', now() - interval '8 days');
+       ('south-full', 'first', 100000, 'rehearsal-admin', now() - interval '8 days');
 
 -- Manual ledger entries need no Telegram contact or bot credentials.
 WITH payouts (service, currency, amount, state, days_ago) AS (
@@ -108,4 +109,19 @@ SELECT service || '-' || currency || '-' || state, service, (draft #>> '{Busines
        now() - days_ago * interval '24 hours',
        CASE WHEN state <> 'reserved' THEN now() - days_ago * interval '24 hours' + interval '1 hour' END
 FROM payouts JOIN public.franchise_services ON id = service;
+
+-- A durable subscription and the short-lived authorizations next to it.
+-- Only the former should still be usable on a recovered installation.
+INSERT INTO public.franchise_access(service, chat, slot, remote_id, expires)
+VALUES ('north', 9000000000000101, 'main', 7, now()+interval '30 days');
+INSERT INTO public.franchise_sessions(service, chat, digest, epoch)
+VALUES ('north', 9000000000000101, encode(sha256(convert_to(repeat('a',64),'UTF8')),'hex'), 1);
+INSERT INTO public.franchise_login(service, chat, digest, epoch, expires)
+VALUES ('north', 9000000000000101, encode(sha256(convert_to(repeat('A',20),'UTF8')),'hex'), 1, now()+interval '10 minutes');
+INSERT INTO public.franchise_store_sessions(service, chat, digest, epoch, expires)
+VALUES ('north', 9000000000000101, 'store', 1, now()+interval '10 minutes');
+INSERT INTO public.franchise_gifts(service, chat, digest, epoch, expires)
+VALUES ('north', 9000000000000101, 'gift', 1, now()+interval '24 hours');
+INSERT INTO public.franchise_key_confirmations(service, chat, slot, epoch, digest, key_hash, device_hash, expires)
+VALUES ('north', 9000000000000101, 'main', 1, 'confirm', 'key', 'device', now()+interval '5 minutes');
 COMMIT;

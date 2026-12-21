@@ -2,13 +2,14 @@
 -- -v hold_at=<Unix seconds>. Both copies must already contain the same ledger.
 -- The timestamp controls only the hold calculation, not historical reconstruction.
 WITH reversed_orders AS (
-    SELECT order_id, sum(amount) AS total
+    SELECT order_id, sum(amount) AS total, count(*) AS reversal_count
     FROM public.franchise_reversals
     GROUP BY order_id
 ), sales AS (
     SELECT s.service, s.beneficiary, o.currency, o.id AS entry_id, o.status AS state,
            o.amount::numeric AS charged, s.discount,
            CASE WHEN o.status = 'refunded' THEN o.amount ELSE coalesce(r.total, 0) END AS returned,
+           coalesce(r.reversal_count, 0) AS reversal_count,
            s.partner_funded, s.share, s.basis_points,
            o.status = 'refund_check' OR
              (CASE WHEN s.partner_funded THEN coalesce(o.paid, o.delivered) ELSE o.delivered END)
@@ -23,18 +24,19 @@ WITH reversed_orders AS (
       AND o.status IN ('delivered', 'refunded', 'refund_check')
 ), earnings AS (
     -- As in serviceBalances, prorate after summing returns, then truncate per sale.
-    SELECT service, beneficiary, currency, entry_id, state, charged, discount, returned, held, valid,
+    SELECT service, beneficiary, currency, entry_id, state, charged, discount, returned, reversal_count, held, valid,
            CASE WHEN partner_funded THEN div((charged - returned) * share, nullif(charged, 0))
                 ELSE div((charged - returned) * basis_points, 10000) END AS earned
     FROM sales
 ), movements AS (
-    SELECT service, beneficiary, currency, entry_id, state, valid, true AS sale, charged, discount, returned, earned,
+    SELECT service, beneficiary, currency, entry_id, state, valid, true AS sale,
+           charged, discount, returned, reversal_count, earned,
            CASE WHEN held THEN earned ELSE 0 END AS waiting,
            0::bigint AS reserved, 0::bigint AS paid, 0::bigint AS cancelled
     FROM earnings
     UNION ALL
     SELECT service, beneficiary, currency, id, state, amount > 0 AND state IN ('reserved', 'paid', 'cancelled'),
-           false, 0, 0, 0, 0, 0,
+           false, 0, 0, 0, 0, 0, 0,
            CASE WHEN state = 'reserved' THEN amount ELSE 0 END,
            CASE WHEN state = 'paid' THEN amount ELSE 0 END,
            CASE WHEN state = 'cancelled' THEN amount ELSE 0 END

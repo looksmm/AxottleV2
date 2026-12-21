@@ -166,7 +166,8 @@ class ComparePartners(unittest.TestCase):
         self.socket = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
         self.first = dict.fromkeys(check.COLUMNS, 0)
         self.first.update(valid=True, service="private-a", beneficiary=2**53, currency="RUB",
-                          entry_id="private-1", state="paid", payouts=1, paid=30000, available=-30000)
+                          entry_id="private-1", state="paid", payouts=1, paid=30000, available=-30000,
+                          reversal_count=0, reversal_key=None, reversal_amount=None)
         self.second = dict(self.first, beneficiary=2**53 + 1, entry_id="private-2", paid=30001, available=-30001)
         self.sale = dict(self.first, state="delivered", payouts=0, paid=0, orders=1, charged=90000,
                          discount=10000, platform=50000, earned=40000, available=40000)
@@ -217,6 +218,11 @@ class ComparePartners(unittest.TestCase):
             sql = child.stdin.write.call_args.args[0].decode()
             self.assertIn("FROM movements", sql)
             self.assertIn('orders, entry_id COLLATE "C"', sql)
+            self.assertIn('reversal_key COLLATE "C"', sql)
+            self.assertIn("ON sale AND r.order_id = entry_id", sql)
+            self.assertIn("sha256(convert_to(nullif(r.reference, ''), 'UTF8'))", sql)
+            self.assertEqual(sql.count("r.reference"), 1)
+            self.assertNotRegex(sql, r"(?i)\b(actor|contact|chat|promo_code|invoice_url|external_id)\b")
             self.assertNotIn("FROM totals", sql)
             self.assertIn("current_database() = :'expected_db'", sql)
             self.assertIn("inet_server_addr() IS NULL", sql)
@@ -258,6 +264,64 @@ class ComparePartners(unittest.TestCase):
         self.result(1, one, self.stream(dict(self.first, service="private-b")))
         self.result(1, self.stream(self.first, self.second), one)
         self.result(1, one, self.stream(self.first, self.second))
+
+    def reversals(self, *amounts, entry="private-1"):
+        order = dict(self.sale, entry_id=entry, returned=9001, platform=45000, earned=35999,
+                     available=35999, reversal_count=len(amounts))
+        return [dict(order, reversal_key=f"{i:064x}", reversal_amount=amount)
+                for i, amount in enumerate(amounts, 1)]
+
+    def test_partial_refund_swaps_loss_and_reference_changes_at_the_same_total(self):
+        first, second = self.reversals(4000, 5001)
+        original = self.stream(first, second)
+        self.result(0, original, original)
+        for rows in (self.reversals(5001, 4000), self.reversals(9001), self.reversals(4000, 5000, 1),
+                     [first, dict(second, reversal_key="a" * 64)]):
+            with self.subTest(count=len(rows)):
+                self.assertEqual(sum(r["reversal_amount"] for r in rows), first["returned"])
+                self.result(1, original, self.stream(*rows))
+                self.result(1, self.stream(*rows), original)
+
+    def test_order_scopes_the_return_identity_and_status_can_refund_stars(self):
+        first = self.reversals(4000, 5001)
+        second = self.reversals(5001, 4000, entry="private-2")
+        rows = self.stream(self.first, *first, *second)
+        self.result(0, rows, rows)
+        switched = self.stream(self.first, *self.reversals(5001, 4000),
+                               *self.reversals(4000, 5001, entry="private-2"))
+        self.result(1, rows, switched)
+        refunded = dict(self.sale, state="refunded", currency="XTR", returned=90000,
+                        earned=0, available=0, platform=0)
+        without = self.stream(refunded)
+        with_record = self.stream(dict(refunded, reversal_count=1, reversal_key="a" * 64, reversal_amount=90000))
+        self.result(0, without, without)
+        self.result(1, with_record, without)
+
+    def test_empty_invalid_or_incomplete_refund_groups_never_pass(self):
+        a, b = self.reversals(4000, 5001)
+        bad = [(a,), (b, a), (a, a), (a, dict(b, reversal_amount=5002)),
+               (a, dict(b, reversal_count=1)), (a, dict(b, discount=0)),
+               (dict(self.first, reversal_count=1, reversal_key="a" * 64, reversal_amount=1),),
+               (dict(self.sale, reversal_amount=1),), (dict(self.sale, reversal_key="a" * 64),)]
+        for key, value in (("reversal_count", True), ("reversal_count", -1), ("reversal_key", None),
+                           ("reversal_key", "private-reference"), ("reversal_amount", 0),
+                           ("reversal_amount", True), ("reversal_amount", 2**63)):
+            bad.append((dict(a, **{key: value}), b))
+        for records in bad:
+            broken = self.stream(*records)
+            self.result(2, broken, broken)
+            self.result(2, self.stream(self.sale), broken)
+
+    def test_large_refund_set_is_streamed_and_late_errors_override_mismatch(self):
+        rows = self.reversals(*([1] * 1000), 8001)
+        raw = self.stream(*rows)
+        source = BytesIO(raw)
+        stream = check.partner_rows(source)
+        next(stream)
+        self.assertLessEqual(source.tell(), check.LIMIT)
+        self.assertEqual(sum(1 for _ in stream), 1000)
+        self.result(0, raw, raw)
+        self.result(2, self.stream(*self.reversals(9001)), raw, exit_status=1)
 
     def test_bad_rows_or_process_failure_override_matches_and_mismatches(self):
         one = self.stream(self.first)
