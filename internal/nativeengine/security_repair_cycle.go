@@ -25,12 +25,14 @@ func advanceRepair(ctx context.Context, tx *sql.Tx, n *securityNode) (handled, q
 	}
 	// Refresh all bindings after waiting for the node. Mode changes and
 	// re-enrollment must not allow the old grant to be written back.
-	var locked string
-	err = tx.QueryRowContext(ctx, `SELECT n.id
+	err = tx.QueryRowContext(ctx, `SELECT `+nodeOnline+`,
+ coalesce(a.capabilities_json->'can_security_check'='true'::jsonb,false),
+ coalesce(n.node_type<>'bot_runner' AND a.capabilities_json->'can_recover_security_service'='true'::jsonb,false)
  FROM nodes n JOIN agents a ON a.node_id=n.id AND a.role='node'
  JOIN system_settings s ON s.key=$5 AND s.value_json->>'revision'=$6
  WHERE n.id=$1 AND n.project_id=$2 AND n.status='active' AND n.management_mode='axottle_managed'
- AND a.id=$3 AND a.enrolled_at=$4 FOR UPDATE OF n`, n.ID, p.Project, p.Agent, n.enrollment.Time, repairPrefix+n.ID, p.Revision).Scan(&locked)
+ AND a.id=$3 AND a.enrolled_at=$4 FOR UPDATE OF n`, n.ID, p.Project, p.Agent, n.enrollment.Time, repairPrefix+n.ID, p.Revision).
+		Scan(&n.Online, &n.capable, &n.repairCapable)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, nil
 	}
@@ -47,18 +49,18 @@ func advanceRepair(ctx context.Context, tx *sql.Tx, n *securityNode) (handled, q
 	if !authorized {
 		return block("revoked")
 	}
+	now = time.Now().UTC()
 	switch p.State {
 	case "verifying":
-		if n.checkID == p.Verify {
-			if unit == "healthy" && p.Reason == "" {
-				return false, false, saveRepair(ctx, tx, n.ID, p, "recovered", "")
-			}
-			if n.Check == "pending" && now.Sub(p.Changed) < securityTimeout {
-				return true, false, nil
-			}
+		waiting, healthy, err := verifyRepair(ctx, tx, n)
+		if err != nil || waiting {
+			return waiting, false, err
 		}
 		if p.Reason != "" {
 			return block(p.Reason)
+		}
+		if healthy {
+			return false, false, saveRepair(ctx, tx, n.ID, p, "recovered", "")
 		}
 		return block("unconfirmed")
 	case "queued":
@@ -81,7 +83,7 @@ func advanceRepair(ctx context.Context, tx *sql.Tx, n *securityNode) (handled, q
 			}
 			status = "failed"
 		}
-		if status == "canceled" || !n.Online || !n.capable {
+		if status == "canceled" || !n.Online || !n.capable || !n.repairCapable || now.Sub(p.Changed) >= securityTimeout {
 			return block("unconfirmed")
 		}
 		if status != "succeeded" {
@@ -97,12 +99,13 @@ func advanceRepair(ctx context.Context, tx *sql.Tx, n *securityNode) (handled, q
 		}
 		if !oneSetupRow(result) {
 			p.Verify = ""
-			if now.Sub(p.Changed) > securityTimeout {
-				return block("unconfirmed")
-			}
 			return false, false, nil
 		}
 		return true, true, saveRepair(ctx, tx, n.ID, p, "verifying", p.Reason)
+	}
+	unit = n.unitState(p.Service, now)
+	if unit == "" {
+		return false, false, nil
 	}
 	if unit == "stopped" {
 		return block("stopped")
@@ -137,6 +140,61 @@ func advanceRepair(ctx context.Context, tx *sql.Tx, n *securityNode) (handled, q
 		return false, false, err
 	}
 	return true, true, saveRepair(ctx, tx, n.ID, p, "queued", "")
+}
+
+// A manual check from the node card may have displaced the verification
+// in the inventory. Only the monitor's own check can confirm the recovery.
+func verifyRepair(ctx context.Context, tx *sql.Tx, n *securityNode) (waiting, healthy bool, err error) {
+	p := n.repair
+	report := securityNode{agent: n.agent, enrollment: n.enrollment, Online: n.Online,
+		capable: n.capable, repairCapable: n.repairCapable}
+	c := &report.check
+	err = tx.QueryRowContext(ctx, `SELECT status,created_at,finished_at,result_json,agent_id,updated_at
+ FROM agent_tasks WHERE id=$1 AND node_id=$2 AND agent_id=$3 AND created_at>=$4
+ AND kind='security.check' AND created_by='axottle-security' AND payload_json->>'reason'='panel_security_verify'
+ FOR UPDATE`, p.Verify, n.ID, p.Agent, n.enrollment.Time).
+		Scan(&c.status, &c.created, &c.finished, &c.result, &c.agent, &report.checkUpdated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	now := time.Now().UTC()
+	state := c.state(p.Agent, now, securityTimeout)
+	if state == "pending" || state == "timeout" {
+		if state == "pending" && now.Sub(p.Changed) < securityTimeout {
+			return true, false, nil
+		}
+		// Expire only this read, even when the schedule is paused. Respect a
+		// live lease or a recent update, as in queueSecurityRead.
+		_, err = tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',finished_at=clock_timestamp(),
+ updated_at=clock_timestamp(),lease_expires_at=NULL,error_message='Истёк срок ожидания ответа на проверку.'
+ WHERE id=$1 AND finished_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at<=clock_timestamp())
+ AND (status='pending' OR lease_expires_at IS NOT NULL OR greatest(updated_at,started_at,leased_at)<=clock_timestamp()-interval '5 minutes')`, p.Verify)
+		return false, false, err
+	}
+	if state != "received" || p.Reason != "" || now.Sub(p.Changed) >= securityTimeout {
+		return false, false, nil
+	}
+	report.evaluate(now, securityTimeout)
+	if report.unitState(p.Service, now) != "healthy" {
+		return false, false, nil
+	}
+	// Require both the original acknowledgement and the independent report.
+	// A later failure supersedes it, even behind another pending check.
+	var confirmed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM agent_tasks
+ WHERE id=$7 AND node_id=$1 AND agent_id=$2 AND kind='security.recover' AND status='succeeded'
+ AND created_by='axottle-security' AND created_at>=$4 AND payload_json->>'service'=$6)
+ AND NOT EXISTS (SELECT FROM agent_tasks
+ WHERE node_id=$1 AND agent_id=$2 AND kind='security.check' AND status='succeeded'
+ AND id<>$3 AND created_at>=$4 AND finished_at>=created_at AND finished_at>=$5
+ AND (result_json->'ids'->>($6::text||'_unit') IN ('failed','stopped','disabled','absent','forbidden')
+ OR result_json->'ids'->($6::text||'_active')='false'::jsonb
+ OR result_json->'ids'->($6::text||'_present')='false'::jsonb))`,
+		n.ID, p.Agent, p.Verify, n.enrollment.Time, c.finished.Time, p.Service, p.Task).Scan(&confirmed)
+	return false, confirmed, err
 }
 
 // Revalidate just before delivery. The consumer already holds the task

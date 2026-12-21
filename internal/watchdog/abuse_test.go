@@ -35,7 +35,7 @@ func TestAbuseDelivery(t *testing.T) {
 			t.Error("missing alert")
 		}
 		w := httptest.NewRecorder()
-		w.WriteString(`{"ok":true}`)
+		sendReceipt(w, r)
 		return w.Result(), nil
 	})
 	m := Monitor{DB: db, StateFile: filepath.Join(t.TempDir(), "state"), Token: "123:dummy", Chat: "100"}

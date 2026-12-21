@@ -159,7 +159,7 @@ func TestTelegramSafeRetry(t *testing.T) {
 		if calls == 2 {
 			w.WriteString(`{"ok":false}`)
 		} else {
-			w.WriteString(`{"ok":true}`)
+			sendReceipt(w, r)
 		}
 		return w.Result(), nil
 	})

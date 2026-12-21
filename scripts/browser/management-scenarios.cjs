@@ -93,6 +93,7 @@ async function managementScenarios(page, fixtures, navigate, base, capture) {
   await go('infra', '.if-node[data-alerts="1"]');
   await layout('infra', '[data-infrastructure]', '.if-node[data-alerts="1"]');
 
+  const savedPolicy = structuredClone(policy);
   policy.ssh = { partial: false, failed: 31, sources: 7, peak: 12, accepted: 2, fail2ban: true, crowdsec: false };
   for (const guard of ['unknown', 'external', 'optin_error']) {
     policy.at = Math.floor(Date.now()/1000);
@@ -104,6 +105,33 @@ async function managementScenarios(page, fixtures, navigate, base, capture) {
     if (guard === 'optin_error') await layout('ssh', '[data-ssh-sample]', '[data-ssh-guard]');
     if (guard === 'external') assert.equal(await page.getByText('Отказы ниже порога').count(), 0);
   }
+  policy.settings.protection_paused = false;
+  policy.settings.fail2ban_enabled = true;
+  policy.ssh_guard = 'optin_off';
+  for (const [notification, enabled, state] of [
+    ['unconfigured', false, 'unconfigured'],
+    ['ready', false, 'disabled'],
+    ['failed', true, 'failed'],
+  ]) {
+    policy.at = policy.ssh.at = Math.floor(Date.now() / 1000);
+    policy.notification = notification;
+    policy.settings.telegram = enabled;
+    await go('server', '[data-ssh-guard=optin_off][data-rule-state=pending]');
+    await locate('[data-defense] summary').click();
+    const channel = locate('[data-defense-alerts][data-channel=' + state + ']');
+    await channel.waitFor();
+    const toggle = channel.getByRole('checkbox');
+    assert.equal(await toggle.isChecked(), enabled);
+    assert.equal(await toggle.isDisabled(), state === 'unconfigured');
+    if (state !== 'failed') continue;
+    await layout('ssh-waiting', '[data-ssh-sample]', '[data-ssh-guard]');
+    await layout('owner-alerts', '[data-defense-draft]', '[data-defense-alerts]');
+    await toggle.uncheck();
+    await locate('[data-defense-draft=true]').waitFor();
+    assert.equal(await channel.count(), 1, 'draft must not replace the live channel status');
+    await layout('thresholds', '[data-defense-draft]', '[data-defense-thresholds]');
+  }
+  Object.assign(policy, savedPolicy);
 
   // Keep the five-minute median stable at every second of the current minute.
   traffic.trend = traffic.trend.map((row, i) => i >= 8 && i <= 13 ? { ...row, requests: 560 } : row);

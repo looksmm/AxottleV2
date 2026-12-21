@@ -21,7 +21,7 @@ func TestDatabaseOutageTransitions(t *testing.T) {
 		if failNext {
 			w.WriteHeader(503)
 		} else {
-			w.WriteString(`{"ok":true}`)
+			sendReceipt(w, r)
 		}
 		return w.Result(), nil
 	})

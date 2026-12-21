@@ -44,7 +44,7 @@ func TestVerifyAndSend(t *testing.T) {
 				t.Fatal("bad target")
 			}
 			sent++
-			w.WriteString(`{"ok":true}`)
+			w.WriteString(`{"ok":true,"result":{"message_id":19,"chat":{"id":-100002}}}`)
 		default:
 			return nil, errors.New(req.URL.String())
 		}
@@ -58,5 +58,51 @@ func TestVerifyAndSend(t *testing.T) {
 	}
 	if e := Send(t.Context(), key+"bad", r, "hello"); e == nil || strings.Contains(e.Error(), key) {
 		t.Fatal("token leak")
+	}
+}
+
+func TestSendRequiresMessageForRecipient(t *testing.T) {
+	orig := http.DefaultTransport
+	defer func() { http.DefaultTransport = orig }()
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"ok":true}`, false},
+		{`{"ok":true,"result":null}`, false},
+		{`{"ok":true,"result":{"message_id":10}}`, false},
+		{`{"ok":true,"result":{"chat":{"id":123}}}`, false},
+		{`{"ok":true,"result":{"message_id":10,"chat":{"id":124}}}`, false},
+		{`{"ok":true,"result":{"message_id":10,"chat":{"id":123}}}{}`, false},
+		{`{"ok":true,"error_code":429,"result":{"message_id":10,"chat":{"id":123}}}`, false},
+		{`{"ok":true,"result":{"message_id":-1,"chat":{"id":123}}}`, false},
+		{`{"ok":true,"result":{"message_id":0,"chat":{"id":123}}}`, true},
+		{`{"ok":true,"result":{"message_id":10,"chat":{"id":123}}}`, true},
+	} {
+		http.DefaultTransport = roundtrip(func(*http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			w.WriteString(tc.body)
+			return w.Result(), nil
+		})
+		err := Send(t.Context(), "100:test", Recipient{Chat: "123"}, "message")
+		if (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.body, err)
+		}
+	}
+}
+
+func TestSendRejectsDifferentTopic(t *testing.T) {
+	orig := http.DefaultTransport
+	defer func() { http.DefaultTransport = orig }()
+	http.DefaultTransport = roundtrip(func(req *http.Request) (*http.Response, error) {
+		if req.FormValue("message_thread_id") != "456" {
+			t.Fatal("wrong request")
+		}
+		w := httptest.NewRecorder()
+		w.WriteString(`{"ok":true,"result":{"message_id":12,"chat":{"id":-111},"message_thread_id":789}}`)
+		return w.Result(), nil
+	})
+	if err := Send(t.Context(), "100:fixture", Recipient{Chat: "-111", Topic: "456"}, "test"); err == nil {
+		t.Fatal("acknowledged a different topic")
 	}
 }

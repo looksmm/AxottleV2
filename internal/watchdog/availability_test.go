@@ -20,7 +20,7 @@ func TestOneNotificationPerNode(t *testing.T) {
 	http.DefaultTransport = transport(func(r *http.Request) (*http.Response, error) {
 		count++
 		w := httptest.NewRecorder()
-		w.WriteString(`{"ok":true}`)
+		sendReceipt(w, r)
 		return w.Result(), nil
 	})
 	s := State{}

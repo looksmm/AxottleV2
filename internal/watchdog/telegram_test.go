@@ -14,6 +14,10 @@ import (
 	"github.com/looksmm/AxottleV2/internal/telegram"
 )
 
+func sendReceipt(w *httptest.ResponseRecorder, r *http.Request) {
+	w.WriteString(`{"ok":true,"result":{"message_id":21,"chat":{"id":` + r.FormValue("chat_id") + `}}}`)
+}
+
 // Use a disposable installation with packaging/watchdog/install.sql and a fake project.
 func TestTelegramRotationAndRetries(t *testing.T) {
 	url := os.Getenv("TEST_WATCH_TELEGRAM_URL")
@@ -70,7 +74,7 @@ func TestTelegramRotationAndRetries(t *testing.T) {
 		if id == "-100002" && calls[id] == 1 {
 			w.WriteHeader(403)
 		} else {
-			w.WriteString(`{"ok":true}`)
+			sendReceipt(w, r)
 		}
 		return w.Result(), nil
 	})

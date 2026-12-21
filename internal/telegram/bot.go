@@ -57,15 +57,21 @@ type Failure string
 func (e Failure) Error() string { return string(e) }
 
 type result struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Bot      bool   `json:"is_bot"`
+	ID        int64  `json:"id"`
+	Username  string `json:"username"`
+	Bot       bool   `json:"is_bot"`
+	MessageID *int64 `json:"message_id"`
+	ThreadID  *int64 `json:"message_thread_id"`
+	Chat      struct {
+		ID int64 `json:"id"`
+	} `json:"chat"`
 }
 
 func call(ctx context.Context, key, method string, data url.Values) (result, error) {
 	var reply struct {
-		OK     bool   `json:"ok"`
-		Result result `json:"result"`
+		OK        bool   `json:"ok"`
+		ErrorCode int    `json:"error_code"`
+		Result    result `json:"result"`
 	}
 	if !token.MatchString(key) {
 		return result{}, Failure("invalid_token")
@@ -90,7 +96,12 @@ func call(ctx context.Context, key, method string, data url.Values) (result, err
 	case 429:
 		return result{}, Failure("rate_limit")
 	}
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&reply) != nil || !reply.OK {
+	if resp.StatusCode != http.StatusOK {
+		return result{}, Failure("unavailable")
+	}
+	const limit = 64 << 10
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(raw) > limit || json.Unmarshal(raw, &reply) != nil || !reply.OK || reply.ErrorCode != 0 {
 		return result{}, Failure("unavailable")
 	}
 	return reply.Result, nil
@@ -125,6 +136,17 @@ func Send(ctx context.Context, key string, r Recipient, text string) error {
 	if r.Topic != "" {
 		args.Set("message_thread_id", r.Topic)
 	}
-	_, e := call(ctx, key, "sendMessage", args)
-	return e
+	msg, e := call(ctx, key, "sendMessage", args)
+	if e != nil {
+		return e
+	}
+	// Telegram can return zero for a scheduled message. A missing ID or
+	// another chat is never an acknowledgement for this recipient.
+	if msg.MessageID == nil || *msg.MessageID < 0 || strconv.FormatInt(msg.Chat.ID, 10) != r.Chat {
+		return Failure("unavailable")
+	}
+	if r.Topic != "" && msg.ThreadID != nil && strconv.FormatInt(*msg.ThreadID, 10) != r.Topic {
+		return Failure("unavailable")
+	}
+	return nil
 }

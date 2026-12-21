@@ -24,7 +24,7 @@ func TestIWTSYDelivery(t *testing.T) {
 			w.WriteHeader(503)
 		} else {
 			messages = append(messages, r.FormValue("text"))
-			w.WriteString(`{"ok":true}`)
+			sendReceipt(w, r)
 		}
 		return w.Result(), nil
 	})
@@ -115,7 +115,7 @@ func TestEndpointNotices(t *testing.T) {
 	http.DefaultTransport = transport(func(r *http.Request) (*http.Response, error) {
 		messages = append(messages, r.FormValue("text"))
 		w := httptest.NewRecorder()
-		w.WriteString(`{"ok":true}`)
+		sendReceipt(w, r)
 		return w.Result(), nil
 	})
 	m := Monitor{DB: db, StateFile: filepath.Join(t.TempDir(), "state"), Token: "123:dummy", Chat: "100"}

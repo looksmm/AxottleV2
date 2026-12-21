@@ -183,6 +183,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.SecurityDir != "" {
 		s.security = paneltraffic.OpenCenter(s.traffic, cfg.SecurityDir, os.Getenv("AXOTTLE_SECURITY_BOT_TOKEN"), os.Getenv("AXOTTLE_SECURITY_CHAT_ID"))
+		if s.agentPlane != nil {
+			s.security.Recovery = s.agentPlane
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		s.stopSecurity, s.securityDone = cancel, make(chan struct{})
 		go func() {

@@ -52,7 +52,10 @@ function protectionScenarios(page, fixtures, initialTraffic) {
     });
     grants.push(service);
     const revision = 'r' + grants.length;
-    node.recovery = { ...node.recovery, revision, service, state: service ? 'armed' : 'off' };
+    node.recovery = {
+      ...node.recovery, revision, service, state: service ? 'armed' : 'off',
+      unit_state: service ? 'healthy' : undefined,
+    };
     return route.fulfill({ json: { ok: true, revision } });
   }
   async function themes(label, root, widths) {
@@ -63,27 +66,68 @@ function protectionScenarios(page, fixtures, initialTraffic) {
     await toggle.click();
   }
   async function checkRepair(navigate, widths) {
-    const previous = overview.nodes;
-    overview.now = new Date().toISOString();
+    const previous = { ...overview };
+    const at = Date.now();
+    const stamp = (delta) => new Date(at + delta).toISOString();
+    overview.now = stamp(0);
     overview.can_authorize_recovery = true;
-    overview.nodes = [{
-      node_id: 'edge', node_name: 'Edge-NL', online: true, check_status: 'ok',
-      issues: [], egress: 'applied', checked_at: new Date().toISOString(),
-      fail2ban_unit: 'healthy', crowdsec_unit: 'absent', fail2ban: true, crowdsec: false,
-      recovery: { state: 'off', revision: 'initial', supported: true, eligible: ['fail2ban'] },
-    }];
+    overview.nodes = [
+      {
+        node_id: 'edge',
+        node_name: 'Edge-NL',
+        online: true,
+        check_status: 'ok',
+        issues: [],
+        egress: 'applied',
+        checked_at: stamp(0),
+        egress_at: stamp(0),
+        fail2ban_unit: 'healthy',
+        crowdsec_unit: 'healthy',
+        fail2ban: true,
+        crowdsec: true,
+        fail2ban_present: true,
+        crowdsec_present: true,
+        recovery: { state: 'off', revision: 'initial', supported: true, eligible: ['fail2ban', 'crowdsec'] },
+      },
+    ];
     const root = page.locator('.sp-repair');
+    const node = overview.nodes[0];
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    const update = () => button('Обновить').click();
+    const consent = root.locator('input[type=checkbox]');
+    const pick = (name) => root.locator('input[value=' + name + ']').check();
+    const english = async (label) => {
+      await button('Switch to English').click();
+      await root.getByText('Service recovery', { exact: false }).first().waitFor();
+      await widths('protection-' + label + '-en', '.sp-repair');
+      await button('Toggle theme').click();
+      await widths('protection-' + label + '-en-dark', '.sp-repair');
+      await button('Toggle theme').click();
+      await button('Переключить на русский').click();
+      await root.getByText('Восстановление службы', { exact: false }).first().waitFor();
+    };
     const open = async () => {
-      if (!(await root.evaluate(n => n.open))) await root.locator('summary').click();
+      if (!(await root.evaluate((n) => n.open))) await root.locator('summary').click();
     };
     await navigate();
     await root.waitFor();
     await open();
-    await root.locator('input[value=fail2ban]').check();
+    await pick('crowdsec');
     const grant = root.getByRole('button', { name: 'Разрешить восстановление' });
     assert(await grant.isDisabled());
-    await root.locator('input[type=checkbox]').check();
+    await consent.check();
+    await pick('fail2ban');
+    assert(!(await consent.isChecked()));
+    await consent.check();
+    node.checked_at = overview.now = stamp(10000);
+    await update();
+    await root.locator('input[value=fail2ban]:not(:checked)').waitFor();
+    assert(!(await consent.isChecked()));
+    await pick('fail2ban');
+    await consent.check();
     await themes('repair', '.sp-repair', widths);
+    await english('repair');
+    assert(await consent.isChecked());
     await grant.click();
     await page.locator('[data-recovery=armed]').waitFor();
     await navigate();
@@ -91,11 +135,41 @@ function protectionScenarios(page, fixtures, initialTraffic) {
     await root.getByRole('button', { name: 'Отозвать разрешение' }).click();
     await page.locator('[data-recovery=off]').waitFor();
     assert.deepEqual(grants, ['fail2ban', '']);
-    overview.can_authorize_recovery = false;
-    await navigate();
-    await open();
+    await pick('fail2ban');
+    await consent.check();
+    overview.now = stamp(130000);
+    await update();
+    await root.locator('[data-stale=true]').waitFor();
     assert.equal(await root.locator('input, button').count(), 0);
-    overview.nodes = previous;
+    assert.equal(await root.locator('[data-state=healthy]').count(), 0);
+    await widths('protection-repair-expired', '.sp-repair');
+    node.checked_at = overview.now = stamp(140000);
+    node.fail2ban_unit = 'failed';
+    node.fail2ban = false;
+    node.recovery = {
+      state: 'blocked',
+      revision: 'hold',
+      service: 'fail2ban',
+      supported: true,
+      eligible: ['crowdsec'],
+      reason: 'cooldown',
+      unit_state: 'failed',
+      changed_at: stamp(140000),
+      last_attempt_at: stamp(-3600000),
+      cooldown_until: stamp(23 * 3600000),
+    };
+    await update();
+    await root.locator('.sp-limit time').waitFor();
+    assert.equal(await root.locator('.sp-body time').count(), 3);
+    assert.equal(await root.locator('input').count(), 0);
+    await themes('repair-blocked', '.sp-repair', widths);
+    node.recovery = { ...node.recovery, revision: 'revoked', reason: 'revoked' };
+    overview.can_authorize_recovery = false;
+    await update();
+    await root.getByText(/Разрешение больше не действует/).waitFor();
+    assert.equal(await root.locator('input, button').count(), 0);
+    assert.deepEqual(grants, ['fail2ban', '']);
+    Object.assign(overview, previous);
     await navigate();
     await page.locator('.sc-node[data-node-id="good"]').waitFor();
   }
@@ -138,11 +212,47 @@ function protectionScenarios(page, fixtures, initialTraffic) {
     if (!label.startsWith('protection-')) return;
     const root = page.locator(selector).first();
     const defects = await root.evaluate(n => {
-      n.scrollIntoView({ block: 'start' });
+      const repair = n.matches('.sp-repair');
+      const focus = repair && innerWidth <= 390 && n.querySelector('.sp-decision:not(:empty)');
+      (focus || n).scrollIntoView({ block: 'start' });
       const problems = [];
       const items = [...n.querySelectorAll('button, input, select, a, summary')].filter(el =>
         el.offsetWidth && el.offsetHeight && (el.matches('summary') || !el.closest('details:not([open])')));
       if (n.scrollWidth > n.clientWidth + 2) problems.push('overflow');
+      if (repair) {
+        const get = (selector) => n.querySelector(selector)?.getBoundingClientRect();
+        const report = get('.sp-report'),
+          decision = get('.sp-decision:not(:empty)');
+        const card = n.closest('.sc-node');
+        const cardStyle = getComputedStyle(card);
+        const cardWidth = card.clientWidth - parseFloat(cardStyle.paddingLeft) - parseFloat(cardStyle.paddingRight);
+        for (const list of n.querySelectorAll(
+          '.sp-body,.sp-report,.sp-units,.sp-dates,.sp-decision:not(:empty),.sp-actions',
+        )) {
+          if (getComputedStyle(list).display !== 'grid') problems.push('missing grid ' + list.className);
+          const parts = [...list.children].filter((el) => el.offsetHeight).map((el) => el.getBoundingClientRect());
+          for (const [i, a] of parts.entries()) {
+            for (const b of parts.slice(i + 1)) {
+              const distance = Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom);
+              if (distance < 11.9) problems.push([list.className, i, distance]);
+            }
+          }
+        }
+        // The layout depends on the node card width, not the viewport.
+        if (decision) {
+          const dx = Math.max(decision.left - report.right, report.left - decision.right);
+          const dy = Math.max(decision.top - report.bottom, report.top - decision.bottom);
+          if ((cardWidth >= 720 ? dx : dy) < 11.9)
+            problems.push('reading and decision too close (' + dx + 'px horizontal, ' + dy + 'px vertical)');
+        }
+        const label = get('.sp-confirm strong');
+        if (label && getComputedStyle(n.querySelector('.sp-confirm strong')).display !== 'block')
+          problems.push('backup access label overlaps the acknowledgement');
+        for (const el of n.querySelectorAll('time, label, dd, dt, strong, .sp-state')) {
+          if (el.clientWidth && el.scrollWidth > el.clientWidth + 1) problems.push('clipped ' + el.localName);
+        }
+        items.push(...n.querySelectorAll('.sp-confirm,.sp-choice'));
+      }
       for (const [i, el] of items.entries()) {
         const a = el.getBoundingClientRect();
         if (el.scrollWidth > el.clientWidth + 2 && el.matches('button, summary')) problems.push(el.textContent);
@@ -150,7 +260,7 @@ function protectionScenarios(page, fixtures, initialTraffic) {
           if (el.contains(other) || other.contains(el)) continue;
           const b = other.getBoundingClientRect();
           const gap = Math.max(a.left-b.right, b.left-a.right, a.top-b.bottom, b.top-a.bottom);
-          if (gap < 7.9) problems.push([el.textContent || el.tagName, other.textContent || other.tagName, gap]);
+          if (gap < (repair ? 11.9 : 7.9)) problems.push([el.textContent || el.tagName, other.textContent || other.tagName, gap]);
         }
       }
       return problems;

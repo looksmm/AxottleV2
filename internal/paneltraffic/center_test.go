@@ -180,3 +180,94 @@ func TestMissingSSHAndEventBounds(t *testing.T) {
 		t.Fatal("event cap")
 	}
 }
+
+type recoverySource struct {
+	claim    func() (string, int, error)
+	received string
+}
+
+func (s *recoverySource) ClaimRecoveryAlert(context.Context) (string, int, error) { return s.claim() }
+func (s *recoverySource) ConfirmRecoveryAlert(_ context.Context, id string) error {
+	s.received = id
+	return nil
+}
+
+func TestRecoveryNoticePolicy(t *testing.T) {
+	c := OpenCenter(New(), t.TempDir(), "123:fixture", "-100")
+	clock := time.Now().Unix()
+	claims := 0
+	sent := 0
+	source := &recoverySource{claim: func() (string, int, error) { claims++; return "batch", 3, nil }}
+	c.Recovery = source
+	c.send = func(_ context.Context, text string) error {
+		sent++
+		if !strings.Contains(text, "Новых случаев — 3") || !strings.Contains(text, "SSH") {
+			t.Error("expected combined message", text)
+		}
+		if sent == 1 {
+			return errors.New("unavailable")
+		}
+		return nil
+	}
+	tick := func() {
+		c.record(clock, &hostsecurity.SSH{At: clock, Failed: 14}, hostsecurity.Metrics{})
+		c.notify(t.Context(), clock)
+	}
+	c.settings.Paused = true
+	tick()
+	c.settings.Paused = false
+	c.settings.Telegram = false
+	tick()
+	if claims != 0 || sent != 0 {
+		t.Fatal("disabled channel reserved a batch")
+	}
+	c.settings.Telegram = true
+	tick()
+	clock += 299
+	tick()
+	if sent != 1 || claims != 1 || source.received != "" || c.Overview(1).Events[0].Delivered {
+		t.Fatal("retry before cooldown or false receipt")
+	}
+	clock++
+	tick()
+	if sent != 2 || claims != 2 || source.received != "batch" || !c.Overview(1).Events[0].Delivered {
+		t.Fatal("lost batch after retry")
+	}
+}
+
+func TestRecoveryNoticeRevocationAndOutage(t *testing.T) {
+	c := OpenCenter(New(), t.TempDir(), "123:fixture", "-100")
+	now := time.Now().Unix()
+	sent := 0
+	c.send = func(_ context.Context, text string) error {
+		sent++
+		if !strings.Contains(text, "SSH") || strings.Contains(text, "восстановление") {
+			t.Error("expected only host events")
+		}
+		return nil
+	}
+	c.record(now, &hostsecurity.SSH{At: now, Failed: 14}, hostsecurity.Metrics{})
+	source := &recoverySource{claim: func() (string, int, error) {
+		next := c.Overview(1).Settings
+		next.Telegram = false
+		if c.Update(next) != 200 {
+			t.Fatal("could not disable channel")
+		}
+		return "late", 1, nil
+	}}
+	c.Recovery = source
+	c.notify(t.Context(), now)
+	if sent != 0 || source.received != "" {
+		t.Fatal("sent despite revocation")
+	}
+	next := c.Overview(1).Settings
+	next.Telegram = true
+	if c.Update(next) != 200 {
+		t.Fatal("could not enable channel")
+	}
+	source.claim = func() (string, int, error) { return "", 0, errors.New("database unavailable") }
+	c.notify(t.Context(), now)
+	if sent != 1 || source.received != "" {
+		t.Fatal("unavailable database suppressed host event")
+	}
+}

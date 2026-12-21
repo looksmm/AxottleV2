@@ -96,7 +96,15 @@ func (a *archive) valid() bool {
 	return true
 }
 
+// RecoveryAlerts returns a reservation and a count, never node identifiers
+// or raw diagnostic text. The sampling worker is its only caller.
+type RecoveryAlerts interface {
+	ClaimRecoveryAlert(context.Context) (string, int, error)
+	ConfirmRecoveryAlert(context.Context, string) error
+}
+
 type Center struct {
+	Recovery                      RecoveryAlerts
 	mu                            sync.Mutex
 	monitor                       *Monitor
 	dir                           string
@@ -112,6 +120,7 @@ type Center struct {
 	notification                  string
 	send                          func(context.Context, string) error
 	retryAt                       int64
+	recoveryReadFailed            bool
 	dirty                         bool
 }
 
@@ -381,23 +390,59 @@ func (c *Center) record(now int64, ssh *hostsecurity.SSH, metrics hostsecurity.M
 
 func (c *Center) notify(ctx context.Context, now int64) {
 	c.mu.Lock()
+	if c.settings.Paused || !c.settings.Telegram || c.send == nil || now < c.retryAt {
+		c.mu.Unlock()
+		return
+	}
+	revision := c.settings.Revision
+	c.mu.Unlock()
+
+	var batch string
+	var pending int
+	if c.Recovery != nil {
+		read, cancel := context.WithTimeout(ctx, 2*time.Second)
+		var err error
+		batch, pending, err = c.Recovery.ClaimRecoveryAlert(read)
+		cancel()
+		if err != nil {
+			// A temporary database failure must not suppress host alerts.
+			if !c.recoveryReadFailed && ctx.Err() == nil {
+				log.Print("panel_security could not read recovery alerts, retrying on next sample")
+			}
+			batch, pending = "", 0
+		}
+		c.recoveryReadFailed = err != nil
+	}
+	c.mu.Lock()
+	if c.settings.Revision != revision || ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
 	var selected []int
 	text := "AxottleV2 · Требуется проверка"
-	if !c.settings.Paused && c.settings.Telegram && c.send != nil && now >= c.retryAt {
-		for i, e := range c.store.Events {
-			if title, ok := titles[e.Kind]; ok && e.Active && !e.Delivered && e.Last == now && now-c.store.LastSent[e.Kind] >= 900 {
-				selected = append(selected, i)
-				text += fmt.Sprintf("\n%s · %d", title, e.Peak)
-			}
+	for i, e := range c.store.Events {
+		if title, ok := titles[e.Kind]; ok && e.Active && !e.Delivered && e.Last == now && now-c.store.LastSent[e.Kind] >= 900 {
+			selected = append(selected, i)
+			text += fmt.Sprintf("\n%s · %d", title, e.Peak)
 		}
 	}
 	c.mu.Unlock()
-	if len(selected) == 0 {
+	if batch != "" && pending > 0 {
+		text += fmt.Sprintf("\nАвтовосстановление защиты приостановлено. Новых случаев — %d. Проверьте раздел «Безопасность → Ноды».", pending)
+	} else if len(selected) == 0 {
 		return
 	}
 	// Only the single sampling worker changes events. Never hold the history
 	// or traffic lock across a call to Telegram.
 	err := c.send(ctx, text)
+	if err == nil && batch != "" {
+		// Finish the receipt on shutdown, with the same bounded database wait.
+		ack, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		if c.Recovery.ConfirmRecoveryAlert(ack, batch) != nil {
+			log.Print("panel_security could not persist recovery notification receipt")
+		}
+		cancel()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err != nil {
