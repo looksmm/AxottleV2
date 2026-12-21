@@ -451,7 +451,7 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		} else if inferred := inferCountryFromName(name); inferred != "" {
 			cc = inferred
 		} else if lookupKey != "" {
-			a.backfillNodeGeoAsync(id, lookupKey, name)
+			a.backfillNodeGeoAsync(id, lookupKey, geoHTTP)
 		}
 	}
 	if cn == "" && cc != "" {
@@ -610,58 +610,57 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 			tagsRaw = string(b)
 		}
 	}
-	// Merge flat provider/country/city fields into location_json so both flat and nested edits persist cleanly.
-	locObj, hasLoc := body["location"].(map[string]any)
-	flatLocKeys := []string{"provider", "provider_id", "provider_logo_url", "provider_logo_asset", "country_code", "country_name", "country_flag", "city", "asn"}
-	hasFlatLoc := false
-	for _, k := range flatLocKeys {
-		if hasKey(body, k) {
-			hasFlatLoc = true
-			break
+	// Merge only supplied properties in the UPDATE. Reading and replacing the
+	// whole JSON document here could undo a concurrent geolocation update.
+	var expected *time.Time
+	if hasKey(body, "expected_updated_at") {
+		t, err := time.Parse(time.RFC3339Nano, strField(body, "expected_updated_at"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid expected_updated_at"})
+			return
+		}
+		expected = &t
+	}
+	loc, _ := body["location"].(map[string]any)
+	if loc == nil {
+		loc = make(map[string]any)
+	}
+	for _, k := range []string{"provider", "provider_id", "provider_logo_url", "provider_logo_asset", "country_code", "country_name", "country_flag", "city", "asn"} {
+		if v, ok := body[k]; ok {
+			loc[k] = v
 		}
 	}
-	if hasLoc || hasFlatLoc {
-		merged := map[string]any{}
-		var existingLoc string
-		if a.db.QueryRowContext(r.Context(), `SELECT coalesce(location_json::text,'{}') FROM nodes WHERE id = $1`, nodeID).Scan(&existingLoc) == nil {
-			_ = json.Unmarshal([]byte(existingLoc), &merged)
+	ccVal := strings.ToUpper(strField(loc, "country_code"))
+	hasCC := hasKey(loc, "country_code")
+	resetKeys := []string{}
+	if hasCC {
+		if _, ok := loc["country_code"].(string); !ok || (ccVal != "" && countryCodeToFlag(ccVal) == "") {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid country_code"})
+			return
 		}
-		for k, v := range locObj {
-			merged[k] = v
-		}
-		for _, k := range flatLocKeys {
-			if hasKey(body, k) {
-				merged[k] = body[k]
+		resetKeys = append(resetKeys, "country", "country_code", "country_name", "country_flag")
+		if ccVal == "" {
+			for _, key := range resetKeys {
+				delete(loc, key)
 			}
-		}
-		if cc := strings.ToUpper(strings.TrimSpace(strField(merged, "country_code"))); len(cc) == 2 {
-			merged["country_code"] = cc
-			merged["country"] = cc
-			if strField(merged, "country_flag") == "" {
-				merged["country_flag"] = countryCodeToFlag(cc)
+		} else {
+			loc["country_code"], loc["country"], loc["country_flag"] = ccVal, ccVal, countryCodeToFlag(ccVal)
+			if strField(loc, "country_name") == "" {
+				loc["country_name"] = countryCodeToName(ccVal)
 			}
-			if strField(merged, "country_name") == "" {
-				merged["country_name"] = countryCodeToName(cc)
-			}
-		}
-		normalizeProviderIcon(merged)
-		if b, err := json.Marshal(merged); err == nil {
-			locRaw = string(b)
 		}
 	}
-	ccVal := strings.ToUpper(strings.TrimSpace(strField(body, "country_code")))
-	hasCC := hasKey(body, "country_code")
-	if !hasCC && locObj != nil && strField(locObj, "country_code") != "" {
-		ccVal = strings.ToUpper(strings.TrimSpace(strField(locObj, "country_code")))
-		hasCC = true
-	}
-	cnVal := strField(body, "country_name")
-	hasCN := hasKey(body, "country_name")
-	if hasCC && !hasCN && ccVal != "" {
-		if autoName := countryCodeToName(ccVal); autoName != "" {
-			cnVal = autoName
-			hasCN = true
+	if len(loc) > 0 || hasCC {
+		if bundledProviderIcon(strField(loc, "provider_id")) != "" {
+			resetKeys = append(resetKeys, "provider_logo_asset")
+			normalizeProviderIcon(loc)
 		}
+		b, err := json.Marshal(loc)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid location"})
+			return
+		}
+		locRaw = string(b)
 	}
 	intVal := func(k string) (int, bool) {
 		v, ok := body[k].(float64)
@@ -692,10 +691,11 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		    dns_mode = CASE WHEN $28 <> '' THEN $28 ELSE dns_mode END,
 		    cert_mode = CASE WHEN $29 <> '' THEN $29 ELSE cert_mode END,
 		    tags_json = CASE WHEN $30 <> '' THEN $30::jsonb ELSE tags_json END,
-		    location_json = CASE WHEN $31 <> '' THEN $31::jsonb ELSE location_json END,
+		    location_json = CASE WHEN $31 <> '' THEN (location_json - $36::text[]) || $31::jsonb ELSE location_json END,
 		    traffic_status = CASE WHEN $32 THEN $33 ELSE traffic_status END,
 		    updated_at = now()
 		WHERE id=$1 AND coalesce(project_id,'')=$34 AND status<>'removed'
+		  AND ($35::timestamptz IS NULL OR updated_at=$35)
 		  AND ($27='' OR $27=management_mode)
 		  AND (node_type<>'relay' OR ((NOT $19 OR $20=node_port) AND (NOT $15 OR $16<>node_port)))`,
 		nodeID,
@@ -704,8 +704,8 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		hasKey(body, "notes"), strField(body, "notes"),
 		hasKey(body, "domain"), strField(body, "domain"),
 		hasCC, ccVal,
-		hasCN, cnVal,
-		hasKey(body, "city"), strField(body, "city"),
+		hasCC || hasKey(loc, "country_name"), strField(loc, "country_name"),
+		hasKey(loc, "city"), strField(loc, "city"),
 		hasSSHPort, sshPort,
 		strField(body, "ssh_user"),
 		strField(body, "ssh_auth_mode"),
@@ -717,13 +717,17 @@ func (a *APIPlane) handlePatchNode(w http.ResponseWriter, r *http.Request, nodeI
 		strField(body, "dns_mode"),
 		strField(body, "cert_mode"),
 		tagsRaw, locRaw,
-		hasKey(body, "traffic_status"), strField(body, "traffic_status"), project,
+		hasKey(body, "traffic_status"), strField(body, "traffic_status"), project, expected, resetKeys,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "update failed"})
 		return
 	}
 	if !oneSetupRow(changed) {
+		if expected != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "Параметры ноды изменились или недоступны. Обновите карточку.", "code": "node_conflict"})
+			return
+		}
 		if strField(body, "management_mode") != "" {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Для смены режима используйте отдельное действие в карточке ноды."})
 			return

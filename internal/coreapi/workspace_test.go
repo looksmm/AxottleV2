@@ -1,6 +1,7 @@
 package coreapi_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,7 +15,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func TestWorkspaceIntegrationDB(t *testing.T) {
+func workspaceFixture(t *testing.T) (*sql.DB, string, func(string, string, string, int) *httptest.ResponseRecorder) {
+	t.Helper()
 	app, cfg, db, token := panelDB(t, true)
 	owner := `{"username":"owner","password":"workspace-test-pass"}`
 	req := httptest.NewRequest("POST", "/api/v1/setup/admin", strings.NewReader(owner))
@@ -31,6 +33,7 @@ func TestWorkspaceIntegrationDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	callAPI := func(method, path, data string, status int) *httptest.ResponseRecorder {
+		t.Helper()
 		r := httptest.NewRequest(method, "/api/v1/workspace/"+path, strings.NewReader(data))
 		r.Host = "attacker.invalid"
 		r.Header.Set("Origin", cfg.PublicURL)
@@ -43,12 +46,33 @@ func TestWorkspaceIntegrationDB(t *testing.T) {
 		}
 		return w
 	}
-	callAPI("GET", "checklist", "", 200)
-	callAPI("POST", "fleet", `{"password":"workspace-test-pass","node_ids":["n1","n3"]}`, 409)
+	return db, cfg.PublicURL, callAPI
+}
+
+func TestFleetEligibilityDB(t *testing.T) {
+	db, _, callAPI := workspaceFixture(t)
+	if _, err := db.Exec(`INSERT INTO nodes(id,project_id,name,ip,status,management_mode) VALUES
+		('n4','p','Static','192.0.2.4','active','agentless'),
+		('n5','p','Retired','192.0.2.5','removed','unmanaged')`); err != nil {
+		t.Fatal(err)
+	}
+	var candidates struct{ Nodes []struct{ ID string } }
+	if json.Unmarshal(callAPI("GET", "fleet", "", 200).Body.Bytes(), &candidates) != nil ||
+		len(candidates.Nodes) != 2 || candidates.Nodes[0].ID != "n1" || candidates.Nodes[1].ID != "n2" {
+		t.Fatal("unexpected cloud-init candidates")
+	}
+	for _, excluded := range []string{"n3", "n4", "n5"} {
+		callAPI("POST", "fleet", fmt.Sprintf(`{"password":"workspace-test-pass","node_ids":["n1","%s"]}`, excluded), 409)
+	}
 	var n int
-	if err = db.QueryRow("SELECT count(*) FROM agent_enrollment_tokens").Scan(&n); err != nil || n != 0 {
+	if err := db.QueryRow("SELECT count(*) FROM agent_enrollment_tokens").Scan(&n); err != nil || n != 0 {
 		t.Fatal("partial batch", n, err)
 	}
+}
+
+func TestWorkspaceIntegrationDB(t *testing.T) {
+	db, origin, callAPI := workspaceFixture(t)
+	callAPI("GET", "checklist", "", 200)
 	var batch struct {
 		ID    string `json:"batch_id"`
 		Files []struct {
@@ -64,7 +88,7 @@ func TestWorkspaceIntegrationDB(t *testing.T) {
 		var doc struct {
 			Run [][]string `yaml:"runcmd"`
 		}
-		if err = yaml.Unmarshal([]byte(file.Config), &doc); err != nil || len(doc.Run) != 1 || len(doc.Run[0]) != 3 {
+		if err := yaml.Unmarshal([]byte(file.Config), &doc); err != nil || len(doc.Run) != 1 || len(doc.Run[0]) != 3 {
 			t.Fatal("malformed cloud-config", err)
 		}
 		command := doc.Run[0][2]
@@ -111,7 +135,7 @@ func TestWorkspaceIntegrationDB(t *testing.T) {
 		t.Fatal("missing OIDC URL")
 	}
 	u, err := url.Parse(data.URL)
-	if err != nil || u.Host != "oauth.telegram.org" || u.Query().Get("code_challenge_method") != "S256" || u.Query().Get("redirect_uri") != cfg.PublicURL+"/api/v1/workspace/telegram/callback" || u.Query().Get("nonce") == "" {
+	if err != nil || u.Host != "oauth.telegram.org" || u.Query().Get("code_challenge_method") != "S256" || u.Query().Get("redirect_uri") != origin+"/api/v1/workspace/telegram/callback" || u.Query().Get("nonce") == "" {
 		t.Fatal("wrong OIDC authorization request")
 	}
 	if c := login.Result().Cookies()[0]; !c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {

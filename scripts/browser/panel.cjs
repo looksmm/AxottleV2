@@ -11,6 +11,7 @@ const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
 const { eventScenarios } = require('./event-scenarios.cjs');
 const { securityScenarios } = require('./security-scenarios.cjs');
+const { infrastructureScenarios } = require('./infrastructure-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
 const base = process.argv[2];
 const op = {
@@ -29,6 +30,7 @@ const projects = [{ id: 'p', name: 'Sandbox', is_default: true, enabled: true }]
 const node = {
   id: 'wl',
   name: 'Relay-1',
+  updated_at: '2026-01-01T12:00:00Z',
   node_type: 'relay',
   ip: '192.0.2.4',
   domain: 'relay.example.org',
@@ -146,6 +148,19 @@ const fixtures = {
   '/api/v1/panel/upgrade/status': { status: 'unavailable', can_trigger: false },
   '/api/v1/nodes': { nodes: [node], items: [node] },
   '/api/v1/nodes/wl': node,
+  '/api/v1/nodes/wl/events': { events: [] },
+  '/api/v1/nodes/wl/agent/tasks': { tasks: [] },
+  '/api/v1/nodes/wl/domains': { domains: [{ id: 'd', domain: node.domain, cert_not_after: '2027-01-03T11:23:34Z' }] },
+  '/api/v1/nodes/wl/network': { node_id: 'wl', primary_ip: node.ip, addresses: [{ ip: node.ip, iface: 'eth0', present: true, prefix_len: 24 }] },
+  '/api/v1/nodes/wl/selfsteal': { validation: { domain: node.domain, dns_resolves: true, ssl_valid: true, can_enable: false }, deployment: null },
+  '/api/v1/decoy/templates': { templates: [] },
+  '/api/v1/engine/backups': { profiles: [], runs: [] },
+  '/api/v1/connection-units/verification': { flows: [], can_check: true },
+  '/api/v1/health/connection-units/analytics': { items: [], generated_at: new Date().toISOString() },
+  '/api/v1/connection-units/haproxy-park/resources': { resources: [] },
+  '/api/v1/connection-units/proxy-park/items': { items: [] },
+  '/api/v1/connection-units/proxy-park/groups': { groups: [] },
+  '/api/v1/connection-units/resource-park/usage': { links: [] },
   '/api/v1/nodes/wl/agent/services': { services: [], items: [] },
   '/api/v1/workspace/telegram/status': { enabled: true },
   '/api/v1/setup/status': {
@@ -1085,6 +1100,7 @@ const fixtures = {
       await onboardingScenarios(page, fixtures).run(navigate, base, capture);
       await workspaceScenarios(page, fixtures, op).run(navigate, base, capture);
       await editorScenarios(page, fixtures, op, navigate, base, capture);
+      await infrastructureScenarios(page, fixtures, node, navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;

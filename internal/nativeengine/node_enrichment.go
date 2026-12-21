@@ -222,6 +222,7 @@ type geoIPResult struct {
 var (
 	geoIPMu    sync.RWMutex
 	geoIPCache = map[string]geoIPResult{}
+	geoPending = map[string]bool{}
 	geoHTTP    = &http.Client{Timeout: 2500 * time.Millisecond}
 )
 
@@ -275,6 +276,10 @@ func getCachedGeoIP(key string) (geoIPResult, bool) {
 }
 
 func lookupGeoIP(ctx context.Context, ipOrHost string) (geoIPResult, bool) {
+	return lookupGeoWithClient(ctx, ipOrHost, geoHTTP)
+}
+
+func lookupGeoWithClient(ctx context.Context, ipOrHost string, client *http.Client) (geoIPResult, bool) {
 	key := strings.TrimSpace(ipOrHost)
 	if key == "" {
 		return geoIPResult{}, false
@@ -300,7 +305,7 @@ func lookupGeoIP(ctx context.Context, ipOrHost string) (geoIPResult, bool) {
 		return geoIPResult{}, false
 	}
 	req.Header.Set("User-Agent", "Axottle/2.0")
-	resp, err := geoHTTP.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return geoIPResult{}, false
 	}
@@ -342,22 +347,29 @@ func lookupGeoIP(ctx context.Context, ipOrHost string) (geoIPResult, bool) {
 	return res, true
 }
 
-func (a *APIPlane) backfillNodeGeoAsync(nodeID, ipOrHost, name string) {
+func (a *APIPlane) backfillNodeGeoAsync(nodeID, ipOrHost string, client *http.Client) {
 	if a == nil || a.db == nil || nodeID == "" || ipOrHost == "" {
 		return
 	}
-	if _, seen := getCachedGeoIP(ipOrHost); seen {
+	// A pending request is not a cache hit. The lookup itself consults the cache.
+	geoIPMu.Lock()
+	if geoPending[ipOrHost] || time.Now().Before(geoIPCache[ipOrHost].ExpiresAt) {
+		geoIPMu.Unlock()
 		return
 	}
-	// Mark in-progress with short TTL so concurrent GET /nodes don't stampede
-	geoIPMu.Lock()
-	geoIPCache[ipOrHost] = geoIPResult{ExpiresAt: time.Now().Add(5 * time.Minute)}
+	geoPending[ipOrHost] = true
 	geoIPMu.Unlock()
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		geo, ok := lookupGeoIP(ctx, ipOrHost)
+		geo, ok := lookupGeoWithClient(ctx, ipOrHost, client)
+		geoIPMu.Lock()
+		delete(geoPending, ipOrHost)
+		if !ok && !time.Now().Before(geoIPCache[ipOrHost].ExpiresAt) {
+			geoIPCache[ipOrHost] = geoIPResult{ExpiresAt: time.Now().Add(5 * time.Minute)}
+		}
+		geoIPMu.Unlock()
 		if !ok || geo.CountryCode == "" {
 			return
 		}
@@ -377,12 +389,12 @@ func (a *APIPlane) backfillNodeGeoAsync(nodeID, ipOrHost, name string) {
 		patchBytes, _ := json.Marshal(locPatch)
 		_, _ = a.db.ExecContext(ctx, `
 			UPDATE nodes
-			SET country_code = CASE WHEN coalesce(country_code,'') = '' THEN $2 ELSE country_code END,
-			    country_name = CASE WHEN coalesce(country_name,'') = '' THEN $3 ELSE country_name END,
+			SET country_code = $2, country_name = $3,
 			    city = CASE WHEN coalesce(city,'') = '' THEN $4 ELSE city END,
-			    location_json = COALESCE(location_json, '{}'::jsonb) || $5::jsonb,
+			    location_json = location_json || CASE WHEN coalesce(city,'') = '' THEN $5::jsonb ELSE $5::jsonb - 'city' END,
 			    updated_at = now()
-			WHERE id = $1`, nodeID, geo.CountryCode, geo.CountryName, geo.City, string(patchBytes))
+			WHERE id = $1 AND coalesce(country_code,'') = '' AND status <> 'removed'
+			  AND coalesce(nullif(ip,''),domain) = $6`, nodeID, geo.CountryCode, geo.CountryName, geo.City, string(patchBytes), ipOrHost)
 	}()
 }
 
