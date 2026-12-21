@@ -35,10 +35,13 @@ jobs:
           npm --prefix scripts/browser ci --ignore-scripts --no-fund --no-audit
           google-chrome --version
           go build -mod=readonly -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/AxottleV2-sdk/version.EngineBase=v2.0.5 -X github.com/looksmm/AxottleV2-sdk/version.EngineRequired=embedded" -o "$RUNNER_TEMP/axottle" ./cmd/axottle-core
-          sudo apt-get -qq update
-          sudo apt-get -y --no-install-recommends install postgresql-16 postgresql-client-16
+          # Only the signed Ubuntu archive is needed, independent of third-party runner feeds.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" -qq update
+          sudo apt-get "${sources[@]}" -y --no-install-recommends install postgresql-16 postgresql-client-16
           cd "$RUNNER_TEMP"
-          apt-get download nginx
+          apt-get "${sources[@]}" download nginx
           dpkg-deb --extract nginx_*.deb nginx-fixture
       - name: Verify the API, synchronization and recovery against a disposable Remnawave
         run: bash scripts/open-core/rehearsal/remnawave.sh

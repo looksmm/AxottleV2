@@ -67,11 +67,14 @@ jobs:
           make -C candidate verify-dev
       - name: Prepare disposable Linux services
         run: |
-          sudo apt-get -qq update
-          sudo apt-get -y --no-install-recommends install postgresql-16 postgresql-client-16 fail2ban python3-systemd
+          # Only the signed Ubuntu archive is needed, independent of third-party runner feeds.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${sources[@]}" -qq update
+          sudo apt-get "${sources[@]}" -y --no-install-recommends install postgresql-16 postgresql-client-16 fail2ban python3-systemd
           # Extract just the binary. No packaged nginx service should start on the host.
           cd "$RUNNER_TEMP"
-          apt-get download nginx
+          apt-get "${sources[@]}" download nginx
           dpkg-deb --extract nginx_*.deb nginx-fixture
           test -x nginx-fixture/usr/sbin/nginx
       - name: Rehearse installation, upgrade and rollback
