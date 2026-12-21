@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -105,6 +106,77 @@ class OfflineBundles(unittest.TestCase):
             self.verify(**options)
         self.assertFalse(os.path.lexists(self.output))
         self.assertEqual(set(self.work.iterdir()), {self.source, self.signature})
+
+    def prepare(self):
+        for arch in bundle.MACHINES:
+            (self.work / f"AxottleV2-dev-linux-{arch}.tar.gz").write_bytes(archive(arch))
+        args = argparse.Namespace(command="prepare", archives=self.work, output=self.work / "index",
+                                  key=self.private, sequence=42, commit=COMMIT)
+        bundle.prepare_index(args)
+        return argparse.Namespace(command="verify-set", archive=self.work / "AxottleV2-dev-linux-arm64.tar.gz",
+                                  arch="arm64", installed_sequence=41, index=args.output, key=self.public,
+                                  commit=COMMIT, output=self.output)
+
+    def test_paired_release_cli_and_non_replacing_destination(self):
+        args = self.prepare()
+        for arch in bundle.MACHINES:
+            subprocess.run([sys.executable, "-I", SCRIPT, "verify-set", "--index", args.index,
+                            "--archive", self.work / f"AxottleV2-dev-linux-{arch}.tar.gz",
+                            "--arch", arch, "--installed-sequence", "41", "--commit", COMMIT,
+                            "--key", self.public, "--output", self.work / arch], check=True, capture_output=True)
+            self.assertTrue((self.work / arch / "axottle").is_file())
+        with self.assertRaises(FileExistsError):
+            bundle.prepare_index(argparse.Namespace(archives=self.work, output=args.index,
+                                                  key=self.private, sequence=43, commit=COMMIT))
+
+    def test_mixed_architectures_or_commits_cannot_create_an_index(self):
+        for data in (archive("amd64"), archive(mutate=lambda files: files[0].__setitem__(
+                1, files[0][1].replace(COMMIT.encode(), b"b" * 40)), rehash=True)):
+            (self.work / "AxottleV2-dev-linux-amd64.tar.gz").write_bytes(archive("amd64"))
+            (self.work / "AxottleV2-dev-linux-arm64.tar.gz").write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "commit mismatch"):
+                bundle.prepare_index(argparse.Namespace(archives=self.work, output=self.output,
+                                                       key=self.private, sequence=42, commit=COMMIT))
+            self.assertFalse(self.output.exists())
+
+    def test_index_commit_sequence_clock_and_schema_are_checked_before_unpacking(self):
+        args = self.prepare()
+        path = args.index / "index.json"
+        original = json.loads(path.read_bytes())
+        with patch.object(bundle, "inspect", side_effect=AssertionError("premature unpacking")):
+            for now in (original["issued"] - 1, original["expires"], original["expires"] + 1):
+                with patch.object(bundle.time, "time", return_value=now), self.assertRaises(ValueError):
+                    bundle.run(args)
+            for field, value in (("sequence", 41), ("sequence", 39), ("sequence", 42.0),
+                                 ("purpose", "stable"), ("commit", "a" * 40), ("extra", True),
+                                 ("linux", {"arm64": original["linux"]["arm64"]}),
+                                 ("expires", original["expires"] + 1)):
+                raw = (json.dumps({**original, field: value}, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                path.write_bytes(raw)
+                (args.index / "index.sig").write_bytes(bundle.dgst(raw, self.private))
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    bundle.run(args)
+        self.assertFalse(self.output.exists())
+
+    def test_index_and_archive_must_both_be_authentic_and_match_each_other(self):
+        args = self.prepare()
+        sig = args.index / "index.sig"
+        original = sig.read_bytes()
+        package_sig = args.index / (args.archive.name + ".sig")
+        with patch.object(bundle, "inspect", side_effect=AssertionError("premature unpacking")):
+            sig.write_bytes(package_sig.read_bytes())
+            with self.assertRaisesRegex(ValueError, "verification failed"):
+                bundle.run(args)
+            sig.write_bytes(original)
+            package_sig.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "verification failed"):
+                bundle.run(args)
+            other = archive(mutate=lambda files: files[1].__setitem__(1, b"another build"), rehash=True)
+            args.archive.write_bytes(other)
+            package_sig.write_bytes(bundle.dgst(other, self.private))
+            with self.assertRaisesRegex(ValueError, "index mismatch"):
+                bundle.run(args)
+        self.assertFalse(self.output.exists())
 
     def test_existing_dev_packages_and_independent_openssl_verification(self):
         root = ROOT / "bin/dev"

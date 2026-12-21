@@ -52,6 +52,8 @@ jobs:
         run: |
           test "$(git -C baseline rev-parse HEAD)" = "$BASELINE"
           test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -I candidate/scripts/open-core/test_rehearsal.py
+          python3 -I candidate/scripts/open-core/test_ledger_totals.py
           make -C baseline package-dev
           make -C candidate verify-dev
       - name: Prepare disposable Linux services

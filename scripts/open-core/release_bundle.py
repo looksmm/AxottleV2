@@ -6,6 +6,7 @@ obtained independently of the archive. This is separate from auto-updates.
 import argparse
 import ctypes
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zlib
 
 MACHINES = {"amd64": 62, "arm64": 183}
@@ -166,8 +168,75 @@ def publish(source, destination):
         raise OSError(code, os.strerror(code), destination)
 
 
+INDEX_LIFETIME = 7 * 24 * 3600
+
+
+def describe(data):
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def index_bytes(commit, sequence, issued, packages):
+    # Separate from fork-manifest.json. This format cannot authorize a live update.
+    doc = {"purpose": "AxottleV2-dev-rehearsal-v1", "repository": "looksmm/AxottleV2",
+           "commit": commit, "sequence": sequence, "issued": issued,
+           "expires": issued + INDEX_LIFETIME, "linux": packages}
+    return (json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def prepare_index(args):
+    if not 1 <= args.sequence <= 999999:
+        raise ValueError("invalid release sequence")
+    if os.path.lexists(args.output):
+        raise FileExistsError("index destination exists")
+    with tempfile.TemporaryDirectory(prefix=".index-", dir=args.output.parent) as tmp:
+        stage = Path(tmp) / "index"
+        stage.mkdir(mode=0o700)
+        packages = {}
+        for arch in MACHINES:
+            path = args.archives / f"AxottleV2-dev-linux-{arch}.tar.gz"
+            data = snapshot(path, MAX_ARCHIVE)
+            inspect(data, expected=(arch, args.commit))
+            packages[arch] = describe(data)
+            (stage / (path.name + ".sig")).write_bytes(dgst(data, args.key))
+        raw = index_bytes(args.commit, args.sequence, int(time.time()), packages)
+        (stage / "index.json").write_bytes(raw)
+        (stage / "index.sig").write_bytes(dgst(raw, args.key))
+        publish(stage, args.output)
+
+
+def verify_index(args, data, tmp):
+    raw = snapshot(args.index / "index.json", 4096)
+    signature = tmp / "index.sig"
+    signature.write_bytes(snapshot(args.index / "index.sig", 2048))
+    dgst(raw, args.key, signature)
+    doc = json.loads(raw.decode("ascii"))
+    if type(doc) is not dict:
+        raise ValueError("invalid release index")
+    number, issued, packages = (doc.get(field) for field in ("sequence", "issued", "linux"))
+    if type(number) is not int or not 0 <= args.installed_sequence < number <= 999999:
+        raise ValueError("expected a newer release sequence")
+    if type(issued) is not int or not issued <= int(time.time()) < issued + INDEX_LIFETIME:
+        raise ValueError("release index outside its validity period")
+    if type(packages) is not dict or packages.keys() != MACHINES.keys():
+        raise ValueError("missing release architecture")
+    for package in packages.values():
+        if (type(package) is not dict or package.keys() != {"size", "sha256"}
+                or type(package["size"]) is not int or not 0 < package["size"] <= MAX_ARCHIVE
+                or type(package["sha256"]) is not str or not re.fullmatch("[0-9a-f]{64}", package["sha256"])):
+            raise ValueError("invalid archive description")
+    if (raw != index_bytes(args.commit, number, issued, packages)
+            or packages[args.arch] != describe(data)):
+        raise ValueError("release index mismatch")
+    return number
+
+
 def run(args):
+    if args.command == "prepare":
+        prepare_index(args)
+        print(f"prepared sequence={args.sequence} commit={args.commit}")
+        return
     signing = args.command == "sign"
+    indexed = args.command == "verify-set"
     destination = args.signature if signing else args.output
     if os.path.lexists(destination):
         raise FileExistsError(f"destination exists: {destination}")
@@ -181,33 +250,46 @@ def run(args):
             stage.write_bytes(dgst(data, args.key))
         else:
             signature = Path(tmp) / "signature"
-            signature.write_bytes(snapshot(args.signature, 2048))
+            if indexed:
+                sequence = verify_index(args, data, Path(tmp))
+                source = args.index / f"AxottleV2-dev-linux-{args.arch}.tar.gz.sig"
+            else:
+                source = args.signature
+            signature.write_bytes(snapshot(source, 2048))
             dgst(data, args.key, signature)
             stage.mkdir(mode=0o700)
             arch, commit = inspect(data, stage, (args.arch, args.commit.lower()))
         publish(stage, destination)
-    print(f"{args.command} arch={arch} commit={commit} sha256={hashlib.sha256(data).hexdigest()}")
+    extra = f" sequence={sequence}" if indexed else ""
+    print(f"{args.command} arch={arch} commit={commit} sha256={hashlib.sha256(data).hexdigest()}{extra}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for action in ("sign", "verify"):
+    for action in ("sign", "verify", "prepare", "verify-set"):
         command = commands.add_parser(action)
-        command.add_argument("--archive", required=True, type=Path)
+        command.add_argument("--archives" if action == "prepare" else "--archive", required=True, type=Path)
         command.add_argument("--key", required=True, type=Path,
-                             help="external RSA private key" if action == "sign" else "trusted RSA public key")
-        command.add_argument("--signature", required=True, type=Path)
-        if action == "verify":
+                             help="external RSA private key" if action in ("sign", "prepare") else "trusted RSA public key")
+        if action in ("sign", "verify"):
+            command.add_argument("--signature", required=True, type=Path)
+        if action == "prepare":
+            command.add_argument("--sequence", required=True, type=int)
+        if action == "verify-set":
+            command.add_argument("--index", required=True, type=Path)
+            command.add_argument("--installed-sequence", required=True, type=int)
+        if action in ("verify", "verify-set"):
             command.add_argument("--arch", required=True, choices=MACHINES)
-            command.add_argument("--commit", required=True)
+        if action != "sign":
+            command.add_argument("--commit", required=True, type=str.lower)
             command.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    if args.command == "verify" and not re.fullmatch(r"[a-fA-F0-9]{40}", args.commit):
+    if args.command != "sign" and not re.fullmatch(r"[a-f0-9]{40}", args.commit):
         parser.error("--commit requires the full 40-digit hexadecimal source commit")
     try:
         run(args)
-    except (OSError, ValueError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RecursionError, tarfile.TarError, zlib.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"release_bundle: {error}\n")
 
 

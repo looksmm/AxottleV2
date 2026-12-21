@@ -17,12 +17,16 @@ after=bin/dev/AxottleV2-dev-linux-amd64.tar.gz
 bundle=scripts/open-core/release_bundle.py
 openssl genrsa -out "$lab/key" 3072
 openssl rsa -in "$lab/key" -pubout -out "$lab/public"
-for archive in "$before" "$after"; do
-  python3 -I "$bundle" sign --key "$lab/key" --archive "$archive" --signature "$archive.sig"
-done
+python3 -I "$bundle" sign --key "$lab/key" --archive "$before" --signature "$before.sig"
+python3 -I "$bundle" prepare --key "$lab/key" --archives bin/dev --output "$lab/index" \
+  --commit "$GITHUB_SHA" --sequence 2
 rm -- "$lab/key"
-python3 -I "$bundle" verify --key "$lab/public" --archive "$after" --signature "$after.sig" \
-  --arch amd64 --commit "$GITHUB_SHA" --output "$lab/candidate"
+for arch in arm64 amd64; do
+  archive="bin/dev/AxottleV2-dev-linux-$arch.tar.gz"
+  python3 -I "$bundle" verify-set --key "$lab/public" --archive "$archive" --index "$lab/index" \
+    --installed-sequence 1 --arch "$arch" --commit "$GITHUB_SHA" --output "$lab/$arch"
+done
+cp "$lab/index/$(basename "$after").sig" "$after.sig"
 
 # Run the application and all fixture traffic without an external interface.
 pg=/usr/lib/postgresql/16/bin
@@ -61,16 +65,16 @@ check_install() {
   [[ $pid -gt 1 && $(systemctl show axottlev2.service -p PrivateNetwork --value) = yes ]]
   sudo nsenter --net -t "$pid" curl -q --noproxy '*' -fsS --retry 20 --retry-connrefused \
     --retry-delay 1 --max-time 3 http://127.0.0.1:18080/health >/dev/null
-  sudo cmp "$lab/candidate/axottle" /usr/local/lib/axottlev2/axottle
+  sudo cmp "$lab/amd64/axottle" /usr/local/lib/axottlev2/axottle
   sudo cmp "$lab/core.env" /etc/axottlev2/core.env
   [[ $(sudo stat -c '%a:%U' /var/lib/axottlev2-core/secret.key) = 600:axottlev2 ]]
   [[ $(sudo stat -c '%a:%U' /etc/axottlev2/core.env) = 600:root ]]
 }
 
-sudo bash "$lab/candidate/install.sh" --local
+sudo bash "$lab/amd64/install.sh" --local
 check_install
 sudo cp -- /var/lib/axottlev2-core/secret.key "$lab/first-key"
-sudo bash "$lab/candidate/install.sh" --local
+sudo bash "$lab/amd64/install.sh" --local
 sudo systemctl restart axottlev2.service
 check_install
 sudo cmp "$lab/first-key" /var/lib/axottlev2-core/secret.key

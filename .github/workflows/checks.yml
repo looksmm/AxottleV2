@@ -62,6 +62,7 @@ jobs:
       - name: Exercise engine fixtures, migrations and restore retries in disposable databases
         env:
           NODE_PATH: ${{ github.workspace }}/scripts/browser/node_modules
+          AXOTTLE_TEST_MIXED_LOAD: "1"
           AXOTTLE_NATIVE_FRANCHISES: "1"
           AXOTTLE_TEST_CLUSTER_URL: postgres://postgres:local_test_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/axottle_test?sslmode=disable
         run: make integration

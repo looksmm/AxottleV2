@@ -105,6 +105,21 @@ def balances(db):
     return rows
 
 
+def snapshot_totals(db, root, name, cutoff):
+    """Run the same read-only comparison an operator can use on private copies."""
+    data = command("psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-v", f"hold_at={cutoff}",
+                   "-f", HERE / "ledger_totals.sql", env=dict(db, PGOPTIONS="-c default_transaction_read_only=on"))
+    path = root / (name + ".json")
+    with path.open("x") as stream:
+        stream.write(data)
+    if name == "before":
+        rows = json.loads(data)["currencies"]
+        require([(row["currency"], row["available"]) for row in rows] == [("RUB", 80999), ("XTR", 310)],
+                "incorrect aggregate balances")
+    else:
+        command(sys.executable, "-I", HERE / "check_totals.py", root / "before.json", path)
+
+
 def check_ledger(headers, rows, *, overview=False):
     headers = {**headers, "X-Axottle-Project": "rehearsal-ledger"}
     fields = ("Earned", "Waiting", "Reserved", "Paid", "Available")
@@ -342,6 +357,9 @@ def rehearse(args, root, cluster):
         original_key = digest(key)
         sql(db, (HERE / "seed.sql").read_text())
         initial = balances(db)
+        cutoff = int(sql(db, "SELECT floor(extract(epoch FROM created_at))::bigint "
+                             "FROM projects WHERE id='rehearsal-ledger'"))
+        snapshot_totals(db, root, "before", cutoff)
         check_ledger(headers, initial)
         old_session = headers
         label = change_name(db)
@@ -365,6 +383,7 @@ def rehearse(args, root, cluster):
         require(sql(db, "SELECT count(*) FROM franchise_promos WHERE enabled") == "2",
                 "existing promotions were not preserved")
         require(balances(db) == initial and digest(key) == original_key, "upgrade changed state")
+        snapshot_totals(db, root, "after", cutoff)
         panel_archive(cluster, db, headers, owner, initial)
         print("Updated Core healthy. Login and partner balances verified", flush=True)
         # Leave unmistakable evidence that a restart against the live DB would not be a rollback.
@@ -391,6 +410,7 @@ def rehearse(args, root, cluster):
         require(not (restored / "data/after-update-only").exists(), "data rollback incomplete")
         require(digest(restored / "data/secret.key") == original_key, "installation key changed")
         require(balances(restored_db) == initial, "restored balances differ")
+        snapshot_totals(restored_db, root, "restored", cutoff)
     require(sql(db, "SELECT value_json #>> '{}' FROM system_settings WHERE key='panel.name'") == changed_label,
             "previous database was overwritten")
     require(inventory(root / "backup") == backup, "original backup was modified")
