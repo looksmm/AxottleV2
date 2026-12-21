@@ -99,13 +99,15 @@ def local_query():
     require(marker and ";" not in prefix and "\\" not in prefix)
     # Start with SELECT so psql streams the result with FETCH_COUNT.
     return ("SELECT row_to_json(entry) FROM (\n" + prefix + """
-    SELECT d.*, charged - returned - earned AS platform,
+    SELECT service, beneficiary, currency, entry_id, state, valid,
+           sale::int AS orders, (NOT sale)::int AS payouts, charged, discount, returned,
+           earned, waiting, reserved, paid, cancelled, charged - returned - earned AS platform,
            earned - waiting - reserved - paid AS available
-    FROM distribution d
+    FROM movements
     WHERE current_database() = :'expected_db' AND current_user = 'panel'
       AND inet_server_addr() IS NULL AND current_setting('transaction_read_only') = 'on'
 ) AS entry
-ORDER BY service COLLATE "C", beneficiary, currency COLLATE "C";
+ORDER BY service COLLATE "C", beneficiary, currency COLLATE "C", orders, entry_id COLLATE "C";
 """).encode()
 
 
@@ -150,11 +152,21 @@ def partner_rows(stream):
         require(type(row) is dict and row.pop("valid", None) is True)
         service, who = row.pop("service", None), row.pop("beneficiary", None)
         require(type(service) is str and service and type(who) is int and 0 < who < 2**63)
+        entry, state = row.pop("entry_id", None), row.pop("state", None)
+        require(type(entry) is str and entry)
         validate_row(row)
-        key = service.encode("utf-8"), who, row["currency"]
+        require(row["orders"] + row["payouts"] == 1)
+        if row["orders"]:
+            require(state in ("delivered", "refunded", "refund_check"))
+            require(row["waiting"] in (0, row["earned"]))
+        else:
+            require(state in ("reserved", "paid", "cancelled") and
+                    row[state] == row["reserved"] + row["paid"] + row["cancelled"])
+        # A sale and a payout can share the same ID. Compare state as data.
+        key = service.encode("utf-8"), who, row["currency"], row["orders"], entry.encode("utf-8")
         require(previous is None or previous < key)
         previous = key
-        yield key, row
+        yield key, state, row
     require(previous is not None)
 
 

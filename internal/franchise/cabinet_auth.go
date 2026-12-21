@@ -144,11 +144,21 @@ func (s Service) session(ctx context.Context, o *owner, token, action string) er
 	// Background reconciliation must not keep an abandoned browser signed in.
 	const active = ` WHERE digest=$1 AND service=$2 AND epoch=$3
  AND touched>now()-$4*interval '1 second' AND issued>now()-$5*interval '1 second'`
-	query := "UPDATE franchise_sessions SET touched=now()" + active + " RETURNING chat,issued"
-	if action == "poll" || action == "state" {
-		query = "SELECT chat,issued FROM franchise_sessions" + active
+	args := []any{o.Session, o.Service, o.Epoch, idleLifetime.Seconds(), ownerLifetime.Seconds()}
+	if action == "poll" || action == "state" || action == "partner" {
+		// Still check the database on every view. Only the partner view
+		// counts as activity, with at most a minute of idle-time rounding.
+		var refresh bool
+		const view = "SELECT chat,touched<=now()-interval '1 minute' FROM franchise_sessions" + active
+		if err := s.DB.QueryRowContext(ctx, view, args...).Scan(&o.Chat, &refresh); err != nil {
+			return errSession
+		}
+		if action != "partner" || !refresh {
+			return nil
+		}
 	}
-	e := s.DB.QueryRowContext(ctx, query, o.Session, o.Service, o.Epoch, idleLifetime.Seconds(), ownerLifetime.Seconds()).Scan(&o.Chat, &issued)
+	const touch = "UPDATE franchise_sessions SET touched=now()" + active + " RETURNING chat,issued"
+	e := s.DB.QueryRowContext(ctx, touch, args...).Scan(&o.Chat, &issued)
 	if e != nil {
 		return errSession
 	}

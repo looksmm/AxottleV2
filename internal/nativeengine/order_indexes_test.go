@@ -12,7 +12,7 @@ import (
 func TestOrderIndexesPostgres(t *testing.T) {
 	db, exec := abuseTestDB(t)
 	exec(`CREATE TABLE franchise_orders (
-		id text PRIMARY KEY, service text, chat bigint, created_at timestamptz, status text, retry timestamptz
+		id text PRIMARY KEY, service text, chat bigint, created_at timestamptz, status text, retry timestamptz, delivered timestamptz
 	)`)
 	s := franchise.Service{DB: db}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)

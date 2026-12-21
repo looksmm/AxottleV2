@@ -11,6 +11,7 @@ import (
 // deadline. PostgreSQL serializes concurrent builds on the same table.
 func (s Service) EnsureOrderIndexes(ctx context.Context) error {
 	indexes := []struct{ name, keys string }{
+		{"franchise_delivered_orders", "(service,id) WHERE delivered IS NOT NULL AND status IN ('delivered','refunded','refund_check')"},
 		{"franchise_order_history", "(service,chat,(status IN ('creating','review','invoiced','paid','verify')) DESC,created_at DESC,id)"},
 		{"franchise_open_orders", "(service,chat) WHERE status IN ('creating','review','invoiced','paid','verify')"},
 		{"franchise_reconcile_due", "(retry) WHERE status IN ('invoiced','closed')"},

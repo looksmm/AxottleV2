@@ -93,6 +93,20 @@ func TestPartnerAccounting(t *testing.T) {
 		if err := s.session(ctx, &browser, token, "partner"); err != nil || version() == start {
 			t.Fatal("active request did not update session")
 		}
+		fresh := version()
+		if err := s.session(ctx, &browser, token, "partner"); err != nil || version() != fresh {
+			t.Fatal("repeated partner view rewrote a fresh session", err)
+		}
+		exec("UPDATE franchise_sessions SET touched=now()-interval '61 seconds' WHERE digest=$1", key)
+		previous := version()
+		if err := s.session(ctx, &browser, token, "partner"); err != nil || version() == previous {
+			t.Fatal("partner activity was not refreshed after a minute", err)
+		}
+		other := browser
+		other.Epoch++
+		if err := s.session(ctx, &other, token, "partner"); err != errSession {
+			t.Fatal("fresh session accepted a different publication")
+		}
 		for _, ages := range []string{"touched=now()-interval '8 days'", "touched=now(), issued=now()-interval '31 days'"} {
 			exec("UPDATE franchise_sessions SET "+ages+" WHERE digest=$1", key)
 			for _, action := range []string{"poll", "state", "partner"} {

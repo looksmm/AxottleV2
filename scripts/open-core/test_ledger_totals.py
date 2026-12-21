@@ -164,8 +164,12 @@ class ComparePartners(unittest.TestCase):
         self.args = ["--local", self.directory, "axottle_rehearsal_" + "a" * 16,
                      "axottle_rehearsal_" + "b" * 16, str(EXAMPLE["hold_at"])]
         self.socket = SimpleNamespace(st_mode=stat.S_IFSOCK | 0o700, st_uid=os.geteuid())
-        self.first = dict(EXAMPLE["currencies"][0], valid=True, service="private-a", beneficiary=2**53)
-        self.second = dict(self.first, beneficiary=2**53 + 1, paid=30001, available=80998)
+        self.first = dict.fromkeys(check.COLUMNS, 0)
+        self.first.update(valid=True, service="private-a", beneficiary=2**53, currency="RUB",
+                          entry_id="private-1", state="paid", payouts=1, paid=30000, available=-30000)
+        self.second = dict(self.first, beneficiary=2**53 + 1, entry_id="private-2", paid=30001, available=-30001)
+        self.sale = dict(self.first, state="delivered", payouts=0, paid=0, orders=1, charged=90000,
+                         discount=10000, platform=50000, earned=40000, available=40000)
 
     @staticmethod
     def stream(*rows):
@@ -211,7 +215,9 @@ class ComparePartners(unittest.TestCase):
                           "expected_db=" + database):
                 self.assertIn(value, args)
             sql = child.stdin.write.call_args.args[0].decode()
-            self.assertIn("FROM distribution", sql)
+            self.assertIn("FROM movements", sql)
+            self.assertIn('orders, entry_id COLLATE "C"', sql)
+            self.assertNotIn("FROM totals", sql)
             self.assertIn("current_database() = :'expected_db'", sql)
             self.assertIn("inet_server_addr() IS NULL", sql)
             self.assertIn("current_setting('transaction_read_only') = 'on'", sql)
@@ -220,13 +226,32 @@ class ComparePartners(unittest.TestCase):
             child.wait.assert_called_once()
 
     def test_swapping_one_unit_between_owners_or_franchises_preserves_totals_but_fails_comparison(self):
-        for second in (self.second, dict(self.second, service="private-b", beneficiary=self.first["beneficiary"])):
+        same = dict(self.second, beneficiary=self.first["beneficiary"])
+        for second in (self.second, dict(same, service="private-b"), same):
             before = self.first, second
             after = (dict(self.first, paid=second["paid"], available=second["available"]),
                      dict(second, paid=self.first["paid"], available=self.first["available"]))
             for field in check.COLUMNS:
                 self.assertEqual(sum(r[field] for r in before), sum(r[field] for r in after))
             self.result(1, self.stream(*before), self.stream(*after))
+
+    def test_equal_totals_for_one_owner_cannot_hide_swapped_order_holds_or_payout_states(self):
+        held = dict(self.sale, entry_id="private-2", waiting=40000, available=0)
+        reserved = dict(self.first, entry_id="private-2", state="reserved", reserved=15000,
+                        paid=0, available=-15000)
+        for a, b in ((self.sale, held), (self.first, reserved)):
+            before = self.stream(a, b)
+            self.result(0, before, before)
+            self.result(1, before, self.stream(dict(b, entry_id=a["entry_id"]), dict(a, entry_id=b["entry_id"])))
+
+    def test_order_and_payout_ids_have_separate_namespaces(self):
+        pair = self.stream(self.first, self.sale)
+        self.result(0, pair, pair)
+        self.result(1, pair, self.stream(self.first, dict(self.sale, entry_id="private-2")))
+        for bad in (dict(self.first, entry_id=""), dict(self.first, state="reserved"),
+                    dict(self.sale, payouts=1, paid=1, available=39999),
+                    dict(self.sale, waiting=1, available=39999)):
+            self.result(2, self.stream(bad), self.stream(bad))
 
     def test_changed_key_or_lost_tail(self):
         one = self.stream(self.first)

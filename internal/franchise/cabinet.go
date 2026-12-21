@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -34,9 +35,15 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 	}
 	defer rows.Close()
 	bills := []billInfo{}
+	var digest string
 	for rows.Next() {
-		var v billInfo
-		var digest string
+		// Avoid reserving an entire page for a first purchase. Once
+		// history grows, reserve the rest of the 50-row page only once.
+		if len(bills) == 8 {
+			bills = slices.Grow(bills, 50-len(bills))
+		}
+		bills = append(bills, billInfo{})
+		v := &bills[len(bills)-1]
 		if rows.Scan(&v.ID, &v.Name, &v.Status, &v.Currency, &v.Provider, &v.Amount, &v.Created, &v.Kind, &v.URL, &v.Expires, &v.Returned, &digest) != nil {
 			return nil, ErrUnavailable
 		}
@@ -46,10 +53,9 @@ func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
 		if o.Guest && len(v.ID) > 8 {
 			v.ID = hash(v.ID)[:16] + v.ID[len(v.ID)-8:]
 		}
-		if !goodURL(v.URL) {
+		if v.URL != "" && !goodURL(v.URL) {
 			v.URL = ""
 		}
-		bills = append(bills, v)
 	}
 	if rows.Err() != nil {
 		return nil, ErrUnavailable

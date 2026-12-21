@@ -116,7 +116,8 @@ func serviceBalances(ctx context.Context, db rowsDB, ids []string, who int64) (m
  o.status='refund_check' AS checking,0::bigint AS reserved,0::bigint AS paid
  FROM franchise_splits x JOIN franchise_orders o ON o.id=x.order_id AND o.service=x.service
  LEFT JOIN LATERAL(SELECT sum(amount)::bigint total FROM franchise_reversals WHERE order_id=o.id) r ON true
- WHERE x.service=ANY($1::text[]) AND o.delivered IS NOT NULL AND o.status IN ('delivered','refunded','refund_check')
+ WHERE x.service=ANY($1::text[]) AND o.service=ANY($1::text[])
+ AND o.delivered IS NOT NULL AND o.status IN ('delivered','refunded','refund_check')
  UNION ALL
  SELECT service,beneficiary,currency,0,NULL,false,CASE WHEN state='reserved' THEN amount ELSE 0 END,CASE WHEN state='paid' THEN amount ELSE 0 END FROM franchise_payouts WHERE service=ANY($1::text[])
  ) SELECT service,beneficiary::text,currency,sum(earned),coalesce(sum(earned) FILTER(WHERE unlock_at>now() OR checking),0),sum(reserved),sum(paid),

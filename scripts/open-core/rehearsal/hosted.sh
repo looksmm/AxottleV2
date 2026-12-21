@@ -26,7 +26,6 @@ for arch in arm64 amd64; do
   python3 -I "$bundle" verify-set --key "$lab/public" --archive "$archive" --index "$lab/index" \
     --installed-sequence 1 --arch "$arch" --commit "$GITHUB_SHA" --output "$lab/$arch"
 done
-cp "$lab/index/$(basename "$after").sig" "$after.sig"
 
 # Run the application and all fixture traffic without an external interface.
 pg=/usr/lib/postgresql/16/bin
@@ -36,7 +35,7 @@ sudo unshare --net -- sh -ec '
   shift
   exec runuser -u "$user" -- env PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin \
     python3 -I scripts/open-core/rehearsal/run.py "$@"
-' rehearsal "$(id -un)" --key "$lab/public" \
+' rehearsal "$(id -un)" --key "$lab/public" --index "$lab/index" --installed-sequence 1 --sequence 2 \
   --before "$before" --before-commit "$BASELINE" --after "$after" --after-commit "$GITHUB_SHA"
 
 # The systemd installation uses a separate, socket-only cluster with peer auth.

@@ -326,6 +326,37 @@ func TestFranchiseBilling(t *testing.T) {
 	if got := post("https://other.example"); got.Code != http.StatusForbidden {
 		t.Fatal("cross-origin checkout", got.Code)
 	}
+	t.Run("link restricts quotes and invoices to its plan", func(t *testing.T) {
+		second := plan
+		second.Name = "Alternative"
+		digest, err := s.paymentDigest(host, code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec("UPDATE franchise_services SET live=jsonb_set(live,'{Plans}',$2::jsonb) WHERE id=$1", id, Encode([]Plan{plan, second}))
+		defer exec("UPDATE franchise_services SET live=jsonb_set(live,'{Plans}',$2::jsonb) WHERE id=$1", id, Encode(c.Plans))
+		exec("UPDATE franchise_store_sessions SET plan_id=$2 WHERE service=$1 AND digest=$3", id, q.Plan, digest)
+		defer exec("UPDATE franchise_store_sessions SET plan_id='' WHERE service=$1 AND digest=$2", id, digest)
+		form.Set("plan", planID(second))
+		form.Set("amount", "45000")
+		defer form.Del("amount")
+		defer form.Set("action", "quote")
+		defer form.Set("plan", q.Plan)
+		defer form.Set("promo", q.Promo)
+		for _, action := range []string{"quote", "invoice"} {
+			form.Set("action", action)
+			if got := post("https://" + host); got.Code != 200 || !strings.Contains(got.Body.String(), "Ссылка недоступна") || posts.Load() != 0 {
+				t.Fatal("link allowed a different plan", action, got.Code)
+			}
+		}
+		form.Set("plan", q.Plan)
+		form.Set("promo", "NOT_A_PROMO")
+		got := post("https://" + host)
+		if body := got.Body.String(); !strings.Contains(body, errLimit.Error()) || !strings.Contains(body, plan.Name) ||
+			strings.Contains(body, second.Name) || posts.Load() != 0 {
+			t.Fatal("retry form lost the plan restriction")
+		}
+	})
 	if got := post("https://" + host); got.Code != 200 || !strings.Contains(got.Body.String(), "450,00 ₽") || posts.Load() != 0 {
 		t.Fatal("quote on site", got.Code)
 	}

@@ -41,13 +41,58 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verified(root, name, archive, revision, key):
-    directory = root / name
+def verify_baseline(root, archive, revision, key):
+    directory = root / "previous"
     command(sys.executable, "-I", HERE.parent / "release_bundle.py", "verify",
             "--archive", archive, "--signature", str(archive) + ".sig",
             "--key", key, "--arch", ARCH, "--commit", revision, "--output", directory)
     command("bash", directory / "install.sh", "--check")
     return directory / "axottle"
+
+
+def stage_update(args, root, key, baseline):
+    """Only a successful check of the signed set may supply the next executable."""
+    verify = (sys.executable, "-I", HERE.parent / "release_bundle.py", "verify-set",
+              "--archive", args.after, "--index", args.index, "--key", key,
+              "--arch", ARCH, "--commit", args.after_commit)
+    target = root / "live/axottle"
+    rejected = root / "rejected"
+    # Exercise the actual verifier's replay guard. A missing file, signature
+    # failure or verifier crash does not constitute a successful negative test.
+    try:
+        command(*verify, "--installed-sequence", str(args.sequence), "--output", rejected)
+    except subprocess.CalledProcessError as error:
+        require(error.returncode == 1 and not (error.stdout or "").strip() and
+                (error.stderr or "").strip() == "release_bundle: expected a newer release sequence",
+                "failed to verify replay protection")
+    else:
+        raise RuntimeError("repeated release sequence was accepted")
+    require(not os.path.lexists(rejected) and digest(target) == baseline, "replay changed installation")
+
+    directory = root / "candidate"
+    result = command(*verify, "--installed-sequence", str(args.installed_sequence), "--output", directory)
+    require(result == f"verify-set arch={ARCH} commit={args.after_commit} "
+            f"sha256={digest(args.after)} sequence={args.sequence}", "unexpected verified release")
+    binary = directory / "axottle"
+    require(binary.is_file() and not binary.is_symlink() and binary.stat().st_mode & 0o7777 == 0o755,
+            "unexpected candidate executable")
+    candidate = digest(binary)
+    require(candidate != baseline, "two different Core binaries are required")
+    require(command("bash", directory / "install.sh", "--check") == "AxottleV2 dev archive checksums OK",
+            "candidate checksums not confirmed")
+    print(f"Replay rejected. Signed index and package verified for sequence {args.sequence}. "
+          "Extracted checksums confirmed.", flush=True)
+
+    # Verify the exact bytes about to replace the stopped Core, not just
+    # the file in the release tree. Preserve the baseline on every failure.
+    with tempfile.TemporaryDirectory(dir=root) as scratch:
+        pending = Path(scratch) / "pending"
+        with binary.open("rb") as source, pending.open("xb") as dest:
+            shutil.copyfileobj(source, dest)
+            os.fchmod(dest.fileno(), 0o755)
+        require(digest(pending) == candidate and digest(target) == baseline, "binary changed before upgrade")
+        pending.replace(target)
+    return candidate
 
 
 class Cluster:
@@ -162,7 +207,8 @@ def order_index_count(db):
     return sql(db, """
         SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
         WHERE i.indrelid='public.franchise_orders'::regclass AND i.indisvalid AND i.indisready
-          AND c.relname IN ('franchise_order_history','franchise_open_orders','franchise_reconcile_due')
+          AND c.relname IN ('franchise_order_history','franchise_open_orders',
+                            'franchise_reconcile_due','franchise_delivered_orders')
     """)
 
 
@@ -353,25 +399,46 @@ def compare_distribution(root, cluster, db, restored_db, cutoff):
     changed = cluster.create()
     command("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
             "--dbname", changed["PGDATABASE"], root / "backup/db.dump", env=changed)
-    sql(changed, """UPDATE franchise_payouts SET amount=30000-amount
-                    WHERE id IN ('north-RUB-paid','south-RUB-paid')""")
-    snapshot_totals(changed, root, "swapped", cutoff)
-    try:
-        command(*args, changed["PGDATABASE"], str(cutoff))
-    except subprocess.CalledProcessError as error:
-        require(error.returncode == 1 and (error.stdout or "").strip() == "Partner balances differ."
-                and not (error.stderr or "").strip(), "failed to compare partner data")
-    else:
-        raise RuntimeError("incorrectly distributed payouts were accepted")
-    print("Partner balances match after recovery. Swapped payouts detected at unchanged totals.", flush=True)
+    swaps = {
+        "recipients": """UPDATE franchise_payouts SET amount=30000-amount
+                         WHERE id IN ('north-RUB-paid','south-RUB-paid')""",
+        "holds": """UPDATE franchise_orders a SET paid=b.paid,created_at=b.created_at
+                    FROM franchise_orders b WHERE a.id IN ('south-delayed','south-held')
+                    AND b.id IN ('south-delayed','south-held') AND a.id<>b.id""",
+        "payouts": """UPDATE franchise_payouts a SET amount=b.amount,state=b.state,
+                      created_at=b.created_at,resolved_at=b.resolved_at FROM franchise_payouts b
+                      WHERE a.id IN ('north-RUB-paid','north-RUB-reserved')
+                      AND b.id IN ('north-RUB-paid','north-RUB-reserved') AND a.id<>b.id""",
+    }
+    for kind, swap in swaps.items():
+        sql(changed, swap)
+        snapshot_totals(changed, root, kind, cutoff)
+        if kind != "recipients":
+            require(balances(changed) == balances(restored_db), "swap affected a partner total")
+        try:
+            command(*args, changed["PGDATABASE"], str(cutoff))
+        except subprocess.CalledProcessError as error:
+            require(error.returncode == 1 and (error.stdout or "").strip() == "Partner balances differ."
+                    and not (error.stderr or "").strip(), "failed to compare partner data")
+        else:
+            raise RuntimeError(f"undetected swap of {kind}")
+        sql(changed, swap)
+        require(command(*args, changed["PGDATABASE"], str(cutoff)) == "Partner balances match.",
+                f"could not reverse swap of {kind}")
+        print(f"Detected swap of {kind} at unchanged totals. Reversal verified.", flush=True)
 
 
 def rehearse(args, root, cluster):
-    old = verified(root, "previous", args.before, args.before_commit, args.key)
-    new = verified(root, "candidate", args.after, args.after_commit, args.key)
-    baseline, candidate = digest(old), digest(new)
-    require(baseline != candidate, "two different Core binaries are required")
-    print("Both signatures, commits, architectures and install.sh --check passed", flush=True)
+    require(0 <= args.installed_sequence < args.sequence <= 999999, "invalid release sequence transition")
+    # Keep one private copy of the operator's public key across the entire run.
+    trusted = root / "trusted.pem"
+    with args.key.open("rb") as source:
+        data = source.read(16385)
+    require(0 < len(data) <= 16384, "invalid public key size")
+    trusted.write_bytes(data)
+    old = verify_baseline(root, args.before, args.before_commit, trusted)
+    baseline = digest(old)
+    print("Baseline signature, commit, architecture and install.sh --check passed", flush=True)
 
     cluster.start()
     command("createuser", "--no-superuser", "--no-createdb", "--no-createrole", ROLE, env=cluster.env)
@@ -404,8 +471,7 @@ def rehearse(args, root, cluster):
     print("Previous Core stopped. Database dump, binary, configuration and data saved", flush=True)
 
     # Replace the executable only after stopping Core and completing the backup.
-    shutil.copy2(new, live / "pending")
-    (live / "pending").replace(live / "axottle")
+    candidate = stage_update(args, root, trusted, baseline)
     with serve(live, db, candidate):
         headers = smoke(live, owner)
         check_ledger(headers, initial, overview=True)
@@ -414,7 +480,7 @@ def rehearse(args, root, cluster):
         require(upgraded[:len(versions)] == versions, "unexpected migration history")
         require(partner_schema(db) == "t|t", "missing franchise migrations")
         deadline = time.monotonic() + 10
-        while order_index_count(db) != "3":
+        while order_index_count(db) != "4":
             require(time.monotonic() < deadline, "order indexes did not become ready")
             time.sleep(0.1)
         require(sql(db, "SELECT count(*) FROM franchise_promos WHERE enabled") == "2",
@@ -454,7 +520,8 @@ def rehearse(args, root, cluster):
     compare_distribution(root, cluster, db, restored_db, cutoff)
     require(inventory(root / "backup") == backup, "original backup was modified")
     print(json.dumps({"result": "passed", "arch": ARCH, "before": args.before_commit,
-                      "after": args.after_commit, "schema_before": versions,
+                      "after": args.after_commit, "installed_sequence": args.installed_sequence,
+                      "candidate_sequence": args.sequence, "schema_before": versions,
                       "schema_after": upgraded, "partner_schema_before": previous_partner_schema,
                       "partner_schema_after": partner_schema(db), "balances": initial}, sort_keys=True))
 
@@ -462,10 +529,14 @@ def rehearse(args, root, cluster):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--key", type=Path, required=True, help="trusted RSA public key")
+    parser.add_argument("--index", type=Path, required=True, help="directory of signed candidate index and signatures")
+    parser.add_argument("--installed-sequence", type=int, required=True, help="previous release number")
+    parser.add_argument("--sequence", type=int, required=True, help="exact expected candidate release number")
     for step in ("before", "after"):
         parser.add_argument("--" + step, type=Path, required=True,
-                            help="dev archive with a detached .sig next to it")
-        parser.add_argument("--" + step + "-commit", required=True, help="full expected Git commit")
+                            help="previous dev archive with adjacent .sig" if step == "before" else
+                            "candidate dev archive covered by --index")
+        parser.add_argument("--" + step + "-commit", type=str.lower, required=True, help="full expected Git commit")
     args = parser.parse_args()
     require(sys.platform == "linux" and ARCH and os.geteuid() != 0, "run as an unprivileged Linux user")
     require([name for _, name in socket.if_nameindex()] == ["lo"], "expected isolated loopback only")

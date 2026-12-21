@@ -179,23 +179,26 @@ func (s Service) paymentForm(ctx context.Context, host, squad string, v site, f 
 			return bad()
 		}
 	}
-	selected, err := s.linkDetails(ctx, host, squad, p.Code)
-	if err != nil {
-		return bad()
-	}
-	if selected != "" {
-		for _, o := range v.Plans {
-			if o.ID == selected {
-				p.Plans = []offer{o}
-				break
-			}
-		}
-		if len(p.Plans) != 1 || p.Plans[0].ID != selected {
+	// Only the plan picker needs a separate lookup. On quote and invoice,
+	// checkout validates the session and its plan under the service lock.
+	picker := func() shopView {
+		selected, err := s.linkDetails(ctx, host, squad, p.Code)
+		if err != nil {
 			return bad()
 		}
+		if selected != "" {
+			for _, o := range v.Plans {
+				if o.ID == selected {
+					p.Plans = []offer{o}
+					return p
+				}
+			}
+			return bad()
+		}
+		return p
 	}
 	if action == "open" || action == "renew" {
-		return p
+		return picker()
 	}
 	if action != "quote" && action != "invoice" {
 		return bad()
@@ -215,6 +218,7 @@ func (s Service) paymentForm(ctx context.Context, host, squad string, v site, f 
 		return bad()
 	}
 	if action == "invoice" {
+		var err error
 		p.Amount, err = strconv.ParseInt(f.Get("amount"), 10, 64)
 		if err != nil {
 			return bad()
@@ -226,7 +230,7 @@ func (s Service) paymentForm(ctx context.Context, host, squad string, v site, f 
 	}
 	if err != nil {
 		p.Error = err.Error()
-		return p
+		return picker()
 	}
 	p.Amount = result.Amount
 	p.Price = rub(result.Amount)

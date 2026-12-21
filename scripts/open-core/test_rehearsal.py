@@ -1,8 +1,11 @@
 """Negative checks for the rehearsal itself. No postgres or network access."""
 import importlib.util
+import io
+from contextlib import redirect_stdout
 from pathlib import Path
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -10,6 +13,105 @@ SOURCE = Path(__file__).with_name("rehearsal") / "run.py"
 SPEC = importlib.util.spec_from_file_location("rehearsal", SOURCE)
 lab = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(lab)
+
+
+class CandidateChecks(unittest.TestCase):
+    """Simulate the verifier and the signed installer's read-only check."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.target = self.root / "live/axottle"
+        self.target.parent.mkdir()
+        self.target.write_bytes(b"baseline")
+        self.original = lab.digest(self.target)
+        self.args = SimpleNamespace(after=self.root / "package.tar.gz", after_commit="a" * 40,
+                                    index=self.root / "index", installed_sequence=7, sequence=9)
+        self.args.after.write_bytes(b"fixture")
+        self.key = self.root / "trusted.pem"
+        self.binary = self.root / "candidate/axottle"
+        self.rejection = subprocess.CalledProcessError(
+            1, "verify-set", stderr="release_bundle: expected a newer release sequence\n")
+        self.report = (f"verify-set arch={lab.ARCH} commit={self.args.after_commit} "
+                       f"sha256={lab.digest(self.args.after)} sequence=9")
+        self.check = "AxottleV2 dev archive checksums OK"
+
+    def verify(self, *cmd):
+        self.assertEqual(self.target.read_bytes(), b"baseline")
+        if cmd[0] == "bash":
+            self.assertEqual(cmd, ("bash", self.binary.parent / "install.sh", "--check"))
+            return self.check
+        self.assertEqual(cmd[:4], (lab.sys.executable, "-I", lab.HERE.parent / "release_bundle.py", "verify-set"))
+        options = dict(zip(cmd[4::2], cmd[5::2]))
+        destination = options.pop("--output")
+        number = options.pop("--installed-sequence")
+        self.assertEqual(options, {"--archive": self.args.after, "--index": self.args.index,
+                                   "--arch": lab.ARCH, "--commit": self.args.after_commit, "--key": self.key})
+        if number == "9":
+            self.assertEqual(destination, self.root / "rejected")
+            raise self.rejection
+        self.assertEqual(number, "7")
+        self.assertEqual(destination, self.binary.parent)
+        destination.mkdir()
+        self.binary.write_bytes(b"candidate")
+        self.binary.chmod(0o755)
+        return self.report
+
+    def update(self):
+        with redirect_stdout(io.StringIO()):
+            return lab.stage_update(self.args, self.root, self.key, self.original)
+
+    def test_only_verified_sequence_replaces_executable(self):
+        with patch.object(lab, "command", side_effect=self.verify) as calls:
+            result = self.update()
+        self.assertEqual(calls.call_count, 3)
+        self.assertEqual(self.target.read_bytes(), b"candidate")
+        self.assertEqual(result, lab.digest(self.target))
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o755)
+
+    def test_invalid_transition_stops_before_baseline_or_cluster(self):
+        cluster = Mock()
+        for before, after in ((-1, 1), (7, 7), (7, 6), (7, 1000000)):
+            self.args.installed_sequence, self.args.sequence = before, after
+            with self.subTest(before=before, after=after), self.assertRaisesRegex(RuntimeError, "transition"):
+                lab.rehearse(self.args, self.root, cluster)
+        cluster.start.assert_not_called()
+
+    def test_signature_error_or_crash_is_not_a_replay_rejection(self):
+        for result in ("success", subprocess.CalledProcessError(1, "verify-set", stderr="invalid signature"),
+                       subprocess.CalledProcessError(2, "verify-set", stderr=self.rejection.stderr),
+                       subprocess.CalledProcessError(1, "verify-set", output="output", stderr=self.rejection.stderr)):
+            with self.subTest(result=result), patch.object(lab, "command", side_effect=[result]):
+                with self.assertRaisesRegex(RuntimeError, "replay protection|sequence was accepted"):
+                    self.update()
+                self.assertEqual(self.target.read_bytes(), b"baseline")
+        (self.root / "rejected").mkdir()
+        with patch.object(lab, "command", side_effect=self.verify), self.assertRaisesRegex(RuntimeError, "replay changed"):
+            self.update()
+
+    def test_wrong_report_stops_before_running_extracted_files(self):
+        for bad in (self.report.replace("sequence=9", "sequence=8"),
+                    self.report.replace(self.args.after_commit, "b" * 40),
+                    self.report.replace(lab.digest(self.args.after), "0" * 64), ""):
+            with self.subTest(report=bad), patch.object(lab, "command", side_effect=[self.rejection, bad]):
+                with self.assertRaisesRegex(RuntimeError, "unexpected verified release"):
+                    self.update()
+                self.assertEqual(self.target.read_bytes(), b"baseline")
+
+    def test_unpack_or_copy_failure_keeps_previous_executable(self):
+        with patch.object(lab, "command", side_effect=[self.rejection, self.report]):
+            with self.assertRaisesRegex(RuntimeError, "candidate executable"):
+                self.update()
+        with patch.object(lab, "command", side_effect=self.verify):
+            with patch.object(self, "check", ""), self.assertRaisesRegex(RuntimeError, "checksums"):
+                self.update()
+            self.binary.unlink()
+            self.binary.parent.rmdir()
+            with patch.object(lab.shutil, "copyfileobj"), self.assertRaisesRegex(RuntimeError, "binary changed"):
+                self.update()
+        self.assertEqual(self.target.read_bytes(), b"baseline")
+        self.assertEqual(list(self.root.rglob("pending")), [])
 
 
 class RehearsalChecks(unittest.TestCase):
