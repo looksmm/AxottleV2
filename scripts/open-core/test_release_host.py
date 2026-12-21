@@ -234,6 +234,37 @@ class ReleaseHostTests(unittest.TestCase):
         self.assert_restored()
         self.assertEqual(self.started, [b"candidate", b"previous"])
 
+    def test_rate_limited_rollback_waits_once_then_verifies_previous_release(self):
+        self.interrupted("switching")
+        control = self.h.control
+        starts = []
+
+        def limited(*args):
+            if args[0] == "start":
+                starts.append(self.h.binary.read_bytes())
+                if len(starts) == 1:
+                    raise subprocess.CalledProcessError(1, args)
+            if args == ("show", host.CORE, "--property=Result", "--value"):
+                return b"start-limit-hit"
+            return control(*args)
+
+        with patch.object(self.h, "control", side_effect=limited):
+            self.h.recover()
+        host.time.sleep.assert_called_once_with(11)
+        self.assertEqual(starts, [b"previous", b"previous"])
+        self.assert_restored()
+
+    def test_start_retries_are_bounded_and_only_for_systemd_rate_limit(self):
+        failure = subprocess.CalledProcessError(1, ["systemctl", "start"])
+        for result, attempts in ((b"exit-code", 1), (b"start-limit-hit", 2)):
+            with self.subTest(result=result), patch.object(
+                    self.h, "control", side_effect=[failure, result, failure]) as control:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.h.start(self.active)
+                self.assertEqual(control.call_count, attempts + 1)
+                self.assertEqual(control.call_args_list[1].args,
+                                 ("show", host.CORE, "--property=Result", "--value"))
+
     def test_missing_or_untrusted_installation_key_stops_before_shutdown(self):
         for problem in ("missing", "permissions", "malformed", "symlink"):
             with self.subTest(problem=problem):

@@ -249,7 +249,15 @@ class Host:
     def start(self, release):
         self.block.unlink(missing_ok=True)
         sync(self.config)
-        self.control("start", CORE, *TIMERS)
+        try:
+            self.control("start", CORE, *TIMERS)
+        except subprocess.CalledProcessError:
+            # A failed upgrade and a quick rollback share the Core start
+            # counter. Respect systemd's rate limit and retry only once.
+            if self.control("show", CORE, "--property=Result", "--value") != b"start-limit-hit":
+                raise
+            time.sleep(11)
+            self.control("start", CORE, *TIMERS)
         self.healthy(release)
 
     def clone(self, source, socket, new, temp, fd):

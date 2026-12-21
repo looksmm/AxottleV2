@@ -143,7 +143,14 @@ clone_sql=(sudo -u postgres "$pg/psql" -XwqAt -v ON_ERROR_STOP=1 -h "$socket" -d
 [[ $("${clone_sql[@]}" 'SELECT value FROM release_probe') = 42 ]]
 "${clone_sql[@]}" 'UPDATE release_probe SET value=43'
 [[ $("${fixture_sql[@]}" 'SELECT value FROM release_probe') = 42 ]]
-sudo systemctl restart axottlev2.service
+if ! sudo systemctl restart axottlev2.service; then
+  # This is the sixth start in quick succession on a fast runner.
+  result=$(systemctl show axottlev2.service -p Result --value)
+  echo "Restart result: $result"
+  [[ $result = start-limit-hit ]]
+  sleep 11
+  sudo systemctl start axottlev2.service
+fi
 sudo /usr/bin/python3 -I "$bundle" recover-set --apply
 if sudo "${updater[@]}" --apply > "$lab/replay.log" 2>&1; then
   echo 'Unexpected release replay' >&2
