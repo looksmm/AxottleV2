@@ -26,24 +26,31 @@ import (
 
 func main() {
 	hourly := flag.Bool("hourly", false, "run only the one-hour Linux workload")
+	profile := flag.Bool("memory-profile", false, "replay 12000 rounds with buffer counters on a disposable PostgreSQL 16+ cluster")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Getenv("AXOTTLE_TEST_CLUSTER_URL"), *hourly); err != nil {
+	if err := run(ctx, os.Getenv("AXOTTLE_TEST_CLUSTER_URL"), *hourly, *profile); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, dsn string, hourly bool) (result error) {
+func run(ctx context.Context, dsn string, hourly, profile bool) (result error) {
+	if hourly && profile {
+		return errors.New("choose only one load mode")
+	}
 	base, err := url.Parse(dsn)
 	if err != nil || (base.Scheme != "postgres" && base.Scheme != "postgresql") ||
 		base.Query().Has("dbname") || base.Query().Has("database") || base.Query().Has("service") {
 		return errors.New("set AXOTTLE_TEST_CLUSTER_URL to a disposable PostgreSQL URL with CREATEDB")
 	}
-	if hourly && (runtime.GOOS != "linux" || base.Hostname() != "localhost" ||
+	if hourly && runtime.GOOS != "linux" {
+		return errors.New("hourly mode requires Linux")
+	}
+	if (hourly || profile) && (base.Hostname() != "localhost" ||
 		!filepath.IsAbs(base.Query().Get("host")) || strings.Contains(base.Query().Get("host"), ",") ||
 		len(base.Query()["host"]) != 1) {
-		return errors.New("hourly mode requires Linux and a dedicated local PostgreSQL socket")
+		return errors.New("load modes require a dedicated local PostgreSQL socket")
 	}
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -101,10 +108,25 @@ func run(ctx context.Context, dsn string, hourly bool) (result error) {
 	if err := migrate(engine); err != nil {
 		return err
 	}
-	if hourly {
+	if hourly || profile {
+		test, timeout, enable := "TestHourlyCoreLoadPostgres", "75m", "AXOTTLE_TEST_HOURLY=1"
+		if profile {
+			// Install only in the newly created database. Never change server
+			// settings or extensions of the database supplied by the caller.
+			db, err := sql.Open("pgx", engine)
+			if err != nil {
+				return err
+			}
+			_, err = db.ExecContext(ctx, "CREATE EXTENSION pg_buffercache WITH SCHEMA public")
+			db.Close()
+			if err != nil {
+				return err
+			}
+			test, timeout, enable = "TestCoreMemoryProfilePostgres", "18m", "AXOTTLE_TEST_MEMORY_PROFILE=1"
+		}
 		cmd := exec.CommandContext(ctx, "go", "test", "-mod=readonly", "-count=1", "-v",
-			"-timeout=75m", "-run=^TestHourlyCoreLoadPostgres$", "./internal/nativeengine")
-		cmd.Env = append(os.Environ(), "AXOTTLE_TEST_CLUSTER_URL=", "TEST_ENGINE_DATABASE_URL="+engine, "AXOTTLE_TEST_HOURLY=1")
+			"-timeout="+timeout, "-run=^"+test+"$", "./internal/nativeengine")
+		cmd.Env = append(os.Environ(), "AXOTTLE_TEST_CLUSTER_URL=", "TEST_ENGINE_DATABASE_URL="+engine, enable)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		return cmd.Run()
 	}

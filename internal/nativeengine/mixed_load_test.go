@@ -44,6 +44,7 @@ type mixedSite struct {
 	service, host, squad, agentToken string
 	planID                           string
 	partner                          int
+	formBase                         int
 	forms                            []string
 	longHistory                      bool
 }
@@ -102,8 +103,13 @@ func (s *mixedSite) prepareCheckout(t *testing.T, store franchise.Service, round
 func (s *mixedSite) preparePayers(t *testing.T, store franchise.Service, count int) {
 	t.Helper()
 	ctx := t.Context()
+	// No request needs a previous batch. Keep the payer sequence global,
+	// but release the encoded forms (including the warm-up) between batches.
+	s.formBase += len(s.forms)
+	clear(s.forms)
+	s.forms = s.forms[:0]
 	for range count {
-		chat := s.partner + 10 + len(s.forms)
+		chat := s.partner + 10 + s.formBase + len(s.forms)
 		raw := randomHex(16)
 		code, err := store.Vault.SealPaymentID(s.host, raw)
 		if err != nil {
@@ -237,7 +243,7 @@ func (s mixedSite) run(ctx context.Context, store franchise.Service, agents *Age
 			out.err = fmt.Errorf("expected empty queue (HTTP %d)", w.Code)
 		}
 	} else if route == "invoice_create" {
-		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/franchise-store/shop", strings.NewReader(s.forms[round+1]))
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/franchise-store/shop", strings.NewReader(s.forms[round+1-s.formBase]))
 		r.Header.Set("X-Subscription-Host", s.host)
 		r.Header.Set("X-Subscription-Squad", s.squad)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -327,26 +333,33 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 	if os.Getenv("AXOTTLE_TEST_MIXED_LOAD") != "1" {
 		t.Skip("set AXOTTLE_TEST_MIXED_LOAD=1 for the bounded mixed workload")
 	}
-	mixedLoad(t, 40)
+	mixedLoad(t, 40, false)
 }
 
 func TestSustainedCoreLoadPostgres(t *testing.T) {
 	if os.Getenv("AXOTTLE_TEST_SUSTAINED") != "1" {
 		t.Skip("set AXOTTLE_TEST_SUSTAINED=1 for the three-minute local workload")
 	}
-	mixedLoad(t, soakRounds)
+	mixedLoad(t, soakRounds, false)
 }
 
 func TestHourlyCoreLoadPostgres(t *testing.T) {
 	if os.Getenv("AXOTTLE_TEST_HOURLY") != "1" {
 		t.Skip("run scripts/open-core/integration -hourly on a disposable Linux host")
 	}
-	mixedLoad(t, hourRounds)
+	mixedLoad(t, hourRounds, false)
 }
 
-func mixedLoad(t *testing.T, mixedRounds int) {
-	hourly := mixedRounds == hourRounds
-	sustained := mixedRounds == soakRounds || hourly
+func TestCoreMemoryProfilePostgres(t *testing.T) {
+	if os.Getenv("AXOTTLE_TEST_MEMORY_PROFILE") != "1" {
+		t.Skip("run scripts/open-core/integration -memory-profile on a disposable cluster")
+	}
+	mixedLoad(t, hourRounds, true)
+}
+
+func mixedLoad(t *testing.T, mixedRounds int, profile bool) {
+	hourly := mixedRounds == hourRounds && !profile
+	sustained := mixedRounds == soakRounds || hourly || profile
 	if !localLoadDatabase(os.Getenv("TEST_ENGINE_DATABASE_URL")) {
 		t.Fatal("TEST_ENGINE_DATABASE_URL must use a disposable Unix socket or numeric loopback address")
 	}
@@ -356,13 +369,20 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 	db.SetMaxIdleConns(workers)
 	timeout := 30 * time.Second
 	period := soakPeriod
-	batch := mixedRounds
+	batch := min(mixedRounds, hourBatch)
 	if sustained {
 		timeout = 5 * time.Minute
+	} else {
+		// Exercise the batch rollover in the short integration test too.
+		batch = 10
 	}
 	if hourly {
-		timeout, period, batch = 70*time.Minute, time.Hour/hourRounds, hourBatch
-		logLoadMemory(t, db, 0)
+		timeout, period = 70*time.Minute, time.Hour/hourRounds
+		logLoadMemory(t, db, 0, false)
+	}
+	if profile {
+		timeout, period = 15*time.Minute, 10*time.Millisecond
+		logLoadMemory(t, db, 0, true)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
@@ -398,6 +418,8 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 	}
 	if hourly {
 		cashier.delay = 120 * time.Millisecond
+	} else if profile {
+		cashier.delay = 0
 	}
 	for i := range sites {
 		sites[i].longHistory = sustained
@@ -486,8 +508,8 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 			t.Logf("window=%d rounds=%d elapsed_ms=%d window_ms=%d heap_B=%d connections=%d db_waits=%d p95_us=%d,%d,%d,%d",
 				rounds/soakWindow, rounds, time.Since(start).Milliseconds(), time.Since(windowStart).Milliseconds(),
 				heap[0].Value.Uint64(), stats.OpenConnections, stats.WaitCount, p95[0].Microseconds(), p95[1].Microseconds(), p95[2].Microseconds(), p95[3].Microseconds())
-			if hourly {
-				logLoadMemory(t, db, rounds)
+			if hourly || profile {
+				logLoadMemory(t, db, rounds, profile)
 			}
 			windowStart = time.Now()
 		}
@@ -556,8 +578,14 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 		id            string
 	}
 	pending := make(map[bill]bool, expected)
-	for idx, result := range append(firstBills, results[invoiceRoute][:]...) {
+	for idx := range expected {
 		site := sites[idx%mixedSites]
+		var result mixedSample
+		if idx < mixedSites {
+			result = firstBills[idx]
+		} else {
+			result = results[invoiceRoute][idx-mixedSites]
+		}
 		pending[bill{site.service, site.partner + 10 + idx/mixedSites, site.partner, result.invoice}] = true
 	}
 	for rows.Next() {

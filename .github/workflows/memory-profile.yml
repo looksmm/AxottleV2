@@ -1,0 +1,61 @@
+name: Core memory profile
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/staging-checks]
+    paths:
+      - .github/workflows/memory-profile.yml
+      - internal/nativeengine/load_memory_test.go
+      - internal/nativeengine/mixed_load_test.go
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-profile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    if: github.repository == 'looksmm/AxottleV2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GOPRIVATE: github.com/looksmm/*
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Compare two fresh PostgreSQL clusters on the same runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          pg=/usr/lib/postgresql/16/bin
+          if ! test -x "$pg/initdb" || ! test -r /usr/share/postgresql/16/extension/pg_buffercache.control; then
+            sudo apt-get -qq update
+            sudo apt-get -y --no-install-recommends install postgresql-16
+          fi
+          go test -mod=readonly -run '^TestLoadMemoryFields$' ./internal/nativeengine
+          for size in 128 32; do
+            lab=$(mktemp -d)
+            "$pg/initdb" -D "$lab/db" --auth-local=peer --auth-host=reject --encoding=UTF8 --no-locale
+            "$pg/pg_ctl" -D "$lab/db" -l "$lab/pg.log" -o "-h '' -k $lab -c shared_buffers=${size}MB" -w start
+            trap '"$pg/pg_ctl" -D "$lab/db" -m fast -w stop' EXIT
+            export AXOTTLE_TEST_CLUSTER_URL="postgres://$(id -un)@localhost/postgres?host=$lab&sslmode=disable"
+            go run -mod=readonly ./scripts/open-core/integration -memory-profile | tee "$lab/load.log"
+            test "$(grep -c 'memory_round=' "$lab/load.log")" = 61
+            test "$(grep -c 'pg_round=' "$lab/load.log")" = 61
+            test "$(grep -c "capacity_kib=$((size*1024)) " "$lab/load.log")" = 61
+            test "$(grep -c 'requests=48000 errors=0' "$lab/load.log")" = 4
+            grep -q '^--- PASS: TestCoreMemoryProfilePostgres' "$lab/load.log"
+            "$pg/pg_ctl" -D "$lab/db" -m fast -w stop
+            trap - EXIT
+          done
