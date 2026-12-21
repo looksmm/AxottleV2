@@ -43,7 +43,8 @@ func (a *APIPlane) confirmAbuseRead(w http.ResponseWriter, r *http.Request, op *
 }
 
 func (a *APIPlane) handleAbuseRuntime(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.abuseReader(w, r, true)
+	compact := r.URL.Query().Get("view") == "items"
+	op, ok := a.abuseReader(w, r, !compact)
 	if !ok {
 		return
 	}
@@ -107,7 +108,12 @@ func (a *APIPlane) handleAbuseRuntime(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, 200, map[string]any{"now": time.Now().UTC(), "at": run.At, "revision": run.Revision, "nodes": out, "telegram_ready": telegram})
+	if compact {
+		if _, ok := a.confirmAbuseRead(w, r, op, pid); !ok {
+			return
+		}
+	}
+	writeJSON(w, 200, map[string]any{"project": pid, "now": time.Now().UTC(), "at": run.At, "revision": run.Revision, "nodes": out, "telegram_ready": telegram})
 }
 
 // The list view does not read the potentially large action and note histories.

@@ -358,7 +358,7 @@ func (a *APIPlane) handleListSecurityEgressStatus(w http.ResponseWriter, r *http
 	writeJSON(w, 200, map[string]any{"items": list, "nodes": list, "count": len(list)})
 }
 func (n securityNode) guardStatus() map[string]any {
-	return map[string]any{"node_id": n.ID, "node_name": n.Name, "protection": "egress_guard", "capability": n.firewall, "configured": len(n.Rules) > 0, "live": n.Egress == "applied", "status": n.Egress, "checked_at": n.EgressAt, "details": map[string]any{"expected_rules": n.Rules}}
+	return map[string]any{"node_id": n.ID, "node_name": n.Name, "protection": "egress_guard", "capability": n.firewall, "configured": len(n.Rules) > 0, "live": n.Egress == "applied", "status": n.Egress, "checked_at": n.EgressAt, "measured_at": n.EgressMeasuredAt, "details": map[string]any{"expected_rules": n.Rules}}
 }
 
 func (a *APIPlane) handleDangerousPortsCatalog(w http.ResponseWriter, r *http.Request) {
@@ -499,20 +499,17 @@ func (a *APIPlane) handleDeleteCloudflareIntegration(w http.ResponseWriter, r *h
 }
 
 func (a *APIPlane) handleListServiceIdentities(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.abuseReader(w, r, false)
+	op, pid, ok := a.abuseProject(w, r)
 	if !ok {
 		return
 	}
-	pid, allowed := a.requestProjectID(r.Context(), op, r)
-	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
-		return
-	}
+	compact := r.URL.Query().Get("view") == "items"
+	var total int64
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT id, coalesce(user_uuid,''), coalesce(username,''), coalesce(identity_class,''),
 		       coalesce(service_role,''), coalesce(internal_squad_name,''), protected_from_auto_actions,
-		       coalesce(status,'active'), created_at
-		FROM service_identities WHERE connection_id IN (SELECT id FROM remnawave_connections WHERE project_id=$1) ORDER BY created_at DESC LIMIT 100`, pid)
+		       coalesce(status,'active'), created_at,count(*) OVER()
+		FROM service_identities WHERE connection_id IN (SELECT id FROM remnawave_connections WHERE project_id=$1) ORDER BY created_at DESC,id LIMIT 100`, pid)
 	list := make([]map[string]any, 0)
 	if err != nil {
 		storageFailure(w)
@@ -523,7 +520,7 @@ func (a *APIPlane) handleListServiceIdentities(w http.ResponseWriter, r *http.Re
 		var id, uUUID, uname, cls, role, squad, st string
 		var prot bool
 		var cr time.Time
-		if rows.Scan(&id, &uUUID, &uname, &cls, &role, &squad, &prot, &st, &cr) == nil {
+		if rows.Scan(&id, &uUUID, &uname, &cls, &role, &squad, &prot, &st, &cr, &total) == nil {
 			list = append(list, map[string]any{
 				"id": id, "user_uuid": uUUID, "username": uname, "identity_class": cls,
 				"service_role": role, "internal_squad_name": squad, "protected_from_auto_actions": prot,
@@ -539,6 +536,13 @@ func (a *APIPlane) handleListServiceIdentities(w http.ResponseWriter, r *http.Re
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
+	if _, ok := a.confirmAbuseRead(w, r, op, pid); !ok {
+		return
+	}
+	if compact {
+		writeJSON(w, http.StatusOK, map[string]any{"project": pid, "items": list, "total": total})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"identities": list, "service_identities": list, "items": list})
 }
 

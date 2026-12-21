@@ -93,6 +93,8 @@ async function managementScenarios(page, fixtures, navigate, base, capture) {
   await go('infra', '.if-node[data-alerts="1"]');
   await layout('infra', '[data-infrastructure]', '.if-node[data-alerts="1"]');
 
+  await require('./security-fleet.cjs').securityFleet(page, fixtures, go, layout);
+
   const savedPolicy = structuredClone(policy);
   policy.ssh = { partial: false, failed: 31, sources: 7, peak: 12, accepted: 2, fail2ban: true, crowdsec: false };
   for (const guard of ['unknown', 'external', 'optin_error']) {

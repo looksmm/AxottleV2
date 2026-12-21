@@ -129,6 +129,7 @@ type securityNode struct {
 	CrowdSec             *bool                     `json:"crowdsec,omitempty"`
 	Egress               string                    `json:"egress"`
 	EgressAt             *time.Time                `json:"egress_at,omitempty"`
+	EgressMeasuredAt     *time.Time                `json:"egress_measured_at,omitempty"`
 	Rules                []networkstatus.GuardRule `json:"rules,omitempty"`
 	Observed             []networkstatus.GuardRule `json:"observed,omitempty"`
 	agent                string
@@ -265,6 +266,7 @@ func (n *securityNode) inspect() {
 }
 func (n *securityNode) evaluate(now time.Time, ttl time.Duration) {
 	n.Issues = []string{}
+	n.EgressMeasuredAt, n.EgressAt, n.Observed, n.Rules = nil, nil, nil, nil
 	// The desired Egress Guard rules belong to the node. A check or apply
 	// result belongs to one installation, even when enrollment reused the ID.
 	if n.enrollment.Valid && n.guard.created.Valid && n.guard.created.Time.Before(n.enrollment.Time) {
@@ -297,16 +299,24 @@ func (n *securityNode) evaluate(now time.Time, ttl time.Duration) {
 		n.Egress = "no_reference"
 	default:
 		n.Egress = n.guard.state(n.agent, now, ttl)
-		if n.Egress != "received" {
+		if n.Egress != "received" && !(n.Egress == "stale" && n.guard.status.String == "succeeded") {
 			return
 		}
 		var report networkstatus.GuardReport
-		switch {
-		case json.Unmarshal(n.guard.result, &report) != nil || report.DesiredHash != ref.Hash:
+		if json.Unmarshal(n.guard.result, &report) != nil || report.DesiredHash != ref.Hash {
 			n.Egress = "invalid"
+			return
+		}
+		// Finishing a task is not a new measurement. Keep the agent's
+		// timestamp only when it belongs to this task and reference.
+		if !report.CheckedAt.IsZero() && !report.CheckedAt.Before(n.guard.created.Time.Add(-time.Minute)) &&
+			!report.CheckedAt.After(n.guard.finished.Time.Add(time.Minute)) && !report.CheckedAt.After(now.Add(time.Minute)) {
+			n.EgressMeasuredAt = &report.CheckedAt
+		}
+		switch {
 		case report.Status == "unsupported":
 			n.Egress = "unsupported"
-		case report.CheckedAt.IsZero() || report.CheckedAt.Before(n.guard.created.Time.Add(-time.Minute)) || report.CheckedAt.After(n.guard.finished.Time.Add(time.Minute)) || now.Sub(report.CheckedAt) > ttl:
+		case n.Egress == "stale" || n.EgressMeasuredAt == nil || now.Sub(report.CheckedAt) > ttl:
 			n.Egress = "stale"
 		case report.Status == "drift":
 			n.Egress = "drift"

@@ -14,6 +14,11 @@ import (
 // the concurrent change together.
 func afterAbuseWait(f agentModeFixture, lock, change, path, body string) *httptest.ResponseRecorder {
 	f.Helper()
+	return afterPanelWait(f, lock, change, "abuse/"+path, body)
+}
+
+func afterPanelWait(f agentModeFixture, lock, change, path, body string) *httptest.ResponseRecorder {
+	f.Helper()
 	ctx, cancel := context.WithTimeout(f.Context(), 8*time.Second)
 	defer cancel()
 	tx, err := f.db.BeginTx(ctx, nil)
@@ -32,7 +37,7 @@ func afterAbuseWait(f agentModeFixture, lock, change, path, body string) *httpte
 	if body != "" {
 		method = "POST"
 	}
-	r := httptest.NewRequestWithContext(ctx, method, "/api/v1/abuse/"+path, strings.NewReader(body))
+	r := httptest.NewRequestWithContext(ctx, method, "/api/v1/"+path, strings.NewReader(body))
 	r.Header.Set(nativeSessionHeader, "mode-session")
 	r.Header.Set("X-Axottle-Project", "p")
 	w := httptest.NewRecorder()

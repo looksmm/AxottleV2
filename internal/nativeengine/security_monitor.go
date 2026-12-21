@@ -67,11 +67,8 @@ func (a *APIPlane) securityPanel(w http.ResponseWriter, r *http.Request) {
 	abuse := op.Can("abuse.view") || op.Can("abuse.manage")
 	manage := canCheckSecurity(op)
 	if r.Method == "GET" && r.URL.Path == "/api/v1/security/overview" && (view || abuse) {
-		reply := map[string]any{"project": pid, "can_check": manage, "can_view": view, "abuse": abuse, "now": time.Now().UTC()}
-		if abuse {
-			// A fast overview can revoke a decision before the incident list refreshes.
-			reply["can_manage_incidents"] = op.Can("abuse.manage")
-		}
+		w.Header().Set("Cache-Control", "no-store")
+		reply := map[string]any{"project": pid, "now": time.Now().UTC()}
 		if view {
 			cfg, err := readSchedule(ctx, a.db, pid)
 			if err != nil {
@@ -83,8 +80,28 @@ func (a *APIPlane) securityPanel(w http.ResponseWriter, r *http.Request) {
 				storageFailure(w)
 				return
 			}
-			reply["schedule"], reply["nodes"] = cfg, nodes
-			reply["can_authorize_recovery"] = op.IsBootstrapSuperuser && manage
+			// A slow inventory query can outlive a session or a project grant.
+			// Apply the latest permissions before exposing the results and actions.
+			current, _, allowed := a.authenticateOperator(r, nil)
+			if !allowed || current.ID != op.ID || !current.allowsResource(r, pid) {
+				writeJSON(w, 403, map[string]string{"error": "project access denied"})
+				return
+			}
+			op = current
+			view, manage = canSeeSecurity(op), canCheckSecurity(op)
+			abuse = op.Can("abuse.view") || op.Can("abuse.manage")
+			if !view && !abuse {
+				writeJSON(w, 403, map[string]string{"error": "security permission required"})
+				return
+			}
+			if view {
+				reply["schedule"], reply["nodes"] = cfg, nodes
+				reply["can_authorize_recovery"] = op.IsBootstrapSuperuser && manage
+			}
+		}
+		reply["can_view"], reply["can_check"], reply["abuse"] = view, manage, abuse
+		if abuse {
+			reply["can_manage_incidents"] = op.Can("abuse.manage")
 		}
 		writeJSON(w, 200, reply)
 		return

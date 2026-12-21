@@ -375,11 +375,34 @@ func (a *APIPlane) handleProjectInventory(w http.ResponseWriter, r *http.Request
 		writeInventory(w, a.db.QueryRowContext(r.Context(), `SELECT coalesce(jsonb_agg(to_jsonb(p) ORDER BY name,id),'[]') FROM geo_asset_profiles p WHERE project_id=$1`, pid), "profiles")
 		return
 	}
-	if !op.Can("abuse.view") && !op.Can("abuse.manage") {
+	if !op.allowsResource(r, pid) || (!op.Can("abuse.view") && !op.Can("abuse.manage")) {
 		writeJSON(w, 403, map[string]string{"error": "permission required"})
 		return
 	}
-	writeInventory(w, a.db.QueryRowContext(r.Context(), `SELECT coalesce(jsonb_agg(to_jsonb(q) ORDER BY q.created_at DESC,q.id),'[]')
-        FROM abuse_qos_overrides q JOIN nodes n ON q.node_id=n.id WHERE n.project_id=$1
-        AND q.state='active' AND q.revoked_at IS NULL AND (q.expires_at IS NULL OR q.expires_at>now())`, pid), "overrides")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Axottle-Engine", "native-go")
+	compact := r.URL.Query().Get("view") == "items"
+	fields := "to_jsonb(q)"
+	if compact {
+		fields = `jsonb_build_object('id',q.id,'node_id',n.id,'node_name',n.name,'rate_kbps',q.rate_kbps,
+ 'user_username',q.user_username,'user_uuid',CASE WHEN trim(q.user_username)='' THEN q.user_uuid ELSE '' END,
+ 'expires_at',q.expires_at,'state',q.state)`
+	}
+	var items json.RawMessage
+	var total int64
+	err := a.db.QueryRowContext(r.Context(), `SELECT coalesce(jsonb_agg(`+fields+` ORDER BY q.created_at DESC,q.id),'[]'), count(*)
+ FROM abuse_qos_overrides q JOIN nodes n ON q.node_id=n.id WHERE n.project_id=$1
+ AND q.state='active' AND q.revoked_at IS NULL AND (q.expires_at IS NULL OR q.expires_at>now())`, pid).Scan(&items, &total)
+	if err != nil || !json.Valid(items) {
+		storageFailure(w)
+		return
+	}
+	if _, ok := a.confirmAbuseRead(w, r, op, pid); !ok {
+		return
+	}
+	if compact {
+		writeJSON(w, http.StatusOK, map[string]any{"project": pid, "items": items, "total": total})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "overrides": items})
 }
