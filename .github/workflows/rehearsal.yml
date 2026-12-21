@@ -1,0 +1,63 @@
+name: Linux AMD64 rehearsal
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/production-readiness]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearsal:
+    if: github.repository == 'looksmm/AxottleV2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BASELINE: a729fc485f3dc025c213dc855150af4c3028667c
+      GOPRIVATE: github.com/looksmm/*
+      NEXT_TELEMETRY_DISABLED: '1'
+      GOWORK: 'off'
+    steps:
+      - name: Require a disposable GitHub runner
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          test "$(uname -m)" = x86_64
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.BASELINE }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: candidate/go.mod
+          cache: false
+      - name: Fetch the pinned Web module
+        working-directory: candidate
+        run: python3 scripts/open-core/web_source.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: candidate/web/admin/.nvmrc
+          package-manager-cache: false
+      - name: Build both versions from source
+        run: |
+          test "$(git -C baseline rev-parse HEAD)" = "$BASELINE"
+          test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
+          make -C baseline package-dev
+          make -C candidate verify-dev
+      - name: Prepare disposable Linux services
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -y --no-install-recommends install postgresql-16 postgresql-client-16 fail2ban python3-systemd
+      - name: Rehearse installation, upgrade and rollback
+        working-directory: candidate
+        run: bash scripts/open-core/rehearsal/hosted.sh
