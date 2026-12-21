@@ -155,8 +155,8 @@ def check_name(label):
     require(info["name"] == label, "running Core is connected to the wrong database")
 
 
-def request(path, body=None, headers=None, status=200, *, page=False):
-    conn = HTTPConnection(HOST, PORT, timeout=5)
+def request(path, body=None, headers=None, status=200, *, page=False, timeout=5):
+    conn = HTTPConnection(HOST, PORT, timeout=timeout)
     try:
         conn.request("GET" if body is None else "POST", path,
                      None if body is None else json.dumps(body),
@@ -214,6 +214,40 @@ def smoke(root, owner, *, first=False):
         result, _ = request("/api/v1/panel/" + action, {}, headers, 409)
         require(result.get("code") == "development_build", "dev channel was not blocked")
     return headers
+
+
+def panel_archive(cluster, db, headers, owner, initial):
+    """Test the encrypted copy made through the same endpoints used by Web."""
+    route = "/api/v1/workspace/archives"
+    headers = {**headers, "Origin": f"http://{HOST}:{PORT}"}
+    info, _ = request(route, headers=headers)
+    require(info["can_create"] and not info["can_restore"] and info["restore_issue"] == "createdb",
+            "incorrect archive capabilities for the restricted role")
+    auth = {"password": owner["password"]}
+    created, _ = request(route, auth, headers, 201, timeout=90)
+    archive = created["id"]
+    require(re.fullmatch("[0-9a-f]{32}", archive), "invalid archive ID")
+    restore_path = f"{route}/{archive}/restore"
+    confirm = {**auth, "confirm": archive}
+    request(restore_path, confirm, headers, 403)
+    # This is our private, newly initialized cluster. Grant the fixture role
+    # CREATEDB only for the restore, then check the service sees its withdrawal.
+    sql(cluster.env, "ALTER ROLE panel CREATEDB")
+    try:
+        restored, _ = request(restore_path, confirm, headers, 201, timeout=90)
+    finally:
+        sql(cluster.env, "ALTER ROLE panel NOCREATEDB")
+    name = restored["database"]
+    require(re.fullmatch("axottle_restore_[a-f0-9]{24}", name), "unexpected restore target")
+    copy = dict(db, PGDATABASE=name)
+    require(sql(copy, "SELECT current_database()") == name, "wrong panel restore target")
+    require(balances(copy) == initial, "encrypted copy lost transactions")
+    require(sql(copy, "SELECT count(*) FROM sessions") == "0", "copied sessions still active")
+    info, _ = request(route, headers=headers)
+    require(not info["can_restore"] and any(
+        row["id"] == archive and row["restored_db"] == name and row["size_bytes"] > 0
+        for row in info["archives"]), "panel restore not confirmed")
+    print("Encrypted panel archive restored separately. Balances match, sessions cleared", flush=True)
 
 
 @contextmanager
@@ -277,6 +311,8 @@ def restore(root, cluster, expected):
     db = cluster.create()
     command("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
             "--dbname", db["PGDATABASE"], backup / "db.dump", env=db)
+    # Do not revive logins from the earlier snapshot.
+    sql(db, "DELETE FROM sessions")
     recovered = root / "restored"
     shutil.copytree(backup / "files", recovered)
     require(inventory(recovered) == inventory(backup / "files"), "restored file mismatch")
@@ -307,6 +343,7 @@ def rehearse(args, root, cluster):
         sql(db, (HERE / "seed.sql").read_text())
         initial = balances(db)
         check_ledger(headers, initial)
+        old_session = headers
         label = change_name(db)
         check_name(label)
     previous_partner_schema = partner_schema(db)
@@ -328,6 +365,7 @@ def rehearse(args, root, cluster):
         require(sql(db, "SELECT count(*) FROM franchise_promos WHERE enabled") == "2",
                 "existing promotions were not preserved")
         require(balances(db) == initial and digest(key) == original_key, "upgrade changed state")
+        panel_archive(cluster, db, headers, owner, initial)
         print("Updated Core healthy. Login and partner balances verified", flush=True)
         # Leave unmistakable evidence that a restart against the live DB would not be a rollback.
         changed_label = change_name(db)
@@ -344,6 +382,7 @@ def rehearse(args, root, cluster):
     restored, restored_db = restore(root, cluster, backup)
     require(db["PGDATABASE"] != restored_db["PGDATABASE"], "restore reused the failed database")
     with serve(restored, restored_db, baseline):
+        request("/api/v1/auth/me", headers=old_session, status=401)
         headers = smoke(restored, owner)
         check_ledger(headers, initial)
         check_name(label)
