@@ -142,6 +142,10 @@ async function managementScenarios(page, fixtures, navigate, base, capture) {
   const delta = Number(await locate('[data-traffic-delta]').getAttribute('data-traffic-delta'));
   assert.equal(delta, 208);
   await layout('comparison', '[data-panel-traffic]', '[data-traffic-delta]');
+  await layout('limits', '[data-panel-traffic]', '[data-traffic-breakdown=ready]');
+  await locate('[data-traffic-metric=received_bytes]').click();
+  await layout('inbound', '[data-panel-traffic]', '[data-traffic-chart=received_bytes]');
+  await layout('groups', '[data-panel-traffic]', '[data-traffic-group=api]');
   traffic.since = Math.floor(Date.now()/1000) - 12;
   await go('traffic', '[data-traffic-comparison=warming]');
   assert.equal(await page.locator('[data-traffic-delta]').count(), 0);

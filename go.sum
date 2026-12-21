@@ -27,8 +27,8 @@ github.com/looksmm/AxottleV2-engine v0.0.0-20261221045856-5e21a842e8a3 h1:L0sIaN
 github.com/looksmm/AxottleV2-engine v0.0.0-20261221045856-5e21a842e8a3/go.mod h1:Wz9VsWTvJpITRk/4URzDSyBifFj59gNEFWuS9QxHwEY=
 github.com/looksmm/AxottleV2-sdk v0.0.0-20261220083818-2ef7ade0b9ec h1:clV05lJJNTMD0//zL/iPRb2bDLw3kMSIfIcKhz9uKjM=
 github.com/looksmm/AxottleV2-sdk v0.0.0-20261220083818-2ef7ade0b9ec/go.mod h1:6C7cTx9NbBOFJpGWSnhp3ItnnJeLbGEzy10dXH9LD/M=
-github.com/looksmm/AxottleV2-web v0.0.0-20261221100938-786dce1d7470 h1:J27FdRMp/93PA3yifwxJjJR2T24rHlkdu/m2ZzRZNfI=
-github.com/looksmm/AxottleV2-web v0.0.0-20261221100938-786dce1d7470/go.mod h1:lB9nq/K0/hH5Ej5jdhuBeeP4QUGwoyiviqMFIN/zPEI=
+github.com/looksmm/AxottleV2-web v0.0.0-20261221103125-1aabe45d677b h1:tbtqPyKeOjFl7NuQr/uTq2L2Ehl44nUKE4TlP93vGmE=
+github.com/looksmm/AxottleV2-web v0.0.0-20261221103125-1aabe45d677b/go.mod h1:lB9nq/K0/hH5Ej5jdhuBeeP4QUGwoyiviqMFIN/zPEI=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=
 github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=

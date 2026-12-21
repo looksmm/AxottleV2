@@ -72,7 +72,7 @@ func TestAbuseEventsListsPostgres(t *testing.T) {
 				second["evidence"].(map[string]any)["value"] != float64(18) {
 				t.Fatal("wrong order or incident data", items)
 			}
-			detail := get("incidents/inc1?view=items")
+			detail := get("incidents/inc1")
 			if !reflect.DeepEqual(detail, legacy["items"].([]any)[1]) {
 				t.Fatal("single incident must retain full details", detail)
 			}
@@ -84,6 +84,9 @@ func TestAbuseEventsListsPostgres(t *testing.T) {
 			}
 			if !reflect.DeepEqual(detail, second) {
 				t.Fatal("needed incident fields missing", second)
+			}
+			if compact := get("incidents/inc1?view=items"); !reflect.DeepEqual(compact["item"], second) {
+				t.Fatal("detail and list item differ", compact, second)
 			}
 		} else if first["incident_id"] != "inc2" || second["incident_id"] != "inc1" ||
 			!reflect.DeepEqual(legacy["items"], items) || second["threshold"].(map[string]any)["threshold"] != float64(15) {
@@ -150,6 +153,7 @@ func TestAbuseEventsDecisionPostgres(t *testing.T) {
 		closeCase(id, body, 404)
 	}
 	closeCase("inc1", `{"status":"open"}`, 400)
+	closeCase("inc1", `{"status":"resolved","reason":"bad\u0000text"}`, 400)
 	f.exec(`ALTER TABLE audit_log ADD CONSTRAINT fail_decision CHECK (action<>'abuse.incident.closed')`)
 	closeCase("inc1", body, 503)
 	f.check(`SELECT bool_and(status='open' AND resolved_at IS NULL) FROM abuse_incidents`)

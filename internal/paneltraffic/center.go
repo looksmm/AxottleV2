@@ -288,16 +288,8 @@ func (m *Monitor) sample(now int64) ([2]period, Counters, Counters) {
 	defer m.mu.Unlock()
 	p := m.pending
 	m.pending = [2]period{}
-	var all, auth Counters
-	for i, v := range m.seconds {
-		if v.At > now-60 && v.At <= now {
-			all.add(v.Counters)
-		}
-		if l := m.logins[i]; l.At > now-60 && l.At <= now {
-			auth.add(l.Counters)
-		}
-	}
-	return p, all, auth
+	all, byGroup, _ := m.lastMinute(now)
+	return p, all, byGroup[login].Counters
 }
 
 var titles = map[string]string{

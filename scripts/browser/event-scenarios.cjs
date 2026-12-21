@@ -24,7 +24,7 @@ function eventScenarios(page, fixtures) {
     { ...edge, id: 121, detected_at: at, source: 'axottle-abuse', signal_type: 'bandwidth_spike',
       metric: { value: 245 }, threshold: { threshold: 200 }, incident_id: 'case-1', severity: 'high' },
     { ...edge, id: 120, detected_at: at, source: 'axottle-abuse', signal_type: 'connection_count',
-      metric: { value: 51840 }, threshold: { threshold: 50000 }, severity: 'medium' },
+      metric: { value: 51840 }, threshold: { threshold: 50000 }, severity: 'medium', incident_id:'historic-case' },
   ];
   function prepare() {
     const rule = { id: 'smtp', protocol: 'tcp', action: 'reject', enabled: true };
@@ -72,6 +72,88 @@ function eventScenarios(page, fixtures) {
     fixtures[path + 'summary'].open_incidents = 0;
     return route.fulfill({ json: { ok: true, id: incidents[0].id, status: body.status } });
   }
+  async function linkedSignal(root, widths) {
+    const match = '**/api/v1/abuse/incidents/historic-case*';
+    const original = {
+      ...common,
+      id: 'historic-case',
+      status: 'open',
+      trigger_type: 'connection_count',
+      title: 'Соединения',
+      updated_at: at,
+      evidence: { value: 50001, threshold: 50000 },
+    };
+    const item = {
+      ...original,
+      status: 'resolved',
+      closed_reason: 'Проверили соединения',
+      closed_by: 'operator',
+      resolved_at: at,
+      notes: ['hidden-test-note'],
+      suggested_actions: ['hidden-action'],
+    };
+    let response = { status: 503, json: { error: 'hidden-provider-error' } };
+    const paths = [];
+    const handler = (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      assert.equal(request.method(), 'GET');
+      assert.equal(request.headers()['x-axottle-project'], 'p');
+      assert.equal(url.search, '?view=items');
+      paths.push(url.pathname);
+      return route.fulfill(response);
+    };
+    const button = (name) => root.getByRole('button', { name, exact: true });
+    const switchLanguage = (name) => page.getByRole('button', { name, exact: true }).click();
+    const expand = button('Открыть инцидент');
+    const refresh = button('Обновить инцидент');
+    const related = root.locator('.se-linked');
+    await page.route(match, handler);
+    try {
+      const search = root.locator('input[type=search]');
+      await search.fill('historic-case');
+      assert.equal(paths.length, 0);
+      assert(!incidents.some((i) => i.id === original.id));
+      await expand.click();
+      await root.locator('.se-linked[data-state=error]').waitFor();
+      assert(!(await root.innerText()).includes('hidden-provider-error'));
+      response = { json: { project: 'p', can_manage: false, item } };
+      await refresh.click();
+      await related.getByText(item.closed_reason, { exact: true }).waitFor();
+      assert.match(await related.locator('.se-evidence').innerText(), /50\s001.*50\s000/s);
+      assert.equal(await root.locator('textarea').count(), 0);
+      assert.doesNotMatch(await root.innerText(), /hidden-test-note|hidden-action/);
+      await widths('events-linked', '.se-related');
+      await switchLanguage('Переключить тему');
+      await widths('events-linked-dark', '.se-related');
+      await switchLanguage('Switch to English');
+      await related.getByText('Resolved', { exact: true }).waitFor();
+      await widths('events-linked-en-dark', '.se-related');
+      await switchLanguage('Toggle theme');
+      await widths('events-linked-en', '.se-related');
+      await switchLanguage('Переключить на русский');
+      await button('Скрыть инцидент').click();
+      assert.equal(await related.count(), 0);
+      assert.equal(await search.inputValue(), 'historic-case');
+      response = { json: original };
+      await expand.click();
+      await related.getByText('Открыт', { exact: true }).waitFor();
+      assert(!(await related.innerText()).includes(item.closed_reason));
+      response = { status: 404, json: { error: 'missing' } };
+      await refresh.click();
+      await root.locator('.se-linked[data-state=missing]').waitFor();
+      assert.equal(await related.locator('.se-result').count(), 0);
+      response = { status: 403, json: { error: 'private' } };
+      await refresh.click();
+      await root.getByText('Доступ к событиям проекта закрыт.', { exact: true }).waitFor();
+      assert.equal(await root.locator('.se-event').count(), 0);
+      await button('Повторить').click();
+      await root.locator('.se-event').nth(1).waitFor();
+      assert.equal(await related.count(), 0);
+    } finally {
+      await page.unroute(match, handler);
+    }
+  }
   async function check(tab, widths, navigate) {
     const selector = {
       egress: '[data-guard]', infra: '[data-infrastructure]',
@@ -112,6 +194,14 @@ function eventScenarios(page, fixtures) {
       await root.locator('.se-decision [role=alert]').waitFor();
       assert.equal(await field.inputValue(), reason);
       await widths('events-decision', '.se-decision');
+      await page.getByRole('button',{name:'Switch to English',exact:true}).click();
+      await button('Confirm · Resolved').waitFor();
+      await widths('events-decision-en', '.se-decision');
+      await page.getByRole('button',{name:'Toggle theme',exact:true}).click();
+      await widths('events-decision-en-dark', '.se-decision');
+      await page.getByRole('button',{name:'Toggle theme',exact:true}).click();
+      await page.getByRole('button',{name:'Переключить на русский',exact:true}).click();
+      assert.equal(await field.inputValue(), reason);
       await save.click();
       await root.locator('[data-state=filtered]').waitFor();
       await status.selectOption('');
@@ -134,6 +224,7 @@ function eventScenarios(page, fixtures) {
       await root.locator('[data-state=filtered]').waitFor();
       await search.fill('');
       assert.equal(await root.locator('.se-event').count(), 2);
+      await linkedSignal(root, widths);
     }
     if (tab === 'infra') {
       const runtime = fixtures[path + 'runtime'];
@@ -152,6 +243,22 @@ function eventScenarios(page, fixtures) {
       root.scrollIntoView({ block: 'start' });
       const problems = [];
       if (root.scrollWidth > root.clientWidth + 1) problems.push('overflow');
+      const events = !!root.closest('.se-root');
+      if (events) {
+        for (const el of root.querySelectorAll('h3,h4,.se-overview,.se-closed,.se-linked,.se-result,.se-meta,dt,dd')) {
+          if (el.clientWidth && el.scrollWidth > el.clientWidth + 1) problems.push(el.className || el.localName);
+        }
+        for (const box of [
+          root,
+          ...root.querySelectorAll('.se-event,.se-related,.se-linked,.se-decision,.se-result'),
+        ]) {
+          if (!box.matches('.se-event,.se-related,.se-linked,.se-decision,.se-result')) continue;
+          const parts = [...box.children].filter((el) => el.offsetHeight).map((el) => el.getBoundingClientRect());
+          for (let i = 1; i < parts.length; i++)
+            if (parts[i].top - parts[i - 1].bottom < 11.9)
+              problems.push([box.className, i, parts[i].top - parts[i - 1].bottom]);
+        }
+      }
       const controls = [...root.querySelectorAll('button, a, input, select, summary, textarea')]
         .filter(el => el.offsetWidth && el.offsetHeight && (el.matches('summary') || !el.closest('details:not([open])')));
       for (const [i, el] of controls.entries()) {
@@ -161,7 +268,7 @@ function eventScenarios(page, fixtures) {
           if (el.contains(other) || other.contains(el)) continue;
           const b = other.getBoundingClientRect();
           const gap = Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom);
-          if (gap < 7.9) problems.push([el.tagName, other.tagName, gap]);
+          if (gap < (events ? 11.9 : 7.9)) problems.push([el.tagName, other.tagName, gap]);
         }
       }
       return problems;

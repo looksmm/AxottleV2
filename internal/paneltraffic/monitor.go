@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"math/bits"
 	"net/netip"
 	"slices"
 	"strings"
@@ -121,16 +122,18 @@ func (p *period) record(at int64, v Counters) {
 type sourceID [16]byte
 
 type source struct {
-	last    int64
-	budgets [groups]bucket
-	history [minutes]period
+	last      int64
+	populated uint16 // one bit per minute slot
+	overflow  bool
+	inFlight  int32
+	budgets   [groups]bucket
+	history   [minutes]period
 }
 
 type Monitor struct {
 	mu       sync.Mutex
 	settings Settings
 	pending  [2]period
-	logins   [60]period
 	key      [32]byte
 	start    time.Time
 	now      func() time.Time
@@ -142,7 +145,7 @@ type Monitor struct {
 	totals        [groups]bucket
 	nextAlert     [groups]int64
 	active        [groups]int
-	seconds       [60]period
+	seconds       [60][groups]groupSecond
 	history       [minutes][groups]period
 }
 
@@ -174,7 +177,7 @@ func (m *Monitor) lookup(id sourceID, now int64) *source {
 	if now >= m.nextGC {
 		m.nextGC = now + 60
 		for k, s := range m.sources {
-			if s.last <= now-minutes*60 {
+			if s.inFlight == 0 && s.last <= now-minutes*60 {
 				delete(m.sources, k)
 			}
 		}
@@ -182,8 +185,8 @@ func (m *Monitor) lookup(id sourceID, now int64) *source {
 	s := m.sources[id]
 	if s == nil {
 		if len(m.sources) >= maxSources {
-			m.overflowUntil = now + minutes*60
 			s = &m.overflow[int(id[0])%len(m.overflow)]
+			s.overflow = true
 		} else {
 			s = &source{}
 			m.sources[id] = s
@@ -193,17 +196,32 @@ func (m *Monitor) lookup(id sourceID, now int64) *source {
 	return s
 }
 
-func (m *Monitor) begin(id sourceID, g group) (*source, bool) {
+type admission uint8
+
+const (
+	admitted admission = iota
+	sourceLimit
+	rateLimit
+	concurrentLimit
+)
+
+func (m *Monitor) begin(id sourceID, g group) (*source, admission) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	s := m.lookup(id, now.Unix())
+	s.inFlight++
 	p := m.settings.limit(g)
 	if g != service {
 		local, global := &s.budgets[g], &m.totals[g]
 		enforceLocal := !m.settings.Paused || (g != api && g != web && g != login)
-		if m.active[g] >= p.concurrent || (enforceLocal && !local.ready(now, p.perSecond, p.burst)) || !global.ready(now, p.totalPerSecond, p.totalBurst) {
-			return s, false
+		switch {
+		case m.active[g] >= p.concurrent:
+			return s, concurrentLimit
+		case enforceLocal && !local.ready(now, p.perSecond, p.burst):
+			return s, sourceLimit
+		case !global.ready(now, p.totalPerSecond, p.totalBurst):
+			return s, rateLimit
 		}
 		if enforceLocal {
 			local.tokens--
@@ -211,24 +229,83 @@ func (m *Monitor) begin(id sourceID, g group) (*source, bool) {
 		global.tokens--
 	}
 	m.active[g]++
-	return s, true
+	return s, admitted
 }
 
-func (m *Monitor) record(s *source, g group, sec int64, v Counters) {
+// WindowStats counts each completed HTTP 429 exactly once. An admitted
+// request can still be limited by its handler.
+type WindowStats struct {
+	Counters
+	BySource      int64 `json:"by_source"`
+	ByRate        int64 `json:"by_rate"`
+	ByConcurrency int64 `json:"by_concurrency"`
+	ByHandler     int64 `json:"by_handler"`
+}
+
+type groupSecond struct {
+	at int64
+	WindowStats
+}
+
+func (m *Monitor) record(s *source, g group, sec int64, v Counters, decision admission) {
 	minute := sec - sec%60
 	i := (sec / 60) % minutes
-	m.seconds[sec%60].record(sec, v)
-	m.pending[sec/3600%2].record(sec-sec%3600, v)
-	if g == login {
-		m.logins[sec%60].record(sec, v)
+	slot := &m.seconds[sec%60][g]
+	if slot.at != sec {
+		*slot = groupSecond{at: sec}
 	}
+	slot.Counters.add(v)
+	if v.Limited != 0 {
+		switch decision {
+		case sourceLimit:
+			slot.BySource++
+		case rateLimit:
+			slot.ByRate++
+		case concurrentLimit:
+			slot.ByConcurrency++
+		case admitted:
+			slot.ByHandler++
+		}
+	}
+	m.pending[sec/3600%2].record(sec-sec%3600, v)
 	m.history[i][g].record(minute, v)
+	if s.overflow {
+		// Use the same calendar minutes as the completed source ranking.
+		m.overflowUntil = minute + minutes*60
+	}
+	s.last = sec
+	s.populated |= 1 << i
 	s.history[i].record(minute, v)
+}
+
+// Called under m.mu for both the dashboard and the alert sampler.
+func (m *Monitor) lastMinute(now int64) (all Counters, byGroup [groups]WindowStats, peak int64) {
+	for i := range m.seconds {
+		var requests int64
+		for g := range byGroup {
+			v := &m.seconds[i][g]
+			if v.at <= now-60 || v.at > now {
+				continue
+			}
+			requests += v.Requests
+			dst := &byGroup[g]
+			dst.Counters.add(v.Counters)
+			dst.BySource += v.BySource
+			dst.ByRate += v.ByRate
+			dst.ByConcurrency += v.ByConcurrency
+			dst.ByHandler += v.ByHandler
+		}
+		peak = max(peak, requests)
+	}
+	for i := range byGroup {
+		all.add(byGroup[i].Counters)
+	}
+	return
 }
 
 // Return true for the first local rejection per group in a 60-second interval.
 // The caller emits the warning after releasing the accounting lock.
-func (m *Monitor) finish(s *source, g group, admitted bool, status int, received, sent int64) bool {
+func (m *Monitor) finish(s *source, g group, decision admission, status int, received, sent int64) bool {
 	c := Counters{Requests: 1, Received: received, Sent: sent}
 	switch {
 	case status == 401 || status == 403:
@@ -244,12 +321,13 @@ func (m *Monitor) finish(s *source, g group, admitted bool, status int, received
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if admitted {
+	s.inFlight--
+	if decision == admitted {
 		m.active[g]--
 	}
 	now := m.now().Unix()
-	m.record(s, g, now, c)
-	if !admitted && c.Limited != 0 && now >= m.nextAlert[g] {
+	m.record(s, g, now, c, decision)
+	if decision != admitted && c.Limited != 0 && now >= m.nextAlert[g] {
 		m.nextAlert[g] = now + 60
 		return true
 	}
@@ -257,11 +335,12 @@ func (m *Monitor) finish(s *source, g group, admitted bool, status int, received
 }
 
 type GroupStats struct {
-	Name      string `json:"name"`
-	Active    int    `json:"active"`
-	PerSecond int    `json:"per_second"`
-	Burst     int    `json:"burst"`
-	MaxActive int    `json:"max_active"`
+	LastMinute WindowStats `json:"last_minute"`
+	Name       string      `json:"name"`
+	Active     int         `json:"active"`
+	PerSecond  int         `json:"per_second"`
+	Burst      int         `json:"burst"`
+	MaxActive  int         `json:"max_active"`
 	Counters
 }
 type SourceStats struct {
@@ -289,16 +368,12 @@ func (m *Monitor) Snapshot() Report {
 	first := now - now%60 - (minutes-1)*60
 	r := Report{At: now, Since: m.start.Unix(), Partial: now < m.overflowUntil, Sources: make([]SourceStats, 0, 5), Signals: []string{}}
 	r.Paused = m.settings.Paused
-	for _, sec := range m.seconds {
-		if sec.At > now-60 && sec.At <= now {
-			r.LastMinute.add(sec.Counters)
-			r.Peak = max(r.Peak, sec.Requests)
-		}
-	}
+	var byGroup [groups]WindowStats
+	r.LastMinute, byGroup, r.Peak = m.lastMinute(now)
 	for g := range policies {
 		p := m.settings.limit(group(g))
 		r.Active += m.active[g]
-		r.Groups[g] = GroupStats{Name: p.name, Active: m.active[g], PerSecond: p.perSecond, Burst: p.burst, MaxActive: p.concurrent}
+		r.Groups[g] = GroupStats{LastMinute: byGroup[g], Name: p.name, Active: m.active[g], PerSecond: p.perSecond, Burst: p.burst, MaxActive: p.concurrent}
 	}
 	for i := range r.Trend {
 		at := first + int64(i)*60
@@ -312,26 +387,30 @@ func (m *Monitor) Snapshot() Report {
 	}
 	// Rank raw IDs before encoding so ties don't allocate a string for each peer.
 	type candidate struct {
-		id sourceID
-		Counters
+		id       sourceID
+		src      *source
+		requests int64
 	}
 	top := make([]candidate, 0, 6)
 	for id, s := range m.sources {
 		if s.last < first {
 			continue
 		}
-		v := candidate{id: id}
-		for _, p := range s.history {
+		v := candidate{id: id, src: s}
+		// Usually only a few of the 15 minute slots have ever been used.
+		// Sum the remaining fields only for the five displayed sources.
+		for mask := s.populated; mask != 0; mask &= mask - 1 {
+			p := &s.history[bits.TrailingZeros16(mask)]
 			if p.At >= first && p.At <= now {
-				v.add(p.Counters)
+				v.requests += p.Requests
 			}
 		}
-		if v.Requests == 0 || len(top) == 5 && v.Requests < top[4].Requests {
+		if v.requests == 0 || len(top) == 5 && v.requests < top[4].requests {
 			continue
 		}
 		j, _ := slices.BinarySearchFunc(top, v, func(a, b candidate) int {
-			if a.Requests != b.Requests {
-				if a.Requests > b.Requests {
+			if a.requests != b.requests {
+				if a.requests > b.requests {
 					return -1
 				}
 				return 1
@@ -344,7 +423,14 @@ func (m *Monitor) Snapshot() Report {
 		}
 	}
 	for _, v := range top {
-		r.Sources = append(r.Sources, SourceStats{ID: hex.EncodeToString(v.id[:6]), Counters: v.Counters})
+		stats := SourceStats{ID: hex.EncodeToString(v.id[:6])}
+		for i := range v.src.history {
+			p := &v.src.history[i]
+			if p.At >= first && p.At <= now {
+				stats.add(p.Counters)
+			}
+		}
+		r.Sources = append(r.Sources, stats)
 	}
 	c := r.LastMinute
 	if c.Limited >= m.settings.Limited {

@@ -113,8 +113,8 @@ func TestBoundedSourcesAndSignals(t *testing.T) {
 	for i := range maxSources + 100 {
 		var id sourceID
 		id[0], id[1] = byte(i), byte(i>>8)
-		s, ok := m.begin(id, service)
-		m.finish(s, service, ok, 404, 17, 26)
+		s, decision := m.begin(id, service)
+		m.finish(s, service, decision, 404, 17, 26)
 	}
 	v := m.Snapshot()
 	if !v.Partial || len(m.sources) != maxSources || len(v.Sources) != 5 || v.LastMinute.Requests != maxSources+100 || !slices.Contains(v.Signals, "not_found") {
@@ -140,13 +140,13 @@ func TestConcurrencyAndGlobalBudget(t *testing.T) {
 	ready := make(chan struct{}, policies[login].concurrent)
 	for i := range policies[login].concurrent {
 		wg.Go(func() {
-			s, ok := m.begin(m.sourceKey(fmt.Sprintf("192.0.2.%d:1", i)), login)
-			if !ok {
+			s, decision := m.begin(m.sourceKey(fmt.Sprintf("192.0.2.%d:1", i)), login)
+			if decision != admitted {
 				t.Error("early refusal")
 			}
 			ready <- struct{}{}
 			<-release
-			m.finish(s, login, ok, 200, 0, 0)
+			m.finish(s, login, decision, 200, 0, 0)
 		})
 	}
 	for range policies[login].concurrent {
@@ -155,7 +155,7 @@ func TestConcurrencyAndGlobalBudget(t *testing.T) {
 	w := perform(m, "192.0.2.201:1", "/api/v1/auth/login", 204)
 	close(release)
 	wg.Wait()
-	if w.Code != 429 || m.Snapshot().Active != 0 {
+	if v := m.Snapshot(); w.Code != 429 || v.Active != 0 || v.Groups[login].LastMinute.ByConcurrency != 1 {
 		t.Fatal("concurrency guard")
 	}
 	*now = now.Add(time.Minute)
@@ -164,6 +164,9 @@ func TestConcurrencyAndGlobalBudget(t *testing.T) {
 		if (i == policies[login].totalBurst) != (w.Code == 429) {
 			t.Fatal("shared budget", i, w.Code)
 		}
+	}
+	if v := m.Snapshot().Groups[login].LastMinute; v.ByRate != 1 || v.Limited != 1 || v.ByConcurrency != 0 {
+		t.Fatal(v)
 	}
 }
 
@@ -185,11 +188,19 @@ func TestEarlyExitReleasesCapacity(t *testing.T) {
 
 func TestWarningsAreCoalescedPerGroup(t *testing.T) {
 	m, now := fixedClock()
-	s, ok := m.begin(sourceID{}, login)
-	if m.finish(s, login, ok, 429, 0, 0) {
+	s, decision := m.begin(sourceID{}, login)
+	if m.finish(s, login, decision, 429, 0, 0) {
 		t.Fatal("downstream limit recorded as a Core rejection")
 	}
-	reject := func(g group) bool { return m.finish(s, g, false, 429, 0, 0) }
+	reject := func(g group) bool {
+		m.active[g] = policies[g].concurrent
+		src, why := m.begin(sourceID{}, g)
+		m.active[g] = 0
+		if why != concurrentLimit {
+			t.Fatal("expected a local rejection")
+		}
+		return m.finish(src, g, why, 429, 0, 0)
+	}
 	if !reject(login) || reject(login) || !reject(api) {
 		t.Fatal("one warning per group")
 	}

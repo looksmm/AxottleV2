@@ -22,8 +22,26 @@ func (a *APIPlane) abuseProject(w http.ResponseWriter, r *http.Request) (*Operat
 		return nil, "", false
 	}
 	pid, ok := a.requireProject(w, r, op)
+	if ok && !op.allowsResource(r, pid) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
+		return nil, "", false
+	}
 	return op, pid, ok
 }
+
+// Reads can wait behind a migration. Check the same operator and scope again
+// before releasing data. A global read may include unattributed legacy cases.
+func (a *APIPlane) confirmAbuseRead(w http.ResponseWriter, r *http.Request, op *Operator, pid string) (*Operator, bool) {
+	current, _, ok := a.authenticateOperator(r, nil)
+	if !ok || current.ID != op.ID || !current.allowsResource(r, pid) ||
+		!(current.Can("abuse.view") || current.Can("abuse.manage")) ||
+		(op.GlobalProjects || op.IsBootstrapSuperuser) && !(current.GlobalProjects || current.IsBootstrapSuperuser) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
+		return nil, false
+	}
+	return current, true
+}
+
 func (a *APIPlane) handleAbuseRuntime(w http.ResponseWriter, r *http.Request) {
 	op, ok := a.abuseReader(w, r, true)
 	if !ok {
@@ -99,6 +117,7 @@ const caseFields = `'id',i.id,'status',i.status,'severity',i.severity,'user_uuid
  'evidence',i.evidence_json,'closed_reason',i.closed_reason,'closed_by',i.closed_by,'opened_at',i.opened_at,'resolved_at',i.resolved_at,'updated_at',i.updated_at`
 const caseData = `jsonb_build_object(` + caseFields + `,
  'suggested_actions',i.suggested_actions_json,'executed_actions',i.executed_actions_json,'notes',i.notes_json)`
+const caseItem = `jsonb_build_object(` + caseFields + `)`
 
 func (a *APIPlane) handleGetAbuseIncident(w http.ResponseWriter, r *http.Request, id string) {
 	op, pid, ok := a.abuseProject(w, r)
@@ -106,13 +125,26 @@ func (a *APIPlane) handleGetAbuseIncident(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var raw json.RawMessage
-	err := a.db.QueryRowContext(r.Context(), `SELECT `+caseData+` FROM abuse_incidents i WHERE `+abuseScope+` AND i.id=$3`, pid, op.GlobalProjects || op.IsBootstrapSuperuser, id).Scan(&raw)
+	compact := r.URL.Query().Get("view") == "items"
+	data := caseData
+	if compact {
+		data = caseItem
+	}
+	err := a.db.QueryRowContext(r.Context(), `SELECT `+data+` FROM abuse_incidents i WHERE `+abuseScope+` AND i.id=$3`, pid, op.GlobalProjects || op.IsBootstrapSuperuser, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(w, 404, map[string]string{"error": "incident not found"})
 		return
 	}
 	if err != nil {
 		storageFailure(w)
+		return
+	}
+	current, ok := a.confirmAbuseRead(w, r, op, pid)
+	if !ok {
+		return
+	}
+	if compact {
+		writeJSON(w, 200, map[string]any{"project": pid, "can_manage": current.Can("abuse.manage"), "item": raw})
 		return
 	}
 	writeJSON(w, 200, raw)
@@ -139,14 +171,19 @@ func (a *APIPlane) abuseList(w http.ResponseWriter, r *http.Request, signals boo
 	var query string
 	if signals {
 		name = "signals"
-		query = `SELECT jsonb_build_object('id',i.id,'detected_at',i.detected_at,'source',i.source,'node_id',coalesce(i.node_id,''),
-  'node_name',coalesce((SELECT name FROM nodes WHERE id=i.node_id),''),'user_username',i.user_username,'signal_type',i.signal_type,'severity',i.severity,'metric',i.metric_json,'threshold',i.threshold_json,
-  'incident_id',coalesce(i.incident_id,'')),count(*) OVER() FROM abuse_signals i WHERE ` + abuseScope + ` AND ($3='' OR i.node_id=$3)
-  ORDER BY i.detected_at DESC,i.id DESC LIMIT 100`
+		// Scope both sides independently. A moved or removed incident does
+		// not remove the signal or expose a cross-project link.
+		query = `SELECT jsonb_build_object('id',s.id,'detected_at',s.detected_at,'source',s.source,'node_id',coalesce(s.node_id,''),
+  'node_name',coalesce((SELECT name FROM nodes WHERE id=s.node_id),''),'user_username',s.user_username,'signal_type',s.signal_type,
+  'severity',s.severity,'metric',s.metric_json,'threshold',s.threshold_json,'incident_id',coalesce(i.id,'')),s.total
+  FROM (SELECT i.*,count(*) OVER() AS total FROM abuse_signals i WHERE ` + abuseScope + ` AND ($3='' OR i.node_id=$3)
+    ORDER BY i.detected_at DESC,i.id DESC LIMIT 100) s
+  LEFT JOIN abuse_incidents i ON i.id=s.incident_id AND ` + abuseScope + `
+  ORDER BY s.detected_at DESC,s.id DESC`
 	} else {
 		data := caseData
 		if compact {
-			data = `jsonb_build_object(` + caseFields + `)`
+			data = caseItem
 		}
 		query = `SELECT ` + data + `,count(*) over() FROM abuse_incidents i WHERE ` + abuseScope + ` AND ($3='' OR i.node_id=$3)
  AND ($4 IN ('','all') OR i.status=$4) ORDER BY (i.status='open') DESC,i.opened_at DESC,i.id DESC LIMIT 100`
@@ -172,7 +209,11 @@ func (a *APIPlane) abuseList(w http.ResponseWriter, r *http.Request, signals boo
 		storageFailure(w)
 		return
 	}
-	response := map[string]any{"items": list, "total": total, "can_manage": op.Can("abuse.manage")}
+	current, ok := a.confirmAbuseRead(w, r, op, pid)
+	if !ok {
+		return
+	}
+	response := map[string]any{"items": list, "total": total, "can_manage": current.Can("abuse.manage")}
 	if compact {
 		response["project"] = pid
 	} else {
@@ -204,7 +245,8 @@ func (a *APIPlane) handleCloseAbuseIncident(w http.ResponseWriter, r *http.Reque
 			st = "false_positive"
 		}
 	}
-	if st != "resolved" && st != "false_positive" || len(req.Reason) > 2048 || req.Resolution != "" && req.Resolution != st {
+	if st != "resolved" && st != "false_positive" || req.Resolution != "" && req.Resolution != st ||
+		len(req.Reason) > 2048 || strings.ContainsRune(req.Reason, '\x00') {
 		writeJSON(w, 400, map[string]string{"error": "invalid resolution"})
 		return
 	}
@@ -215,15 +257,48 @@ func (a *APIPlane) handleCloseAbuseIncident(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE abuse_incidents i SET status=$4,closed_by=$5,closed_reason=$6,resolved_at=now(),updated_at=now()
- WHERE `+abuseScope+` AND i.id=$3 AND i.status='open'`, pid, op.GlobalProjects || op.IsBootstrapSuperuser, id, st, op.Username, strings.TrimSpace(req.Reason))
+	// A single UPDATE can retain the old project snapshot while it waits on
+	// the incident. Pin the incident first, then its current node and Flow.
+	var node, flow sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT i.node_id,i.connection_unit_id FROM abuse_incidents i
+ WHERE i.id=$3 AND i.status='open' AND `+abuseScope+` FOR UPDATE OF i`, pid, op.GlobalProjects || op.IsBootstrapSuperuser, id).Scan(&node, &flow)
+	var locked string
+	if err == nil && node.Valid {
+		err = tx.QueryRowContext(ctx, "SELECT id FROM nodes WHERE id=$1 AND project_id=$2 FOR SHARE", node.String, pid).Scan(&locked)
+	}
+	if err == nil && flow.Valid {
+		err = tx.QueryRowContext(ctx, "SELECT id FROM connection_bundles WHERE id=$1 AND project_id=$2 FOR SHARE", flow.String, pid).Scan(&locked)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "resource not found"})
+		return
+	}
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	current, _, ok := a.authenticateOperator(r, tx)
+	if !ok || current.ID != op.ID || !current.Can("abuse.manage") || !current.allowsResource(r, pid) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
+		return
+	}
+	result, err := tx.ExecContext(ctx, `WITH closed AS (
+ UPDATE abuse_incidents i SET status=$4,closed_by=$5,closed_reason=$6,resolved_at=statement_timestamp(),updated_at=statement_timestamp()
+ WHERE `+abuseScope+` AND i.id=$3 AND i.status='open'
+ RETURNING id,closed_by,status,closed_reason,resolved_at
+ ), event AS (
+ INSERT INTO abuse_incident_events(incident_id,actor,event_type,message,at)
+ SELECT id,closed_by,status,closed_reason,resolved_at FROM closed
+ RETURNING incident_id,actor,event_type,at
+ )
+ INSERT INTO audit_log(actor_type,actor_id,action,resource_type,resource_id,summary,status,metadata_json,created_at)
+ SELECT 'admin',actor,'abuse.incident.closed','abuse_incident',incident_id,'Обработан инцидент Anti-abuse','ok',
+ jsonb_build_object('resolution',event_type,'project_id',$1::text),at FROM event`,
+		pid, current.GlobalProjects || current.IsBootstrapSuperuser, id, st, current.Username, strings.TrimSpace(req.Reason))
 	if !changedRow(w, result, err) {
 		return
 	}
-	_, err = tx.ExecContext(ctx, `WITH event AS (INSERT INTO abuse_incident_events(incident_id,actor,event_type,message) VALUES($1,$2,$3,$4))
- INSERT INTO audit_log(actor_type,actor_id,action,resource_type,resource_id,summary,status,metadata_json)
- VALUES('admin',$2,'abuse.incident.closed','abuse_incident',$1,'Обработан инцидент Anti-abuse','ok',jsonb_build_object('resolution',$3::text,'project_id',$5::text))`, id, op.Username, st, strings.TrimSpace(req.Reason), pid)
-	if err != nil || tx.Commit() != nil {
+	if tx.Commit() != nil {
 		storageFailure(w)
 		return
 	}
@@ -248,6 +323,9 @@ func (a *APIPlane) handleAbuseSummary(w http.ResponseWriter, r *http.Request) {
  FROM abuse_incidents i WHERE `+abuseScope, pid, op.GlobalProjects || op.IsBootstrapSuperuser).Scan(&topSignal, &opened, &total, &critical, &resolved, &fp, &signals, &daily, &active, &applied)
 	if err != nil {
 		storageFailure(w)
+		return
+	}
+	if _, ok := a.confirmAbuseRead(w, r, op, pid); !ok {
 		return
 	}
 	state := "healthy"

@@ -178,9 +178,23 @@ function protectionScenarios(page, fixtures, initialTraffic) {
     fixtures[trafficPath] = initialTraffic;
     await navigate();
     await root.locator('[data-traffic-state=alert]').waitFor();
+    const count = async (selector) => Number(await root.locator(selector).getAttribute('data-count'));
+    for (const [key, total] of Object.entries({by_source: 72, by_rate: 24, by_concurrency: 20, by_handler: 10})) {
+      assert.equal(await count('[data-traffic-reason=' + key + ']'), total, key);
+    }
+    for (const [key, total] of Object.entries({requests: 96, denied: 14, limited: 32})) {
+      assert.equal(await count('[data-traffic-group=login] [data-traffic-counter=' + key + ']'), total, key);
+    }
     const minute = root.getByRole('combobox');
     const older = await minute.selectOption({ index: 3 });
     assert.notEqual(older[0], '0');
+    for (const key of ['limited', 'received_bytes', 'requests']) {
+      const control = root.locator('[data-traffic-metric=' + key + ']');
+      await control.click();
+      assert.equal(await control.getAttribute('aria-pressed'), 'true');
+      assert.equal(await root.locator('[data-traffic-chart=' + key + ']').getByRole('img').count(), 15);
+      assert.equal(await root.locator('[data-traffic-minute]').getAttribute('data-traffic-minute'), older[0]);
+    }
     await themes('traffic', '[data-panel-traffic]', widths);
     assert.deepEqual([await minute.inputValue()], older);
     const refresh = async (data, state) => {
@@ -189,7 +203,14 @@ function protectionScenarios(page, fixtures, initialTraffic) {
       await root.locator('[data-traffic-state=' + state + ']').waitFor();
     };
     await refresh({ protection_paused: true }, 'paused');
+    assert.equal(await minute.inputValue(), older[0]);
     await refresh({ partial: true, signals: ['partial'] }, 'partial');
+    const legacy = initialTraffic.groups.map(({last_minute, ...group}) => group);
+    await refresh({ groups: legacy }, 'alert');
+    await root.locator('[data-traffic-breakdown=legacy]').waitFor();
+    assert.equal(await root.locator('[data-traffic-reason]').count(), 0);
+    await refresh({ groups: [initialTraffic.groups[0], ...legacy.slice(1)] }, 'invalid');
+    assert.equal(await root.locator('[data-traffic-group]').count(), 0);
     age = 120;
     await refresh({}, 'stale');
     assert.equal(await root.locator('[data-traffic-source]').count(), 0);

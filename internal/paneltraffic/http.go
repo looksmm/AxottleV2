@@ -62,7 +62,7 @@ func (m *Monitor) Serve(w http.ResponseWriter, r, proxy *http.Request, next func
 		return
 	}
 	g := classify(r.URL.Path)
-	s, ok := m.begin(m.sourceKey(proxy.RemoteAddr), g)
+	s, decision := m.begin(m.sourceKey(proxy.RemoteAddr), g)
 	head := requestSize(r)
 	out := &response{ResponseWriter: w}
 	var body *bodyCounter
@@ -79,14 +79,15 @@ func (m *Monitor) Serve(w http.ResponseWriter, r, proxy *http.Request, next func
 			read = body.read.Load()
 		}
 		code := out.status
-		if !complete {
+		// An abort after sending a final status cannot change that status.
+		if !complete && code == 0 {
 			code = http.StatusInternalServerError
 		}
-		if m.finish(s, g, ok, code, head+read, out.sent) {
+		if m.finish(s, g, decision, code, head+read, out.sent) {
 			log.Printf("panel_http_limit group=%s status=429", policies[g].name)
 		}
 	}()
-	if !ok {
+	if decision != admitted {
 		out.Header().Set("Cache-Control", "no-store")
 		out.Header().Set("Retry-After", "1")
 		out.Header().Set("Content-Type", "application/json; charset=utf-8")

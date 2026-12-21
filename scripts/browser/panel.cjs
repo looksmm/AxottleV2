@@ -61,6 +61,12 @@ const probe = {
   state: { policy: { targets: [], enabled: false, interval: 360 }, revision: 1, readings: {} },
 };
 const minute = Math.floor(Date.now() / 60000) * 60;
+const groupWindow = (requests, received_bytes, sent_bytes, extra = {}) => ({
+  requests, received_bytes, sent_bytes,
+  denied: 0, not_found: 0, too_large: 0, errors: 0, limited: 0,
+  by_source: 0, by_rate: 0, by_concurrency: 0, by_handler: 0,
+  ...extra,
+});
 const traffic = {
   at: minute, protection_paused: false, partial: false,
   since: minute - 3600,
@@ -80,21 +86,29 @@ const traffic = {
   trend: [190, 235, 260, 184, 158, 230, 212, 350, 380, 495, 560, 1036, 1280, 920, 768].map((requests, i) => ({
     requests,
     at: minute - (14 - i) * 60,
-    limited: i > 10 ? Math.floor(requests / 5) : 0,
+    limited: [103, 200, 150, 126][i - 11] || 0,
+    received_bytes: i === 14 ? 3500800 : requests * (i === 10 ? 12000 : 3100),
   })),
   groups: [
-    ['login', 1, 10, 8, 198, 62],
-    ['api', 60, 180, 192, 2180, 390],
-    ['web', 100, 300, 256, 3310, 127],
-    ['health', 20, 90, 96, 330, 0],
-    ['monitor', 2, 6, 8, 45, 0],
-    ['services', 0, 0, 0, 1203, 0],
-  ].map(([name, per_second, burst, max_active, requests, limited]) => ({
+    ['login', 1, 10, 8, 198, 62, 1, groupWindow(96, 92000, 215000, {
+      limited: 32, by_source: 28, by_rate: 4, denied: 14, too_large: 1,
+    })],
+    ['api', 60, 180, 192, 2180, 390, 3, groupWindow(258, 2800000, 9000000, {
+      limited: 71, by_source: 26, by_rate: 20, by_concurrency: 20, by_handler: 5, denied: 4, errors: 2,
+    })],
+    ['web', 100, 300, 256, 3310, 127, 2, groupWindow(304, 500000, 6200000, {
+      limited: 23, by_source: 18, by_handler: 5, not_found: 27,
+    })],
+    ['health', 20, 90, 96, 330, 0, 0, groupWindow(21, 2000, 50000)],
+    ['monitor', 2, 6, 8, 45, 0, 1, groupWindow(5, 800, 66000)],
+    ['services', 0, 0, 0, 1203, 0, 0, groupWindow(84, 106000, 300040)],
+  ].map(([name, per_second, burst, max_active, requests, limited, active, last_minute]) => ({
     name,
     per_second,
     burst,
     max_active,
-    active: 0,
+    active,
+    last_minute,
     requests,
     limited,
   })),
@@ -664,6 +678,10 @@ const fixtures = {
             ...traffic,
             signals: [],
             last_minute: { ...traffic.last_minute, limited: 0 },
+            groups: traffic.groups.map((group) => ({
+              ...group,
+              last_minute: { ...group.last_minute, limited: 0, by_source: 0, by_rate: 0, by_concurrency: 0, by_handler: 0 },
+            })),
           };
           await btn('Обновить трафик').click();
           await report.locator('[data-traffic-state=quiet]').waitFor();
