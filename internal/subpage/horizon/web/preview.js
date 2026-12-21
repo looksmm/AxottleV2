@@ -1,6 +1,5 @@
 // This entry point exists only in the sandboxed Axottle preview.
-try {
-  const { settings: s, platform } = JSON.parse(document.querySelector('#sample').textContent);
+function renderSample({settings: s, platform}) {
   const platforms = {};
   for (const [os, apps] of Object.entries(s.apps)) {
     for (const a of apps)
@@ -36,6 +35,27 @@ try {
     'https://example.invalid/preview',
     platform,
   );
-} catch {
+}
+
+const legacy = document.querySelector('#sample');
+if (legacy) {
+  try { renderSample(JSON.parse(legacy.textContent)); } catch { unavailable(); }
+} else if (window.parent !== window) {
+  // The frame has an opaque origin. Transfer a single-use channel to the
+  // same-site panel without putting the draft into a URL or HTML source.
+  const {port1, port2} = new MessageChannel();
+  port1.onmessage = ({data}) => {
+    try {
+      renderSample(data);
+      port1.postMessage(true);
+    } catch {
+      unavailable();
+      port1.postMessage(false);
+    } finally {
+      port1.close();
+    }
+  };
+  window.parent.postMessage('axottle:subscription-preview', location.origin, [port2]);
+} else {
   unavailable();
 }

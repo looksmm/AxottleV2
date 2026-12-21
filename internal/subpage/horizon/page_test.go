@@ -115,13 +115,33 @@ func TestPreviewUsesNoLiveCredentials(t *testing.T) {
 	}
 }
 
+func TestSubscriptionPreviewDocument(t *testing.T) {
+	raw, policy := PreviewDocument()
+	page := string(raw)
+	_, after, ok := strings.Cut(page, "<script>")
+	if !ok || strings.Count(page, "<script") != 1 || strings.Contains(page, "@@SAMPLE@@") || strings.Contains(page, "data-panel=") {
+		t.Fatal("expected a single static script and no subscriber data")
+	}
+	script, _, ok := strings.Cut(after, "</script>")
+	if !ok || !strings.Contains(script, "axottle:subscription-preview") || !strings.Contains(script, "example.invalid/preview") {
+		t.Fatal("missing sandboxed preview client")
+	}
+	hash := sha256.Sum256([]byte(script))
+	for _, rule := range []string{"script-src 'sha256-" + base64.StdEncoding.EncodeToString(hash[:]) + "';", "sandbox allow-scripts;", "default-src 'none'", "frame-ancestors 'self'", "form-action 'none'"} {
+		if !strings.Contains(policy, rule) {
+			t.Fatalf("missing preview policy %s", rule)
+		}
+	}
+}
+
 func TestSharedHorizonStyles(t *testing.T) {
 	_, art := statuspage.HorizonArtwork()
 	// Normalize font paths that differ between the public build and srcdoc.
 	font := regexp.MustCompile(`url\([^)]*\) format\('woff2'\)`)
 	norm := func(css string) string { return font.ReplaceAllString(css, "FONT") }
-	for _, preview := range []bool{false, true} {
-		doc := string(build(preview)["index.html"])
+	for _, preview := range []pageMode{deployment, legacyPreview, editorPreview} {
+		files, _ := build(preview)
+		doc := string(files["index.html"])
 		_, css, ok := strings.Cut(doc, "<style>")
 		if !ok || !strings.HasPrefix(norm(css), norm(string(art["horizon.css"]))) {
 			t.Errorf("preview %v does not use Horizon styles", preview)

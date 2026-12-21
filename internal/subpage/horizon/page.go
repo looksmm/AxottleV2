@@ -34,7 +34,16 @@ func dataURL(mime string, v []byte) string {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(v)
 }
 
-func build(preview bool) map[string][]byte {
+type pageMode int
+
+const (
+	deployment pageMode = iota
+	legacyPreview
+	editorPreview
+)
+
+func build(mode pageMode) (map[string][]byte, string) {
+	preview := mode != deployment
 	out := map[string][]byte{}
 	asset := func(name string, v []byte) string {
 		ext := path.Ext(name)
@@ -59,10 +68,23 @@ func build(preview bool) map[string][]byte {
 		styles = strings.ReplaceAll(styles, "./"+name, src)
 	}
 	common := "(()=>{\n'use strict';\n" + read("widgets.bundle.js") + "\n" + read("account.js") + "\n"
-	var boot, data string
+	var boot, data, policy string
+	scenery := "(()=>{\n" + sky + "\ntry {mountain()} catch { /* CSS gradient remains */ }\n})();"
+	template := read("index.html")
 	if preview {
-		boot = ""
-		data = `<script type="application/json" id="sample">@@SAMPLE@@</script><script>` + common + read("preview.js") + "\n})();</script>"
+		script := common + read("preview.js") + "\n})();"
+		if mode == editorPreview {
+			// Authorize one immutable bundle in the isolated frame. Neither the
+			// document nor its policy depends on any of the operator's inputs.
+			template = strings.Replace(template, "<script>@@SKY@@</script>", "", 1)
+			script = strings.ReplaceAll(scenery+"\n"+script, "\r\n", "\n")
+			digest := sha256.Sum256([]byte(script))
+			policy = "sandbox allow-scripts; default-src 'none'; script-src 'sha256-" + base64.StdEncoding.EncodeToString(digest[:]) +
+				"'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+		} else {
+			data = `<script type="application/json" id="sample">@@SAMPLE@@</script>`
+		}
+		data += "<script>" + script + "</script>"
 	} else {
 		js := common + read("public.js") + "\n})();\n" + read("notices.txt")
 		src := asset("horizon.js", []byte(js))
@@ -72,20 +94,28 @@ func build(preview bool) map[string][]byte {
 	}
 	tpl := strings.NewReplacer("@@MARK@@", dataURL("image/svg+xml", art["mark.svg"]),
 		"@@CSS@@", styles+"\n"+read("account.css"), "@@BOOT@@", boot, "@@DATA@@", data,
-		"@@SKY@@", "(()=>{\n"+sky+"\ntry {mountain()} catch { /* CSS gradient remains */ }\n})();").Replace(read("index.html"))
+		"@@SKY@@", scenery).Replace(template)
 	if preview {
 		tpl = strings.NewReplacer("<%= metaTitle %>", "Горизонт", "<%= metaDescription %>", "Предпросмотр").Replace(tpl)
 	}
 	out["index.html"] = []byte(tpl)
-	return out
+	return out, policy
 }
 
-func Preview() []byte { return build(true)["index.html"] }
+func Preview() []byte {
+	files, _ := build(legacyPreview)
+	return files["index.html"]
+}
+
+func PreviewDocument() ([]byte, string) {
+	files, policy := build(editorPreview)
+	return files["index.html"], policy
+}
 
 // Archive has a stable byte representation so the release manifest can sign
 // exactly what an operator extracts into /opt/app/frontend.
 func Archive(w io.Writer) error {
-	out := build(false)
+	out, _ := build(deployment)
 	gz := gzip.NewWriter(w)
 	t := tar.NewWriter(gz)
 	for _, k := range slices.Sorted(maps.Keys(out)) {

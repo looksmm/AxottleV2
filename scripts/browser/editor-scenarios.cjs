@@ -1,0 +1,352 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+
+function routingSnapshot() {
+  const routes = {
+    domains: ['domain:example.org'], ips: [], torrent: false,
+    direct_dns: 'yandex', proxy_dns: 'cloudflare', fallback_dns: 'google',
+  };
+  return {
+    project_id: 'p', version: 3, manage: true, assign: true, all_flows: true,
+    profile: {name: 'Северная Европа', domain_strategy: 'IPIfNonMatch'},
+    policy: {...routes, tag: 'inline'},
+    settings: {routes_enabled: true, geo_enabled: false, tag: '', routes, groups: []},
+    available: [], routing: {allowed: true, connections: [{id: 'rw', name: 'Основное подключение'}]},
+    templates: {current: true, total: 3, changed: 0}, recommended: {...routes, torrent: true},
+    russian_zones: String.raw`regexp:(?i)(^|\.)(ru|su|xn--p1ai)\.?$`,
+  };
+}
+
+function statusSnapshot() {
+  return {
+    project_id: 'p', version: 1, slug: 'a'.repeat(24), origin: '',
+    draft: {brand: 'Север', description: 'Состояние сервисов и сообщения о работах', countries: ['NL','DE'],
+      period: 30, alerts: true, subscription: false, incident: '', maintenance: ''},
+    published: null, published_at: null,
+    options: {countries: ['NL','DE','FR','EE','PL'], subscription: true, detailed: true},
+    access: {edit: true, incidents: true, maintenance: true, deploy: true, publish: true},
+  };
+}
+
+function subscriptionSnapshot() {
+  const title = {ru: 'Установка', en: 'Installation'};
+  const description = {ru: 'Выберите приложение.', en: 'Choose an app.'};
+  const blocks = [{title, description, buttons: []}];
+  return {
+    project_id: 'p', deploy: true, connection_id: 'rw', page_id: 'main', name: 'Основная', revision: 'v1',
+    settings: {brand: 'Север', title: 'Ваша подписка', description: 'Подключение на устройствах',
+      support: 'https://support.example.test', logo: '', info: 'cards', guide: 'timeline', hide_link: false,
+      show_keys: false, apps: {ios: [{index: 0, name: 'Happ', featured: true, blocks},
+        {index: 1, name: 'Stash', featured: false, blocks}], android: [{index: 0, name: 'Happ', featured: true, blocks}]}},
+  };
+}
+
+async function editorScenarios(page, fixtures, op, navigate, base, capture) {
+  const geo = '/api/v1/geo-assets/direct';
+  const status = '/api/v1/statuspage/page';
+  const sub = '/api/v1/subscription-page/remnawave';
+  const server = '/api/v1/subscription-page/server';
+  const original = {...fixtures};
+  fixtures['/api/v1/auth/me'] = {...op, user: op, admin: op, authenticated: true};
+  fixtures['/api/v1/projects'] = {projects: [{id:'p', name:'Sandbox'}, {id:'p2', name:'Второй проект'}]};
+  const locate = selector => page.locator(selector);
+  const show = selector => locate(selector).first().waitFor();
+  const click = selector => locate(selector).click();
+  const button = name => page.getByRole('button', {name, exact: true});
+  let subscription = subscriptionSnapshot();
+  const revisions = [];
+  fixtures[geo] = routingSnapshot();
+  fixtures[status] = statusSnapshot();
+  fixtures[server] = {project_id: 'p', connection_id: 'rw', manage: false, server: null};
+  const subRequest = async r => {
+    const params = new URL(r.request().url()).searchParams;
+    const init = {project_id: 'p', deploy: true};
+    assert.equal(r.request().headers()['x-axottle-project'], 'p');
+    if (r.request().method() === 'PUT') {
+      const {revision, settings} = r.request().postDataJSON();
+      assert.equal(params.get('page_id'), 'main');
+      assert.equal(params.get('connection_id'), 'rw');
+      revisions.push(revision);
+      if (revision !== subscription.revision) return r.fulfill({status: 409, json: {}});
+      subscription = {...subscription, revision:'v3', settings};
+      return r.fulfill({json:subscription});
+    }
+    assert.equal(r.request().method(), 'GET');
+    if (!params.has('connection_id'))
+      return r.fulfill({json: {...init, connections: [{id: 'rw', name: 'Основное подключение'}]}});
+    if (!params.has('page_id'))
+      return r.fulfill({json: {...init, connection_id: 'rw', pages: [{uuid: 'main', name: 'Основная'}]}});
+    return r.fulfill({json: subscription});
+  };
+  await page.route(base + sub + '**', subRequest);
+  const paths = {routes: 'geo-assets', geo: 'geo-assets', subscription: 'subscription-page', status: 'statuspage'};
+  const screens = ['status', 'subscription', 'routes', 'geo', 'delivery'];
+  const go = key => navigate(base + '/new/' + paths[key]);
+  const layout = async key => {
+    const problems = await page.evaluate(() => {
+      const issues = [];
+      const main = document.querySelector('.core-content');
+      if (document.documentElement.scrollWidth > innerWidth + 1 || main.scrollWidth > main.clientWidth + 1)
+        issues.push('horizontal overflow');
+      for (const host of main.querySelectorAll('.axo-panel-editor,[data-routing=ready]'))
+        if (host.offsetWidth < Math.min(280, main.clientWidth - 48)) issues.push('collapsed editor');
+      for (const heading of main.querySelectorAll('h1,h2,h3')) {
+        const height = parseFloat(getComputedStyle(heading).lineHeight);
+        if (heading.offsetHeight > 3 * height + 1) issues.push('heading: ' + heading.textContent);
+      }
+      const hit = [...main.querySelectorAll('button,a,input:not([type=hidden]),summary,select,textarea')]
+        .filter(el => el.offsetWidth && el.offsetHeight && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')
+        .filter(el => el.matches('summary') || !el.closest('details:not([open])'));
+      for (const [i, el] of hit.entries()) {
+        const left = el.getBoundingClientRect();
+        const label = a => (a.getAttribute('aria-label') || a.name || a.textContent || a.tagName).trim().slice(0,40);
+        if (el.matches('button,a') && el.scrollWidth > el.clientWidth + 2 && el.clientWidth)
+          issues.push('clipped ' + label(el));
+        if (left.right > innerWidth + 1 || left.left < -1) issues.push('outside ' + label(el));
+        for (const other of hit.slice(i+1)) {
+          if (el.contains(other) || other.contains(el)) continue;
+          const right = other.getBoundingClientRect();
+          const gap = Math.max(left.left - right.right, right.left - left.right, left.top - right.bottom, right.top - left.bottom);
+          if (gap < 7.8) issues.push([label(el),label(other),Math.round(gap)]);
+        }
+      }
+      return issues;
+    });
+    assert.deepEqual(problems, [], key + ' layout ' + JSON.stringify(problems.slice(0,6)));
+  };
+  for (const theme of ['light','dark']) {
+    await page.evaluate(m => localStorage.setItem('axo-new-mode', m), theme);
+    for (const key of screens) {
+      if (paths[key] && key !== 'geo') await go(key);
+      if (key === 'status') await show('axottle-statuspage [name=brand]');
+      if (key === 'subscription') await show('axottle-subpage [name=brand]');
+      if (key === 'routes') await show('[data-routing-tab=manual]');
+      if (key === 'geo') await click('[data-routing-tab=geo]');
+      if (key === 'delivery') await click('[data-routing-tab=subscriptions]');
+      await locate('html[data-axo-mode=' + theme + ']').waitFor({state: 'attached'});
+      for (const width of [1440,1088,768,390,320]) {
+        await page.setViewportSize({width, height: width === 1440 ? 960 : 830});
+        await page.evaluate(async () => {await document.fonts.ready; window.scrollTo(0,0);});
+        await page.waitForTimeout(220);
+        const label = key + '-' + theme + '-' + width;
+        if ([1440,390,320].includes(width)) await capture(label);
+        await layout(label);
+        if (width === 320) {
+          await button('Switch to English').click();
+          await button('Переключить на русский').waitFor();
+          await page.locator('html[lang=en]').waitFor({state:'attached'});
+          await layout(label + '-en');
+          await button('Переключить на русский').click();
+          await button('Switch to English').waitFor();
+        }
+      }
+    }
+  }
+  await page.setViewportSize({width: 1440, height: 960});
+  await page.evaluate(() => localStorage.setItem('axo-new-mode','light'));
+  const prompt = page.getByRole('dialog');
+  const confirm = async name => {
+    await prompt.getByRole('button', {name, exact:true}).click();
+    await prompt.waitFor({state:'hidden'});
+  };
+  const active = () => page.evaluate(() => sessionStorage.getItem('axo.workspace'));
+  const chooseOther = async () => {
+    await click('[data-workspace-switch] button');
+    await page.getByRole('option').filter({hasText:'Второй проект'}).click();
+  };
+  const dirty = () => page.evaluate(() =>
+    !window.dispatchEvent(new Event('beforeunload', {cancelable: true})));
+  const projectLink = '.core-nav nav a[href="/new/projects"]';
+  async function stay(field, value) {
+    assert.equal(await dirty(), true);
+    await chooseOther();
+    await confirm('Остаться');
+    assert.equal(await active(), 'p');
+    assert.equal(await field.inputValue(), value);
+    await button('Switch to English').click();
+    await button('Переключить на русский').waitFor();
+    await click(projectLink);
+    await confirm('Stay');
+    await button('Переключить на русский').click();
+    assert.equal(await field.inputValue(), value);
+    assert.equal(await dirty(), true);
+  }
+
+  // The domain editor is a React form. Switching tabs should keep the same
+  // draft and preview must submit exactly the values later confirmed.
+  await go('routes');
+  const domains = locate('textarea[aria-label="Direct домены"]');
+  await click('details[data-kind=direct] summary');
+  const example = 'domain:news.example.org';
+  await domains.fill(example);
+  await stay(domains, example);
+  await click('[data-routing-tab=subscriptions]');
+  await show('[data-delivery=off]');
+  await click('[data-routing-tab=manual]');
+  if (!await domains.isVisible()) await click('details[data-kind=direct] summary');
+  assert.equal(await domains.inputValue(), example);
+  const sent = [];
+  const direct = async r => {
+    const req = r.request(), path = new URL(req.url()).pathname;
+    assert.equal(req.headers()['x-axottle-project'], 'p');
+    if (path === geo + '/check') {
+      const file = name => ({name, size:1024, sha256:'a'.repeat(64), codes:['ru','nl']});
+      return r.fulfill({json:{tag:'202612010100', site:file('geosite.dat'), ip:file('geoip.dat')}});
+    }
+    if (req.method() === 'GET') return r.fulfill({json:fixtures[geo]});
+    const body = req.postDataJSON();
+    sent.push({method:req.method(),path,body});
+    const current = fixtures[geo];
+    const draft = {...current, settings:body.settings, profile:body.profile,
+      policy:{...current.policy, ...body.settings.routes}};
+    if (path === geo + '/preview')
+      return r.fulfill({json:{...draft, templates:{current:false, total:3, changed:2}}});
+    if (body.version !== current.version) return r.fulfill({status:409, json:{}});
+    fixtures[geo] = {...draft, version:current.version + 1};
+    return r.fulfill({json:fixtures[geo]});
+  };
+  await page.route(base + geo + '**', direct);
+  await button('Предпросмотр').click();
+  await prompt.waitFor();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].body.settings.routes.domains, [example]);
+  assert.equal(sent[0].path, geo + '/preview');
+  assert.equal(sent[0].method, 'POST');
+  await confirm('Сохранить');
+  await show('[data-routing][data-dirty=false]');
+  assert.equal(await dirty(), false);
+  assert.deepEqual(sent[1], {method:'PUT',path:geo,body:sent[0].body});
+  await click('[data-routing-tab=geo]');
+  await button('Проверить файлы').click();
+  await show('[data-routing][data-dirty=true]');
+  await capture('checked-release');
+  await button('Отменить правки').click();
+  await confirm('Сбросить');
+  assert.equal(await dirty(), false);
+  assert.equal(sent.length, 2);
+  await click('[data-routing-tab=manual]');
+  if (!await domains.isVisible()) await click('details[data-kind=direct] summary');
+  await domains.fill('domain:draft.example.org');
+  await button('Предпросмотр').click();
+  await prompt.waitFor();
+  fixtures[geo].version++;
+  await confirm('Сохранить');
+  await show('[data-routing-blocked=true]');
+  await button('Сверить с сервером').click();
+  await button('Загрузить с сервера').waitFor();
+  assert.equal(await domains.inputValue(), 'domain:draft.example.org');
+  assert.equal(await dirty(), true);
+  await button('Загрузить с сервера').click();
+  await confirm('Отмена');
+  assert.equal(await dirty(), true);
+  await button('Загрузить с сервера').click();
+  await confirm('Сбросить');
+  await show('[data-routing][data-dirty=false]');
+  assert.equal(sent.length, 4);
+  assert.deepEqual(sent[2].body, sent[3].body);
+  await page.unroute(base + geo + '**', direct);
+  const readOnly = {...fixtures[geo], manage:false};
+  await page.route(base + geo, r => r.fulfill({json:readOnly}), {times:1});
+  await go('routes');
+  await show('[data-routing=readonly]');
+  assert.equal(await button('Предпросмотр').count(),0);
+  await page.route(base + geo, r => r.fulfill({status:403,json:{}}), {times:1});
+  await go('routes');
+  await show('[data-routing=denied]');
+  assert.equal(await domains.count(),0);
+
+  // A concurrent edit must not cause a second automatic write to Remnawave.
+  await go('subscription');
+  const brand = locate('axottle-subpage input[name=brand]');
+  const updated = 'Север — новый проект';
+  await brand.fill(updated);
+  await stay(brand, updated);
+  await click('axottle-subpage [data-preview]');
+  const frame = locate('axottle-subpage dialog[open] iframe');
+  await frame.waitFor();
+  assert.equal(await frame.getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await frame.getAttribute('src'), '/axottle-assets/subscription-preview.html');
+  assert.equal(await frame.getAttribute('srcdoc'), null);
+  const preview = frame.contentFrame();
+  await preview.locator('#horizon[aria-busy=false]').waitFor();
+  assert.equal(await preview.locator('#brand').textContent(), updated);
+  await click('axottle-subpage [data-width]');
+  await capture('subscription-preview');
+  await click('axottle-subpage [data-close]');
+  assert.equal(await brand.inputValue(), updated);
+  subscription = {...subscription, revision:'v2', settings:{...subscription.settings, title:'Версия с сервера'}};
+  const save = async () => {
+    await click('axottle-subpage [data-save]');
+    await confirm('Сохранить страницу');
+  };
+  await save();
+  await click('[data-check-version]');
+  await show('[data-rebase]');
+  await capture('subscription-conflict');
+  await click('[data-rebase]');
+  assert.equal(await brand.inputValue(), updated);
+  assert.equal(await locate('axottle-subpage [name=title]').inputValue(), 'Версия с сервера');
+  assert.deepEqual(revisions, ['v1']);
+  await save();
+  await show('axottle-subpage [data-changes][data-dirty=false]');
+  assert.equal(await dirty(), false);
+  assert.deepEqual(revisions, ['v1','v2']);
+  assert.equal(subscription.settings.brand, updated);
+
+  // Check immediate revocation, conflict reconciliation and a delayed write.
+  await go('status');
+  const statusBrand = locate('axottle-statuspage [name=brand]');
+  await statusBrand.fill(updated);
+  await stay(statusBrand, updated);
+  const edits = [];
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const onEdit = async r => {
+    const req = r.request(), body = req.postDataJSON();
+    assert.equal(req.method(),'PUT');
+    assert.equal(req.headers()['x-axottle-project'],'p');
+    edits.push(body.version);
+    if (body.version !== fixtures[status].version) return r.fulfill({status:409,json:{}});
+    await hold;
+    fixtures[status] = {...fixtures[status], draft:body.draft, version:body.version + 1};
+    return r.fulfill({json:fixtures[status]});
+  };
+  await page.route(base + '/api/v1/statuspage/draft', onEdit);
+  fixtures[status].draft.brand = 'Изменено в другом окне';
+  fixtures[status].version++;
+  const submit = () => click('axottle-statuspage [data-form=draft] [type=submit]');
+  await submit();
+  await click('[data-action=check]');
+  await show('[data-status-conflict]');
+  await capture('status-conflict');
+  await click('[data-action=keep]');
+  assert.equal(await statusBrand.inputValue(), updated);
+  assert.deepEqual(edits,[1]);
+  await submit();
+  await page.waitForFunction(() => document.querySelector('axottle-statuspage').saving);
+  await click(projectLink);
+  await prompt.waitFor();
+  assert.equal(await prompt.getByRole('button',{name:'Уйти без сохранения'}).count(),0);
+  await confirm('Остаться');
+  release();
+  await page.waitForFunction(() => !document.querySelector('axottle-statuspage').saving);
+  assert.equal(await dirty(),false);
+  assert.deepEqual(edits,[1,2]);
+  await page.unroute(base + '/api/v1/statuspage/draft', onEdit);
+  await page.route(base + status, r => r.fulfill({status:403, json:{}}), {times:1});
+  await click('[data-action=reload]');
+  await show('[data-status-editor=denied]');
+  assert.equal(await statusBrand.count(), 0);
+  await go('status');
+  await statusBrand.fill('Локальный черновик');
+  await chooseOther();
+  await confirm('Уйти без сохранения');
+  await show('axottle-statuspage[data-project=p2]');
+  assert.equal(await active(), 'p2');
+  assert.equal(await statusBrand.count(), 0);
+  await page.unroute(base + sub + '**', subRequest);
+  Object.assign(fixtures, original);
+}
+
+module.exports = {editorScenarios, routingSnapshot, statusSnapshot};

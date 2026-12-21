@@ -19,6 +19,7 @@ web:
 test: web
 	python3 -m unittest discover -s scripts/open-core -p test_web_source.py
 	python3 -m unittest discover -s packaging/security -p test_install_local.py
+	node --test internal/statuspage/admin.test.cjs internal/subpage/admin.test.cjs
 	npm --prefix web/admin test
 	go test -mod=readonly ./... $(ENGINE)/...
 	go -C cmd/axottle-reality-probe test -mod=readonly ./...

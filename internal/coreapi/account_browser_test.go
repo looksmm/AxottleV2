@@ -30,6 +30,8 @@ func TestAccountBrowserDB(t *testing.T) {
 	}
 	defer h.Close()
 	mux.Handle("/api/", h)
+	mux.Handle("/axottle-assets/", h)
+	mux.Handle("/status/", h)
 	ui := coreui.Handler()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { authhttp.SecurityHeaders(w, true); ui.ServeHTTP(w, r) })
 	srv.StartTLS()

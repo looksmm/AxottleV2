@@ -1,0 +1,157 @@
+/* Only the editor gets these rules. The public page has a separate theme. */
+axottle-statuspage.axo-panel-editor {
+  container: status-editor / inline-size;
+  overflow-wrap: anywhere;
+}
+axottle-statuspage .sp-editor,
+axottle-statuspage .sp-grid,
+axottle-statuspage .sp-column,
+axottle-statuspage .sp-editor section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--axo-space-4, 16px);
+}
+axottle-statuspage .sp-editor section {
+  padding: clamp(16px, 2.5cqw, 26px);
+}
+axottle-statuspage .sp-grid {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+axottle-statuspage .sp-editor :where(h2, h3, p, dl, dt, dd, bdi, form, label, fieldset, input, textarea, select, code) {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+}
+axottle-statuspage .sp-editor :is(h2,h3) + p { margin-top: -6px; }
+axottle-statuspage .sp-title,
+axottle-statuspage .sp-line,
+axottle-statuspage .sp-links,
+axottle-statuspage .sp-actions,
+axottle-statuspage .sp-editor [data-feedback] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+axottle-statuspage .sp-line { justify-content: space-between; gap: 8px 12px; }
+axottle-statuspage .sp-title { font-size: 18px; line-height: 1.3; flex-wrap: nowrap; gap: 10px; }
+axottle-statuspage .sp-title svg { flex: none; color: var(--axo-accent); }
+axottle-statuspage .sp-editor :is(button,a.button) {
+  min-height: 40px;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  padding-block: 9px;
+  line-height: 1.4;
+}
+axottle-statuspage .sp-editor :is(button,a.button) svg { flex: none; }
+axottle-statuspage .sp-editor :is(button, input, textarea, select, a):focus-visible {
+  outline: 2px solid var(--axo-accent);
+  outline-offset: 3px;
+}
+axottle-statuspage .sp-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  gap: 12px;
+}
+axottle-statuspage .sp-facts > div,
+axottle-statuspage .sp-path {
+  padding: 14px 16px;
+  border-radius: var(--axo-radius-sm);
+  background: var(--axo-surface-2);
+}
+axottle-statuspage .sp-facts dt,
+axottle-statuspage .sp-count {
+  color: var(--axo-text-muted);
+  font-size: 12px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+axottle-statuspage .sp-facts dd {
+  margin-top: 5px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+axottle-statuspage .sp-facts dd small {
+  margin-top: 4px;
+  font-weight: 400;
+  font-size: 12px;
+}
+axottle-statuspage .sp-links a { min-width: 0; min-height: 32px; line-height: 1.5; padding-block: 6px; }
+axottle-statuspage .sp-links { gap: 12px 24px; }
+axottle-statuspage .sp-editor form + form {
+  padding-top: 18px;
+  border-top: 1px solid var(--axo-border);
+}
+axottle-statuspage .sp-editor form[data-unsaved=true] button[type=submit] {
+  border-color: var(--axo-accent);
+}
+axottle-statuspage .sp-count[data-over=true] { color: var(--axo-status-crit); }
+axottle-statuspage .sp-editor textarea { min-height: 88px; }
+axottle-statuspage .sp-editor legend {
+  margin-bottom: 4px;
+  font-weight: 550;
+  font-size: 14px;
+}
+axottle-statuspage .sp-editor legend .sp-count { margin-inline-start: 6px; }
+axottle-statuspage .sp-editor .countries {
+  margin: 10px -4px -4px;
+  padding: 5px;
+  gap: 10px;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+axottle-statuspage .sp-editor .countries label.option {
+  padding: 11px 10px;
+  gap: 9px;
+  min-height: 46px;
+}
+axottle-statuspage .sp-editor :is(.countries,form) label.option:has(input:disabled) { cursor: default; }
+axottle-statuspage .sp-editor [data-feedback],
+axottle-statuspage .sp-warning {
+  justify-content: space-between;
+  margin: 0;
+  padding: 14px 16px;
+  color: var(--axo-status-ok);
+  background: var(--axo-status-ok-soft);
+  border-radius: var(--axo-radius-sm);
+  font-size: 14px;
+  line-height: 1.5;
+}
+axottle-statuspage .sp-editor [data-feedback=validation],
+axottle-statuspage .sp-editor [data-feedback=invalid],
+axottle-statuspage .sp-editor [data-feedback=failed] {
+  color: var(--axo-status-crit);
+  background: var(--axo-status-crit-soft);
+}
+axottle-statuspage .sp-editor [data-feedback=conflict],
+axottle-statuspage .sp-editor [data-feedback=revoked],
+axottle-statuspage .sp-editor [data-feedback=review],
+axottle-statuspage .sp-editor [data-feedback=unknown],
+axottle-statuspage .sp-warning {
+  color: var(--axo-status-warn);
+  background: var(--axo-status-warn-soft);
+}
+axottle-statuspage .sp-editor [data-feedback=saving],
+axottle-statuspage .sp-editor [data-feedback=""] {
+  color: var(--axo-text-muted);
+  background: var(--axo-surface-2);
+}
+axottle-statuspage .sp-editor [hidden] { display: none; }
+axottle-statuspage .sp-editor .sp-conflict { border-color: var(--axo-status-warn); }
+axottle-statuspage .sp-conflict .sp-facts { margin-top: 12px; }
+axottle-statuspage .sp-conflict dd { font-size: 14px; white-space: pre-wrap; }
+
+@container status-editor (max-width: 800px) {
+  axottle-statuspage .sp-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@container status-editor (max-width: 490px) {
+  axottle-statuspage .sp-actions > :is(button, a.button),
+  axottle-statuspage .sp-editor [data-feedback] button { width: 100%; }
+  axottle-statuspage .sp-title { font-size: 16px; }
+  axottle-statuspage .sp-facts { gap: 9px; }
+  axottle-statuspage .sp-facts > div { padding: 11px 13px; }
+  axottle-statuspage .sp-facts dd { font-size: 15px; }
+}

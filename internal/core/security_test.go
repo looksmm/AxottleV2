@@ -11,6 +11,7 @@ import (
 
 	"github.com/looksmm/AxottleV2-engine/runtime/authhttp"
 	"github.com/looksmm/AxottleV2/internal/franchise"
+	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
 func TestInternalPathVariantsNeverReachApplication(t *testing.T) {
@@ -50,15 +51,19 @@ func TestReadinessCoalescesConcurrentRequests(t *testing.T) {
 	}
 }
 
-func TestOnlyFranchiseSampleCanBeFramedByPanel(t *testing.T) {
+func TestOnlyPreviewDocumentsCanBeFramedByPanel(t *testing.T) {
 	for _, tc := range []struct{ path, frames, ancestors string }{
 		{"/axottle-assets/franchise-preview.html", "SAMEORIGIN", "'self'"},
+		{"/axottle-assets/subscription-preview.html", "SAMEORIGIN", "'self'"},
+		{"/axottle-assets/subscription-preview.txt", "DENY", "'none'"},
+		{"/axottle-assets/subscription-page.js", "DENY", "'none'"},
 		{"/axottle-assets/franchises.js", "DENY", "'none'"},
 		{"/assets/franchise/horizon.js", "DENY", "'none'"},
 	} {
 		w := httptest.NewRecorder()
 		authhttp.SecurityHeaders(w, true)
-		if !franchise.Asset(w, httptest.NewRequest(http.MethodGet, tc.path, nil)) {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if !franchise.Asset(w, req) && !subpage.Asset(w, req) {
 			t.Fatal("missing asset", tc.path)
 		}
 		if w.Header().Get("X-Frame-Options") != tc.frames || !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors "+tc.ancestors) {

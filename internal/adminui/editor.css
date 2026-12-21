@@ -2,6 +2,9 @@
    Keep every rule scoped so switching routes cannot restyle the shell. */
 .axo-panel-editor {
   display: block;
+  /* Inline-size containment gives a centered grid item no intrinsic width. */
+  width: 100%;
+  min-width: 0;
   max-width: 1400px;
   margin-inline: auto;
   color: var(--axo-text);

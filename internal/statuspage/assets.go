@@ -12,6 +12,9 @@ import (
 //go:embed admin.js
 var editorSource []byte
 
+//go:embed admin.css
+var editorStyle []byte
+
 //go:embed flags.js
 var flagsSource []byte
 
@@ -24,7 +27,7 @@ func withFlags(source []byte) []byte {
 	}, nil)
 }
 
-var editor = adminui.Editor(withFlags(editorSource))
+var editor = adminui.Editor(withFlags(editorSource), editorStyle)
 var statusScript = withFlags(horizonFile("site.js"))
 
 //go:embed legacy.js

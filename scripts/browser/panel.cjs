@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { protectionScenarios } = require('./protection-scenarios.cjs');
 const { onboardingScenarios, setupStatus } = require('./onboarding-scenarios.cjs');
 const { workspaceScenarios } = require('./workspace-scenarios.cjs');
+const { editorScenarios, routingSnapshot } = require('./editor-scenarios.cjs');
 const { accountScenarios } = require('./account-scenarios.cjs');
 const { settingsScenarios } = require('./settings-scenarios.cjs');
 const { availabilityScenarios } = require('./availability-scenarios.cjs');
@@ -165,17 +166,7 @@ const fixtures = {
     options: { countries: ['de', 'nl', 'us', 'ee', 'pl'] },
     access: { edit: true, publish: true },
   },
-  '/api/v1/geo-assets/direct': {
-    project_id: 'p',
-    manage: true,
-    assign: true,
-    profile: { name: 'Demo', domain_strategy: 'IPIfNonMatch' },
-    policy: { tag: 'inline' },
-    settings: { routes_enabled: true, routes: {}, groups: [] },
-    available: [],
-    routing: { allowed: true, connections: [] },
-    recommended: {},
-  },
+  '/api/v1/geo-assets/direct': routingSnapshot(),
   '/api/v1/franchises': {
     project: 'p',
     canBill: true,
@@ -1039,6 +1030,7 @@ const fixtures = {
         assert.equal(response.status(), 200, route);
         await page.waitForLoadState('domcontentloaded');
         const selector =
+          route === 'subscription-page' || route === 'statuspage' ? '[data-editor-page] h1' :
           route.endsWith('/studio') || route.endsWith('/central')
             ? '.core-editor-tools'
             : '[data-section-art]';
@@ -1178,8 +1170,8 @@ const fixtures = {
           }
         }
         if (route === 'geo-assets') {
-          await btn('GeoAssets').click();
-          await checkWidths('geo-database');
+          await page.locator('[data-routing-tab=geo]').click();
+          await checkWidths('geo-database', '[data-routing=ready]');
         }
         if (route === 'franchises') {
           await btn('Переключить тему').click();
@@ -1192,6 +1184,7 @@ const fixtures = {
       await accountChecks.run(navigate, base, capture);
       await onboardingScenarios(page, fixtures).run(navigate, base, capture);
       await workspaceScenarios(page, fixtures, op).run(navigate, base, capture);
+      await editorScenarios(page, fixtures, op, navigate, base, capture);
       assert.deepEqual(errors, []);
       assert.deepEqual(writes, []);
       return;

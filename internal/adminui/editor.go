@@ -24,8 +24,9 @@ var controls []byte
 
 // Editor scopes the helpers to the route chunk. Both routes can be loaded
 // during one Next.js session, in either order.
-func Editor(source []byte) []byte {
-	css, _ := json.Marshal(string(Fields) + string(stylesheet))
+func Editor(source []byte, styles ...[]byte) []byte {
+	layers := append([][]byte{Fields, stylesheet}, styles...)
+	css, _ := json.Marshal(string(bytes.Join(layers, []byte("\n"))))
 	return bytes.Join([][]byte{
 		[]byte("(() => {\n'use strict';\nconst theme = "), buttontheme.JSON,
 		[]byte(";\nconst panelStyle = "), css, []byte(";\n"), controls, source, []byte("\n})();"),
