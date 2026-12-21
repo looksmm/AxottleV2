@@ -34,12 +34,15 @@ const (
 	soakRounds = 3000
 	soakPeriod = 60 * time.Millisecond
 	soakWindow = 200
+	hourRounds = 12000
+	hourBatch  = 1000
 )
 
 var mixedRoutes = [...]string{"partner", "invoice_history", "invoice_create", "agent_poll"}
 
 type mixedSite struct {
 	service, host, squad, agentToken string
+	planID                           string
 	partner                          int
 	forms                            []string
 	longHistory                      bool
@@ -77,7 +80,7 @@ func (s *mixedSite) prepareCheckout(t *testing.T, store franchise.Service, round
 	t.Helper()
 	ctx := t.Context()
 	plan := franchise.Plan{Name: "Month", Days: 30, Devices: 3, Kopecks: 100000}
-	planID := fmt.Sprintf("%x", sha256.Sum256(franchise.Encode(plan)))[:16]
+	s.planID = fmt.Sprintf("%x", sha256.Sum256(franchise.Encode(plan)))[:16]
 	token := randomHex(24)
 	err := store.Vault.Put(ctx, "franchise:billing:"+s.service+":cardlink", "franchise_merchant", []byte(token), nil)
 	if err != nil {
@@ -93,17 +96,27 @@ func (s *mixedSite) prepareCheckout(t *testing.T, store franchise.Service, round
 		s.service, franchise.Encode([]franchise.Plan{plan}))
 	exec(`INSERT INTO franchise_merchants(service,provider,shop,token_digest,enabled)
  VALUES($1,'cardlink',$1,$2,true)`, s.service, fmt.Sprintf("%x", sha256.Sum256([]byte(token))))
-	for i := range rounds + 1 {
-		chat := s.partner + 10 + i
+	s.preparePayers(t, store, rounds+1)
+}
+
+func (s *mixedSite) preparePayers(t *testing.T, store franchise.Service, count int) {
+	t.Helper()
+	ctx := t.Context()
+	for range count {
+		chat := s.partner + 10 + len(s.forms)
 		raw := randomHex(16)
 		code, err := store.Vault.SealPaymentID(s.host, raw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		exec(`INSERT INTO franchise_clients(service,chat) VALUES($1,$2)`, s.service, chat)
-		exec(`INSERT INTO franchise_store_sessions(service,chat,digest,epoch,expires)
+		_, err = store.DB.ExecContext(ctx, `WITH buyer AS (
+ INSERT INTO franchise_clients(service,chat) VALUES($1,$2))
+ INSERT INTO franchise_store_sessions(service,chat,digest,epoch,expires)
  VALUES($1,$2,$3,1,now()+interval '10 minutes')`, s.service, chat, fmt.Sprintf("%x", sha256.Sum256([]byte(raw))))
-		form := url.Values{"action": {"invoice"}, "amount": {"90000"}, "plan": {planID}, "provider": {"cardlink"}, "promo": {"TEN"}, "code": {code}}
+		if err != nil {
+			t.Fatal(err)
+		}
+		form := url.Values{"action": {"invoice"}, "amount": {"90000"}, "plan": {s.planID}, "provider": {"cardlink"}, "promo": {"TEN"}, "code": {code}}
 		s.forms = append(s.forms, form.Encode())
 	}
 }
@@ -324,8 +337,16 @@ func TestSustainedCoreLoadPostgres(t *testing.T) {
 	mixedLoad(t, soakRounds)
 }
 
+func TestHourlyCoreLoadPostgres(t *testing.T) {
+	if os.Getenv("AXOTTLE_TEST_HOURLY") != "1" {
+		t.Skip("run scripts/open-core/integration -hourly on a disposable Linux host")
+	}
+	mixedLoad(t, hourRounds)
+}
+
 func mixedLoad(t *testing.T, mixedRounds int) {
-	sustained := mixedRounds == soakRounds
+	hourly := mixedRounds == hourRounds
+	sustained := mixedRounds == soakRounds || hourly
 	if !localLoadDatabase(os.Getenv("TEST_ENGINE_DATABASE_URL")) {
 		t.Fatal("TEST_ENGINE_DATABASE_URL must use a disposable Unix socket or numeric loopback address")
 	}
@@ -334,8 +355,14 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 	db.SetMaxOpenConns(workers)
 	db.SetMaxIdleConns(workers)
 	timeout := 30 * time.Second
+	period := soakPeriod
+	batch := mixedRounds
 	if sustained {
 		timeout = 5 * time.Minute
+	}
+	if hourly {
+		timeout, period, batch = 70*time.Minute, time.Hour/hourRounds, hourBatch
+		logLoadMemory(t, db, 0)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
@@ -369,9 +396,12 @@ func mixedLoad(t *testing.T, mixedRounds int) {
  WHERE chat%100 BETWEEN 1 AND 4;
  ANALYZE franchise_orders;ANALYZE franchise_splits`)
 	}
+	if hourly {
+		cashier.delay = 120 * time.Millisecond
+	}
 	for i := range sites {
 		sites[i].longHistory = sustained
-		sites[i].prepareCheckout(t, store, mixedRounds)
+		sites[i].prepareCheckout(t, store, batch)
 	}
 	// Warm authentication, verify all handlers before sampling, and
 	// make each round contain the same mix even when one path is much faster.
@@ -418,6 +448,12 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 	windowStart := start
 	rounds := 0
 	for rounds < mixedRounds && ctx.Err() == nil {
+		if rounds > 0 && rounds%batch == 0 {
+			// Issue fresh ten-minute links to new buyers every five minutes.
+			for i := range sites {
+				sites[i].preparePayers(t, store, batch)
+			}
+		}
 		begin := time.Now()
 		runRound(rounds)
 		rounds++
@@ -431,6 +467,7 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 			exec(`UPDATE agent_tasks SET status='succeeded', finished_at=now(), lease_expires_at=NULL
  WHERE status='leased' AND node_id=agent_id`)
 		}
+		time.Sleep(period - time.Since(begin))
 		if rounds%soakWindow == 0 {
 			var p95 [len(mixedRoutes)]time.Duration
 			for route := range results {
@@ -449,9 +486,11 @@ func mixedLoad(t *testing.T, mixedRounds int) {
 			t.Logf("window=%d rounds=%d elapsed_ms=%d window_ms=%d heap_B=%d connections=%d db_waits=%d p95_us=%d,%d,%d,%d",
 				rounds/soakWindow, rounds, time.Since(start).Milliseconds(), time.Since(windowStart).Milliseconds(),
 				heap[0].Value.Uint64(), stats.OpenConnections, stats.WaitCount, p95[0].Microseconds(), p95[1].Microseconds(), p95[2].Microseconds(), p95[3].Microseconds())
+			if hourly {
+				logLoadMemory(t, db, rounds)
+			}
 			windowStart = time.Now()
 		}
-		time.Sleep(soakPeriod - time.Since(begin))
 	}
 	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)

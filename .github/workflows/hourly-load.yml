@@ -1,0 +1,54 @@
+name: Hourly Core load
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/staging-checks]
+    paths: [.github/workflows/hourly-load.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hourly-load-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  load:
+    if: github.repository == 'looksmm/AxottleV2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    env:
+      GOPRIVATE: github.com/looksmm/*
+      GOWORK: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Prepare disposable Linux runner
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          if ! test -x /usr/lib/postgresql/16/bin/initdb; then
+            sudo apt-get -qq update
+            sudo apt-get -y --no-install-recommends install postgresql-16
+          fi
+          go test -mod=readonly -run '^TestLoadMemoryFields$' ./internal/nativeengine
+      - name: Exercise all four handlers on a socket-only PostgreSQL cluster
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg=/usr/lib/postgresql/16/bin
+          lab=$(mktemp -d)
+          "$pg/initdb" -D "$lab/db" --auth-local=peer --auth-host=reject --encoding=UTF8 --no-locale
+          "$pg/pg_ctl" -D "$lab/db" -l "$lab/pg.log" -o "-h '' -k $lab" -w start
+          trap '"$pg/pg_ctl" -D "$lab/db" -m fast -w stop' EXIT
+          export AXOTTLE_TEST_CLUSTER_URL="postgres://$(id -un)@localhost/postgres?host=$lab&sslmode=disable"
+          go run -mod=readonly ./scripts/open-core/integration -hourly | tee "$lab/load.log"
+          test "$(grep -c 'memory_round=' "$lab/load.log")" = 61
+          test "$(grep -c 'requests=48000 errors=0' "$lab/load.log")" = 4
+          grep -q '^--- PASS: TestHourlyCoreLoadPostgres' "$lab/load.log"

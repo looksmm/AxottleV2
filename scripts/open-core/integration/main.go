@@ -7,12 +7,16 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,18 +25,25 @@ import (
 )
 
 func main() {
+	hourly := flag.Bool("hourly", false, "run only the one-hour Linux workload")
+	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Getenv("AXOTTLE_TEST_CLUSTER_URL")); err != nil {
+	if err := run(ctx, os.Getenv("AXOTTLE_TEST_CLUSTER_URL"), *hourly); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, dsn string) (result error) {
+func run(ctx context.Context, dsn string, hourly bool) (result error) {
 	base, err := url.Parse(dsn)
 	if err != nil || (base.Scheme != "postgres" && base.Scheme != "postgresql") ||
 		base.Query().Has("dbname") || base.Query().Has("database") || base.Query().Has("service") {
 		return errors.New("set AXOTTLE_TEST_CLUSTER_URL to a disposable PostgreSQL URL with CREATEDB")
+	}
+	if hourly && (runtime.GOOS != "linux" || base.Hostname() != "localhost" ||
+		!filepath.IsAbs(base.Query().Get("host")) || strings.Contains(base.Query().Get("host"), ",") ||
+		len(base.Query()["host"]) != 1) {
+		return errors.New("hourly mode requires Linux and a dedicated local PostgreSQL socket")
 	}
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
@@ -72,11 +83,32 @@ func run(ctx context.Context, dsn string) (result error) {
 		}
 		return target.String(), nil
 	}
-	empty, err := newDB("axottle_test_")
+	engine, err := newDB("axottle_engine_")
 	if err != nil {
 		return err
 	}
-	engine, err := newDB("axottle_engine_")
+	migrate := func(target string) error {
+		db, err := sql.Open("pgx", target)
+		if err != nil {
+			return err
+		}
+		if err := coredata.MigrateNative(ctx, db); err != nil {
+			db.Close()
+			return err
+		}
+		return db.Close()
+	}
+	if err := migrate(engine); err != nil {
+		return err
+	}
+	if hourly {
+		cmd := exec.CommandContext(ctx, "go", "test", "-mod=readonly", "-count=1", "-v",
+			"-timeout=75m", "-run=^TestHourlyCoreLoadPostgres$", "./internal/nativeengine")
+		cmd.Env = append(os.Environ(), "AXOTTLE_TEST_CLUSTER_URL=", "TEST_ENGINE_DATABASE_URL="+engine, "AXOTTLE_TEST_HOURLY=1")
+		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+		return cmd.Run()
+	}
+	empty, err := newDB("axottle_test_")
 	if err != nil {
 		return err
 	}
@@ -90,18 +122,8 @@ func run(ctx context.Context, dsn string) (result error) {
 	if err != nil {
 		return err
 	}
-	for _, target := range []string{engine, watch} {
-		db, err := sql.Open("pgx", target)
-		if err != nil {
-			return err
-		}
-		if err := coredata.MigrateNative(ctx, db); err != nil {
-			db.Close()
-			return err
-		}
-		if err := db.Close(); err != nil {
-			return err
-		}
+	if err := migrate(watch); err != nil {
+		return err
 	}
 	cmd := exec.CommandContext(ctx, "go", "test", "-mod=readonly", "-count=1", "-timeout=5m",
 		"./...", "github.com/looksmm/AxottleV2-engine/...")
