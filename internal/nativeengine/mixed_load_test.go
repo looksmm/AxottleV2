@@ -55,7 +55,7 @@ func (c *mixedCashier) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, fmt.Errorf("unexpected bill")
 	}
 	c.calls.Add(1)
-	data := fmt.Sprintf(`{"success":true,"bill_id":"%s","link_page_url":"https://pay.invalid/%s"}`, id, id)
+	data := fmt.Sprintf(`{"success":true,"bill_id":"%s","link_page_url":"https://pay.invalid/%s/%s"}`, id, req.FormValue("shop_id"), id)
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
 }
 
@@ -183,6 +183,7 @@ func seedMixedSites(t *testing.T, exec func(string)) []mixedSite {
 type mixedSample struct {
 	latency time.Duration
 	err     error
+	invoice string
 }
 
 // Only the in-process handler is timed. Decode and verify every response
@@ -217,8 +218,14 @@ func (s mixedSite) run(ctx context.Context, store franchise.Service, agents *Age
 		start := time.Now()
 		store.Store(w, r)
 		out.latency = time.Since(start)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "https://pay.invalid/") {
-			out.err = fmt.Errorf("missing test payment link (HTTP %d)", w.Code)
+		const prefix = `href="https://pay.invalid/`
+		html := w.Body.String()
+		_, target, found := strings.Cut(html, prefix+s.service+"/")
+		id, _, closed := strings.Cut(target, `"`)
+		if w.Code != 200 || !found || !closed || id == "" || strings.Count(html, prefix) != 1 {
+			out.err = fmt.Errorf("invalid test payment link (HTTP %d)", w.Code)
+		} else {
+			out.invoice = strings.Clone(id)
 		}
 	} else {
 		body := `{"Action":"partner"}`
@@ -335,6 +342,8 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 		group.Wait()
 	}
 	runRound(-1)
+	invoiceRoute := slices.Index(mixedRoutes[:], "invoice_create")
+	firstBills := slices.Clone(results[invoiceRoute][:mixedSites])
 	for route, name := range mixedRoutes {
 		for _, s := range results[route][:mixedSites] {
 			if s.err != nil {
@@ -396,15 +405,46 @@ func TestMixedCoreLoadPostgres(t *testing.T) {
 		p := func(percent int) time.Duration { return times[(percent*len(times)-1)/100] }
 		t.Logf("%s requests=%d errors=%d p50=%s p95=%s p99=%s max=%s", name, len(samples), len(samples)-len(times), p(50), p(95), p(99), p(100))
 	}
-	var leased, invoices, issued int
+	var leased, invoices int
 	err = db.QueryRowContext(ctx, `SELECT
  (SELECT count(*) FROM agent_tasks WHERE status='leased' AND node_id=agent_id),
- (SELECT count(*) FROM franchise_orders WHERE status='invoiced'),
- (SELECT count(*) FROM franchise_orders o JOIN franchise_splits s ON s.order_id=o.id
-  WHERE o.status='invoiced' AND o.external_id=o.id AND o.amount=90000 AND o.currency='RUB'
-    AND s.share=40000 AND s.discount=10000 AND s.partner_funded AND s.delay_days=7 AND s.promo_code='TEN')`).Scan(&leased, &invoices, &issued)
+ (SELECT count(*) FROM franchise_orders WHERE status='invoiced')`).Scan(&leased, &invoices)
 	const expected = mixedSites * (mixedRounds + 1) // includes warmup
-	if err != nil || leased != mixedSites*mixedJobs || invoices != mixedSites*4+expected || issued != expected || cashier.calls.Load() != expected {
-		t.Errorf("after workload: leased=%d open_invoices=%d issued=%d creates=%d err=%v", leased, invoices, issued, cashier.calls.Load(), err)
+	if err != nil || leased != mixedSites*mixedJobs || invoices != mixedSites*4+expected || cashier.calls.Load() != expected {
+		t.Errorf("after workload: leased=%d open_invoices=%d creates=%d err=%v", leased, invoices, cashier.calls.Load(), err)
+	}
+	// Match each rendered checkout to the payer and beneficiary in one batch
+	// after timing. An aggregate count alone would miss swapped links.
+	rows, err := db.QueryContext(ctx, `SELECT o.service,o.chat,s.beneficiary,o.id
+ FROM franchise_orders o JOIN franchise_splits s ON s.order_id=o.id AND s.service=o.service
+ WHERE o.status='invoiced' AND o.external_id=o.id AND o.amount=90000 AND o.currency='RUB'
+ AND o.invoice_url='https://pay.invalid/'||o.service||'/'||o.id
+ AND s.share=40000 AND s.discount=10000 AND s.partner_funded AND s.delay_days=7 AND s.promo_code='TEN'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type bill struct {
+		service       string
+		chat, partner int
+		id            string
+	}
+	pending := make(map[bill]bool, expected)
+	for idx, result := range append(firstBills, results[invoiceRoute][:]...) {
+		site := sites[idx%mixedSites]
+		pending[bill{site.service, site.partner + 10 + idx/mixedSites, site.partner, result.invoice}] = true
+	}
+	for rows.Next() {
+		var b bill
+		if err := rows.Scan(&b.service, &b.chat, &b.partner, &b.id); err != nil {
+			t.Fatal(err)
+		}
+		if !pending[b] {
+			t.Fatal("payment link mismatched buyer, service or partner")
+		}
+		delete(pending, b)
+	}
+	if err := rows.Err(); err != nil || len(pending) > 0 {
+		t.Fatalf("unmatched payment links=%d err=%v", len(pending), err)
 	}
 }

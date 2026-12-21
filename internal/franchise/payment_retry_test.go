@@ -106,12 +106,12 @@ func TestFranchiseInvoiceReconciliation(t *testing.T) {
 			return nil, context.DeadlineExceeded
 		case req.Method == "GET" && req.URL.Path == "/api/v1/bill/status" && req.URL.Query().Get("id") == billID:
 			reads++
+			// A success-shaped body must not settle an order during an outage.
+			res, err := response(fmt.Sprintf(`{"id":"%s","type":"NORMAL","success":true,"order_id":"%s","amount":"900.00","currency_in":"RUB","status":"SUCCESS"}`, billID, order))
 			if reads == 1 {
-				res, err := response("{}")
 				res.StatusCode = http.StatusServiceUnavailable
-				return res, err
 			}
-			return response(fmt.Sprintf(`{"id":"%s","type":"NORMAL","success":true,"order_id":"%s","amount":"900.00","currency_in":"RUB","status":"SUCCESS"}`, billID, order))
+			return res, err
 		default:
 			t.Fatalf("unexpected provider request %s %s", req.Method, req.URL.Path)
 			return nil, errProvider
