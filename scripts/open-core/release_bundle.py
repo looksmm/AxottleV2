@@ -2,11 +2,11 @@
 
 Use a trusted local parent for the new output directory, and a public key
 obtained independently of the archive. This is separate from auto-updates.
-Only install-set --apply executes the signed installer, on a fresh Linux host.
+Host changes require explicit --apply on the Linux systemd test host.
 """
 import argparse
 import ctypes
-import fcntl
+import importlib.util
 import hashlib
 import json
 import os
@@ -218,7 +218,7 @@ def verify_index(args, data, tmp, key, env):
     number, issued, packages = (doc.get(field) for field in ("sequence", "issued", "linux"))
     if type(number) is not int or not 0 <= args.installed_sequence < number <= 999999:
         raise ValueError("expected a newer release sequence")
-    if args.command == "install-set" and number != args.sequence:
+    if args.command in ("install-set", "update-set") and number != args.sequence:
         raise ValueError("unexpected release sequence")
     if type(issued) is not int or not issued <= int(time.time()) < issued + INDEX_LIFETIME:
         raise ValueError("release index outside its validity period")
@@ -239,14 +239,14 @@ HOST_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
 
 
 def verify_archive(args, data, tmp, output):
-    install = args.command == "install-set"
+    install = args.command in ("install-set", "update-set")
     env = HOST_ENV if install and args.apply else None
     key = args.key
     if install:
         # Both signatures must be checked with the very same trusted key.
         key = tmp / "trusted.pem"
         key.write_bytes(snapshot(args.key, 16384))
-    if args.command in ("verify-set", "install-set"):
+    if args.command in ("verify-set", "install-set", "update-set"):
         sequence = verify_index(args, data, tmp, key, env)
         source = args.index / f"AxottleV2-dev-linux-{args.arch}.tar.gz.sig"
     else:
@@ -351,30 +351,38 @@ def check_host(root):
         raise ValueError("cannot confirm an empty PostgreSQL database")
 
 
-def first_install(stage, root=Path("/")):
-    # Serialize fresh installs on the existing, operator-provisioned config
-    # directory. Never create an installation marker or reuse an unpacked tree.
-    fd = os.open(root / "etc/axottlev2", os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(fd)
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise ValueError("expected a root-controlled /etc/axottlev2")
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        check_host(root)
-        result = subprocess.run(["/usr/bin/python3", "-I", stage / "packaging/security/install_local.py",
-                                 "--local"], cwd="/", env=HOST_ENV, stdin=subprocess.DEVNULL)
-        return result.returncode if result.returncode >= 0 else 1
-    finally:
-        os.close(fd)
+def host_module():
+    # -I deliberately excludes the working directory. Load the companion
+    # only from the same trusted tools directory, never from the archive.
+    path = Path(__file__).resolve().with_name("release_host.py")
+    spec = importlib.util.spec_from_file_location("release_host", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def first_install(stage, release, root=Path("/")):
+    return host_module().Host(root).first_install(stage, release, check_host)
+
+
+def require_host():
+    if (sys.platform != "linux" or not sys.flags.isolated or os.geteuid() != 0
+            or not Path("/run/systemd/system").is_dir()):
+        raise ValueError("use sudo /usr/bin/python3 -I on a Linux systemd test host")
 
 
 def install_set(args):
     if args.apply:
-        if (sys.platform != "linux" or not sys.flags.isolated or os.geteuid() != 0
-                or not Path("/run/systemd/system").is_dir()):
-            raise ValueError("use sudo /usr/bin/python3 -I on a fresh Linux systemd host")
+        require_host()
         if {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine) != args.arch:
             raise ValueError("host architecture mismatch")
+        if args.command == "update-set":
+            host = host_module().Host()
+            with host.locked():
+                installed, pending = host.read()
+                if pending:
+                    raise ValueError("unfinished operation, use recover-set")
+                args.installed_sequence = installed["sequence"]
     data = snapshot(args.archive, MAX_ARCHIVE)
     with tempfile.TemporaryDirectory(prefix=".release-", dir="/var/tmp" if args.apply else None) as tmp:
         stage = Path(tmp) / "bundle" if args.apply else None
@@ -382,13 +390,19 @@ def install_set(args):
         print(f"verified arch={args.arch} commit={args.commit} sequence={sequence} "
               f"sha256={hashlib.sha256(data).hexdigest()}", flush=True)
         if args.apply:
-            return first_install(stage)
+            release = host_module().release_info(args, stage, (Path(tmp) / "trusted.pem").read_bytes(), data)
+            if args.command == "update-set":
+                return host.update(stage, release)
+            return first_install(stage, release)
         print("Check only. No installation performed.")
         return 0
 
 
 def run(args):
-    if args.command == "install-set":
+    if args.command == "recover-set":
+        require_host()
+        return host_module().Host().recover()
+    if args.command in ("install-set", "update-set"):
         return install_set(args)
     if args.command == "prepare":
         prepare_index(args)
@@ -417,32 +431,34 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for action in ("sign", "verify", "prepare", "verify-set", "install-set"):
+    recovery = commands.add_parser("recover-set", allow_abbrev=False)
+    recovery.add_argument("--apply", action="store_true", required=True,
+                          help="restore the previous release after an interrupted offline update")
+    for action in ("sign", "verify", "prepare", "verify-set", "install-set", "update-set"):
         command = commands.add_parser(action, allow_abbrev=False)
         command.add_argument("--archives" if action == "prepare" else "--archive", required=True, type=Path)
         command.add_argument("--key", required=True, type=Path,
                              help="external RSA private key" if action in ("sign", "prepare") else "trusted RSA public key")
         if action in ("sign", "verify"):
             command.add_argument("--signature", required=True, type=Path)
-        if action in ("prepare", "install-set"):
+        if action in ("prepare", "install-set", "update-set"):
             command.add_argument("--sequence", required=True, type=int)
-        if action in ("verify-set", "install-set"):
+        if action in ("verify-set", "install-set", "update-set"):
             command.add_argument("--index", required=True, type=Path)
         if action == "verify-set":
             command.add_argument("--installed-sequence", required=True, type=int)
-        if action == "install-set":
+        if action in ("install-set", "update-set"):
             command.set_defaults(installed_sequence=0)
             command.add_argument("--apply", action="store_true",
-                                 help="run signed install_local.py on a fresh systemd test host with an "
-                                      "empty local PostgreSQL database and Fail2Ban (default: verify only)")
-        if action in ("verify", "verify-set", "install-set"):
+                                 help="apply to an isolated Linux systemd test host (default: package verification only)")
+        if action in ("verify", "verify-set", "install-set", "update-set"):
             command.add_argument("--arch", required=True, choices=MACHINES)
         if action != "sign":
             command.add_argument("--commit", required=True, type=str.lower)
         if action in ("prepare", "verify", "verify-set"):
             command.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
-    if args.command != "sign" and not re.fullmatch(r"[a-f0-9]{40}", args.commit):
+    if args.command not in ("sign", "recover-set") and not re.fullmatch(r"[a-f0-9]{40}", args.commit):
         parser.error("--commit requires the full 40-digit hexadecimal source commit")
     try:
         sys.exit(run(args))

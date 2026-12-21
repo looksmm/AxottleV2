@@ -673,45 +673,90 @@ func (p *AgentPlane) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// A negative result skips BEGIN / row locks / ROLLBACK for an idle node.
+// A positive result is only a hint. leaseNextTask still validates the
+// registration, installation replay and permissions inside the transaction.
+func (p *AgentPlane) pollReady(ctx context.Context, ident AgentIdentity, first bool) (bool, error) {
+	if ident.NodeID == "" {
+		return true, nil
+	}
+	// Record contact once per request, including a 204. PostgreSQL executes
+	// this modifying CTE even when the queue is empty.
+	const contact = `UPDATE nodes SET last_seen_at=clock_timestamp()
+		WHERE id=$1 AND status<>'removed' AND management_mode<>'agentless'
+		AND (last_seen_at IS NULL OR last_seen_at < statement_timestamp()-interval '30 seconds')
+		AND EXISTS (SELECT FROM agents WHERE id=$2 AND node_id=$1 AND auth_token_hash=$3)`
+	if ident.Role != "node" {
+		// Connection agents can lease work for nodes other than their own.
+		if first {
+			_, err := p.db.ExecContext(ctx, contact, ident.NodeID, ident.ID, ident.credentialHash)
+			return true, err
+		}
+		return true, nil
+	}
+	// Include install leases in the replay window before checking their poll binding.
+	// No payload or task ID is read on this path.
+	const work = `SELECT EXISTS (SELECT FROM agent_tasks
+		WHERE node_id=$1 AND status IN ('pending','leased')
+		AND (status='pending' OR (lease_expires_at<now() AND kind<>'remnanode.install')
+			OR (kind='remnanode.install' AND agent_id=$2 AND created_by='axottle-install'
+				AND lease_expires_at>now()+interval '45 minutes' AND created_at>now()-interval '1 minute')))`
+	var ready bool
+	var err error
+	if first {
+		err = p.db.QueryRowContext(ctx, "WITH seen AS ("+contact+") "+work, ident.NodeID, ident.ID, ident.credentialHash).Scan(&ready)
+	} else {
+		err = p.db.QueryRowContext(ctx, work, ident.NodeID, ident.ID).Scan(&ready)
+	}
+	return ready, err
+}
+
 func (p *AgentPlane) handleTaskPoll(w http.ResponseWriter, r *http.Request) {
 	ident, ok := p.authenticate(r)
 	if !ok {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	pollID := r.URL.Query().Get("poll_id")
+	params := r.URL.Query()
+	pollID := params.Get("poll_id")
 	if pollID != "" && (len(pollID) < 20 || len(pollID) > 64 || !agentIDPattern.MatchString(pollID)) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid poll id"})
 		return
 	}
 	waitSec := 25
-	if raw := strings.TrimSpace(r.URL.Query().Get("wait")); raw != "" {
+	if raw := strings.TrimSpace(params.Get("wait")); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
 			waitSec = max(0, min(25, n))
 		}
 	}
 
-	// An idle poll still proves that the worker is in contact. Bound the
-	// write rate for short polls and leave the heartbeat timestamp untouched.
-	if ident.NodeID != "" {
-		_, err := p.db.ExecContext(r.Context(), `UPDATE nodes SET last_seen_at=clock_timestamp()
-			WHERE id=$1 AND status<>'removed' AND management_mode<>'agentless'
-			AND (last_seen_at IS NULL OR last_seen_at < statement_timestamp()-interval '30 seconds')
-			AND EXISTS (SELECT FROM agents WHERE id=$2 AND node_id=$1 AND auth_token_hash=$3)`,
-			ident.NodeID, ident.ID, ident.credentialHash)
-		if err != nil {
-			storageFailure(w)
-			return
-		}
-	}
 	targetKey := ident.NodeID
 	if ident.Role == "remnawave" && ident.RemnawaveConnectionID != "" {
 		targetKey = ident.RemnawaveConnectionID
 	}
 
+	// Subscribe before reading the queue so a producer committing during the
+	// contact update cannot lose its wakeup. Keep the subscription across
+	// periodic reads and replace it only when NotifyTarget closes the channel.
+	var ch chan struct{}
+	var unsubscribe func()
+	if waitSec > 0 {
+		ch, unsubscribe = p.subscribeTarget(targetKey)
+		defer func() { unsubscribe() }()
+	}
 	deadline := time.Now().Add(time.Duration(waitSec) * time.Second)
-	for {
-		task, err := p.leaseNextTask(r.Context(), ident, pollID)
+	for first := true; ; first = false {
+		ready, err := p.pollReady(r.Context(), ident, first)
+		if err != nil && first {
+			if r.Context().Err() == nil {
+				storageFailure(w)
+			}
+			return
+		}
+		var task *leasedTaskEnvelope
+		if err == nil && ready {
+			task, err = p.leaseNextTask(r.Context(), ident, pollID)
+		}
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -731,19 +776,16 @@ func (p *AgentPlane) handleTaskPoll(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		ch, unsub := p.subscribeTarget(targetKey)
 		step := min(rem, 1500*time.Millisecond)
 		timer := time.NewTimer(step)
 		select {
 		case <-r.Context().Done():
 			timer.Stop()
-			unsub()
 			return
 		case <-ch:
 			timer.Stop()
-			unsub()
+			ch, unsubscribe = p.subscribeTarget(targetKey)
 		case <-timer.C:
-			unsub()
 		}
 	}
 }

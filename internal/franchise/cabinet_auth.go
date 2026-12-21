@@ -123,18 +123,46 @@ func (s Service) exchange(ctx context.Context, o owner, code string) (string, er
 	}
 	return token, nil
 }
+
+const cabinetSite = ` FROM franchise_services s
+ JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||$1
+ JOIN franchise_claims x ON x.service=s.id AND x.resource='external:'||$2`
+const cabinetScope = ` WHERE s.running AND s.deletion IS NULL AND s.live->>'Domain'=$1 AND s.live->>'External'=$2`
+const sessionLifetime = ` AND touched>now()-$4*interval '1 second' AND issued>now()-$5*interval '1 second'`
+
 func (s Service) identify(ctx context.Context, host, squad string) (owner, error) {
 	var o owner
 	var live []byte
-	e := s.DB.QueryRowContext(ctx, `SELECT s.id,s.project_id,s.published,s.username,s.live FROM franchise_services s
- JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||$1
- JOIN franchise_claims x ON x.service=s.id AND x.resource='external:'||$2
- WHERE s.running AND s.deletion IS NULL AND s.live->>'Domain'=$1 AND s.live->>'External'=$2`, host, squad).Scan(&o.Service, &o.PID, &o.Epoch, &o.Username, &live)
+	const query = `SELECT s.id,s.project_id,s.published,s.username,s.live` + cabinetSite + cabinetScope
+	e := s.DB.QueryRowContext(ctx, query, host, squad).Scan(&o.Service, &o.PID, &o.Epoch, &o.Username, &live)
 	if e != nil || json.Unmarshal(live, &o.Live) != nil || !o.Live.cabinet() {
 		return owner{}, ErrAccess
 	}
 	return o, nil
 }
+
+// A cookie-only history poll needs no plans, artwork or remote configuration.
+// Check the publication and the unexpired session together without touching it.
+func (s Service) pollOwner(ctx context.Context, host, squad, token string) (owner, error) {
+	var o owner
+	if token != "" {
+		o.Session = hash(token)
+	}
+	const query = `SELECT s.id,t.chat` + cabinetSite + `
+ LEFT JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published AND t.digest=$3` + sessionLifetime +
+		cabinetScope + ` AND s.published IS NOT NULL AND s.live#>'{Cabinet,Enabled}'='true'::jsonb`
+	var chat sql.NullInt64
+	err := s.DB.QueryRowContext(ctx, query, host, squad, o.Session, idleLifetime.Seconds(), ownerLifetime.Seconds()).Scan(&o.Service, &chat)
+	if err != nil {
+		return owner{}, ErrAccess
+	}
+	if token == "" || !chat.Valid {
+		return owner{}, errSession
+	}
+	o.Chat = chat.Int64
+	return o, nil
+}
+
 func (s Service) session(ctx context.Context, o *owner, token, action string) error {
 	if token == "" {
 		return errSession
@@ -142,8 +170,7 @@ func (s Service) session(ctx context.Context, o *owner, token, action string) er
 	o.Session = hash(token)
 	var issued time.Time
 	// Background reconciliation must not keep an abandoned browser signed in.
-	const active = ` WHERE digest=$1 AND service=$2 AND epoch=$3
- AND touched>now()-$4*interval '1 second' AND issued>now()-$5*interval '1 second'`
+	const active = ` WHERE digest=$1 AND service=$2 AND epoch=$3` + sessionLifetime
 	args := []any{o.Session, o.Service, o.Epoch, idleLifetime.Seconds(), ownerLifetime.Seconds()}
 	if action == "poll" || action == "state" || action == "partner" {
 		// Still check the database on every view. Only the partner view
@@ -174,8 +201,23 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 		w.WriteHeader(403)
 		return
 	}
-	o, e := s.identify(ctx, host, squad)
-	if e != nil {
+	var q accountRequest
+	valid := true
+	if r.Method == "POST" {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		valid = dec.Decode(&q) == nil && dec.Decode(&struct{}{}) == io.EOF
+	}
+	token := browserToken(r)
+	ownerPoll := valid && q.Action == "poll" && q.Access == "" && q.Gift == ""
+	var o owner
+	var e error
+	if ownerPoll {
+		o, e = s.pollOwner(ctx, host, squad, token)
+	} else {
+		o, e = s.identify(ctx, host, squad)
+	}
+	if errors.Is(e, ErrAccess) {
 		http.NotFound(w, r)
 		return
 	}
@@ -186,10 +228,7 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	fail := func(status int, msg string) { w.WriteHeader(status); json.NewEncoder(w).Encode(obj{"Error": msg}) }
-	var q accountRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&q) != nil || dec.Decode(&struct{}{}) != io.EOF {
+	if !valid {
 		fail(400, "Проверьте запрос.")
 		return
 	}
@@ -203,7 +242,9 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 		io.WriteString(w, "{}")
 		return
 	}
-	e = s.authorize(ctx, &o, browserToken(r), q)
+	if !ownerPoll {
+		e = s.authorize(ctx, &o, token, q)
+	}
 	if errors.Is(e, errSession) {
 		fail(401, "Войдите через Telegram.")
 		return

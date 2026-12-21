@@ -3,7 +3,7 @@ name: Linux AMD64 rehearsal
 on:
   workflow_dispatch:
   push:
-    branches: [feature/production-readiness, feature/sustained-load, feature/checkout-recovery]
+    branches: [feature/production-readiness, feature/sustained-load, feature/checkout-recovery, feature/release-recovery]
 
 permissions:
   contents: read
@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 25
     env:
       BASELINE: a729fc485f3dc025c213dc855150af4c3028667c
+      PREVIOUS: b590f53b822e80f5bf5ce00889c08aa10177592a
       GOPRIVATE: github.com/looksmm/*
       NEXT_TELEMETRY_DISABLED: '1'
       GOWORK: 'off'
@@ -37,6 +38,11 @@ jobs:
           ref: ${{ env.BASELINE }}
           path: baseline
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.PREVIOUS }}
+          path: previous
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: candidate/go.mod
@@ -48,13 +54,16 @@ jobs:
         with:
           node-version-file: candidate/web/admin/.nvmrc
           package-manager-cache: false
-      - name: Build both versions from source
+      - name: Build migration baseline, installed release and candidate
         run: |
           test "$(git -C baseline rev-parse HEAD)" = "$BASELINE"
+          test "$(git -C previous rev-parse HEAD)" = "$PREVIOUS"
           test "$(git -C candidate rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -I candidate/scripts/open-core/test_rehearsal.py
+          python3 -I candidate/scripts/open-core/test_release_host.py
           python3 -I candidate/scripts/open-core/test_ledger_totals.py
           make -C baseline package-dev
+          make -C previous package-dev
           make -C candidate verify-dev
       - name: Prepare disposable Linux services
         run: |

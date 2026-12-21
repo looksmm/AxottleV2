@@ -26,10 +26,27 @@ type billInfo struct {
 }
 
 func (s Service) history(ctx context.Context, o owner) ([]billInfo, error) {
-	rows, e := s.DB.QueryContext(ctx, `SELECT id,plan->>'Name',CASE WHEN cancel_requested AND status='invoiced' THEN 'cancelling' ELSE status END,currency,coalesce(provider,''),amount,created_at,coalesce(purchase->>'Kind','subscription'),
- CASE WHEN status='invoiced' AND NOT cancel_requested AND (expires_at IS NULL OR expires_at>now()) THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
- (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id), coalesce(client_request,'')
- FROM franchise_orders o WHERE service=$1 AND chat=$2 AND (NOT $3 OR client_request=$4) ORDER BY (status IN ('creating','review','invoiced','paid','verify')) DESC,created_at DESC,id LIMIT 50`, o.Service, o.Chat, o.Gift != "", o.digestOf(o.Request))
+	const fields = `SELECT id,plan->>'Name',
+ CASE WHEN cancel_requested AND status='invoiced' THEN 'cancelling' ELSE status END,
+ currency,coalesce(provider,''),amount,created_at,coalesce(purchase->>'Kind','subscription'),
+ CASE WHEN status='invoiced' AND NOT cancel_requested AND (expires_at IS NULL OR expires_at>now())
+      THEN coalesce(invoice_url,'') ELSE '' END,expires_at,
+ (SELECT coalesce(sum(amount),0) FROM franchise_reversals WHERE order_id=o.id), `
+	const scope = ` FROM franchise_orders o WHERE service=$1 AND chat=$2`
+	const page = ` ORDER BY (status IN ('creating','review','invoiced','paid','verify')) DESC,created_at DESC,id LIMIT 50`
+	// Only guests need a request digest to establish cancellation rights.
+	// Keep the gift lookup an equality on the indexed request column.
+	const guest = fields + `coalesce(client_request,'')` + scope
+	var rows *sql.Rows
+	var e error
+	switch {
+	case o.Gift != "":
+		rows, e = s.DB.QueryContext(ctx, guest+` AND client_request=$3`+page, o.Service, o.Chat, o.digestOf(o.Request))
+	case o.Guest:
+		rows, e = s.DB.QueryContext(ctx, guest+page, o.Service, o.Chat)
+	default:
+		rows, e = s.DB.QueryContext(ctx, fields+`''`+scope+page, o.Service, o.Chat)
+	}
 	if e != nil {
 		return nil, ErrUnavailable
 	}

@@ -156,6 +156,20 @@ class OfflineBundles(unittest.TestCase):
         self.assertFalse(self.output.exists())
         self.assertEqual(list(scratch.iterdir()), [])
 
+    def test_update_cli_checks_signed_sequence_without_operating_on_host(self):
+        args = self.prepare()
+        command = [sys.executable, "-I", SCRIPT, "update-set", "--index", args.index,
+                   "--archive", args.archive, "--key", self.public, "--arch", "arm64", "--commit", COMMIT]
+        result = subprocess.run(command + ["--sequence", "42"], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"Check only", result.stdout)
+        for options in (["--sequence", "41"], ["--sequence", "43"],
+                        ["--sequence", "42", "--installed-sequence", "0"]):
+            rejected = subprocess.run(command + options, capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(subprocess.run([sys.executable, "-I", SCRIPT, "recover-set"],
+                                        capture_output=True).returncode, 2)
+
     def test_install_set_pins_the_key_and_executes_only_the_verified_private_copy(self):
         args = self.prepare()
         args.command, args.sequence, args.apply, args.installed_sequence = "install-set", 42, True, 0
@@ -172,7 +186,10 @@ class OfflineBundles(unittest.TestCase):
             args.archive.write_bytes(b"replaced")
             return result
 
-        def install(stage):
+        def install(stage, release):
+            self.assertEqual(release["sequence"], 42)
+            self.assertEqual(release["key"], hashlib.sha256(self.public.read_bytes()).hexdigest())
+            self.assertEqual(release["archive"], hashlib.sha256(original_data).hexdigest())
             seen.append(stage)
             self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
             self.assertEqual((stage / "LICENSE").read_bytes(), b"LICENSE")
@@ -185,7 +202,8 @@ class OfflineBundles(unittest.TestCase):
             return temporary(prefix=prefix, dir=self.work)
 
         # No privileged commands run. Use the normal local OpenSSL for fixture signatures.
-        with patch.object(bundle.sys, "platform", "linux"), \
+        with patch.object(bundle, "host_module", return_value=bundle.host_module()), \
+                patch.object(bundle.sys, "platform", "linux"), \
                 patch.object(bundle.sys, "flags", SimpleNamespace(isolated=1)), \
                 patch.object(bundle.os, "geteuid", return_value=0), \
                 patch.object(bundle.os, "uname", return_value=SimpleNamespace(machine="aarch64")), \
@@ -206,6 +224,8 @@ class OfflineBundles(unittest.TestCase):
                 self.assertEqual(bundle.install_set(args), 2)
         self.assertEqual(len(seen), 1)
         self.assertFalse(seen[0].parent.exists())
+
+    release = dict(sequence=42, arch="arm64", commit=COMMIT, archive="1" * 64, core="2" * 64, key="3" * 64)
 
     def fresh_host(self):
         root = self.work / "host"
@@ -228,8 +248,12 @@ class OfflineBundles(unittest.TestCase):
         outputs = [subprocess.CompletedProcess([], 0, b""), subprocess.CompletedProcess([], 0, b"t\n"),
                    subprocess.CompletedProcess([], 2)]
         with patch.object(bundle.subprocess, "run", side_effect=outputs) as run:
-            self.assertEqual(bundle.first_install(stage, root), 2)
+            self.assertEqual(bundle.first_install(stage, self.release, root), 2)
+        state = bundle.host_module().Host(root).read()
+        self.assertIsNone(state[0])
+        self.assertEqual(state[1]["phase"], "installing")
         system, database, install = run.call_args_list
+        self.assertEqual(len(install.kwargs["pass_fds"]), 1)
         self.assertEqual(system.args[0][:2], ["/usr/bin/systemctl", "list-units"])
         self.assertEqual(database.args[0][:5], ["/usr/sbin/runuser", "-u", "postgres", "--", "/usr/bin/psql"])
         self.assertIn("/run/axottle-test-pg", database.args[0])
@@ -250,12 +274,12 @@ class OfflineBundles(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"preserve")
                 with self.subTest(path=name), self.assertRaises(ValueError):
-                    bundle.first_install(self.work, root)
+                    bundle.first_install(self.work, self.release, root)
                 self.assertEqual(path.read_bytes(), b"preserve")
                 path.unlink()
             (root / "var/lib/axottlev2-core").symlink_to(root / "absent")
             with self.assertRaises(ValueError):
-                bundle.first_install(self.work, root)
+                bundle.first_install(self.work, self.release, root)
 
     def test_first_install_fails_closed_on_unknown_service_or_database_state(self):
         root = self.fresh_host()
@@ -264,7 +288,7 @@ class OfflineBundles(unittest.TestCase):
             results = [subprocess.CompletedProcess([], code, stdout) for code, stdout in outputs]
             with self.subTest(outputs=outputs), patch.object(bundle.subprocess, "run", side_effect=results) as run:
                 with self.assertRaises(ValueError):
-                    bundle.first_install(self.work, root)
+                    bundle.first_install(self.work, self.release, root)
                 self.assertEqual(run.call_count, len(outputs))
 
     def test_first_install_does_not_expose_loopback_password_in_commands_or_errors(self):
