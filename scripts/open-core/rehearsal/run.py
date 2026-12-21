@@ -1,0 +1,390 @@
+"""Exercise an offline AxottleV2 dev update and rollback in an empty Linux network namespace."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+from http.client import HTTPConnection
+from http.cookies import SimpleCookie
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+PORT = 18080
+HOST = "127.0.0.1"
+ROLE = "panel"
+ARCH = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def command(*args, env=None, data=None, timeout=90):
+    # No inherited libpq settings, proxy variables, credentials or application config.
+    clean = {"PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8", **(env or {})}
+    return subprocess.run(args, input=data, capture_output=True, check=True, timeout=timeout,
+                          text=True, env=clean).stdout.strip()
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def verified(root, name, archive, revision, key):
+    directory = root / name
+    command(sys.executable, "-I", HERE.parent / "release_bundle.py", "verify",
+            "--archive", archive, "--signature", str(archive) + ".sig",
+            "--key", key, "--arch", ARCH, "--commit", revision, "--output", directory)
+    command("bash", directory / "install.sh", "--check")
+    return directory / "axottle"
+
+
+class Cluster:
+    """No externally supplied URL or database. Only a private Unix socket in our tempdir."""
+
+    def __init__(self, root):
+        self.home = root / "pg"
+        self.env = {"PGHOST": str(root), "PGUSER": "postgres", "PGDATABASE": "postgres"}
+        self.running = False
+
+    def start(self):
+        if not self.home.exists():
+            command("initdb", "-D", self.home, "-U", "postgres", "--no-locale", "-E", "UTF8",
+                    "--auth-host=reject", "--auth-local=trust")
+        options = f"-h '' -k {self.env['PGHOST']} -c unix_socket_permissions=0700"
+        command("pg_ctl", "-D", self.home, "-w", "-l", self.home / "db.log", "-o", options, "start")
+        self.running = True
+
+    def stop(self):
+        if self.running:
+            command("pg_ctl", "-D", self.home, "-m", "fast", "-w", "stop")
+            self.running = False
+
+    def create(self):
+        name = "axottle_rehearsal_" + secrets.token_hex(8)
+        command("createdb", "--template=template0", "--owner", ROLE, name, env=self.env)
+        db = dict(self.env, PGUSER=ROLE, PGDATABASE=name)
+        require(sql(db, "SELECT current_database()") == name, "wrong scratch database")
+        return db
+
+
+def sql(db, query):
+    return command("psql", "-XqAt", "-v", "ON_ERROR_STOP=1", env=db, data=query)
+
+
+def balances(db):
+    result = sql(db, (HERE / "balances.sql").read_text())
+    rows = [json.loads(row) for row in result.splitlines()]
+    owners = {("north", "9000000000000001"), ("south", "9000000000000002")}
+    keys = {(r["service"], r["beneficiary"], r["currency"]) for r in rows}
+    require(len(rows) == 4 and
+            keys == {(*owner, currency) for owner in owners for currency in ("RUB", "XTR")},
+            "incomplete partner ledger")
+    # Independent expectations keep a consistently wrong query from passing all three times.
+    fields = "charged discount returned platform earned waiting reserved paid cancelled available".split()
+    expected = {
+        ("north", "RUB"): (90000, 10000, 0, 50000, 40000, 0, 15000, 10000, 5000, 15000),
+        ("north", "XTR"): (750, 0, 200, 275, 275, 75, 40, 0, 0, 160),
+        ("south", "RUB"): (390000, 10000, 109001, 145000, 135999, 50000, 0, 20000, 25000, 65999),
+        ("south", "XTR"): (800, 0, 0, 400, 400, 150, 0, 100, 50, 150),
+    }
+    for row in rows:
+        key = row["service"], row["currency"]
+        require(tuple(row[f] for f in fields) == expected[key], f"unexpected amounts for {key}")
+    return rows
+
+
+def check_ledger(headers, rows, *, overview=False):
+    headers = {**headers, "X-Axottle-Project": "rehearsal-ledger"}
+    fields = ("Earned", "Waiting", "Reserved", "Paid", "Available")
+    expected = {(r["service"], r["beneficiary"], r["currency"]):
+                tuple(r[f.lower()] for f in fields) for r in rows}
+
+    def compare(summaries):
+        actual = {}
+        for item in summaries:
+            for entry in item["Balances"]:
+                key = item["ID"], entry["Beneficiary"], entry["Currency"]
+                require(key not in actual, "duplicate API balance")
+                actual[key] = tuple(entry[field] for field in fields)
+        require(actual == expected, "API and database disagree on partner balances")
+
+    reports = []
+    for service in ("north", "south"):
+        detail, _ = request("/api/v1/franchises/business?id=" + service, headers=headers)
+        require(detail["summary"]["ID"] == service, "wrong partner in summary")
+        reports.append(detail["summary"])
+    compare(reports)
+    if overview:
+        result, _ = request("/api/v1/franchises/overview", headers=headers)
+        compare(result["summaries"])
+
+
+def schema(db):
+    return sql(db, "SELECT version FROM core_schema_migrations ORDER BY version").splitlines()
+
+
+def partner_schema(db):
+    return sql(db, """
+        SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_schema='public'
+                      AND table_name='franchise_promos' AND column_name='enabled'),
+               to_regclass('public.franchise_partner_dialogs') IS NOT NULL;
+    """)
+
+
+def change_name(db):
+    label = "Rehearsal-" + secrets.token_hex(8)
+    sql(db, f"""INSERT INTO system_settings(key,value_json) VALUES('panel.name','"{label}"'::jsonb)
+                ON CONFLICT(key) DO UPDATE SET value_json=EXCLUDED.value_json""")
+    return label
+
+
+def check_name(label):
+    info, _ = request("/api/v1/core/presentation")
+    require(info["name"] == label, "running Core is connected to the wrong database")
+
+
+def request(path, body=None, headers=None, status=200, *, page=False):
+    conn = HTTPConnection(HOST, PORT, timeout=5)
+    try:
+        conn.request("GET" if body is None else "POST", path,
+                     None if body is None else json.dumps(body),
+                     {"Content-Type": "application/json", **(headers or {})})
+        response = conn.getresponse()
+        require(response.status == status, f"{path} returned {response.status}, expected {status}")
+        data = response.read()
+        content_type = response.getheader("Content-Type", "").split(";")[0]
+        if page:
+            prefix = ("/_next/static/chunks/app" + path + "page-").encode()
+            match = re.search(re.escape(prefix) + rb"[a-z0-9]+\.js", data)
+            require(content_type == "text/html" and b"<html" in data.lower() and match,
+                    f"invalid Web page at {path}")
+            request(match[0].decode())
+            return None, None
+        if path.endswith(".js"):
+            require(content_type in ("text/javascript", "application/javascript") and data,
+                    f"missing script {path}")
+            return None, None
+        return json.loads(data), response.getheader("Set-Cookie", "")
+    finally:
+        conn.close()
+
+
+def health():
+    for path in ("/health", "/api/v1/core/status"):
+        info, _ = request(path)
+        require(info["status"] == "ok" and info["component"] == "axottle" and
+                info["native_engine"] is True and info["engine_configured"] is False,
+                f"embedded Core is not ready at {path}")
+
+
+def smoke(root, owner, *, first=False):
+    for path in ("/login/", "/new/accounts/", "/new/settings/"):
+        request(path, page=True)
+    setup, _ = request("/api/v1/setup/status")
+    if first:
+        require(setup["needs_setup"] is True, "setup must start open")
+        token = (root / "data/bootstrap.token").read_text().strip()
+        request("/api/v1/setup/admin", owner, {"X-Axottle-Setup-Token": token}, 201)
+        setup, _ = request("/api/v1/setup/status")
+    require(setup["has_admin"] is True and setup["needs_setup"] is False, "setup reopened")
+    _, cookie = request("/api/v1/auth/login", owner)
+    session = SimpleCookie(cookie)["axo_session"].value
+    headers = {"Cookie": "axo_session=" + session}
+    account, _ = request("/api/v1/auth/me", headers=headers)
+    require(account["username"] == owner["username"], "unexpected account")
+    version, _ = request("/api/v1/panel/version")
+    current = version["current"]
+    require(current["current_version"] == "dev" and current["can_apply"] is False and
+            current["update_available"] is False, "unexpected update channel")
+    state, _ = request("/api/v1/panel/upgrade/status", headers=headers)
+    require(state["can_trigger"] is False, "unexpected queue access")
+    for action in ("upgrade", "check"):
+        result, _ = request("/api/v1/panel/" + action, {}, headers, 409)
+        require(result.get("code") == "development_build", "dev channel was not blocked")
+    return headers
+
+
+@contextmanager
+def serve(root, db, expected):
+    binary = root / "axottle"
+    require(digest(binary) == expected, "wrong Core binary")
+    config = dict(line.split("=", 1) for line in (root / "core.env").read_text().splitlines())
+    env = {"PATH": os.environ["PATH"], **config,
+           "AXOTTLE_DATA_DIR": str(root / "data"),
+           "AXOTTLE_DB_URL": f"postgresql://{ROLE}@/{db['PGDATABASE']}?host={db['PGHOST']}&sslmode=disable"}
+    with (root.parent / "core.log").open("ab") as log:
+        proc = subprocess.Popen([binary, "serve"], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 40
+            while True:
+                require(proc.poll() is None, "Core exited before becoming ready")
+                try:
+                    health()
+                    break
+                except ConnectionRefusedError:
+                    require(time.monotonic() < deadline, "Core did not start")
+                    time.sleep(0.2)
+            require(Path(f"/proc/{proc.pid}/exe").samefile(binary), "unexpected executable")
+            yield
+        finally:
+            proc.terminate()
+            try:
+                code = proc.wait(45)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+            if sys.exc_info()[0] is None:
+                require(code == 0, f"unclean shutdown ({code})")
+
+
+def inventory(root):
+    entries = {}
+    for p in root.rglob("*"):
+        require(not p.is_symlink() and (p.is_file() or p.is_dir()), "unexpected state file type")
+        entries[str(p.relative_to(root))] = (p.stat().st_mode, digest(p) if p.is_file() else "")
+    return entries
+
+
+def snapshot(root, db, live):
+    backup = root / "backup"
+    backup.mkdir()
+    dump = backup / "db.dump"
+    command("pg_dump", "--format=custom", "--no-acl", "--file", dump, env=db)
+    command("pg_restore", "--list", dump, env=db)
+    original = inventory(live)
+    shutil.copytree(live, backup / "files")
+    require(inventory(backup / "files") == original, "backup files differ from original")
+    return inventory(backup)
+
+
+def restore(root, cluster, expected):
+    backup = root / "backup"
+    require(inventory(backup) == expected, "backup changed")
+    db = cluster.create()
+    command("pg_restore", "--exit-on-error", "--single-transaction", "--no-owner", "--no-acl",
+            "--dbname", db["PGDATABASE"], backup / "db.dump", env=db)
+    recovered = root / "restored"
+    shutil.copytree(backup / "files", recovered)
+    require(inventory(recovered) == inventory(backup / "files"), "restored file mismatch")
+    return recovered, db
+
+
+def rehearse(args, root, cluster):
+    old = verified(root, "previous", args.before, args.before_commit, args.key)
+    new = verified(root, "candidate", args.after, args.after_commit, args.key)
+    baseline, candidate = digest(old), digest(new)
+    require(baseline != candidate, "two different Core binaries are required")
+    print("Both signatures, commits, architectures and install.sh --check passed", flush=True)
+
+    cluster.start()
+    command("createuser", "--no-superuser", "--no-createdb", "--no-createrole", ROLE, env=cluster.env)
+    db = cluster.create()
+    owner = {"username": "demo_owner", "password": secrets.token_hex(18)}
+    live = root / "live"
+    live.mkdir()
+    config = f"AXOTTLE_HOST={HOST}\nAXOTTLE_PORT={PORT}\n"
+    (live / "core.env").write_text(config)
+    shutil.copy2(old, live / "axottle")
+    key = live / "data/secret.key"
+    with serve(live, db, baseline):
+        headers = smoke(live, owner, first=True)
+        require(key.stat().st_mode & 0o077 == 0, "key permissions")
+        original_key = digest(key)
+        sql(db, (HERE / "seed.sql").read_text())
+        initial = balances(db)
+        check_ledger(headers, initial)
+        label = change_name(db)
+        check_name(label)
+    previous_partner_schema = partner_schema(db)
+    versions = schema(db)
+    require(versions, "missing schema version")
+    backup = snapshot(root, db, live)
+    print("Previous Core stopped. Database dump, binary, configuration and data saved", flush=True)
+
+    # Replace the executable only after stopping Core and completing the backup.
+    shutil.copy2(new, live / "pending")
+    (live / "pending").replace(live / "axottle")
+    with serve(live, db, candidate):
+        headers = smoke(live, owner)
+        check_ledger(headers, initial, overview=True)
+        check_name(label)
+        upgraded = schema(db)
+        require(upgraded[:len(versions)] == versions, "unexpected migration history")
+        require(partner_schema(db) == "t|t", "missing franchise migrations")
+        require(sql(db, "SELECT count(*) FROM franchise_promos WHERE enabled") == "2",
+                "existing promotions were not preserved")
+        require(balances(db) == initial and digest(key) == original_key, "upgrade changed state")
+        print("Updated Core healthy. Login and partner balances verified", flush=True)
+        # Leave unmistakable evidence that a restart against the live DB would not be a rollback.
+        changed_label = change_name(db)
+        check_name(changed_label)
+        (live / "data/after-update-only").touch()
+        cluster.stop()
+        # Core caches a successful readiness probe for one second.
+        time.sleep(1.1)
+        failure, _ = request("/health", status=503)
+        require(failure["status"] == "database_unavailable", "unexpected health failure")
+    print("Simulated database outage returned 503. Starting isolated recovery", flush=True)
+
+    cluster.start()
+    restored, restored_db = restore(root, cluster, backup)
+    require(db["PGDATABASE"] != restored_db["PGDATABASE"], "restore reused the failed database")
+    with serve(restored, restored_db, baseline):
+        headers = smoke(restored, owner)
+        check_ledger(headers, initial)
+        check_name(label)
+        require(schema(restored_db) == versions, "migration history differs")
+        require(partner_schema(restored_db) == previous_partner_schema, "franchise rollback incomplete")
+        require(not (restored / "data/after-update-only").exists(), "data rollback incomplete")
+        require(digest(restored / "data/secret.key") == original_key, "installation key changed")
+        require(balances(restored_db) == initial, "restored balances differ")
+    require(sql(db, "SELECT value_json #>> '{}' FROM system_settings WHERE key='panel.name'") == changed_label,
+            "previous database was overwritten")
+    require(inventory(root / "backup") == backup, "original backup was modified")
+    print(json.dumps({"result": "passed", "arch": ARCH, "before": args.before_commit,
+                      "after": args.after_commit, "schema_before": versions,
+                      "schema_after": upgraded, "partner_schema_before": previous_partner_schema,
+                      "partner_schema_after": partner_schema(db), "balances": initial}, sort_keys=True))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--key", type=Path, required=True, help="trusted RSA public key")
+    for step in ("before", "after"):
+        parser.add_argument("--" + step, type=Path, required=True,
+                            help="dev archive with a detached .sig next to it")
+        parser.add_argument("--" + step + "-commit", required=True, help="full expected Git commit")
+    args = parser.parse_args()
+    require(sys.platform == "linux" and ARCH and os.geteuid() != 0, "run as an unprivileged Linux user")
+    require([name for _, name in socket.if_nameindex()] == ["lo"], "expected isolated loopback only")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="axottle-rehearsal-", dir="/tmp") as tmp:
+        root = Path(tmp)
+        cluster = Cluster(root)
+        try:
+            rehearse(args, root, cluster)
+        finally:
+            cluster.stop()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        # Only the tool name and code. Neither Core logs nor connection settings belong in CI output.
+        print(f"{Path(error.cmd[0]).name} exited with code {error.returncode}", file=sys.stderr)
+        sys.exit(1)

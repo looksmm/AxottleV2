@@ -6,7 +6,7 @@ EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=
 AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
 ENGINE = github.com/looksmm/AxottleV2-engine
 
-.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev migrate-1.9.5-amd64
+.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev verify-dev migrate-1.9.5-amd64
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
@@ -18,6 +18,7 @@ web:
 
 test: web
 	python3 -m unittest discover -s scripts/open-core -p test_web_source.py
+	python3 -I scripts/open-core/test_rehearsal.py
 	python3 -m unittest discover -s packaging/security -p test_install_local.py
 	node --test internal/statuspage/admin.test.cjs internal/subpage/admin.test.cjs
 	npm --prefix web/admin test
@@ -44,6 +45,10 @@ linux: linux-amd64 linux-arm64
 
 package-dev: linux
 	python3 scripts/open-core/package_dev.py
+
+# Run only on a clean build. Test keys never become release identities.
+verify-dev: package-dev
+	AXOTTLE_TEST_RELEASE_COMMIT="$$(git rev-parse --verify HEAD)" python3 -I scripts/open-core/test_release_bundle.py
 
 # Preserve the signed Agent paired with the former 1.9.5 Core. This only
 # builds a standalone migration binary. The panel stays on the dev channel.

@@ -32,6 +32,8 @@ make linux
 
 `make check` builds the UI and native binaries, runs the test suites and verifies dependencies. Add `browser` to test the embedded panel in Chromium. For a build without tests, run `make build`. The embedded panel is written to `./axottle`, the engine and agent to `bin/`. The optional `make linux` target builds amd64 and arm64 binaries under `bin/linux-amd64` and `bin/linux-arm64`. Run `make package-dev` to build both Linux targets and write unsigned test archives and checksums to `bin/dev/`.
 
+Run `make verify-dev` from a clean checkout with OpenSSL to build and verify both archives using a temporary test key. The [offline rehearsal guide in Russian](docs/release-rehearsal.ru.md) covers the separate Linux test for upgrades, database outages and rollback.
+
 The build generates `web/admin`. Make UI changes in the Web repository. Existing executable names, service paths and API headers are preserved. The [runtime guide](docs/source-runtime.md) and feature overview below describe the previous distribution.
 
 ## Flow Studio in action

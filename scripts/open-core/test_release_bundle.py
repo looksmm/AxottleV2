@@ -1,0 +1,255 @@
+"""Offline release checks. All keys and outputs live in temporary directories."""
+import argparse
+import contextlib
+import gzip
+import hashlib
+import importlib.util
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+SCRIPT = Path(__file__).with_name("release_bundle.py").resolve()
+ROOT = SCRIPT.parents[2]
+SPEC = importlib.util.spec_from_file_location("release_bundle", SCRIPT)
+bundle = importlib.util.module_from_spec(SPEC)
+with patch.object(sys, "dont_write_bytecode", True):
+    SPEC.loader.exec_module(bundle)
+
+COMMIT = "abcd" * 10
+
+
+def archive(arch="arm64", mutate=None, rehash=False):
+    """Synthesize the fixed tar profile without any runnable program."""
+    files = []
+    sha = bytearray()
+    for name in bundle.FILES:
+        item = tarfile.TarInfo(name)
+        item.mode = 0o644
+        payload = name.encode()
+        if name == "BUILD.txt":
+            payload = (f"AxottleV2-dev-linux-{arch}\nhttps://github.com/looksmm/AxottleV2\n"
+                       f"Source commit {COMMIT}\n\nTest fixture\n").encode()
+        elif name == "SHA256SUMS":
+            payload = bytes(sha)
+        elif name in bundle.PROGRAMS:
+            item.mode = 0o755
+            payload = (b"\x7fELF\x02\x01\x01" + bytes(11)
+                       + bundle.MACHINES[arch].to_bytes(2, "little") + bytes(44))
+        elif name == "install.sh":
+            item.mode = 0o755
+        sha.extend(f"{hashlib.sha256(payload).hexdigest()}  {name}\n".encode())
+        files.append([item, payload])
+    if mutate:
+        mutate(files)
+    if rehash:
+        files[-1][1] = b"".join(
+            f"{hashlib.sha256(data).hexdigest()}  {info.name}\n".encode() for info, data in files[:-1])
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        for item, payload in files:
+            item.size = len(payload)
+            tar.addfile(item, io.BytesIO(payload))
+    return gzip.compress(raw.getvalue(), mtime=0)
+
+
+class OfflineBundles(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        keys = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(keys.cleanup)
+        cls.private = Path(keys.name) / "temporary.key"
+        cls.public = Path(keys.name) / "temporary.pub"
+        subprocess.run(["openssl", "genrsa", "-out", cls.private, "2048"], check=True, capture_output=True)
+        subprocess.run(["openssl", "rsa", "-in", cls.private, "-pubout", "-out", cls.public],
+                       check=True, capture_output=True)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.work = Path(temp.name)
+        self.source = self.work / "input.tar.gz"
+        self.signature = self.work / "input.sig"
+        self.output = self.work / "verified"
+
+    def run_cli(self, command, source, signature, *extra, success=True):
+        key = self.private if command == "sign" else self.public
+        result = subprocess.run([sys.executable, "-I", SCRIPT, command, "--archive", source,
+                                 "--key", key, "--signature", signature, *extra], capture_output=True)
+        self.assertEqual(result.returncode == 0, success, result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+        return result.stdout
+
+    def sign_fixture(self, data):
+        # Sign deliberately malformed fixtures outside the tool so verification
+        # must independently validate even a correctly signed archive.
+        self.source.write_bytes(data)
+        subprocess.run(["openssl", "dgst", "-sha256", "-sign", self.private,
+                        "-out", self.signature, self.source], check=True, capture_output=True)
+
+    def verify(self, arch="arm64", commit=COMMIT):
+        args = argparse.Namespace(command="verify", arch=arch, commit=commit, archive=self.source,
+                                  signature=self.signature, key=self.public, output=self.output)
+        with contextlib.redirect_stdout(io.StringIO()):
+            bundle.run(args)
+
+    def assert_rejected(self, data, **options):
+        self.sign_fixture(data)
+        with self.assertRaises((ValueError, tarfile.TarError, zlib.error)):
+            self.verify(**options)
+        self.assertFalse(os.path.lexists(self.output))
+        self.assertEqual(set(self.work.iterdir()), {self.source, self.signature})
+
+    def test_existing_dev_packages_and_independent_openssl_verification(self):
+        root = ROOT / "bin/dev"
+        expected = os.environ.get("AXOTTLE_TEST_RELEASE_COMMIT")
+        if expected is not None:
+            self.assertRegex(expected, r"^[0-9a-f]{40}$")
+        elif not root.is_dir():
+            self.skipTest("development archives were not built")
+        for arch in bundle.MACHINES:
+            with self.subTest(arch=arch):
+                source = root / f"AxottleV2-dev-linux-{arch}.tar.gz"
+                signature, output = self.work / (arch + ".sig"), self.work / arch
+                signed = self.run_cli("sign", source, signature)
+                commit = expected or signed.decode().split("commit=")[1].split()[0]
+                subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.public,
+                                "-signature", signature, source], check=True, capture_output=True)
+                verified = self.run_cli("verify", source, signature, "--arch", arch, "--commit", commit,
+                                        "--output", output)
+                self.assertEqual(signed.split()[1:], verified.split()[1:])
+                self.assertIn(f"arch={arch} commit={commit}".encode(), verified)
+                paths = {str(f.relative_to(output)) for f in output.rglob("*") if f.is_file()}
+                self.assertEqual(paths, set(bundle.FILES))
+                if expected:
+                    # The build target runs the newly built installer's read-only check.
+                    subprocess.run(["bash", output / "install.sh", "--check"], check=True, capture_output=True)
+                for line in (output / "SHA256SUMS").read_text().splitlines():
+                    digest, name = line.split("  ")
+                    entry = output / name
+                    self.assertEqual(hashlib.sha256(entry.read_bytes()).hexdigest(), digest)
+                    mode = 0o755 if name in bundle.PROGRAMS or name == "install.sh" else 0o644
+                    self.assertEqual(entry.stat().st_mode & 0o7777, mode)
+
+    def test_signed_build_requires_exact_origin_architecture_and_revision(self):
+        self.assert_rejected(archive(), arch="amd64")
+        self.assert_rejected(archive(), commit="f" * 40)
+        for before, after in ((b"AxottleV2-dev", b"AxottleV2-release"),
+                              (b"looksmm", b"another"), (COMMIT.encode(), b"unknown"),
+                              (COMMIT.encode(), COMMIT.encode() + b" (modified)"),
+                              (b"Test fixture", b"Source commit " + COMMIT.encode())):
+            with self.subTest(after=after):
+                def change_origin(files):
+                    files[0][1] = files[0][1].replace(before, after)
+                self.assert_rejected(archive(mutate=change_origin, rehash=True))
+        for program in bundle.PROGRAMS:
+            with self.subTest(program=program):
+                def change_elf(files):
+                    item = next(row for row in files if row[0].name == program)
+                    item[1] = item[1][:18] + b"\x3e\x00" + item[1][20:]
+                self.assert_rejected(archive(mutate=change_elf, rehash=True))
+
+    def test_untrusted_or_changed_archive_fails_before_decompression(self):
+        self.sign_fixture(archive())
+        with patch.object(bundle, "inflate", side_effect=AssertionError("unexpected decompression")):
+            self.source.write_bytes(archive("amd64"))
+            with self.assertRaisesRegex(ValueError, "signature"):
+                self.verify()
+            self.sign_fixture(archive())
+            signature = self.signature.read_bytes()
+            for altered in (signature[:-1], signature + b"x", bytes(len(signature))):
+                self.signature.write_bytes(altered)
+                with self.assertRaisesRegex(ValueError, "signature"):
+                    self.verify()
+        self.assertFalse(self.output.exists())
+
+    def test_replacing_archive_after_verification_cannot_substitute_contents(self):
+        self.sign_fixture(archive())
+        original = bundle.dgst
+
+        def replace(*args):
+            original(*args)
+            self.source.write_bytes(b"different bytes")
+
+        with patch.object(bundle, "dgst", side_effect=replace):
+            self.verify()
+        self.assertEqual((self.output / "LICENSE").read_bytes(), b"LICENSE")
+
+    def test_manifest_corruption_duplicates_and_trailing_files(self):
+        for mutate in (
+            lambda files: files[2].__setitem__(1, b"wrong"),
+            lambda files: files[-1].__setitem__(1, b""),
+            lambda files: files[-1].__setitem__(1, files[-1][1] * 2),
+            lambda files: files.append(files[1]),
+            lambda files: files.pop(1),
+            lambda files: files.__setitem__(2, files[1]),
+        ):
+            self.assert_rejected(archive(mutate=mutate))
+
+    def test_aliases_link_types_metadata_and_oversize_members(self):
+        for attribute, value in (
+            ("name", "/LICENSE"), ("name", "../outside"), ("name", "./LICENSE"),
+            ("type", tarfile.SYMTYPE), ("type", tarfile.LNKTYPE), ("type", tarfile.DIRTYPE),
+            ("type", tarfile.FIFOTYPE), ("mode", 0o4755), ("pax_headers", {"path": "LICENSE"}),
+        ):
+            with self.subTest(attribute=attribute, value=value):
+                self.assert_rejected(archive(mutate=lambda files: setattr(files[1][0], attribute, value)))
+        oversized = archive(mutate=lambda files: files[1].__setitem__(1, bytes(4 * bundle.MIB + 1)))
+        self.assert_rejected(oversized)
+
+    def test_gzip_and_tar_must_be_complete_and_bounded(self):
+        data = archive()
+        raw = gzip.decompress(data)
+        for bad in (data[:-1], data + data, data + b"x", gzip.compress(raw[:-512]),
+                    gzip.compress(raw + bytes(512)), gzip.compress(raw[:-1] + b"x")):
+            self.assert_rejected(bad)
+        with patch.object(bundle, "MAX_TAR", len(raw) - 1):
+            self.assert_rejected(data)
+        with patch.object(bundle, "MAX_ARCHIVE", len(data) - 1):
+            self.assert_rejected(data)
+
+    def test_output_is_new_and_never_replaces_files_directories_or_links(self):
+        self.sign_fixture(archive())
+        signature = self.signature.read_bytes()
+        self.run_cli("sign", self.source, self.signature, success=False)
+        self.assertEqual(self.signature.read_bytes(), signature)
+        self.output.mkdir()
+        with self.assertRaises(FileExistsError):
+            self.verify()
+        # The last rename must preserve a concurrent empty directory too.
+        other = self.work / "other"
+        other.mkdir()
+        with self.assertRaises(FileExistsError):
+            bundle.publish(other, self.output)
+        self.assertTrue(other.is_dir())
+        self.output.rmdir()
+        self.output.symlink_to(self.work / "missing")
+        with self.assertRaises(FileExistsError):
+            self.verify()
+        self.assertTrue(self.output.is_symlink())
+
+    def test_signing_rejects_bad_metadata_and_non_rsa_keys(self):
+        self.source.write_bytes(archive(mutate=lambda files: files[0].__setitem__(1, b"unknown")))
+        self.run_cli("sign", self.source, self.signature, success=False)
+        self.assertFalse(self.signature.exists())
+        key = self.work / "ec.key"
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout",
+                        "-out", key], check=True, capture_output=True)
+        with self.assertRaises(ValueError):
+            bundle.dgst(archive(), key)
+
+    def test_cli_rejects_a_commit_prefix(self):
+        self.sign_fixture(archive())
+        self.run_cli("verify", self.source, self.signature, "--arch", "arm64", "--commit", COMMIT[:12],
+                     "--output", self.output, success=False)
+        self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
