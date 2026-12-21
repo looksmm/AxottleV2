@@ -26,12 +26,21 @@ type person struct {
 
 func checkBot(ctx context.Context, key string) (person, error) {
 	var p person
-	var hook struct{ URL string }
-	if !tokenRE.MatchString(key) || callBot(ctx, key, "getMe", struct{}{}, &p) != nil || p.ID <= 0 || !p.Bot || p.Username == "" || !strings.HasPrefix(key, fmt.Sprint(p.ID)+":") {
-		return p, errors.New("Telegram не подтвердил токен BotFather.")
+	var hook struct{ URL *string }
+	if !tokenRE.MatchString(key) {
+		return p, errBotIdentity
 	}
-	if callBot(ctx, key, "getWebhookInfo", struct{}{}, &hook) != nil || hook.URL != "" {
-		return p, errors.New("У бота есть webhook или его состояние неизвестно. Подключение остановлено.")
+	if callBot(ctx, key, "getMe", struct{}{}, &p) != nil {
+		return p, errBotUnavailable
+	}
+	if p.ID <= 0 || !p.Bot || strings.TrimSpace(p.Username) == "" || !strings.HasPrefix(key, fmt.Sprint(p.ID)+":") {
+		return p, errBotIdentity
+	}
+	if callBot(ctx, key, "getWebhookInfo", struct{}{}, &hook) != nil || hook.URL == nil {
+		return p, errBotUnavailable
+	}
+	if *hook.URL != "" {
+		return p, errBotWebhook
 	}
 	return p, nil
 }

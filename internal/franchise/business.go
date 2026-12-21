@@ -197,28 +197,6 @@ func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, 
 	if revision != in.Revision {
 		return ErrConflict
 	}
-	if action == "merchant-check" {
-		if !providerName(in.Provider) {
-			return ErrAccess
-		}
-		// Avoid holding a project lock across an external request. Detect a
-		// simultaneous replacement before attesting to the saved credential.
-		if tx.Rollback() != nil {
-			return ErrUnavailable
-		}
-		m, err := s.merchant(ctx, in.ID, in.Provider)
-		if err != nil {
-			return err
-		}
-		if err = m.probe(ctx); err != nil {
-			return err
-		}
-		var current bool
-		if s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT FROM franchise_services WHERE project_id=$1 AND id=$2 AND revision=$3 AND deletion IS NULL)", pid, in.ID, in.Revision).Scan(&current) != nil || !current {
-			return ErrConflict
-		}
-		return nil
-	}
 	switch action {
 	case "merchant":
 		if !providerName(in.Provider) {

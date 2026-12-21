@@ -14,8 +14,8 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/AxottleV2-sdk/botpoll"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2-sdk/botpoll"
 )
 
 const primary = "3401aabc-8124-4a56-847a-017b036aa234"
@@ -145,6 +145,8 @@ func TestStoreAndWorker(t *testing.T) {
 		switch method {
 		case "getMe":
 			return json.Unmarshal([]byte(`{"id":123456789,"is_bot":true,"username":"TestBot"}`), out)
+		case "getWebhookInfo":
+			return json.Unmarshal([]byte(`{"url":""}`), out)
 		case "sendInvoice":
 			invoice = payload.(obj)["payload"].(string)
 		case "getStarTransactions":

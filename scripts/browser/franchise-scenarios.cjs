@@ -110,6 +110,7 @@ async function franchiseScenarios(page, fixtures, navigate, base, capture, contr
   await button('Открыть').waitFor();
   await checkDirectory(page, fixtures, navigate, hub, capture);
   await checkRecovery(page, fixtures, navigate, hub, capture, unavailable);
+  await checkConnections(page, fixtures, navigate, hub, capture);
   for (const theme of ['light', 'dark']) {
     await page.evaluate((m) => localStorage.setItem('axo-new-mode', m), theme);
     fixtures[prefix].now = fixtures[prefix].items[0].Last = new Date().toISOString();
@@ -299,6 +300,121 @@ async function checkLayout(section, label) {
     return results.slice(0, 10);
   });
   assert.deepEqual(issues, [], label);
+}
+
+async function checkConnections(page, fixtures, navigate, hub, capture) {
+  const root = '/api/v1/franchises';
+  const original = fixtures[root];
+  const business = fixtures[root + '/business'];
+  const item = original.items[0];
+  const section = page.locator('[data-franchises]');
+  const check = (name) => section.locator('[data-connection-check=' + name + ']');
+  const result = (name, state) =>
+    section.locator('[data-connection-result=' + name + '][data-result=' + state + ']');
+  const merchant = section.locator('[data-register=rollypay]');
+  const save = merchant.getByRole('button', { name: 'Сохранить кассу' });
+  const test = '**' + root + '/*-check';
+  const write = '**' + root + '/merchant';
+  let response = 'ok', probes = 0, writes = 0;
+  const onCheck = async (route) => {
+    probes++;
+    const req = route.request();
+    const bot = req.url().endsWith('/bot-check');
+    const provider = bot ? 'telegram' : 'rollypay';
+    const current = fixtures[root].items[0];
+    assert.equal(req.method(), 'POST');
+    assert.equal(req.headers()['x-axottle-project'], 'p');
+    const body = req.postDataJSON();
+    assert(!('Token' in body));
+    assert.deepEqual(body, {
+      Project: 'p', ID: item.ID, Revision: current.Revision,
+      ...(bot ? {} : { Provider: provider }),
+    });
+    if (response === 'denied') return route.fulfill({ status: 403, json: {} });
+    if (response === 'error') {
+      return route.fulfill({
+        status: 422,
+        json: { error: 'private-test-response', reason: bot ? 'bot_webhook' : 'merchant_denied' },
+      });
+    }
+    return route.fulfill({
+      json: {
+        project: 'p', canBill: true, accepted: true, ID: item.ID,
+        Revision: current.Revision, Provider: response === 'foreign' ? 'other' : provider,
+        checked_at: new Date().toISOString(),
+      },
+    });
+  };
+  const onWrite = async (route) => {
+    writes++;
+    const { Provider, Shop, Enabled, Token, Revision } = route.request().postDataJSON();
+    assert(Provider === 'rollypay' && Shop === '' && Enabled === false && Revision === item.Revision);
+    assert(Token === 'dummy-sandbox-key');
+    fixtures[root] = { ...original, items: [{...item, Revision: Revision + 1 }] };
+    fixtures[root + '/business'] = {
+      ...business, summary: { ...business.summary, Merchants: [{Provider, Shop, Enabled}] },
+    };
+    return route.fulfill({ json: { project: 'p', canBill: true, accepted: true } });
+  };
+  await page.route(test, onCheck);
+  await page.route(write, onWrite);
+  try {
+    await navigate(hub + '?franchise=studio&section=merchants');
+    await page.setViewportSize({ width: 320, height: 844 });
+    const field = merchant.locator('input[name=token]');
+    await field.fill('short');
+    assert(await save.isDisabled());
+    await field.fill('dummy-sandbox-key');
+    await save.click();
+    await check('rollypay').waitFor();
+    assert.equal(writes, 1);
+    assert.equal(await field.inputValue(), '');
+    assert(!(await page.content()).includes('dummy-sandbox-key'));
+    assert.equal(await merchant.getAttribute('data-key-state'), 'disabled');
+    await check('rollypay').evaluate((button) => { button.click(); button.click(); });
+    await result('rollypay', 'ok').waitFor();
+    assert.equal(probes, 1);
+    assert.equal(await merchant.getAttribute('data-key-state'), 'disabled');
+    await checkLayout(section, 'provider-checked-320');
+    await capture('provider-checked-320');
+    await merchant.getByRole('checkbox').check();
+    assert(await check('rollypay').isDisabled());
+    assert.equal(await result('rollypay', 'ok').count(), 0);
+    await merchant.getByRole('button', { name: 'Сбросить' }).click();
+    response = 'error';
+    await check('rollypay').click();
+    const failed = result('rollypay', 'error');
+    await failed.waitFor();
+    assert.match(await failed.innerText(), /Касса не подтвердила доступ/);
+    assert(!(await page.content()).includes('private-test-response'));
+    await checkLayout(section, 'provider-denied-320');
+    await section.getByRole('button', { name: 'Telegram', exact: true }).click();
+    await check('telegram').click();
+    const botError = result('telegram', 'error');
+    await botError.waitFor();
+    assert.match(await botError.innerText(), /webhook/);
+    assert(!(await page.content()).includes('private-test-response'));
+    await checkLayout(section, 'bot-webhook-320');
+    await capture('bot-webhook-320');
+    response = 'ok';
+    await check('telegram').click();
+    await result('telegram', 'ok').waitFor();
+    response = 'foreign';
+    await check('telegram').click();
+    await botError.waitFor();
+    assert.equal(await result('telegram', 'ok').count(), 0);
+    response = 'denied';
+    await check('telegram').click();
+    await page.locator('[data-franchise-section=denied]').waitFor();
+    assert.equal(await check('telegram').count(), 0);
+    assert.equal(probes, 6);
+  } finally {
+    fixtures[root] = original;
+    fixtures[root + '/business'] = business;
+    await page.unroute(test, onCheck);
+    await page.unroute(write, onWrite);
+    await page.setViewportSize({ width: 1440, height: 960 });
+  }
 }
 
 async function checkRecovery(page, fixtures, navigate, hub, capture, unavailable) {

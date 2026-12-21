@@ -99,6 +99,9 @@ func (m merchant) request(ctx context.Context, path string, body any, dst any) e
 		return errProvider
 	}
 	defer res.Body.Close()
+	if method == "GET" && (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) {
+		return errMerchantDenied
+	}
 	if method == "POST" && (res.StatusCode == 400 || res.StatusCode == 401 || res.StatusCode == 403 || res.StatusCode == 422) {
 		return errDeclined
 	}
@@ -259,34 +262,75 @@ func (m merchant) check(ctx context.Context, b bill) (string, error) {
 	return "", errProvider
 }
 
+type probeErrors struct {
+	Error, Errors json.RawMessage
+}
+
+func (e probeErrors) clear() bool {
+	for _, v := range []json.RawMessage{e.Error, e.Errors} {
+		switch string(v) {
+		case "", "null", "false", `""`, "[]":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// A successful search may be empty. A missing list, null item or primitive
+// value does not confirm that we reached the provider's search API.
+func validSearchResults(items []map[string]json.RawMessage) bool {
+	if items == nil {
+		return false
+	}
+	for _, item := range items {
+		if len(item) == 0 || !(probeErrors{item["error"], item["errors"]}).clear() {
+			return false
+		}
+	}
+	return true
+}
+
 // Probe authenticated read access without creating orders, transferring funds
 // or exposing any of the account's data to the browser or logs.
 func (m merchant) probe(ctx context.Context) error {
 	switch m.provider {
 	case "cardlink":
 		var v struct {
+			probeErrors
 			Success json.RawMessage
-			Data    []json.RawMessage
+			Data    []map[string]json.RawMessage
 		}
-		if m.request(ctx, "bill/search?per_page=1&shop_id="+url.QueryEscape(m.shop), nil, &v) == nil && truth(v.Success) && v.Data != nil {
+		if err := m.request(ctx, "bill/search?per_page=1&shop_id="+url.QueryEscape(m.shop), nil, &v); err != nil {
+			return err
+		}
+		if v.clear() && truth(v.Success) && validSearchResults(v.Data) {
 			return nil
 		}
 	case "rollypay":
 		var v struct {
-			Items []json.RawMessage
+			probeErrors
+			Items []map[string]json.RawMessage
 			Total *int64
 		}
-		if m.request(ctx, "payments?status=created", nil, &v) == nil && v.Total != nil && *v.Total >= 0 && v.Items != nil {
+		if err := m.request(ctx, "payments?status=created", nil, &v); err != nil {
+			return err
+		}
+		if v.clear() && v.Total != nil && *v.Total >= int64(len(v.Items)) && validSearchResults(v.Items) {
 			return nil
 		}
 	case "cryptobot":
 		var v struct {
+			probeErrors
 			OK     bool
 			Result struct {
 				ID int64 `json:"app_id"`
 			}
 		}
-		if m.request(ctx, "getMe", nil, &v) == nil && v.OK && v.Result.ID > 0 {
+		if err := m.request(ctx, "getMe", nil, &v); err != nil {
+			return err
+		}
+		if v.clear() && v.OK && v.Result.ID > 0 {
 			return nil
 		}
 	}

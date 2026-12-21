@@ -78,7 +78,10 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 	}
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
 	pid := r.Header.Get("X-Axottle-Project")
-	if pid == "" || !op.allowsResource(r, pid) || !op.Can("remnawave.manage") || !op.Can("subscribers.manage") || !op.Can("nodes.operate") || !op.Can("settings.manage") {
+	canManage := func(who *Operator) bool {
+		return pid != "" && who.allowsResource(r, pid) && who.Can("remnawave.manage") && who.Can("subscribers.manage") && who.Can("nodes.operate") && who.Can("settings.manage")
+	}
+	if !canManage(op) {
 		fail(403, "Нужны права управления настройками, подписчиками, Remnawave и нодами проекта.")
 		return
 	}
@@ -231,7 +234,55 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 		}
 		a.recordAudit(ctx, op, "franchise.banner", "franchise", id, "", "Добавлен баннер", true)
 		result["url"] = link
-	} else if r.Method == "POST" && (path == "merchant" || path == "merchant-check" || path == "reserve" || path == "settle" || path == "cancel" || path == "reverse" || path == "recheck") {
+	} else if r.Method == "POST" && (path == "merchant-check" || path == "bot-check") {
+		var in franchise.ConnectionCheck
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.Project != pid || in.ID == "" || in.Revision < 1 ||
+			(path == "bot-check" && in.Provider != "") || (path == "merchant-check" && (in.Provider == "" || in.Provider == "telegram")) {
+			fail(400, "Проверьте параметры проверки.")
+			return
+		}
+		if path == "bot-check" {
+			in.Provider = "telegram"
+		}
+		err := s.CheckConnection(ctx, pid, in)
+		// The request may have outlived its session or a change of owner.
+		current, ok := a.requireOperator(w, r)
+		if !ok {
+			return
+		}
+		if !current.IsBootstrapSuperuser || current.ID != op.ID || !canManage(current) {
+			fail(403, "Нет доступа к проверке подключения.")
+			return
+		}
+		if errors.Is(err, franchise.ErrAccess) {
+			fail(403, franchise.ErrAccess.Error())
+			return
+		}
+		a.recordAudit(ctx, op, "franchise."+path, "franchise", in.ID, "", "Проверка подключения франшизы", err == nil)
+		if err != nil {
+			switch {
+			case errors.Is(err, franchise.ErrConflict):
+				fail(409, franchise.ErrConflict.Error())
+			case errors.Is(err, franchise.ErrUnavailable):
+				fail(503, franchise.ErrUnavailable.Error())
+			default:
+				reason := franchise.ConnectionFailure(err)
+				if reason == "" {
+					fail(503, "Проверка временно недоступна.")
+					return
+				}
+				writeJSON(w, 422, map[string]string{"error": err.Error(), "reason": reason})
+			}
+			return
+		}
+		result["accepted"] = true
+		result["ID"] = in.ID
+		result["Revision"] = in.Revision
+		result["Provider"] = in.Provider
+		result["checked_at"] = time.Now().UTC()
+	} else if r.Method == "POST" && (path == "merchant" || path == "reserve" || path == "settle" || path == "cancel" || path == "reverse" || path == "recheck") {
 		var in franchise.BusinessInput
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()

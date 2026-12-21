@@ -118,6 +118,18 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
     },
   };
   const writes = [];
+  const firstSync = Promise.withResolvers();
+  let connectionStatus = 200,
+    syncs = 0,
+    tests = 0;
+  function recordAttempt(status, synced = false) {
+    link.revision = String(Number(link.revision) + 1);
+    link.status = status;
+    link.last_test_at = new Date().toISOString();
+    if (synced) link.last_sync_at = link.last_test_at;
+    data['remnawave/connections/rw/overview'].revision = link.revision;
+    inspect.revision = link.revision + ':2';
+  }
   let denied = false,
     outage = false;
   async function route(r) {
@@ -125,6 +137,8 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
       path = new URL(req.url()).pathname.slice('/api/v1/'.length),
       method = req.method();
     if (method === 'GET') {
+      if (path === 'remnawave/connections' && connectionStatus !== 200)
+        return r.fulfill({ status: connectionStatus, json: { error: 'private text' } });
       if (outage && path === 'remnawave/connections/rw/inspector')
         return r.fulfill({ status: 503, json: {} });
       if (denied && path === 'workspace/keys')
@@ -151,10 +165,64 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
       return r.fulfill({ status: 201, json: { database: 'archive_copy' } });
     }
     if (path === 'remnawave/connections/rw/test') {
-      link.revision = '9';
-      data['remnawave/connections/rw/overview'].revision = '9';
-      inspect.revision = '9:2';
-      return r.fulfill({ json: { ok: true, status: 'connected' } });
+      assert.deepEqual(body, {});
+      if (++tests === 2) {
+        recordAttempt('error');
+        return r.fulfill({
+          json: {
+            ok: false,
+            revision: link.revision,
+            status: 'error',
+            code: 'remnawave.unauthorized',
+            error: 'private text',
+          },
+        });
+      }
+      recordAttempt('connected');
+      return r.fulfill({ json: { ok: true, revision: link.revision, status: 'connected' } });
+    }
+    if (path === 'remnawave/connections/rw/sync') {
+      assert.deepEqual(body, {});
+      if (++syncs === 1) {
+        await firstSync.promise;
+        recordAttempt('error');
+        return r.fulfill({
+          status: 502,
+          json: {
+            ok: false,
+            status: 'partial',
+            revision: link.revision,
+            code: 'remnawave.invalid_response',
+            failed_resources: ['/api/config-profiles'],
+            connection_id: 'rw',
+            nodes_count: 7,
+            squads_count: 0,
+            snapshot_saved: false,
+            synced_at: link.last_sync_at,
+            error: 'private text',
+          },
+        });
+      }
+      if (syncs === 2) {
+        recordAttempt('connected', true);
+        data['remnawave/connections/rw/overview'].snapshot_nodes = 7;
+        connectionStatus = 503;
+        return r.fulfill({
+          json: {
+            ok: true,
+            status: 'connected',
+            revision: link.revision,
+            failed_resources: [],
+            connection_id: 'rw',
+            nodes_count: 7,
+            config_profiles_count: 3,
+            squads_count: 0,
+            snapshot_saved: true,
+            synced_at: link.last_sync_at,
+          },
+        });
+      }
+      return r.fulfill({ status: 504, json: { error: 'private text' } });
     }
     if (path === 'remnawave/connections/rw/inspector') {
       assert.equal(body.revision, inspect.revision);
@@ -245,7 +313,7 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
           bad.push('overflow');
         return bad;
       });
-      if (label === 'inspector' || label === 'settings')
+      if (label === 'inspector' || label === 'settings' || label === 'connection-partial')
         await group.evaluate((el) => el.scrollIntoView({ block: 'start' }));
       await checkActions(page, 'infra-' + label, selector);
       if ([1440, 390, 320].includes(width)) await capture('infra-' + label + mode + '-' + width);
@@ -299,6 +367,17 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
     assert.equal(await button('Удалить подключение').count(), 0);
     await button('Инспектор Remnawave').click();
     const hours = locate('[data-inspector] input[type=number]');
+    const interval = page.locator('[data-inspector] input[type=number]').nth(1);
+    const partialUsers = page.locator('[data-inspector] input[type=checkbox]').nth(1);
+    await interval.fill('0');
+    await locate('[data-inspector] [role=alert]').waitFor();
+    assert(await button('Сохранить расписание').isDisabled());
+    await partialUsers.uncheck();
+    assert.equal(await interval.count(), 0);
+    assert(await button('Сохранить расписание').isEnabled());
+    await partialUsers.check();
+    assert.equal(await interval.inputValue(), '6');
+    assert(await button('Сохранить расписание').isDisabled());
     await hours.fill('12');
     outage = true;
     await button('Обновить инспектор').click();
@@ -319,6 +398,48 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
     assert(await button('Сохранить расписание').isDisabled());
     await button('Сбросить черновик').click();
     assert.equal(await hours.inputValue(), '12');
+    const root = locate('[data-engine-screen=connections]');
+    const refresh = button('Обновить', root);
+    const sync = button('Синхронизировать', root);
+    const test = button('Проверить API', root);
+    await locate('[data-connection-result=test][data-outcome=connected]').waitFor();
+    await test.click();
+    await locate('[data-connection-result=test][data-outcome=error]')
+      .getByText(/отклонил запрос/)
+      .waitFor();
+    const requested = page.waitForRequest((r) => new URL(r.url()).pathname.endsWith('/rw/sync'));
+    await sync.click();
+    await requested;
+    try {
+      assert((await test.isDisabled()) && (await sync.isDisabled()) && (await refresh.isDisabled()));
+    } finally {
+      firstSync.resolve();
+    }
+    const partial = locate('[data-connection-result=sync][data-outcome=partial]');
+    await partial.waitFor();
+    assert.deepEqual(await partial.locator('dd').allInnerTexts(), ['7', 'Недоступно', '0']);
+    assert.match(await partial.innerText(), /Снимок нод не изменён/);
+    assert.equal(await root.locator('[data-section-art] dd').first().innerText(), '2');
+    assert.doesNotMatch(await root.innerText(), /private text|\/api\/config-profiles/);
+    await widths('connection-partial', '[data-connection-result=sync]');
+    await sync.click();
+    await locate(
+      '[data-connection-stale=true] [data-connection-result=sync][data-outcome=connected]',
+    ).waitFor();
+    assert.equal(await sync.count(), 0);
+    connectionStatus = 200;
+    await refresh.click();
+    await sync.waitFor();
+    assert.equal(await root.locator('[data-section-art] dd').first().innerText(), '7');
+    await sync.click();
+    await locate('[data-connection-stale=true] [role=alert]').waitFor();
+    assert.equal(await sync.count(), 0);
+    assert.equal(await root.locator('[data-connection-result]').count(), 0);
+    connectionStatus = 403;
+    await refresh.click();
+    await root.getByText(/Доступ закрыт/).waitFor();
+    assert.doesNotMatch(await root.innerText(), /Nordlink|example.invalid|private text/);
+    connectionStatus = 200;
     await go('nodes/wl?tab=settings', '[data-node-settings]');
     await locate('input[name=notes],textarea[name=notes]').fill('Не потерять');
     await button('Сохранить параметры').click();
@@ -379,6 +500,10 @@ async function infrastructureScenarios(page, fixtures, node, navigate, base, cap
       'POST workspace/archives/copy/restore',
       'POST remnawave/connections/rw/inspector',
       'POST remnawave/connections/rw/test',
+      'POST remnawave/connections/rw/test',
+      'POST remnawave/connections/rw/sync',
+      'POST remnawave/connections/rw/sync',
+      'POST remnawave/connections/rw/sync',
       'PATCH nodes/wl',
       'POST workspace/fleet',
       'POST projects/p/flow-archives',

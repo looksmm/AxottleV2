@@ -82,3 +82,39 @@ func TestInterruptedProviderResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderCheckResponses(t *testing.T) {
+	previous := billingHTTP
+	t.Cleanup(func() { billingHTTP = previous })
+	tests := []struct {
+		provider, body string
+		valid          bool
+	}{
+		{"cardlink", `{"success":true,"data":[]}`, true},
+		{"cardlink", `{"success":true,"data":[{"id":"bill1","error":null}]}`, true},
+		{"cardlink", `{"success":true,"data":[null]}`, false},
+		{"cardlink", `{"success":true,"data":[{}]}`, false},
+		{"cardlink", `{"success":true,"error":"denied","data":[]}`, false},
+		{"cardlink", `{"success":true,"data":[{"error":"unavailable"}]}`, false},
+		{"rollypay", `{"total":2,"items":[{"payment_id":"p"}]}`, true},
+		{"rollypay", `{"total":1,"items":[{"errors":["malformed"]}]}`, false},
+		{"rollypay", `{"total":0,"items":[{"payment_id":"p"}]}`, false},
+		{"rollypay", `{"total":0,"items":null}`, false},
+		{"rollypay", `{"total":0,"items":[],"error":"timeout"}`, false},
+		{"rollypay", `{"total":0,"items":[]} {}`, false},
+		{"cryptobot", `{"ok":true,"result":{"app_id":1},"error":{"code":401}}`, false},
+		{"cryptobot", `{"ok":true,"result":{}}`, false},
+	}
+	for i, tc := range tests {
+		billingHTTP = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
+			if r.Method != "GET" {
+				t.Fatal("check was not a read")
+			}
+			return response(tc.body)
+		})}
+		err := (merchant{provider: tc.provider, token: "test-key", shop: "shop"}).probe(t.Context())
+		if (err == nil) != tc.valid || (err != nil && ConnectionFailure(err) != "merchant_unavailable") {
+			t.Errorf("%s example %d: unexpected result %v", tc.provider, i, err)
+		}
+	}
+}
