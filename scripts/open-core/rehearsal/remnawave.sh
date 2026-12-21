@@ -6,7 +6,7 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} = true && ${RUNNER_ENVIRONMENT:-} = github-hosted ]]
 [[ ${GITHUB_REPOSITORY:-} = looksmm/AxottleV2 && ${RUNNER_ARCH:-} = X64 && $EUID -ne 0 ]]
 [[ $PWD = "$GITHUB_WORKSPACE" && $(git rev-parse HEAD) = "$GITHUB_SHA" ]]
-export PATH=/usr/lib/postgresql/16/bin:/usr/bin:/bin
+export PATH=/usr/lib/postgresql/16/bin:$(dirname "$(command -v node)"):/usr/bin:/bin
 lab=$(mktemp -d)
 net=axo-$(openssl rand -hex 8)
 db=$net-db
@@ -88,6 +88,7 @@ http {
     listen 127.0.0.1:18443 ssl;
     ssl_certificate cert;
     ssl_certificate_key key;
+    location = /start { default_type text/html; return 200 "<!doctype html><title>Test</title>"; }
     location /api/ {
       proxy_pass http://$address:3000;
       proxy_set_header Host panel.test;

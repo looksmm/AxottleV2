@@ -32,6 +32,8 @@ jobs:
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$RUNNER_ARCH" = X64
+          npm --prefix scripts/browser ci --ignore-scripts --no-fund --no-audit
+          google-chrome --version
           go build -mod=readonly -trimpath -buildvcs=false -ldflags="-X github.com/looksmm/AxottleV2-sdk/version.EngineBase=v2.0.5 -X github.com/looksmm/AxottleV2-sdk/version.EngineRequired=embedded" -o "$RUNNER_TEMP/axottle" ./cmd/axottle-core
           sudo apt-get -qq update
           sudo apt-get -y --no-install-recommends install postgresql-16 postgresql-client-16

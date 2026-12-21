@@ -1,6 +1,5 @@
 """Loopback-only clients for the disposable Remnawave workflow."""
 from contextlib import contextmanager
-from http.client import HTTPSConnection
 from http.cookies import SimpleCookie
 import importlib.util
 import json
@@ -9,7 +8,6 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
-import ssl
 import subprocess
 import sys
 import time
@@ -48,26 +46,12 @@ def proxy(root):
 
 
 def create_fixture(root):
-    tls = ssl.create_default_context(cafile=str(root / "cert"))
-
-    def post(path, body, session=None):
-        headers = {"Content-Type": "application/json", "User-Agent": "AxottleV2-Integration/1"}
-        if session:
-            headers["Authorization"] = "Bearer " + session
-        conn = HTTPSConnection("127.0.0.1", PORT, context=tls, timeout=15)
-        try:
-            conn.request("POST", "/api/" + path, json.dumps(body), headers)
-            reply = conn.getresponse()
-            require(reply.status in (200, 201), f"Remnawave setup failed at {path}, HTTP {reply.status}")
-            return json.loads(reply.read(1 << 20))["response"]
-        finally:
-            conn.close()
-
-    session = post("auth/register", {"username": "axottle", "password": "Ax9" + secrets.token_hex(24)})["accessToken"]
-    squad = post("internal-squads", {"name": "AxottleLab", "inbounds": []}, session)
-    require(squad["name"] == "AxottleLab", "test squad missing")
-    token = post("tokens", {"name": "AxottleLab", "expiresInDays": 1}, session)["token"]
-    require(isinstance(token, str) and token, "test token missing")
+    env = {"PATH": os.environ["PATH"], "HOME": str(root), "RUNNER_ENVIRONMENT": os.environ["RUNNER_ENVIRONMENT"]}
+    subprocess.run(["node", "scripts/browser/remnawave-fixture.cjs", root],
+                   env=env, stdin=subprocess.DEVNULL, check=True, timeout=60)
+    key = root / "api-key"
+    token = key.read_text()
+    key.unlink()
     return token
 
 
