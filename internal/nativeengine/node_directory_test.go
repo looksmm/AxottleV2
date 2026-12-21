@@ -7,6 +7,50 @@ import (
 	"testing"
 )
 
+// Keep this independent of the short-history fleet fixture. With many samples
+// per node an apparently cheap LIMIT can sort the entire registration history.
+func TestNodeMetricHistoryCost(t *testing.T) {
+	if os.Getenv("AXOTTLE_TEST_MIXED_LOAD") != "1" {
+		t.Skip("requires a disposable PostgreSQL history fixture")
+	}
+	f := newObservationFixture(t)
+	f.exec(`INSERT INTO nodes(id,project_id,name,ip,status,management_mode)
+ SELECT 'n'||i,'p','Machine '||i,'192.0.2.'||i,'active','axottle_managed' FROM generate_series(2,16)i;
+ INSERT INTO agents(id,node_id,auth_token_hash,status,capabilities_json,last_heartbeat_at)
+ SELECT 'a'||i,'n'||i,'hash'||i,'online','{}',now() FROM generate_series(2,16)i;
+ UPDATE agents SET enrolled_at=now()-interval '14 days',last_metrics_at=now();
+ INSERT INTO node_metrics(node_id,agent_id,cpu_percent,ts)
+ SELECT node_id,id,CASE WHEN s=0 THEN 31 ELSE 14 END,now()-s*interval '30 seconds'
+ FROM generate_series(0,17999)s CROSS JOIN agents;
+ ANALYZE agents; ANALYZE nodes; ANALYZE node_metrics;`)
+	const query = `SELECT n.id,m.cpu_percent FROM nodes n JOIN agents a ON a.node_id=n.id ` + nodeLatestMetric + ` WHERE n.project_id='p'`
+	var count int
+	if err := f.db.QueryRow("SELECT count(*) FROM (" + query + ") d WHERE cpu_percent=31").Scan(&count); err != nil || count != 16 {
+		t.Fatal("wrong latest readings", count, err)
+	}
+	var plan []struct {
+		Root struct {
+			Hits  int `json:"Shared Hit Blocks"`
+			Reads int `json:"Shared Read Blocks"`
+		} `json:"Plan"`
+		Millis float64 `json:"Execution Time"`
+	}
+	var raw []byte
+	if err := f.db.QueryRow("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + query).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+		t.Fatal("could not read plan", err)
+	}
+	blocks := plan[0].Root.Hits + plan[0].Root.Reads
+	t.Logf("16 nodes, 288000 samples: %.3f ms, %d blocks", plan[0].Millis, blocks)
+	// Allow for differences in PostgreSQL versions and page layout. Never
+	// constrain wall-clock time in CI. A full history uses thousands of pages.
+	if blocks == 0 || blocks > 16*64 {
+		t.Errorf("latest metric lookup touched %d blocks", blocks)
+	}
+}
+
 // Use the card lookup as a reference on identical data. Timings are
 // diagnostic only: the regression is a full resource scan per relay.
 func TestNodeDirectoryLoadPostgres(t *testing.T) {

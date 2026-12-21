@@ -9,12 +9,13 @@ import (
 // cannot distinguish readings from the previous installation.
 const metricReceived = `coalesce((m.extra_json->>'received_at')::timestamptz,a.last_metrics_at)`
 
-// Bound each reading by the earlier of receipt and server time. A separate
-// upper bound on ts can make a fleet query scan the global time index once
-// per node instead of looking up each node in (node_id, ts).
-const currentMetric = `m.agent_id=a.id AND m.ts>=a.enrolled_at
+// Keep the index range on (node_id, ts) separate from the validity check.
+// The agent and clock checks are correlated. Costing them as independent
+// predicates can make PostgreSQL fetch and sort the whole history for LIMIT 1.
+// Missing receipt or agent information cannot confirm a valid reading.
+const currentMetric = `m.ts>=a.enrolled_at AND coalesce(m.agent_id=a.id
  AND ` + metricReceived + ` BETWEEN a.enrolled_at AND now()+interval '1 minute'
- AND m.ts<=least(now(),` + metricReceived + `)+interval '1 minute'`
+ AND m.ts<=least(now(),` + metricReceived + `)+interval '1 minute',false)`
 const validCPU = `CASE WHEN m.cpu_percent BETWEEN 0 AND 100 AND m.extra_json->>'cpu_missing' IS DISTINCT FROM 'true'
  THEN m.cpu_percent END`
 const validMemory = `CASE WHEN m.mem_total_bytes>0 AND m.mem_used_bytes BETWEEN 0 AND m.mem_total_bytes
