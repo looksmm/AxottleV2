@@ -97,6 +97,8 @@ type APIPlane struct {
 	journalOnce sync.Once
 	journalUTF8 bool
 
+	remnawave remnaCache
+
 	regionMu         sync.Mutex
 	pendingRegions   map[string]*RegionCheckJob
 	regionLastPoll   map[string]time.Time

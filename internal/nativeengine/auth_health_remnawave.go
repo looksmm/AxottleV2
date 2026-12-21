@@ -906,13 +906,13 @@ func (a *APIPlane) handleGetRemnawaveConnection(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	var name, apiURL, status, projID string
+	var revision, name, apiURL, status, projID string
 	var lastTest, lastSync sql.NullTime
 	var created time.Time
 	err := a.db.QueryRowContext(r.Context(), `
-		SELECT name, api_url, CASE WHEN status='connected' AND last_test_at IS NULL AND last_sync_at IS NULL THEN 'pending' ELSE coalesce(status,'unknown') END, last_test_at, last_sync_at, created_at, coalesce(project_id,'')
+		SELECT xmin::text, name, api_url, CASE WHEN status='connected' AND last_test_at IS NULL AND last_sync_at IS NULL THEN 'pending' ELSE coalesce(status,'unknown') END, last_test_at, last_sync_at, created_at, coalesce(project_id,'')
 		FROM remnawave_connections WHERE id = $1`, connID,
-	).Scan(&name, &apiURL, &status, &lastTest, &lastSync, &created, &projID)
+	).Scan(&revision, &name, &apiURL, &status, &lastTest, &lastSync, &created, &projID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "connection not found"})
 		return
@@ -927,6 +927,7 @@ func (a *APIPlane) handleGetRemnawaveConnection(w http.ResponseWriter, r *http.R
 	}
 	out := map[string]any{
 		"id":         connID,
+		"revision":   revision,
 		"name":       name,
 		"api_url":    apiURL,
 		"status":     status,

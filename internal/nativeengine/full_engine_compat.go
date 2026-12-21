@@ -113,7 +113,19 @@ func (a *APIPlane) handleFullEngineCompat(w http.ResponseWriter, r *http.Request
 			storageFailure(w)
 			return true
 		}
-		synced := a.syncRemnawaveNodesSnapshot(r.Context(), pid, true)
+		synced, issue := a.syncRemnawaveNodesSnapshot(r.Context(), pid, true)
+		switch issue {
+		case "connection.changed":
+			connectionChanged(w)
+			return true
+		case "storage.unavailable":
+			storageFailure(w)
+			return true
+		case "":
+		default:
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "snapshot_saved": false, "code": issue, "error": "Не удалось обновить статусы Remnawave."})
+			return true
+		}
 		w.Header().Set("X-Axottle-Engine", "native-go")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,

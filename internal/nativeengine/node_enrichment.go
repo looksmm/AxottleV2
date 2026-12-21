@@ -2,6 +2,7 @@ package nativeengine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -527,44 +528,34 @@ func computeNodeScore(status, agStatus, rwStatus, healthSt, trafficSt string, ha
 	}
 }
 
-var (
-	rwSnapSyncMu   sync.Mutex
-	rwSnapLastSync = map[string]time.Time{}
-)
-
-// syncRemnawaveNodesSnapshot fetches live /api/nodes from Remnawave and updates
-// remnawave_nodes_snapshot + node_current_status.remnawave_status so RW status
-// and country codes on /new/nodes stay live.
-func (a *APIPlane) syncRemnawaveNodesSnapshot(ctx context.Context, projectID string, force bool) int {
-	if a == nil || a.db == nil {
-		return 0
-	}
-	rwSnapSyncMu.Lock()
-	last := rwSnapLastSync[projectID]
-	if !force && time.Since(last) < 45*time.Second {
-		rwSnapSyncMu.Unlock()
-		return 0
-	}
-	rwSnapLastSync[projectID] = time.Now()
-	rwSnapSyncMu.Unlock()
-
+// The node list can refresh a snapshot independently from a full inventory sync.
+func (a *APIPlane) syncRemnawaveNodesSnapshot(ctx context.Context, projectID string, force bool) (int, string) {
 	connID, apiURL, token, revision, err := a.remnaSnapshot(ctx, projectID, "")
-	if err != nil || apiURL == "" || token == "" {
-		return 0
+	if err == sql.ErrNoRows {
+		return 0, ""
 	}
-	doc, code, err := fetchRemnawaveJSON(ctx, apiURL, token, "/api/nodes")
-	if err != nil || code != http.StatusOK {
-		return 0
-	}
-	rawList, ok := doc["response"].([]any)
-	if !ok {
-		return 0
-	}
-	count, err := a.saveRemnawaveNodes(ctx, projectID, connID, rawList, revision)
 	if err != nil {
-		return 0
+		return 0, "storage.unavailable"
 	}
-	return count
+	if apiURL == "" || token == "" {
+		return 0, "remnawave.unavailable"
+	}
+	key := remnaListKey{projectID, connID, revision, remnaNodes}
+	if !a.remnawave.startSnapshot(key, force) {
+		return 0, ""
+	}
+	items, issue := a.remnawave.read(ctx, key, apiURL, token, force)
+	if issue != "" {
+		return 0, issue
+	}
+	count, err := a.saveRemnawaveNodes(ctx, projectID, connID, items, revision)
+	if err == sql.ErrNoRows {
+		return 0, "connection.changed"
+	}
+	if err != nil {
+		return 0, "storage.unavailable"
+	}
+	return count, ""
 }
 
 func (a *APIPlane) saveRemnawaveNodes(ctx context.Context, projectID, connID string, rawList []any, revision string) (int, error) {
@@ -577,6 +568,14 @@ func (a *APIPlane) saveRemnawaveNodes(ctx context.Context, projectID, connID str
 	if err := tx.QueryRowContext(ctx, "SELECT id FROM remnawave_connections WHERE id=$1 AND project_id=$2 AND ($3='' OR xmin::text=$3) FOR UPDATE", connID, projectID, revision).Scan(&locked); err != nil {
 		return 0, err
 	}
+	n, err := replaceRemnawaveNodes(ctx, tx, projectID, connID, rawList)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
+}
+
+func replaceRemnawaveNodes(ctx context.Context, tx *sql.Tx, projectID, connID string, rawList []any) (int, error) {
 	seen := make([]string, 0, len(rawList))
 	for _, item := range rawList {
 		m, _ := item.(map[string]any)
@@ -586,13 +585,15 @@ func (a *APIPlane) saveRemnawaveNodes(ctx context.Context, projectID, connID str
 		if rwUUID == "" {
 			return 0, fmt.Errorf("node snapshot missing uuid")
 		}
-		isConn, _ := m["isConnected"].(bool)
+		isConn, hasState := m["isConnected"].(bool)
 		isDis, _ := m["isDisabled"].(bool)
-		rwStatus := "disconnected"
+		rwStatus := "unknown"
 		if isDis {
 			rwStatus = "disabled"
 		} else if isConn {
 			rwStatus = "connected"
+		} else if hasState {
+			rwStatus = "disconnected"
 		}
 		rawBytes, _ := json.Marshal(m)
 		res, err := tx.ExecContext(ctx, `
@@ -640,8 +641,15 @@ func (a *APIPlane) saveRemnawaveNodes(ctx context.Context, projectID, connID str
 			}
 		}
 	}
+	// A node missing from a complete inventory no longer has a current remote status.
+	if _, err := tx.ExecContext(ctx, `UPDATE node_current_status ncs SET remnawave_status='unknown',updated_at=now()
+ FROM nodes n WHERE n.id=ncs.node_id AND n.project_id=$1 AND n.connection_id=$2
+ AND coalesce(n.remnawave_node_id,'')<>'' AND NOT(n.remnawave_node_id=ANY($3::text[]))
+ AND ncs.remnawave_status IS DISTINCT FROM 'unknown'`, projectID, connID, seen); err != nil {
+		return 0, err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM remnawave_nodes_snapshot WHERE connection_id=$1 AND NOT(remnawave_node_id=ANY($2::text[]))`, connID, seen); err != nil {
 		return 0, err
 	}
-	return len(seen), tx.Commit()
+	return len(seen), nil
 }

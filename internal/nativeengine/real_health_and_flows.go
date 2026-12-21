@@ -1240,35 +1240,42 @@ func (a *APIPlane) handleRemnawaveSync(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 	cid, apiURL, token, revision, err := a.remnaSnapshot(r.Context(), pid, connID)
-	if err != nil || apiURL == "" {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "connection not found"})
+	if err == sql.ErrNoRows {
+		writeJSON(w, 404, map[string]string{"error": "connection not found"})
+		return
+	}
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if apiURL == "" || token == "" {
+		writeJSON(w, 503, map[string]string{"error": "connection incomplete"})
 		return
 	}
 
 	out := map[string]any{"connection_id": cid}
 	failed := []string{}
-	for _, resource := range []struct{ path, key, field string }{
-		{"/api/nodes", "", "nodes_count"},
-		{"/api/config-profiles", "configProfiles", "config_profiles_count"},
-		{"/api/internal-squads", "internalSquads", "squads_count"},
+	var nodes []any
+	var cause string
+	for _, resource := range []struct{ path, field string }{
+		{remnaNodes, "nodes_count"},
+		{remnaProfiles, "config_profiles_count"},
+		{remnaSquads, "squads_count"},
 	} {
-		doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, resource.path)
-		value := doc["response"]
-		if resource.key != "" {
-			nested, _ := value.(map[string]any)
-			value = nested[resource.key]
-		}
-		list, valid := value.([]any)
-		if err == nil && code == 200 && valid {
-			if resource.path == "/api/nodes" {
-				_, err = a.saveRemnawaveNodes(r.Context(), pid, cid, list, revision)
+		list, issue := fetchRemnaItems(r.Context(), apiURL, token, resource.path)
+		if issue != "" {
+			failed = append(failed, resource.path)
+			if cause == "" {
+				cause = issue
+			} else if cause != issue {
+				cause = "remnawave.partial"
 			}
-			if err == nil {
-				out[resource.field] = len(list)
-				continue
-			}
+			continue
 		}
-		failed = append(failed, resource.path)
+		out[resource.field] = len(list)
+		if resource.path == remnaNodes {
+			nodes = list
+		}
 	}
 	status, code := "connected", http.StatusOK
 	success := len(failed) == 0
@@ -1278,24 +1285,41 @@ func (a *APIPlane) handleRemnawaveSync(w http.ResponseWriter, r *http.Request, c
 	if len(failed) == 3 {
 		status = "error"
 	}
+	// Only commit the node snapshot together with the successful sync timestamp.
+	tx, err := a.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	defer tx.Rollback()
 	var lastSync sql.NullTime
-	err = a.db.QueryRowContext(r.Context(), `UPDATE remnawave_connections SET status=CASE WHEN $3 THEN 'connected' ELSE 'error' END,
-		last_sync_at=CASE WHEN $3 THEN now() ELSE last_sync_at END,last_test_at=now() WHERE id=$1 AND project_id=$2 AND xmin::text=$4 RETURNING last_sync_at`, cid, pid, success, revision).Scan(&lastSync)
+	var nextRevision string
+	err = tx.QueryRowContext(r.Context(), `UPDATE remnawave_connections SET status=CASE WHEN $3 THEN 'connected' ELSE 'error' END,
+ last_sync_at=CASE WHEN $3 THEN now() ELSE last_sync_at END,last_test_at=now() WHERE id=$1 AND project_id=$2 AND xmin::text=$4
+ RETURNING last_sync_at,xmin::text`, cid, pid, success, revision).Scan(&lastSync, &nextRevision)
 	if err == sql.ErrNoRows {
 		connectionChanged(w)
 		return
 	}
-	if err != nil {
+	if err == nil && success {
+		_, err = replaceRemnawaveNodes(r.Context(), tx, pid, cid, nodes)
+	}
+	if err != nil || tx.Commit() != nil {
 		writeJSON(w, 500, map[string]string{"error": "sync result could not be saved"})
 		return
 	}
-	rwCacheMu.Lock()
-	delete(rwCache, "squads:"+cid)
-	rwCacheMu.Unlock()
+	key := remnaListKey{pid, cid, nextRevision, remnaNodes}
+	a.remnawave.startSnapshot(key, true)
+	if success {
+		a.remnawave.remember(key, nodes)
+	}
 	a.recordAudit(r.Context(), op, "remnawave.sync", "remnawave_connection", cid, cid, "Синхронизация с Remnawave: "+status, success)
 	out["ok"], out["status"], out["failed_resources"] = success, status, failed
+	out["snapshot_saved"] = success
+	out["revision"] = nextRevision
 	if !success {
 		out["error"] = "Remnawave sync " + status
+		out["code"] = cause
 	}
 	if lastSync.Valid {
 		out["synced_at"] = lastSync.Time

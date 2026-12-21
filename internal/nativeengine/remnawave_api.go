@@ -6,27 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
-type rwCacheEntry struct {
-	data      any
-	revision  string
-	expiresAt time.Time
-}
-
-var (
-	rwCacheMu sync.RWMutex
-	rwCache   = map[string]rwCacheEntry{}
-	rwHTTP    = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-)
+var rwHTTP = &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (a *APIPlane) handleRemnawaveFull(w http.ResponseWriter, r *http.Request) bool {
 	p := r.URL.Path
@@ -101,11 +91,22 @@ func (a *APIPlane) remnaSnapshot(ctx context.Context, projectID, connID string) 
 	if connID != "" && !agentIDPattern.MatchString(connID) {
 		return "", "", "", "", sql.ErrNoRows
 	}
-	err = a.db.QueryRowContext(ctx, `SELECT id,api_url,api_token_encrypted,xmin::text
+	query, vault := a.db.QueryRowContext, a.Secrets
+	if vault != nil {
+		// Read the URL and credential under one snapshot, never pairing an old
+		// address with a newly rotated token. Release it before the HTTP request.
+		tx, e := a.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if e != nil {
+			return "", "", "", "", e
+		}
+		defer tx.Rollback()
+		query, vault = tx.QueryRowContext, vault.WithTx(tx)
+	}
+	err = query(ctx, `SELECT id,api_url,api_token_encrypted,xmin::text
     FROM remnawave_connections WHERE project_id=$1 AND ($2='' OR id=$2)
     ORDER BY created_at,id LIMIT 1`, projectID, connID).Scan(&id, &apiURL, &token, &revision)
 	if err == nil {
-		token, err = a.Secrets.RemnawaveToken(ctx, id, token)
+		token, err = vault.RemnawaveToken(ctx, id, token)
 	}
 	return strings.TrimSpace(id), strings.TrimRight(strings.TrimSpace(apiURL), "/"), strings.TrimSpace(token), revision, err
 }
@@ -136,84 +137,25 @@ func fetchRemnawaveJSON(ctx context.Context, apiURL, token, endpoint string) (ma
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
 	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
+	if len(raw) > 4<<20 || json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return nil, resp.StatusCode, fmt.Errorf("invalid remnawave json (HTTP %d)", resp.StatusCode)
 	}
 	return doc, resp.StatusCode, nil
 }
 
-// Only a successfully decoded array represents a (possibly empty) inventory.
-func remnaItems(w http.ResponseWriter, doc map[string]any, status int, err error, key string) ([]any, bool) {
-	raw := doc["response"]
-	if key != "" {
-		obj, _ := raw.(map[string]any)
-		raw = obj[key]
-	}
-	list, ok := raw.([]any)
-	if err != nil || status != http.StatusOK || !ok {
-		writeJSON(w, 502, map[string]string{"error": "Не удалось получить данные Remnawave. Проверьте подключение и повторите запрос."})
-		return nil, false
-	}
-	return list, true
-}
-
 func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireAny(w, r, "remnawave.view", "remnawave.manage", "connection_units.edit")
+	connID, rawList, ok := a.readRemnaItems(w, r, remnaSquads)
 	if !ok {
 		return
 	}
-	pid, allowed := a.requestProjectID(r.Context(), op, r)
-	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
-		return
-	}
-	connParam := strings.TrimSpace(r.URL.Query().Get("connection_id"))
-	connID, apiURL, token, revision, err := a.remnaSnapshot(r.Context(), pid, connParam)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		storageFailure(w)
-		return
-	}
-	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(r.URL.Query().Get("connection_id")) != "" {
-		writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
-		return
-	}
-	if err == nil && (apiURL == "" || token == "") {
-		writeJSON(w, 503, map[string]string{"error": "connection incomplete"})
-		return
-	}
-	if err != nil {
-		w.Header().Set("X-Axottle-Engine", "native-go")
-		writeJSON(w, http.StatusOK, map[string]any{"internal_squads": []any{}, "squads": []any{}, "items": []any{}})
-		return
-	}
-
-	cacheKey := "squads:" + connID
-	rwCacheMu.RLock()
-	entry, found := rwCache[cacheKey]
-	rwCacheMu.RUnlock()
-	if found && entry.revision == revision && time.Now().Before(entry.expiresAt) {
-		w.Header().Set("X-Axottle-Engine", "native-go")
-		writeJSON(w, http.StatusOK, entry.data)
-		return
-	}
-
-	squads := make([]map[string]any, 0)
-	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/internal-squads")
-	rawList, ok := remnaItems(w, doc, code, err, "internalSquads")
-	if !ok {
-		return
-	}
+	squads := make([]map[string]any, 0, len(rawList))
 	for _, item := range rawList {
 		m, _ := item.(map[string]any)
-		if m == nil {
-			writeJSON(w, 502, map[string]string{"error": "invalid squad"})
-			return
-		}
 		uuid := strField(m, "uuid")
 		name := strField(m, "name")
 		if flowconfig.ReservedSquad(name) {
@@ -249,45 +191,12 @@ func (a *APIPlane) handleRemnawaveInternalSquads(w http.ResponseWriter, r *http.
 		"squads":          squads,
 		"items":           squads,
 	}
-	rwCacheMu.Lock()
-	rwCache[cacheKey] = rwCacheEntry{revision: revision, data: out, expiresAt: time.Now().Add(30 * time.Second)}
-	rwCacheMu.Unlock()
-
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *APIPlane) handleRemnawaveNodes(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireAny(w, r, "remnawave.view", "remnawave.manage")
-	if !ok {
-		return
-	}
-	pid, allowed := a.requestProjectID(r.Context(), op, r)
-	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
-		return
-	}
-	connID, apiURL, token, err := a.resolveRemnawaveConn(r.Context(), pid, strings.TrimSpace(r.URL.Query().Get("connection_id")))
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		storageFailure(w)
-		return
-	}
-	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(r.URL.Query().Get("connection_id")) != "" {
-		writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
-		return
-	}
-	if err == nil && (apiURL == "" || token == "") {
-		writeJSON(w, 503, map[string]string{"error": "connection incomplete"})
-		return
-	}
-	if err != nil {
-		w.Header().Set("X-Axottle-Engine", "native-go")
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": []any{}, "items": []any{}})
-		return
-	}
-
-	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/nodes")
-	nodes, ok := remnaItems(w, doc, code, err, "")
+	connID, nodes, ok := a.readRemnaItems(w, r, remnaNodes)
 	if !ok {
 		return
 	}
@@ -296,36 +205,7 @@ func (a *APIPlane) handleRemnawaveNodes(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *APIPlane) handleRemnawaveConfigProfiles(w http.ResponseWriter, r *http.Request) {
-	op, ok := a.requireAny(w, r, "remnawave.view", "remnawave.manage")
-	if !ok {
-		return
-	}
-	pid, allowed := a.requestProjectID(r.Context(), op, r)
-	if !allowed {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "project access denied"})
-		return
-	}
-	connID, apiURL, token, err := a.resolveRemnawaveConn(r.Context(), pid, strings.TrimSpace(r.URL.Query().Get("connection_id")))
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		storageFailure(w)
-		return
-	}
-	if errors.Is(err, sql.ErrNoRows) && strings.TrimSpace(r.URL.Query().Get("connection_id")) != "" {
-		writeJSON(w, 404, map[string]string{"error": "connection unavailable"})
-		return
-	}
-	if err == nil && (apiURL == "" || token == "") {
-		writeJSON(w, 503, map[string]string{"error": "connection incomplete"})
-		return
-	}
-	if err != nil {
-		w.Header().Set("X-Axottle-Engine", "native-go")
-		writeJSON(w, http.StatusOK, map[string]any{"config_profiles": []any{}, "profiles": []any{}, "items": []any{}})
-		return
-	}
-
-	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/config-profiles")
-	profiles, ok := remnaItems(w, doc, code, err, "configProfiles")
+	connID, profiles, ok := a.readRemnaItems(w, r, remnaProfiles)
 	if !ok {
 		return
 	}
@@ -374,33 +254,28 @@ func (a *APIPlane) handleRemnawaveTest(w http.ResponseWriter, r *http.Request, c
 		writeJSON(w, 400, map[string]string{"error": "Укажите адрес API и токен вместе."})
 		return
 	}
-	doc, code, err := fetchRemnawaveJSON(r.Context(), apiURL, token, "/api/internal-squads")
-	data, _ := doc["response"].(map[string]any)
-	_, valid := data["internalSquads"].([]any)
-	okTest := err == nil && code == http.StatusOK && valid
+	_, issue := fetchRemnaItems(r.Context(), apiURL, token, remnaSquads)
+	okTest := issue == ""
+	out := map[string]any{"ok": okTest, "status": "connected"}
 	if revision != "" {
-		result, err := a.db.ExecContext(r.Context(), `UPDATE remnawave_connections SET status=CASE WHEN $2 THEN 'connected' ELSE 'error' END,last_test_at=now() WHERE id=$1 AND project_id=$3 AND xmin::text=$4`, connID, okTest, pid, revision)
+		var nextRevision string
+		err := a.db.QueryRowContext(r.Context(), `UPDATE remnawave_connections SET status=CASE WHEN $2 THEN 'connected' ELSE 'error' END,
+ last_test_at=now() WHERE id=$1 AND project_id=$3 AND xmin::text=$4 RETURNING xmin::text`, connID, okTest, pid, revision).Scan(&nextRevision)
+		if err == sql.ErrNoRows {
+			connectionChanged(w)
+			return
+		}
 		if err != nil {
 			storageFailure(w)
 			return
 		}
-		if n, _ := result.RowsAffected(); n != 1 {
-			connectionChanged(w)
-			return
-		}
+		out["revision"] = nextRevision
+	}
+	if !okTest {
+		out["status"], out["code"], out["error"] = "error", issue, "Не удалось подтвердить подключение к Remnawave."
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	if !okTest {
-		errMsg := fmt.Sprintf("HTTP %d", code)
-		if code == 0 {
-			errMsg = "Не удалось подключиться к Remnawave."
-		} else if code == http.StatusOK {
-			errMsg = "В ответе Remnawave отсутствует список сквадов."
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "status": "error", "error": errMsg})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": "connected"})
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *APIPlane) handleCreateRemnawaveConnection(w http.ResponseWriter, r *http.Request) {
