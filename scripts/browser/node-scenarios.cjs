@@ -32,6 +32,14 @@ function nodeScenarios(page, fixtures, node) {
       metrics: { measured_at: oldSample, received_at: oldSample },
     },
   };
+  const longFields = {
+    display_name: 'WL-2 · Amsterdam-West-Availability-Cluster',
+    domain: 'long-node-identifier-for-regional-availability-checks.amsterdam.example.org',
+    ip: '2001:db8:aa01:ab02:3003:4004:5005:6006',
+    country_code: 'NL',
+    city: 'Amsterdam',
+    location: { provider: 'ExampleNetworkInfrastructureAmsterdamWest' },
+  };
   let savedNodes;
   const sampleNodes = [offlineNode];
 
@@ -98,9 +106,164 @@ function nodeScenarios(page, fixtures, node) {
     return r.fulfill({ json: { ok: true, management_mode: mode } });
   }
 
+  async function longValues(checkWidths, label, selector) {
+    const theme = btn('Переключить тему');
+    await checkWidths(label, selector);
+    await theme.click();
+    await page.locator('html[data-axo-mode=dark]').waitFor({ state: 'attached' });
+    await checkWidths(label + '-dark', selector);
+    await btn('Switch to English').click();
+    await page.locator('html[lang=en]').waitFor({ state: 'attached' });
+    await checkWidths(label + '-en-dark', selector);
+    await btn('Toggle theme').click();
+    await page.locator('html[data-axo-mode=light]').waitFor({ state: 'attached' });
+    await checkWidths(label + '-en-light', selector);
+    await btn('Переключить на русский').click();
+    await page.locator('html[data-axo-mode=light][lang=ru]').waitFor({ state: 'attached' });
+  }
+
+  async function checkReturn(navigate, detail) {
+    const path = '/api/v1/nodes' + (detail ? '/wl' : '');
+    const target = detail ? '[data-node-section]' : '[data-node-directory] button[data-agentless=false]';
+    const match = (url) => url.pathname === path && url.searchParams.get('view') === 'directory';
+    let reads = 0;
+    const pending = Promise.withResolvers();
+    const wait = 240000;
+    const route = async (r) => {
+      const first = ++reads === 1;
+      if (!first) await pending.promise;
+      const now = Date.now() + (first ? 0 : wait);
+      const stamp = new Date(now).toISOString();
+      const item = {
+        ...offlineNode,
+        agent_status: 'online',
+        directory: {
+          as_of: stamp,
+          has_agent: true,
+          heartbeat_at: new Date(now - (first ? 60000 : 1000)).toISOString(),
+          metrics: { measured_at: stamp, received_at: stamp, cpu: 22, memory: 31, disk: 46 },
+        },
+      };
+      return r.fulfill({ json: detail ? item : { items: [item], nodes: [item] } });
+    };
+    await page.route(match, route);
+    try {
+      await navigate();
+      const state = (tone) => page.locator(target + '[data-agent-state=' + tone + ']');
+      await state('good').waitFor();
+      if (detail) {
+        for (const [tab, title] of [
+          ['metrics', 'Нагрузка'],
+          ['events', 'События'],
+        ]) {
+          await btn('Все разделы').click();
+          await btn(title, modal).click();
+          await page.locator('[data-node-section=' + tab + ']').waitFor();
+          await modal.waitFor({ state: 'hidden' });
+        }
+        for (const tab of ['metrics', 'overview']) {
+          await page.goBack();
+          await page.locator('[data-node-section=' + tab + ']').waitFor();
+        }
+      }
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
+      assert.equal(reads, 1, path + ' duplicate directory GET');
+      // Start a real read, hold its response, then simulate a suspended tab.
+      // The visible status must expire even with the network poll still busy.
+      const request = page.waitForRequest((req) => match(new URL(req.url())));
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await request;
+      await page.evaluate((ms) => {
+        const now = Date.now;
+        const old = Object.getOwnPropertyDescriptor(document, 'hidden');
+        const visibility = (hidden) => {
+          Object.defineProperty(document, 'hidden', { value: hidden, configurable: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        };
+        try {
+          visibility(true);
+          Date.now = () => now() + ms;
+          visibility(false);
+        } finally {
+          Date.now = now;
+          if (old) Object.defineProperty(document, 'hidden', old);
+          else delete document.hidden;
+        }
+      }, wait);
+      const stale = state('muted');
+      await stale.waitFor();
+      assert.match(await stale.innerText(), /Данные устарели/);
+      assert.doesNotMatch(await stale.innerText(), /Нет связи/);
+      pending.resolve();
+      await state('good').waitFor();
+      assert.equal(reads, 2, path + ' duplicate read on return');
+    } finally {
+      pending.resolve();
+      await page.unroute(match, route);
+    }
+  }
+
+  async function checkIndependentRetry(navigate) {
+    const match = (url) =>
+      url.pathname === '/api/v1/health/availability' && url.searchParams.get('node_id') === 'wl';
+    let reads = 0;
+    const route = (r) => {
+      if (++reads === 1) return r.fulfill({ status: 503, json: { error: 'Unavailable' } });
+      const now = new Date().toISOString();
+      return r.fulfill({
+        json: {
+          now,
+          project: 'p',
+          nodes: [
+            {
+              id: 'wl',
+              management_mode: 'agentless',
+              updated_at: now,
+              incident_sources: ['xray'],
+              signal: { status: 'incident' },
+              sources: {
+                xray: {
+                  at: Math.floor(Date.parse(now) / 1000),
+                  code: 'failed',
+                  total: 1,
+                  ok: 0,
+                  alarm: true,
+                },
+              },
+            },
+          ],
+        },
+      });
+    };
+    const forbidden = [];
+    const watch = (req) => {
+      const path = new URL(req.url()).pathname;
+      if (/^\/api\/v1\/nodes\/wl\/(?:agent\/|recipes\/)/.test(path)) forbidden.push(path);
+    };
+    page.on('request', watch);
+    await page.route(match, route);
+    try {
+      await navigate();
+      const error = page.getByText('Не удалось получить результаты мониторинга', { exact: true });
+      await error.waitFor();
+      assert.equal(await page.locator('[data-node-source=xray]').count(), 0);
+      await btn('Обновить ноду').click();
+      await page.locator('[data-node-source=xray][data-tone=bad]').waitFor();
+      await error.waitFor({ state: 'hidden' });
+      assert.equal(reads, 2);
+      assert.deepEqual(forbidden, []);
+    } finally {
+      page.off('request', watch);
+      await page.unroute(match, route);
+    }
+  }
+
   async function checkLayout(label, selector, width) {
     if (selector === '#node-details') {
-      const remove = btn('Удалить ноду', page.locator(selector));
+      const details = page.locator(selector);
+      const remove = details.locator('[data-node-delete]');
       await remove.evaluate((el) => el.scrollIntoView({ block: 'center' }));
       const spacing = await remove.evaluate((el) => {
         const rect = el.getBoundingClientRect();
@@ -121,6 +284,85 @@ function nodeScenarios(page, fixtures, node) {
         );
       });
       assert(spacing >= 12, label + ' at ' + width + 'px, delete spacing ' + spacing);
+      const issues = await details.evaluate((root) => {
+        const [info, services, routes] = [...root.children].map((child) => child.getBoundingClientRect());
+        const bad = [];
+        if (innerWidth === 1440) {
+          if (info.width < root.clientWidth / 2) bad.push('warnings squeezed into a narrow column');
+          if (Math.abs(services.left - routes.left) > 1 || routes.top < services.bottom - 1)
+            bad.push('services and routes not stacked');
+          const actions = [...root.firstElementChild.querySelectorAll('button')];
+          if (actions.length === 2 && Math.abs(actions[1].offsetTop - actions[0].offsetTop) > 1)
+            bad.push('management actions wrapped at desktop width');
+        } else if (services.top < info.bottom - 1 || routes.top < services.bottom - 1) {
+          bad.push('sections not stacked on mobile');
+        }
+        const warnings = [...root.querySelectorAll('p[data-tone]')];
+        for (const [i, warning] of warnings.entries()) {
+          if (
+            i &&
+            warning.getBoundingClientRect().top - warnings[i - 1].getBoundingClientRect().bottom < 11.9
+          )
+            bad.push('warnings too close');
+        }
+        for (const el of root.querySelectorAll('p, dt, dd, a, button, span')) {
+          if (el.clientWidth && el.scrollWidth > el.clientWidth + 1) bad.push('clipped ' + el.localName);
+        }
+        return bad;
+      });
+      assert.deepEqual(issues, [], label + ' details at ' + width);
+    }
+    if (label.startsWith('node-long-directory')) {
+      const name = page.locator('[data-node-directory] button[aria-expanded=true] strong');
+      const bounds = await name.evaluate((el) => {
+        const box = el.parentElement;
+        return { width: box.clientWidth, overflow: box.scrollWidth - box.clientWidth };
+      });
+      assert(bounds.width >= 150, label + ' cramped identity at ' + width + ': ' + JSON.stringify(bounds));
+      assert(bounds.overflow <= 1, label + ' clipped identity at ' + width);
+    }
+    if (label.startsWith('node-long-card')) {
+      const root = page.locator('[data-node-section] [data-section-art]');
+      const issues = await root.evaluate((el, fields) => {
+        const bad = [];
+        for (const field of ['display_name', 'domain', 'ip']) {
+          const title = [...el.querySelectorAll('button span[title]')].find((t) => t.title === fields[field]);
+          if (
+            !title ||
+            !title.clientWidth ||
+            title.textContent !== fields[field] ||
+            title.scrollWidth > title.clientWidth + 1 ||
+            title.scrollHeight > title.clientHeight + 1
+          ) {
+            bad.push(field + ' missing or ellipsized');
+            continue;
+          }
+          const button = title.closest('button');
+          if (field !== 'display_name') {
+            const css = getComputedStyle(button);
+            const start = title.getBoundingClientRect().left - button.getBoundingClientRect().left;
+            if (start - parseFloat(css.paddingLeft) - button.clientLeft > 1)
+              bad.push(field + ' has a leading separator on a wrapped line');
+          }
+        }
+        return bad;
+      }, longFields);
+      assert.deepEqual(issues, [], label + ' header at ' + width);
+    }
+    if (label === 'node-offline') {
+      const box = await page.locator('[data-node-install=running]').evaluate((el) => {
+        const rect = (selector) => el.querySelector(selector).getBoundingClientRect();
+        const heading = rect('header'),
+          step = rect('[data-install-step]'),
+          note = rect('[data-install-note]');
+        return {
+          stepGap: Math.min(step.top, note.top) - heading.bottom,
+          noteGap: Math.max(note.left - step.right, note.top - step.bottom),
+          stacked: note.top >= step.bottom,
+        };
+      });
+      assert(box.stepGap >= 12 && box.noteGap >= 12, 'Installation spacing ' + JSON.stringify(box));
+      assert.equal(box.stacked, width < 768, 'Installation note layout at ' + width);
     }
     if (selector === '.sc-nodes') {
       const layout = await page.locator('.sc-node').evaluateAll(([first, second]) => {
@@ -190,17 +432,36 @@ function nodeScenarios(page, fixtures, node) {
     await page.locator('button[data-agentless="false"]').waitFor();
     assert.deepEqual(modeRequests, ['agentless', 'axottle_managed', 'agentless']);
     await page.setViewportSize({ width: 1440, height: 960 });
+    sampleNodes[0] = { ...offlineNode, ...longFields };
+    await navigate();
+    await expand();
+    await details.getByText(longFields.domain, { exact: true }).waitFor();
+    await longValues(checkWidths, 'node-long-directory', '#node-details');
     fixtures['/api/v1/nodes'] = savedNodes;
+    await checkReturn(navigate, false);
   }
 
   async function checkDetail(key, navigate, checkWidths) {
+    await checkReturn(navigate, true);
     const reportPath = '/api/v1/health/availability';
     const original = fixtures[reportPath];
     fixtures[reportPath] = {
       ...original,
-      nodes: [{ id: offlineNode.id, sources: { xray: { code: 'failed', total: 1, ok: 0, at: Math.floor(Date.now() / 1000) } } }],
+      nodes: [
+        {
+          id: offlineNode.id,
+          sources: { xray: { code: 'failed', total: 1, ok: 0, at: Math.floor(Date.now() / 1000) } },
+        },
+      ],
     };
     fixtures[key] = { ...offlineNode, status: 'active', management_mode: 'agentless' };
+    const originalNode = fixtures[key];
+    fixtures[key] = { ...originalNode, ...longFields };
+    await navigate();
+    await page.locator('[data-section-art]').getByText(longFields.domain, { exact: true }).waitFor();
+    await longValues(checkWidths, 'node-long-card', '[data-node-section] [data-section-art]');
+    fixtures[key] = originalNode;
+    await checkIndependentRetry(navigate);
     await navigate();
     await page.getByText('Без агента по выбору владельца').first().waitFor();
     assert.doesNotMatch(

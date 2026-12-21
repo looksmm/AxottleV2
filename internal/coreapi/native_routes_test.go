@@ -664,8 +664,10 @@ func TestPublicNodeTrafficListAndDetailDB(t *testing.T) {
 	agent_status text, os_family text, os_distro text, os_version text, kernel_version text, arch text, capabilities_json jsonb, health_status
 	text, last_seen_at timestamptz);
 	CREATE TABLE agents(node_id text,status text,agent_version text,os_family text,os_distro text,os_version text,kernel_version text,arch
-	text,capabilities_json jsonb,last_heartbeat_at timestamptz);
-	CREATE TABLE node_current_status(node_id text,agent_status text,remnawave_status text,health_status text,services_json jsonb,cpu_percent
+	text,capabilities_json jsonb,last_heartbeat_at timestamptz,id text,role text,enrolled_at timestamptz,last_metrics_at timestamptz);
+ CREATE TABLE node_metrics(id bigint,node_id text,agent_id text,ts timestamptz,extra_json jsonb,cpu_percent numeric,mem_total_bytes bigint,
+ mem_used_bytes bigint,disk_total_bytes bigint,disk_used_bytes bigint,load_avg_1 numeric,uptime_seconds bigint);
+ CREATE TABLE node_current_status(node_id text,agent_status text,remnawave_status text,health_status text,services_json jsonb,cpu_percent
 	numeric,mem_percent numeric,disk_percent numeric,load_avg_1 numeric,uptime_seconds int,last_heartbeat_at timestamptz);
 	CREATE TABLE remnawave_nodes_snapshot(connection_id text,remnawave_node_id text,status text,raw_json jsonb,updated_at timestamptz);
 	CREATE TABLE remnawave_connections(id text,project_id text);

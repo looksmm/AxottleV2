@@ -49,7 +49,7 @@ func (a *APIPlane) securityProject(w http.ResponseWriter, r *http.Request, mutat
 
 // Only the latest attempt determines the status. Decide which nodes need
 // history after inspect has decoded the current reports.
-const securityInventory = `SELECT n.id,n.name,coalesce(a.id,''),coalesce(a.status='online' AND a.last_heartbeat_at BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds',false),
+const securityInventory = `SELECT n.id,n.name,coalesce(a.id,''),` + nodeOnline + `,
  coalesce(a.capabilities_json->>'can_security_check'='true',false),
  coalesce(a.capabilities_json->>'can_apply_firewall'='true',false),
  coalesce(n.node_type<>'bot_runner' AND a.capabilities_json->'can_recover_security_service'='true'::jsonb,false),
@@ -265,6 +265,11 @@ func (n *securityNode) inspect() {
 }
 func (n *securityNode) evaluate(now time.Time, ttl time.Duration) {
 	n.Issues = []string{}
+	// The desired Egress Guard rules belong to the node. A check or apply
+	// result belongs to one installation, even when enrollment reused the ID.
+	if n.enrollment.Valid && n.guard.created.Valid && n.guard.created.Time.Before(n.enrollment.Time) {
+		n.guard = securityTaskInfo{}
+	}
 	if n.check.finished.Valid && n.check.agent.String == n.agent {
 		n.Checked = &n.check.finished.Time
 	}

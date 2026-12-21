@@ -7,9 +7,11 @@ import (
 
 // Enrolling a replacement updates the existing agent in place. Its id alone
 // cannot distinguish readings from the previous installation.
+const metricReceived = `coalesce((m.extra_json->>'received_at')::timestamptz,a.last_metrics_at)`
 const currentMetric = `m.agent_id=a.id AND m.ts>=a.enrolled_at
  AND m.ts<=now()+interval '1 minute'
- AND m.ts<=coalesce((m.extra_json->>'received_at')::timestamptz,a.last_metrics_at)+interval '1 minute'`
+ AND ` + metricReceived + ` BETWEEN a.enrolled_at AND now()+interval '1 minute'
+ AND m.ts<=` + metricReceived + `+interval '1 minute'`
 const validCPU = `CASE WHEN m.cpu_percent BETWEEN 0 AND 100 AND m.extra_json->>'cpu_missing' IS DISTINCT FROM 'true'
  THEN m.cpu_percent END`
 const validMemory = `CASE WHEN m.mem_total_bytes>0 AND m.mem_used_bytes BETWEEN 0 AND m.mem_total_bytes
@@ -25,7 +27,8 @@ const chartSQL = `WITH samples AS (
  avg(` + validCPU + `) AS cpu,avg(` + validMemory + `) AS memory,avg(` + validDisk + `) AS disk,
  avg(m.net_rx_bps) FILTER (WHERE m.net_rx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'rx_missing' IS DISTINCT FROM 'true')*8/1000000 AS rx,
  avg(m.net_tx_bps) FILTER (WHERE m.net_tx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'tx_missing' IS DISTINCT FROM 'true')*8/1000000 AS tx
- FROM node_metrics m JOIN agents a ON a.node_id=m.node_id
+ FROM node_metrics m JOIN agents a ON a.node_id=m.node_id AND a.role='node'
+ JOIN nodes n ON n.id=a.node_id AND n.management_mode IS DISTINCT FROM 'agentless'
  WHERE m.node_id=$1 AND m.ts BETWEEN now()-$2::int*interval '1 hour' AND now() AND ` + currentMetric + `
  GROUP BY 1
  )

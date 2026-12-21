@@ -309,71 +309,43 @@ func (a *APIPlane) handleGetNodeAgentHost(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
+	project, code := a.verifyNodeAccess(r.Context(), op, r, nodeID)
+	if code != http.StatusOK {
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
 	}
 
-	var hostname, osFam, osDistro, osVer, kernel, arch, agentVer, status string
-	var lastHB sql.NullTime
-	if err := a.db.QueryRowContext(r.Context(), `
-		SELECT coalesce(hostname,''), coalesce(os_family,''), coalesce(os_distro,''),
-		       coalesce(os_version,''), coalesce(kernel_version,''), coalesce(arch,''),
-		       coalesce(agent_version,''), coalesce(status,'offline'), last_heartbeat_at
-		FROM agents WHERE node_id = $1`, nodeID,
-	).Scan(&hostname, &osFam, &osDistro, &osVer, &kernel, &arch, &agentVer, &status, &lastHB); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var host json.RawMessage
+	err := a.db.QueryRowContext(r.Context(), `
+    SELECT jsonb_build_object('node_id',n.id,'agent_status',`+agentStatusSQL+`) ||
+      CASE WHEN a.id IS NULL THEN '{}'::jsonb ELSE jsonb_strip_nulls(jsonb_build_object(
+        'hostname',a.hostname,'os_family',a.os_family,'os_distro',a.os_distro,'os_version',a.os_version,
+        'kernel_version',a.kernel_version,'arch',a.arch,'agent_version',a.agent_version,
+        'last_heartbeat_at',`+nodeHeartbeat+`,'metrics_at',m.ts)) END ||
+      CASE WHEN `+nodeMetricFresh+`
+      THEN jsonb_build_object(
+        'cpu_percent',`+validCPU+`,'mem_percent',`+validMemory+`,'disk_percent',`+validDisk+`,
+        'load_avg_1',m.load_avg_1,'load_avg_5',m.load_avg_5,'load_avg_15',m.load_avg_15,
+        'mem_total_bytes',m.mem_total_bytes,'mem_used_bytes',CASE WHEN (`+validMemory+`) IS NOT NULL THEN m.mem_used_bytes END,
+        'swap_total_bytes',m.swap_total_bytes,'swap_used_bytes',m.swap_used_bytes,
+        'disk_total_bytes',m.disk_total_bytes,'disk_used_bytes',CASE WHEN (`+validDisk+`) IS NOT NULL THEN m.disk_used_bytes END,
+        'net_rx_bps',CASE WHEN m.net_rx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'rx_missing' IS DISTINCT FROM 'true' THEN m.net_rx_bps END,
+        'net_tx_bps',CASE WHEN m.net_tx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'tx_missing' IS DISTINCT FROM 'true' THEN m.net_tx_bps END,
+        'uptime_seconds',nullif(m.uptime_seconds,0)) ELSE '{}'::jsonb END
+    FROM nodes n
+    LEFT JOIN agents a ON a.node_id=n.id AND a.role='node' AND n.management_mode IS DISTINCT FROM 'agentless'
+    `+nodeLatestMetric+`
+    WHERE n.id=$1 AND n.project_id=$2 AND n.status<>'removed'`, nodeID, project).Scan(&host)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node unavailable"})
+		return
+	}
+	if err != nil {
 		storageFailure(w)
 		return
 	}
-
-	var cpu, l1, l5, l15, rxBps, txBps float64
-	var memT, memU, swT, swU, dT, dU, up int64
-	var metTS sql.NullTime
-	if err := a.db.QueryRowContext(r.Context(), `
-		SELECT ts, cpu_percent, load_avg_1, load_avg_5, load_avg_15,
-		       mem_total_bytes, mem_used_bytes, swap_total_bytes, swap_used_bytes,
-		       disk_total_bytes, disk_used_bytes, net_rx_bps, net_tx_bps, uptime_seconds
-		FROM node_metrics WHERE node_id = $1 ORDER BY ts DESC LIMIT 1`, nodeID,
-	).Scan(&metTS, &cpu, &l1, &l5, &l15, &memT, &memU, &swT, &swU, &dT, &dU, &rxBps, &txBps, &up); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		storageFailure(w)
-		return
-	}
-
-	host := map[string]any{
-		"node_id":          nodeID,
-		"hostname":         hostname,
-		"os_family":        osFam,
-		"os_distro":        osDistro,
-		"os_version":       osVer,
-		"kernel_version":   kernel,
-		"arch":             arch,
-		"agent_version":    agentVer,
-		"agent_status":     status,
-		"cpu_percent":      cpu,
-		"load_avg_1":       l1,
-		"load_avg_5":       l5,
-		"load_avg_15":      l15,
-		"mem_total_bytes":  memT,
-		"mem_used_bytes":   memU,
-		"swap_total_bytes": swT,
-		"swap_used_bytes":  swU,
-		"disk_total_bytes": dT,
-		"disk_used_bytes":  dU,
-		"net_rx_bps":       rxBps,
-		"net_tx_bps":       txBps,
-		"uptime_seconds":   up,
-	}
-	if lastHB.Valid {
-		host["last_heartbeat_at"] = lastHB.Time
-	}
-	if metTS.Valid {
-		host["metrics_at"] = metTS.Time
-	}
-
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"host": host,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"host": host})
 }
 
 func writeInventory(w http.ResponseWriter, row *sql.Row, key string) {

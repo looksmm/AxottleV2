@@ -579,7 +579,8 @@ func (a *APIPlane) handleGetNodeAgent(w http.ResponseWriter, r *http.Request, no
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission required"})
 		return
 	}
-	if _, code := a.verifyNodeAccess(r.Context(), op, r, nodeID); code != http.StatusOK {
+	project, code := a.verifyNodeAccess(r.Context(), op, r, nodeID)
+	if code != http.StatusOK {
 		writeJSON(w, code, map[string]string{"error": "node unavailable"})
 		return
 	}
@@ -588,13 +589,15 @@ func (a *APIPlane) handleGetNodeAgent(w http.ResponseWriter, r *http.Request, no
 	var lastHB, lastMetrics sql.NullTime
 	var enrolledAt, createdAt, updatedAt time.Time
 	err := a.db.QueryRowContext(r.Context(), `
-		SELECT id, coalesce(auth_token_prefix,''), coalesce(hostname,''), coalesce(agent_version,''),
-		       coalesce(os_family,''), coalesce(os_distro,''), coalesce(os_version,''),
-		       coalesce(kernel_version,''), coalesce(arch,''), coalesce(status,'offline'),
-		       coalesce(last_remote_addr,''), coalesce(capabilities_json::text,'{}'), coalesce(role,'node'),
-		       last_heartbeat_at, last_metrics_at, enrolled_at, created_at, updated_at
-		FROM agents WHERE node_id = $1
-		AND EXISTS (SELECT FROM nodes n WHERE n.id=$1 AND n.status<>'removed' AND n.management_mode<>'agentless')`, nodeID,
+		SELECT a.id, coalesce(a.auth_token_prefix,''), coalesce(a.hostname,''), coalesce(a.agent_version,''),
+               coalesce(a.os_family,''), coalesce(a.os_distro,''), coalesce(a.os_version,''),
+               coalesce(a.kernel_version,''), coalesce(a.arch,''), `+agentStatusSQL+`,
+               coalesce(a.last_remote_addr,''), coalesce(a.capabilities_json::text,'{}'), a.role,
+               `+nodeHeartbeat+`, CASE WHEN a.last_metrics_at BETWEEN a.enrolled_at AND now()+interval '1 minute'
+               THEN a.last_metrics_at END, a.enrolled_at, a.created_at, a.updated_at
+        FROM agents a JOIN nodes n ON n.id=a.node_id
+        WHERE a.node_id=$1 AND n.project_id=$2 AND a.role='node'
+        AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless'`, nodeID, project,
 	).Scan(
 		&id, &prefix, &hostname, &version, &osFam, &osDistro, &osVer,
 		&kernel, &arch, &status, &remoteAddr, &capsRaw, &role,
@@ -908,7 +911,9 @@ func (a *APIPlane) handleGetNodeServices(w http.ResponseWriter, r *http.Request,
 		FROM node_services s WHERE s.node_id=$1`
 	if r.URL.Query().Get("view") == "current" {
 		query += ` AND s.ts<=now()+interval '1 minute' AND EXISTS (
-		  SELECT 1 FROM agents a WHERE a.node_id=s.node_id AND a.id=s.agent_id AND s.ts>=a.enrolled_at)`
+		  SELECT 1 FROM agents a JOIN nodes n ON n.id=a.node_id
+		  WHERE a.node_id=s.node_id AND a.id=s.agent_id AND s.ts>=a.enrolled_at
+		  AND a.role='node' AND n.management_mode IS DISTINCT FROM 'agentless')`
 	}
 	rows, err := a.db.QueryContext(r.Context(), query+" ORDER BY name", nodeID)
 	if err != nil {

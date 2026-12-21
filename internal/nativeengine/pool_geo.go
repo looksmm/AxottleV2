@@ -240,8 +240,8 @@ func (a *APIPlane) buildPoolGeoDoc(r *http.Request, gid string) (map[string]any,
 			SELECT coalesce(n.name,''), coalesce(n.ip,''), coalesce(n.domain,''),
 			       coalesce(n.country_code,''), coalesce(n.country_name,''),
 			       coalesce(n.location_json::text,'{}'),
-			       CASE WHEN n.management_mode='agentless' THEN 'agentless' ELSE coalesce(a.status,'offline') END
-			FROM nodes n LEFT JOIN agents a ON a.node_id = n.id
+			       `+agentStatusSQL+`
+			FROM nodes n LEFT JOIN agents a ON a.node_id = n.id AND a.role='node'
 			WHERE n.id=$1 AND n.project_id=$2`, nid, projID,
 		).Scan(&dbName, &dbIP, &dbDomain, &cc, &cn, &locRaw, &dbAgStatus)
 		if m.name == "" {

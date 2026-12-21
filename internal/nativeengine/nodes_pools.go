@@ -145,7 +145,7 @@ const nodeColumns = `
 		       coalesce(n.last_security_check_status,''), coalesce(n.last_security_check_error,''),
 		       coalesce(n.last_security_services_overall,''), coalesce(n.last_security_services_report_json::text,'{}'),
 		       coalesce(n.project_id,''), n.created_at, n.updated_at,
-		       coalesce(a.status, ncs.agent_status, n.agent_status, 'not_installed') AS ag_status,
+		       ` + agentStatusSQL + ` AS ag_status,
 		       coalesce(a.agent_version, '') AS ag_version,
 		       coalesce(a.os_family, n.os_family, '') AS os_family,
 		       coalesce(a.os_distro, n.os_distro, '') AS os_distro,
@@ -161,14 +161,15 @@ const nodeColumns = `
 		       (EXISTS(SELECT 1 FROM node_group_members m WHERE m.node_id = n.id AND m.drained)
 		        AND NOT EXISTS(SELECT 1 FROM node_group_members m WHERE m.node_id = n.id AND m.enabled AND NOT m.drained)) AS is_drained,
 		       EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND (ns.expires_at IS NULL OR ns.expires_at > now())) AS is_suppressed,
-		       coalesce(ncs.services_json::text, '{}') AS svcs_json,
-		       coalesce(ncs.cpu_percent, 0), coalesce(ncs.mem_percent, 0), coalesce(ncs.disk_percent, 0),
-		       coalesce(ncs.load_avg_1, 0), coalesce(ncs.uptime_seconds, 0),
-		       coalesce(a.last_heartbeat_at, ncs.last_heartbeat_at, n.last_seen_at), `
+		       coalesce(CASE WHEN a.id IS NOT NULL THEN ncs.services_json::text END, '{}') AS svcs_json,
+		       ` + nodeMetricColumns + `,` + nodeHeartbeat + ` AS heartbeat,
+		       greatest(` + nodeHeartbeat + `,CASE WHEN n.last_seen_at BETWEEN a.enrolled_at AND now()+interval '30 seconds'
+		          THEN n.last_seen_at END) AS seen_at, `
 
 const nodeFrom = `
 		FROM nodes n
-		LEFT JOIN agents a ON a.node_id = n.id
+		LEFT JOIN agents a ON a.node_id = n.id AND a.role='node' AND n.management_mode IS DISTINCT FROM 'agentless'
+		` + nodeLatestMetric + `
 		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
 		LEFT JOIN LATERAL (
 			SELECT status, raw_json, updated_at
@@ -180,8 +181,7 @@ const nodeFrom = `
 			ORDER BY updated_at DESC LIMIT 1
 		) rns ON true`
 
-// The standard endpoints keep their original response and avoid reading
-// the metrics history. The directory uses only published versions, including
+// The directory uses only published versions, including
 // relays whose contributions are recorded on the next hop.
 const nodeSelectColumns = nodeColumns + `NULL::jsonb` + nodeFrom + `
  LEFT JOIN LATERAL (
@@ -189,6 +189,18 @@ const nodeSelectColumns = nodeColumns + `NULL::jsonb` + nodeFrom + `
    FROM node_config_contributions c JOIN connection_bundles cb ON cb.id=c.bundle_id AND cb.project_id=n.project_id
    WHERE c.node_id=n.id AND c.status='active'
  ) links ON true`
+
+const nodeListOrder = `
+		WHERE n.status <> 'removed' AND ($1 = '' OR n.project_id = $1)
+		ORDER BY
+			CASE
+				WHEN EXISTS(SELECT 1 FROM node_config_contributions c WHERE c.node_id = n.id AND c.status = 'active') AND ` + nodeOnline + ` THEN 0
+				WHEN ` + nodeOnline + ` THEN 1
+				WHEN n.status = 'active' THEN 2
+				WHEN coalesce(rns.status,'') = 'connected' THEN 3
+				ELSE 4
+			END ASC,
+			n.name ASC`
 
 func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	op, ok := a.requireOperator(w, r)
@@ -213,19 +225,9 @@ func (a *APIPlane) handleListNodes(w http.ResponseWriter, r *http.Request) {
 
 	query := nodeSelectColumns
 	if r.URL.Query().Get("view") == "directory" {
-		query = nodeDirectoryQuery
+		query = nodeDirectoryList
 	}
-	rows, err := a.db.QueryContext(r.Context(), query+`
-		WHERE n.status <> 'removed' AND ($1 = '' OR n.project_id = $1)
-		ORDER BY
-			CASE
-				WHEN EXISTS(SELECT 1 FROM node_config_contributions c WHERE c.node_id = n.id AND c.status = 'active') AND coalesce(a.status,'') = 'online' THEN 0
-				WHEN coalesce(a.status,'') = 'online' THEN 1
-				WHEN n.status = 'active' THEN 2
-				WHEN coalesce(rns.status,'') = 'connected' THEN 3
-				ELSE 4
-			END ASC,
-			n.name ASC`, pid)
+	rows, err := a.db.QueryContext(r.Context(), query+nodeListOrder, pid)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "nodes unavailable"})
 		return
@@ -268,7 +270,7 @@ func (a *APIPlane) handleGetNode(w http.ResponseWriter, r *http.Request, nodeID 
 	directory := r.URL.Query().Get("view") == "directory"
 	query := nodeSelectColumns
 	if directory {
-		query = nodeDirectoryQuery
+		query = nodeDirectoryDetail
 	}
 	row := a.db.QueryRowContext(r.Context(), query+`
 		WHERE n.id = $1 AND n.status <> 'removed' AND coalesce(n.project_id,'')=$2`, nodeID, project)
@@ -320,8 +322,8 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 	var certNotAfter, certCheckedAt, rwUpdatedAt, lastHB sql.NullTime
 	var evidence []byte
 	var createdAt, updatedAt time.Time
-	var cpu, mem, disk, l1 float64
-	var up int64
+	var readings nodeReadings
+	var lastSeen sql.NullTime
 	err := s.Scan(
 		&id, &name, &displayName, &ip, &domain, &rwID, &connID, &status,
 		&trafficSt, &source, &mgmtMode, &runtimeMode, &nodeType,
@@ -336,7 +338,7 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		&projID, &createdAt, &updatedAt,
 		&agStatus, &agVer, &osFamily, &osDistro, &osVersion, &kernelVer, &arch, &capsRaw,
 		&healthSt, &rwStatus, &rwUpdatedAt, &rwRawJSON, &activeFlowsRaw, &isDrained, &isSuppressed, &svcsRaw,
-		&cpu, &mem, &disk, &l1, &up, &lastHB, &evidence,
+		&readings.cpu, &readings.memory, &readings.disk, &readings.load, &readings.uptime, &readings.measured, &readings.fresh, &lastHB, &lastSeen, &evidence,
 	)
 	if err != nil {
 		return nil, err
@@ -489,7 +491,8 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 
 	var scoreObj map[string]any
 	if mgmtMode != "agentless" {
-		scoreObj = computeNodeScore(status, agStatus, rwStatus, healthSt, trafficSt, hasFlow, isSuppressed, cpu, mem, disk)
+		scoreObj = computeNodeScore(status, agStatus, rwStatus, healthSt, trafficSt, hasFlow, isSuppressed,
+			readings.scoreValue(readings.cpu), readings.scoreValue(readings.memory), readings.scoreValue(readings.disk))
 	}
 
 	item := map[string]any{
@@ -555,14 +558,10 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 		"health_status":                  healthSt,
 		"remnawave_status":               rwStatus,
 		"services":                       svcs,
-		"cpu_percent":                    cpu,
-		"mem_percent":                    mem,
-		"disk_percent":                   disk,
-		"load_avg_1":                     l1,
-		"uptime_seconds":                 up,
 		"created_at":                     createdAt,
 		"updated_at":                     updatedAt,
 	}
+	readings.publish(item)
 	if len(evidence) > 0 {
 		item["directory"] = json.RawMessage(evidence)
 	}
@@ -580,7 +579,9 @@ func (a *APIPlane) scanNodeSummaryRow(s taskScanner) (map[string]any, error) {
 	}
 	if lastHB.Valid {
 		item["last_heartbeat_at"] = lastHB.Time
-		item["last_seen_at"] = lastHB.Time
+	}
+	if lastSeen.Valid {
+		item["last_seen_at"] = lastSeen.Time
 	}
 	return item, nil
 }
@@ -1302,10 +1303,8 @@ const poolTables = `
  SELECT m.group_id,jsonb_agg(jsonb_build_object('node_id',m.node_id,'enabled',m.enabled,'drained',m.drained,'priority',m.priority,'weight',m.weight,'node_name',coalesce(n.name,''),'ip',coalesce(n.ip,''),'domain',coalesce(n.domain,''),'agent_status',CASE WHEN n.management_mode='agentless' THEN 'agentless' ELSE coalesce(a.status,'offline') END) ORDER BY m.priority,n.name,m.node_id) AS items,
  count(*) FILTER(WHERE m.enabled AND NOT m.drained) AS eligible,count(*) FILTER(WHERE m.enabled AND NOT m.drained AND n.management_mode IS DISTINCT FROM 'agentless' AND a.status='online') AS healthy
  FROM node_group_members m LEFT JOIN nodes n ON n.id=m.node_id LEFT JOIN LATERAL (
-     SELECT CASE WHEN status='online' AND (last_heartbeat_at IS NULL OR
-        last_heartbeat_at NOT BETWEEN now()-interval '120 seconds' AND now()+interval '30 seconds')
-        THEN 'offline' ELSE status END AS status FROM agents
-     WHERE node_id=m.node_id AND role='node' ORDER BY last_heartbeat_at DESC NULLS LAST,created_at DESC,id LIMIT 1
+     SELECT ` + agentStatusSQL + ` AS status FROM agents a
+     WHERE a.node_id=m.node_id AND a.role='node' ORDER BY a.last_heartbeat_at DESC NULLS LAST,a.created_at DESC,a.id LIMIT 1
  ) a ON true GROUP BY m.group_id
  ) m ON m.group_id=g.id
 `

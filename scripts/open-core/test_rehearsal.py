@@ -125,6 +125,26 @@ class RehearsalChecks(unittest.TestCase):
         (self.live / "data").mkdir()
         (self.live / "data/secret.key").write_text("test-only")
 
+    def test_agent_requires_new_observations(self):
+        baseline = "2026-12-01T10:00:00Z"
+        for value in (None, baseline, "2026-12-01T11:00:00+01:00", "2026-12-01T09:59:59Z"):
+            self.assertFalse(lab.newer_observation(baseline, value))
+        self.assertTrue(lab.newer_observation(baseline, "2026-12-01T10:00:00.000001Z"))
+
+    def test_changed_agent_identity_stops_before_starting_candidate(self):
+        home = self.root / "node"
+        home.mkdir()
+        state, policy = home / "state.json", home / "policy.json"
+        for path in (state, policy):
+            path.write_text("test-only")
+            path.chmod(0o600)
+        previous = ("same-id", "before", lab.digest(state), lab.digest(policy))
+        result = {"agent": {"id": "same-id", "enrolled_at": "after"}}
+        with patch.object(lab, "request", return_value=(result, None)), patch.object(lab.subprocess, "Popen") as run:
+            with self.assertRaisesRegex(RuntimeError, "identity changed"):
+                lab.exercise_agent(self.root, {}, {}, previous)
+            run.assert_not_called()
+
     def snapshot(self):
         def dump(tool, *args, **kwargs):
             if tool == "pg_dump":

@@ -446,8 +446,18 @@ func computeNodeScore(status, agStatus, rwStatus, healthSt, trafficSt string, ha
 
 	resPen := 0
 	resTone := "ok"
-	resData := agStatus == "online"
-	resDetail := fmt.Sprintf("CPU %.0f%% · RAM %.0f%%", cpu, mem)
+	resData := agStatus == "online" && (cpu >= 0 || mem >= 0 || disk >= 0)
+	var labels []string
+	if cpu >= 0 {
+		labels = append(labels, fmt.Sprintf("CPU %.0f%%", cpu))
+	}
+	if mem >= 0 {
+		labels = append(labels, fmt.Sprintf("RAM %.0f%%", mem))
+	}
+	if disk >= 0 {
+		labels = append(labels, fmt.Sprintf("Диск %.0f%%", disk))
+	}
+	resDetail := strings.Join(labels, " · ")
 	if !resData {
 		resTone = "muted"
 		resDetail = "нет телеметрии"

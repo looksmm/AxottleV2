@@ -26,8 +26,7 @@ const relayObservation = `
  ) w ON true
  CROSS JOIN LATERAL (
    SELECT CASE
-    WHEN a.id IS NULL OR a.status IS DISTINCT FROM 'online' OR a.last_heartbeat_at IS NULL
-      OR a.last_heartbeat_at NOT BETWEEN now()-interval '2 minutes' AND now()+interval '1 minute' THEN 'offline'
+    WHEN NOT ` + nodeOnline + ` THEN 'offline'
     WHEN r.state<>'verified' THEN 'unknown'
     WHEN w.status IN ('pending','leased','running') THEN 'pending'
     WHEN w.finished_at IS NULL OR w.status NOT IN ('succeeded','failed') THEN 'unknown'

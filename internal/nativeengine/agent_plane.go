@@ -470,6 +470,7 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 				capabilities_json = EXCLUDED.capabilities_json,
 				status = 'online',
 				last_heartbeat_at = now(),
+				last_metrics_at = NULL,
 				last_remote_addr = EXCLUDED.last_remote_addr,
 				enrolled_at = now(),
 				updated_at = now()
@@ -512,6 +513,10 @@ func (p *AgentPlane) handleEnroll(w http.ResponseWriter, r *http.Request) {
 			VALUES ($1, 'ok', 'online', now(), now())
 			ON CONFLICT (node_id) DO UPDATE SET
 				agent_status = 'online',
+				health_status = 'ok',
+				services_json = '{}',
+				cpu_percent = DEFAULT, mem_percent = DEFAULT, disk_percent = DEFAULT,
+				load_avg_1 = DEFAULT, uptime_seconds = DEFAULT,
 				last_heartbeat_at = now(),
 				updated_at = now()`, nodeID.String); err != nil {
 			storageFailure(w)
@@ -633,8 +638,8 @@ func (p *AgentPlane) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		    kernel_version = CASE WHEN $9 <> '' THEN $9 ELSE kernel_version END,
 		    capabilities_json = CASE WHEN $10 <> '' THEN $10::jsonb ELSE capabilities_json END,
 		    updated_at = now()
-		WHERE id = $1`,
-		ident.ID, remoteIP, agentVersion, hostname, arch, osFamily, osDistro, osVersion, kernelVersion, capsJSON,
+		WHERE id = $1 AND auth_token_hash = $11`,
+		ident.ID, remoteIP, agentVersion, hostname, arch, osFamily, osDistro, osVersion, kernelVersion, capsJSON, ident.credentialHash,
 	)
 	if err != nil {
 		log.Printf("native-agent heartbeat update failed agent=%s: %v", ident.ID, err)
@@ -642,8 +647,7 @@ func (p *AgentPlane) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if n, e := res.RowsAffected(); e != nil || n != 1 {
-		storageFailure(w)
+	if !acceptedAgentReport(w, res) {
 		return
 	}
 	if ident.NodeID != "" {
@@ -1263,6 +1267,22 @@ func syncNodeIPInventory(ctx context.Context, tx *sql.Tx, nodeID, raw string, fi
 	return err
 }
 
+// The node lock serializes registration with this write. A previous agent can
+// finish uploading after a new enrollment reused its ID, so compare the same
+// credential that authenticated the report as part of the update.
+func acceptedAgentReport(w http.ResponseWriter, result sql.Result) bool {
+	count, err := result.RowsAffected()
+	if err != nil {
+		storageFailure(w)
+		return false
+	}
+	if count != 1 {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return false
+	}
+	return true
+}
+
 func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	ident, ok := p.authenticate(r)
 	if !ok {
@@ -1323,13 +1343,13 @@ func (p *AgentPlane) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if !lockAgentReport(w, ctx, tx, ident.NodeID, false) {
 		return
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE agents SET last_metrics_at = now(), updated_at = now() WHERE id = $1`, ident.ID)
+	res, err := tx.ExecContext(ctx, `UPDATE agents SET last_metrics_at = now(), updated_at = now()
+		WHERE id = $1 AND auth_token_hash = $2`, ident.ID, ident.credentialHash)
 	if err != nil {
 		storageFailure(w)
 		return
 	}
-	if n, e := res.RowsAffected(); e != nil || n != 1 {
-		storageFailure(w)
+	if !acceptedAgentReport(w, res) {
 		return
 	}
 	_, err = tx.ExecContext(ctx, `
@@ -1426,6 +1446,18 @@ func (p *AgentPlane) handleServices(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	if !lockAgentReport(w, ctx, tx, ident.NodeID, true) {
+		return
+	}
+	// Service reports do not update agents. Recheck once under the same
+	// node lock before writing the service snapshot or its events.
+	var current bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM agents WHERE id=$1 AND node_id=$2 AND auth_token_hash=$3)`,
+		ident.ID, ident.NodeID, ident.credentialHash).Scan(&current); err != nil {
+		storageFailure(w)
+		return
+	}
+	if !current {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
 	summary := map[string]string{}

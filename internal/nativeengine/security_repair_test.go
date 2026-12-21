@@ -171,7 +171,7 @@ func TestSecurityRepairLeaseBoundaryPostgres(t *testing.T) {
 		{"rights removed", "UPDATE admins SET permissions='[]'"},
 		{"diagnostics disabled", `UPDATE agents SET capabilities_json='{"can_recover_security_service":true}'`},
 		{"owner revoked", "UPDATE admins SET is_bootstrap_superuser=false"},
-		{"reenrolled", "UPDATE agents SET enrolled_at=now()"},
+		{"reenrolled", "UPDATE agents SET enrolled_at=now(),last_heartbeat_at=now()"},
 		{"moved", "UPDATE nodes SET project_id='q'"},
 		{"bot", "UPDATE nodes SET node_type='bot_runner'"},
 		{"expired", "UPDATE agent_tasks SET created_at=now()-interval '3 minutes' WHERE kind='security.recover'"},
@@ -310,6 +310,9 @@ func TestSecurityRepairBindingPostgres(t *testing.T) {
 	initial := currentRepair(f, "off").Revision
 	f.exec("UPDATE agents SET enrolled_at=now()")
 	serviceReport(f, "new", "healthy")
+	// A service report cannot revive a previous registration's heartbeat.
+	repairAPI(f, "fail2ban", currentRepair(f, "off").Revision, 409)
+	f.exec("UPDATE agents SET last_heartbeat_at=enrolled_at")
 	repairAPI(f, "fail2ban", initial, 409)
 	repairAPI(f, "fail2ban", currentRepair(f, "off").Revision, 200)
 	serviceReport(f, "failed", "failed")

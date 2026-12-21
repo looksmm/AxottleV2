@@ -379,7 +379,7 @@ func (a *APIPlane) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		       coalesce(w.health,ncs.health_status,n.health_status,'unknown') AS health_st,w.health IS NOT NULL, coalesce(w.warp,''),
 		       EXISTS(SELECT 1 FROM node_suppressions ns WHERE ns.node_id = n.id AND ns.state = 'active' AND (ns.expires_at IS NULL OR ns.expires_at > now())) AS suppressed
 		FROM nodes n
-		LEFT JOIN agents a ON a.node_id = n.id
+		LEFT JOIN agents a ON a.node_id = n.id AND a.role='node' AND n.management_mode IS DISTINCT FROM 'agentless'
 		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
 		`+a.workloadJoin(ctx)+` WHERE n.status <> 'removed' AND (n.status<>'imported' OR a.id IS NOT NULL) AND ($1 = '' OR n.project_id = $1)`+healthNodeFilter, pid, healthFlowFilter(r))
 	if err != nil {
@@ -635,14 +635,13 @@ func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.db.QueryContext(r.Context(), `
 		SELECT n.id, n.name, `+agentStatusSQL+`,
 		       coalesce(w.health,ncs.health_status, n.health_status, 'unknown'),
-		       coalesce(ncs.cpu_percent, 0), coalesce(ncs.mem_percent, 0), coalesce(ncs.disk_percent, 0),
-		       coalesce(ncs.load_avg_1, 0), coalesce(ncs.uptime_seconds, 0),
+		       `+nodeMetricColumns+`,
 		       coalesce(ext.reachability_status, 'unknown'), coalesce(w.services,ext.services_status, 'unknown'),
 		       coalesce(w.warp,ext.warp_status, 'unknown'), coalesce(w.incidents->0->>'title',ext.failure_cause, ''),
-		       coalesce(a.last_heartbeat_at, ncs.last_heartbeat_at)
+		       `+nodeHeartbeat+`
 		FROM nodes n
-		LEFT JOIN agents a ON a.node_id = n.id
-		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
+		LEFT JOIN agents a ON a.node_id = n.id AND a.role='node' AND n.management_mode IS DISTINCT FROM 'agentless'
+		`+nodeLatestMetric+` LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
 		LEFT JOIN health_node_status_ext ext ON ext.node_id = n.id `+a.workloadJoin(r.Context())+`
 		WHERE n.status <> 'removed' AND ($1 = '' OR n.project_id = $1)
 		ORDER BY n.name ASC`, pid)
@@ -654,10 +653,9 @@ func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
 	list := make([]map[string]any, 0)
 	for rows.Next() {
 		var nid, name, agSt, hSt, reach, svcSt, warpSt, cause string
-		var cpu, mem, disk, l1 float64
-		var up int64
+		var readings nodeReadings
 		var lastHB sql.NullTime
-		if err := rows.Scan(&nid, &name, &agSt, &hSt, &cpu, &mem, &disk, &l1, &up, &reach, &svcSt, &warpSt, &cause, &lastHB); err != nil {
+		if err := rows.Scan(&nid, &name, &agSt, &hSt, &readings.cpu, &readings.memory, &readings.disk, &readings.load, &readings.uptime, &readings.measured, &readings.fresh, &reach, &svcSt, &warpSt, &cause, &lastHB); err != nil {
 			rows.Close()
 			storageFailure(w)
 			return
@@ -672,16 +670,12 @@ func (a *APIPlane) handleHealthNodes(w http.ResponseWriter, r *http.Request) {
 			"agent_status":        agSt,
 			"health_status":       hSt,
 			"status":              hSt,
-			"cpu_percent":         cpu,
-			"mem_percent":         mem,
-			"disk_percent":        disk,
-			"load_avg_1":          l1,
-			"uptime_seconds":      up,
 			"reachability_status": reach,
 			"services_status":     svcSt,
 			"warp_status":         warpSt,
 			"failure_cause":       cause,
 		}
+		readings.publish(item)
 		if lastHB.Valid {
 			item["last_heartbeat_at"] = lastHB.Time
 		}
@@ -715,24 +709,22 @@ func (a *APIPlane) handleHealthNodeOne(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 	var name, agSt, hSt, reach, svcSt, warpSt, cause, servicesJSON string
-	var cpu, mem, disk, l1 float64
-	var up int64
+	var readings nodeReadings
 	var lastHB sql.NullTime
 	err := a.db.QueryRowContext(r.Context(), `
 		SELECT n.name, `+agentStatusSQL+`,
 		       coalesce(w.health,ncs.health_status, n.health_status, 'unknown'),
-		       coalesce(ncs.cpu_percent, 0), coalesce(ncs.mem_percent, 0), coalesce(ncs.disk_percent, 0),
-		       coalesce(ncs.load_avg_1, 0), coalesce(ncs.uptime_seconds, 0),
-		       coalesce(ncs.services_json::text, '{}'),
+		       `+nodeMetricColumns+`,
+		       coalesce(CASE WHEN a.id IS NOT NULL THEN ncs.services_json::text END, '{}'),
 		       coalesce(ext.reachability_status, 'unknown'), coalesce(w.services,ext.services_status, 'unknown'),
 		       coalesce(w.warp,ext.warp_status, 'unknown'), coalesce(w.incidents->0->>'title',ext.failure_cause, ''),
-		       coalesce(a.last_heartbeat_at, ncs.last_heartbeat_at)
+		       `+nodeHeartbeat+`
 		FROM nodes n
-		LEFT JOIN agents a ON a.node_id = n.id
-		LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
+		LEFT JOIN agents a ON a.node_id = n.id AND a.role='node' AND n.management_mode IS DISTINCT FROM 'agentless'
+		`+nodeLatestMetric+` LEFT JOIN node_current_status ncs ON ncs.node_id = n.id
 		LEFT JOIN health_node_status_ext ext ON ext.node_id = n.id `+a.workloadJoin(r.Context())+`
 		WHERE n.id = $1`, nodeID,
-	).Scan(&name, &agSt, &hSt, &cpu, &mem, &disk, &l1, &up, &servicesJSON, &reach, &svcSt, &warpSt, &cause, &lastHB)
+	).Scan(&name, &agSt, &hSt, &readings.cpu, &readings.memory, &readings.disk, &readings.load, &readings.uptime, &readings.measured, &readings.fresh, &servicesJSON, &reach, &svcSt, &warpSt, &cause, &lastHB)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "node not found"})
 		return
@@ -750,17 +742,13 @@ func (a *APIPlane) handleHealthNodeOne(w http.ResponseWriter, r *http.Request, n
 		"agent_status":        agSt,
 		"health_status":       hSt,
 		"status":              hSt,
-		"cpu_percent":         cpu,
-		"mem_percent":         mem,
-		"disk_percent":        disk,
-		"load_avg_1":          l1,
-		"uptime_seconds":      up,
 		"services":            svcs,
 		"reachability_status": reach,
 		"services_status":     svcSt,
 		"warp_status":         warpSt,
 		"failure_cause":       cause,
 	}
+	readings.publish(out)
 	if lastHB.Valid {
 		out["last_heartbeat_at"] = lastHB.Time
 	}
@@ -787,10 +775,9 @@ func (a *APIPlane) handleHealthConnectionUnitOne(w http.ResponseWriter, r *http.
  stats.total,stats.online
  FROM connection_bundles cb LEFT JOIN health_unit_status hus ON hus.connection_unit_id=cb.id
  CROSS JOIN LATERAL (
- SELECT count(distinct c.node_id) AS total,count(distinct n.id) FILTER(WHERE a.status='online'
- AND a.last_heartbeat_at>=now()-interval '120 seconds' AND n.status<>'removed') AS online
+ SELECT count(distinct c.node_id) AS total,count(distinct n.id) FILTER(WHERE `+nodeOnline+` AND n.status<>'removed') AS online
  FROM node_config_contributions c JOIN nodes n ON n.id=c.node_id AND n.project_id=cb.project_id
- LEFT JOIN agents a ON a.node_id=n.id
+ LEFT JOIN agents a ON a.node_id=n.id AND a.role='node'
  WHERE c.bundle_id=cb.id AND c.status='active' AND c.version_id=cb.active_version_id
  AND n.management_mode IS DISTINCT FROM 'agentless'
  ) stats

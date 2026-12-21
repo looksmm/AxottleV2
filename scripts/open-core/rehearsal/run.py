@@ -1,6 +1,7 @@
 """Exercise an offline AxottleV2 dev update and rollback in an empty Linux network namespace."""
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 import hashlib
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
@@ -291,6 +292,73 @@ CABINET_HEADERS = {"X-Subscription-Host": "north.test",
                    "X-Subscription-Squad": "00000000-0000-4000-8000-000000000007",
                    "Origin": "https://north.test"}
 OLD_TOKEN = "a" * 64
+
+
+def newer_observation(before, after):
+    return bool(after) and (not before or datetime.fromisoformat(after) > datetime.fromisoformat(before))
+
+
+def exercise_agent(root, db, headers, previous=None):
+    """Run the verified agent on either side of the update, sharing one private identity."""
+    route = "/api/v1/nodes/rehearsal-node"
+    origin = f"http://{HOST}:{PORT}"
+    project = {**headers, "X-Axottle-Project": "rehearsal-ledger", "Origin": origin}
+    binary = root / ("previous" if previous is None else "candidate") / "axottle-agent"
+    home = root / "node"
+    state, policy = home / "state.json", home / "policy.json"
+    paths = ("--state", state, "--policy", policy)
+    if previous is None:
+        home.mkdir(mode=0o700)
+        sql(db, """INSERT INTO nodes(id,project_id,name,ip,node_type,management_mode,country_code)
+                   VALUES('rehearsal-node','rehearsal-ledger','Test node','192.0.2.15',
+                          'node','axottle_managed','NL')""")
+        invite, _ = request(route + "/agent/enrollment-token", {}, project, 201)
+        command(binary, "enroll-native", "--panel", origin, "--node", "rehearsal-node",
+                *paths, "--receipts", home / "receipts", data=invite["enrollment_token"] + "\n")
+    for path in (state, policy):
+        require(path.is_file() and not path.is_symlink() and path.stat().st_mode & 0o077 == 0,
+                "insecure agent file")
+    before, _ = request(route + "/agent", headers=project)
+    agent = before["agent"]
+    identity = (agent["id"], agent["enrolled_at"], digest(state), digest(policy))
+    require(previous is None or previous == identity, "agent identity changed during update")
+    env = {"PATH": os.environ["PATH"], "AXE_URL": origin, "HOME": str(home)}
+    with subprocess.Popen([binary, "run", *paths], cwd=home, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
+        try:
+            deadline = time.monotonic() + 55
+            while True:
+                require(proc.poll() is None, "agent stopped during the live check")
+                result, _ = request(route + "/agent", headers=project)
+                current = result["agent"]
+                fresh = newer_observation(agent.get("last_heartbeat_at"), current.get("last_heartbeat_at"))
+                sample = newer_observation(agent.get("last_metrics_at"), current.get("last_metrics_at"))
+                if fresh and (previous is None or sample):
+                    break
+                require(time.monotonic() < deadline, "agent metrics timeout" if fresh else "agent heartbeat timeout")
+                time.sleep(1)
+            require(current["status"] == "online" and
+                    (current["id"], current["enrolled_at"], digest(state), digest(policy)) == identity,
+                    "agent identity or status mismatch")
+            if previous is not None:
+                card, _ = request(route + "?view=directory", headers=project)
+                directory = card["directory"]
+                metrics = directory["metrics"]
+                require(card["agent_status"] == "online" and directory["has_agent"] and
+                        directory["heartbeat_at"] and metrics and
+                        datetime.fromisoformat(metrics["received_at"]) >= datetime.fromisoformat(current["last_metrics_at"]) and
+                        metrics["memory_bytes"] > 0 and metrics["disk_bytes"] > 0,
+                        "agent readings missing from the node card")
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+    print("Agent enrolled and heartbeat confirmed" if previous is None else
+          "Updated agent reused its registration. Fresh heartbeat and host metrics verified", flush=True)
+    return identity
 
 
 def cabinet_poll(token, status):
@@ -619,6 +687,7 @@ def rehearse(args, root, cluster):
         require(key.stat().st_mode & 0o077 == 0, "key permissions")
         original_key = digest(key)
         sql(db, (HERE / "seed.sql").read_text())
+        registration = exercise_agent(root, db, headers)
         initial = balances(db)
         cutoff = int(sql(db, "SELECT floor(extract(epoch FROM created_at))::bigint "
                              "FROM projects WHERE id='rehearsal-ledger'"))
@@ -638,6 +707,7 @@ def rehearse(args, root, cluster):
     candidate = stage_update(args, root, trusted, baseline)
     with serve(live, db, candidate):
         headers = smoke(live, owner)
+        exercise_agent(root, db, headers, registration)
         check_ledger(headers, initial, overview=True)
         check_name(label)
         upgraded = schema(db)

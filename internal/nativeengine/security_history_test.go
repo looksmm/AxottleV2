@@ -225,7 +225,8 @@ func TestSecurityLastReportPostgres(t *testing.T) {
 	}
 
 	// Re-enrollment keeps the ID. Even a late completion belongs to the old enrollment.
-	f.exec(`UPDATE agents SET enrolled_at=now() WHERE id='a';
+	// The enrollment transaction writes its own heartbeat at the same time.
+	f.exec(`UPDATE agents SET enrolled_at=now(),last_heartbeat_at=now() WHERE id='a';
 		UPDATE agent_tasks SET status='succeeded',finished_at=now(),result_json='` + historyReview + `' WHERE id='next'`)
 	if n := read("missing"); n.Checked != nil || n.LastReport != nil {
 		t.Fatal("current check crossed enrollment boundary")

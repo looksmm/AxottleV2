@@ -20,18 +20,14 @@ func (a *APIPlane) workloadJoin(ctx context.Context) string {
  ) w ON w.node_id=n.id AND w.project_id=n.project_id AND n.status='active' AND n.management_mode='axottle_managed' `
 }
 
-const agentStatusSQL = `CASE WHEN n.management_mode='agentless' THEN 'agentless'
- WHEN a.last_heartbeat_at < now()-interval '2 minutes' THEN 'offline'
- ELSE coalesce(a.status,ncs.agent_status,'offline') END`
-
 // Core already computes live connectivity. Do not duplicate that incident
 // when Watch also confirms it. Mutes and project/Flow filters apply to both.
 func (a *APIPlane) incidentScope(ctx context.Context) string {
 	return ` FROM nodes n
- LEFT JOIN agents a ON a.node_id=n.id ` + a.workloadJoin(ctx) + `
+ LEFT JOIN agents a ON a.node_id=n.id AND a.role='node' ` + a.workloadJoin(ctx) + `
  CROSS JOIN LATERAL (
-    SELECT 'agent_offline' AS key,'Агент не на связи' AS title,a.last_heartbeat_at AS since
-    WHERE a.status IS DISTINCT FROM 'online' OR a.last_heartbeat_at<now()-interval '2 minutes'
+    SELECT 'agent_offline' AS key,'Агент не на связи' AS title,` + nodeHeartbeat + ` AS since
+    WHERE NOT ` + nodeOnline + `
     UNION ALL
     SELECT i.key,i.title,i.since FROM jsonb_to_recordset(w.incidents) AS i(key text,title text,since timestamptz)
     WHERE i.key<>'agent_offline'

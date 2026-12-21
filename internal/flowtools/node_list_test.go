@@ -33,7 +33,8 @@ func TestNodeListEvidence(t *testing.T) {
  ('one','n','u','v','entry','active'),('two','n','z','vz','entry','active');
  INSERT INTO flow_generated_resources(id,bundle_id,version_id,resource_type,resource_id,metadata_json) VALUES
  ('1','u','v','host','1','{"tcp_relay_id":"r"}'),('2','u','v','profile','2','{"tcp_relay_id":"r"}'),
- ('3','z','vz','host','3','{"tcp_relay_id":"r"}');
+ ('3','z','vz','host','3','{"tcp_relay_id":"r"}'),
+ ('4','u','v','host','4','{"tcp_relay_id":"n"}');
  INSERT INTO core_tcp_relays(node_id,target_id,listen_ip,port,target_ip,server_name,max_connections,state,backend,updated_at)
  VALUES('r','n','192.0.2.2',443,'192.0.2.1','n.example.org',512,'verified','nginx',now()-interval '3 minutes');
  INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,status,created_at,finished_at,created_by,result_json)
@@ -93,9 +94,24 @@ func TestNodeListEvidence(t *testing.T) {
 	if n.Directory.Remnanode.State != "inactive" || r.Directory.Relay.Target != "Entry" || r.Directory.Relay.Verified == nil || !*r.Directory.Relay.Verified {
 		t.Fatalf("services %#v %#v", n.Directory, r.Directory)
 	}
+	fixtureSQL(t, db, `INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,status)
+ VALUES ('three','r','u','v','exit','active'),('four','r','u','v','utility','superseded')`)
+	var card row
+	if err := json.Unmarshal([]byte(read("nodes/r?view=directory")), &card); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []row{query()["r"], card} {
+		if len(entry.Flows) != 2 || entry.Flows[0].Role != "exit" || entry.Flows[1].Role != "relay" {
+			t.Fatalf("distinct roles in published flow: %#v", entry.Flows)
+		}
+	}
+	fixtureSQL(t, db, `UPDATE connection_bundles SET work_state='archived' WHERE id='u'`)
+	if current := query(); len(current["n"].Flows) != 0 || len(current["r"].Flows) != 0 {
+		t.Fatal("archived flow in directory")
+	}
 	fixtureSQL(t, db, `UPDATE node_metrics SET extra_json='{"cpu_missing":true,"mem_missing":true}';
  UPDATE core_tcp_relays SET updated_at=clock_timestamp();
- UPDATE connection_bundles SET active_version_id='next' WHERE id='u'`)
+ UPDATE connection_bundles SET work_state='dirty',active_version_id='next' WHERE id='u'`)
 	items = query()
 	if items["n"].Directory.Metrics["cpu"] != nil || items["n"].Directory.Metrics["memory"] != nil || len(items["r"].Flows) != 0 || len(items["n"].Flows) != 0 || items["r"].Directory.Relay.Verified != nil {
 		t.Fatalf("stale revision or missing metric: %#v", items)
@@ -103,8 +119,12 @@ func TestNodeListEvidence(t *testing.T) {
 	fixtureSQL(t, db, `UPDATE connection_bundles SET active_version_id='v' WHERE id='u';
  UPDATE admins SET permissions='["nodes.view"]'`)
 	for _, path := range []string{"nodes", "nodes/n", "nodes?view=directory", "nodes/n?view=directory"} {
-		if s := read(path); strings.Contains(s, "Published") || strings.Contains(s, "Estonia") || strings.Contains(s, `"connection_units":`) || strings.Contains(s, `"flows":`) {
+		s := read(path)
+		if strings.Contains(s, "Published") || strings.Contains(s, "Estonia") || strings.Contains(s, `"connection_units":`) || strings.Contains(s, `"flows":`) {
 			t.Fatal("missing Flow permission", path)
+		}
+		if !strings.Contains(s, `"in_use":true`) {
+			t.Fatal("redacting Flow details changed node usage", path)
 		}
 	}
 }
