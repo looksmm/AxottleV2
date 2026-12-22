@@ -6,7 +6,7 @@ AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect s
 
 This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-> **[AxottleV2 1.16.0](https://github.com/looksmm/AxottleV2/releases/tag/v1.16.0)** ships signed Linux AMD64 and ARM64 archives. [Verify the signature](docs/release-1.16.ru.md) before extraction. Install updates manually. Use the local installer only on a fresh host. Source builds remain on the dev channel.
+> **[AxottleV2 1.16.1](https://github.com/looksmm/AxottleV2/releases/tag/v1.16.1)** ships signed Linux AMD64 and ARM64 archives. [Verify the signature](docs/release-1.16.1.ru.md) before extraction. Install updates manually. Use the local installer only on a fresh host. Source builds remain on the dev channel.
 
 ## Components
 

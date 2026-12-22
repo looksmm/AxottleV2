@@ -199,7 +199,7 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, partner := r.URL.Query().Get("view"), r.URL.Query().Get("partner")
-	if view == "adopt" {
+	if view == "adopt" || view == "verify" {
 		a.adoptSubscription(w, r, op, cfg)
 		return
 	}

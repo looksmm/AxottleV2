@@ -31,11 +31,13 @@ type subscriptionAdoption struct {
 }
 
 type adoptionStatus struct {
-	State    string `json:"state"`
-	Name     string `json:"name"`
-	Node     string `json:"node_id,omitempty"`
-	Online   bool   `json:"online"`
-	Revision string `json:"revision,omitempty"`
+	State          string `json:"state"`
+	Name           string `json:"name"`
+	Node           string `json:"node_id,omitempty"`
+	Online         bool   `json:"online"`
+	Revision       string `json:"revision,omitempty"`
+	VerifyRevision string `json:"verify_revision,omitempty"`
+	recipe, agent  string
 }
 
 func canAdoptServer(c *subpage.Server) bool {
@@ -72,6 +74,26 @@ func adoptionInventory(ctx context.Context, db bindingReader, c *subpage.Server)
 			v.State = "running"
 		case registered && adopted && status == "failed":
 			v.State = "incomplete"
+			if mode == "axottle_managed" && online {
+				// A failed post-check must belong to this exact enrollment.
+				// Neither a failed bootstrap nor a replacement agent may resume here.
+				var enrolled, step string
+				err = db.QueryRowContext(ctx, `
+SELECT a.id,extract(epoch from a.enrolled_at)::text,s.id FROM agent_enrollment_tokens t
+ JOIN agents a ON a.id=t.used_by_agent AND a.node_id=t.node_id
+ JOIN node_install_steps s ON s.recipe_id=t.id AND s.type='subscription.verify' AND s.status='failed'
+ WHERE t.id=$1 AND t.node_id=$2 AND t.project_id=$3 AND t.used_at IS NOT NULL AND t.revoked_at IS NULL
+ AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>t.used_at
+ AND a.last_heartbeat_at>clock_timestamp()-interval '3 minutes' AND a.capabilities_json @> '{"subscription_delivery":true}'
+ AND EXISTS(SELECT FROM node_install_steps h WHERE h.recipe_id=t.id AND h.type='agent.await_heartbeat' AND h.status='success')
+ AND NOT EXISTS(SELECT FROM node_install_steps x WHERE x.recipe_id=t.id AND x.id<>s.id AND x.status<>'success')`, recipe, id, c.Project).Scan(&v.agent, &enrolled, &step)
+				if err == nil {
+					v.recipe = recipe
+					v.VerifyRevision = remnapage.Hash([]any{"verify", c, c.BindingRevision, id, name, recipe, step, v.agent, enrolled})
+				} else if !errors.Is(err, sql.ErrNoRows) {
+					return v, err
+				}
+			}
 		case registered && mode == "axottle_managed" && status != "running":
 			v.State = "linked"
 		case !registered && mode == "managed" && adopted && status == "failed":
@@ -112,6 +134,9 @@ func (a *APIPlane) adoptionView(ctx context.Context, c *subpage.Server, report s
 	if err != nil {
 		return adoptionStatus{State: "unavailable", Name: "SUB-1"}
 	}
+	if v.VerifyRevision != "" && (!a.adoptionAvailable() || !activeDelivery(report, c)) {
+		v.VerifyRevision = ""
+	}
 	if v.Revision != "" {
 		if !a.adoptionAvailable() || !activeDelivery(report, c) {
 			v.State, v.Revision = "unavailable", ""
@@ -130,6 +155,10 @@ func (a *APIPlane) adoptSubscription(w http.ResponseWriter, r *http.Request, op 
 	}
 	if !a.adoptionAvailable() || !canAdoptServer(c) {
 		fail(409, "Подключение действующей выдачи недоступно.")
+		return
+	}
+	if r.URL.Query().Get("view") == "verify" {
+		a.verifyAdoption(w, r, op, c)
 		return
 	}
 	var in struct {
@@ -194,17 +223,23 @@ func (a *APIPlane) adoptSubscription(w http.ResponseWriter, r *http.Request, op 
 func (j *setupJob) confirmAdoption(ctx context.Context) error {
 	c := j.q.adopt.server
 	check := j.api.install.adoptionCheck
-	var r subpage.Report
-	var err error
-	if check != nil {
-		r, err = check(ctx, c)
-	} else {
-		r, err = c.Run(ctx, "check", "", "")
+	if check == nil {
+		check = func(ctx context.Context, c subpage.Server) (subpage.Report, error) {
+			return c.Run(ctx, "check", "", "")
+		}
 	}
-	if err != nil || !activeDelivery(r, &c) {
-		return errors.New("Не подтверждена рабочая выдача, синхронизация или возможность возврата. Обновите состояние сервера.")
+	// Both controllers use a non-blocking lock. An overlapping status
+	// refresh can briefly report "busy". Only repeat read-only checks.
+	for attempt := 0; attempt < 3; attempt++ {
+		r, err := check(ctx, c)
+		if err == nil && activeDelivery(r, &c) {
+			return nil
+		}
+		if j.agent == "" || (r.Current != "" && r.Current != c.Target) || attempt == 2 || !waitInstall(ctx, time.Duration(2+attempt)*time.Second) {
+			break
+		}
 	}
-	return nil
+	return errors.New("Не подтверждена рабочая выдача, синхронизация или возможность возврата. Обновите состояние сервера.")
 }
 
 func (j *setupJob) lockAdoption(ctx context.Context, tx *sql.Tx) error {
@@ -223,6 +258,12 @@ func (j *setupJob) lockAdoption(ctx context.Context, tx *sql.Tx) error {
 	v, err := adoptionInventory(ctx, tx, c)
 	if err != nil {
 		return err
+	}
+	if j.agent != "" {
+		if v.VerifyRevision == "" || v.VerifyRevision != old.revision || v.Node != j.node || v.recipe != j.recipe || v.agent != j.agent {
+			return errSetupConflict
+		}
+		return nil
 	}
 	if v.Revision == "" || v.Revision != old.revision {
 		return errSetupConflict
@@ -265,4 +306,102 @@ func adoptionError(code int) error {
 		msg = "Проверка работающей выдачи не завершена. Проверьте состояние сервера."
 	}
 	return &installSSHError{"subscription.check." + strconv.Itoa(code), msg}
+}
+
+// verifyAdoption only rechecks a registered SUB. No enrollment, installer,
+// user-supplied SSH access, or DNS operation is involved.
+func (a *APIPlane) verifyAdoption(w http.ResponseWriter, r *http.Request, op *Operator, c *subpage.Server) {
+	var in struct {
+		Revision string `json:"revision"`
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	d.DisallowUnknownFields()
+	if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || len(in.Revision) != 64 {
+		loginFailure(400, "Обновите состояние сервера.").write(w)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 125*time.Second)
+	defer cancel()
+	conflict := func() {
+		loginFailure(409, "Нода или её привязка изменились. Обновите состояние.").write(w)
+	}
+	c, err := effectiveServer(ctx, a.db, c)
+	if err != nil || !canAdoptServer(c) {
+		conflict()
+		return
+	}
+	v, err := adoptionInventory(ctx, a.db, c)
+	if err != nil {
+		storageFailure(w)
+		return
+	}
+	if v.VerifyRevision != in.Revision || v.agent == "" || v.recipe == "" {
+		conflict()
+		return
+	}
+	token, _ := extractOperatorToken(r)
+	digest := sha256.Sum256([]byte(token))
+	j := &setupJob{op: op, api: a, recipe: v.recipe, node: v.Node, agent: v.agent, project: c.Project, ownerSessionHash: hex.EncodeToString(digest[:]),
+		q: setupRequest{Conn: c.Connection, Domain: c.Domain, Mode: "subscription", setupSSH: setupSSH{IP: c.Target}, adopt: &subscriptionAdoption{server: *c, revision: v.VerifyRevision}}}
+	started := time.Now()
+	if err = j.confirmAdoption(ctx); err != nil {
+		a.recordAudit(ctx, op, "node.install.verify", "node", v.Node, v.Name, "Повторная проверка выдачи", false)
+		loginFailure(502, err.Error()).write(w)
+		return
+	}
+	if err = j.finishAdoption(ctx, started); err != nil {
+		switch {
+		case errors.Is(err, errSubscriptionAccess):
+			loginFailure(403, err.Error()).write(w)
+		case errors.Is(err, errSetupConflict):
+			conflict()
+		default:
+			storageFailure(w)
+		}
+		return
+	}
+	a.recordAudit(ctx, op, "node.install.verify", "node", v.Node, v.Name, "Повторная проверка выдачи", true)
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (j *setupJob) finishAdoption(ctx context.Context, started time.Time) error {
+	tx, err := j.api.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = j.lockSubscriptionAccess(ctx, tx); err != nil {
+		return err
+	}
+	if err = j.lockAdoption(ctx, tx); err != nil {
+		return err
+	}
+	target, err := lockRoleTarget(ctx, tx, &subpage.Server{Project: j.project, Connection: j.q.Conn, Target: j.q.IP, TargetNodeID: j.node, TargetAgentID: j.agent})
+	if err != nil {
+		return err
+	}
+	if target.State != "ready" {
+		return errSetupConflict
+	}
+	// Keep the first observation in the same journal, including why it failed.
+	result, err := tx.ExecContext(ctx, `UPDATE node_install_steps SET
+ result=result||jsonb_build_object('previous_check',jsonb_build_object('started_at',started_at,'finished_at',finished_at,'error',error)),
+ started_at=$2,finished_at=clock_timestamp(),status='success',error=NULL
+ WHERE recipe_id=$1 AND type='subscription.verify' AND status='failed'`, j.recipe, started)
+	if err != nil {
+		return err
+	}
+	if !oneSetupRow(result) {
+		return errSetupConflict
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE node_install_recipes SET status='success',updated_at=clock_timestamp(),finished_at=clock_timestamp(),error=NULL
+ WHERE id=$1 AND node_id=$2 AND mode='native_ssh' AND status='failed' AND params @> '{"adopt_subscription":true}'
+ AND NOT EXISTS (SELECT FROM node_install_steps WHERE recipe_id=$1 AND status<>'success')`, j.recipe, j.node)
+	if err != nil {
+		return err
+	}
+	if !oneSetupRow(result) {
+		return errSetupConflict
+	}
+	return tx.Commit()
 }

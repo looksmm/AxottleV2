@@ -51,7 +51,9 @@ func TestDeliveryAdoptionPostgres(t *testing.T) {
 	}
 	report := subpage.Report{Domain: cfg.Domain, Origin: cfg.Origin, Target: cfg.Target, Current: cfg.Target, Prefix: cfg.Prefix, Healthy: true, Ready: true, OriginReady: true, Installed: true, HTTPS: true, Synced: true, CheckedUntil: time.Now().Unix() + 90}
 	s.adoptionCheck = func(ctx context.Context, c subpage.Server) (subpage.Report, error) {
-		checks.Add(1)
+		if checks.Add(1) == 3 {
+			return subpage.Report{}, subpage.ErrRemote
+		}
 		return report, nil
 	}
 	view := func() adoptionStatus { return api.adoptionView(t.Context(), cfgp, report) }
@@ -154,12 +156,57 @@ func TestDeliveryAdoptionPostgres(t *testing.T) {
 	}
 	call("/agent/v1/heartbeat", map[string]any{"version": "test", "capabilities": map[string]bool{"subscription_delivery": true}}, 200)
 	linked := wait("linked")
-	if !linked.Online || linked.Node != id || linked.Revision != "" || checks.Load() != 3 {
+	if !linked.Online || linked.Node != id || linked.Revision != "" || checks.Load() != 4 {
 		t.Fatal(linked, checks.Load())
 	}
 	call(url, q, 409)
 	exec("UPDATE node_install_recipes SET status='failed' WHERE status='success'")
-	if st := view(); st.State != "incomplete" || st.Revision != "" {
+	if st := view(); st.State != "incomplete" || st.Revision != "" || st.VerifyRevision != "" {
 		t.Fatal(st)
+	}
+
+	exec("UPDATE node_install_steps SET status='failed',error='busy' WHERE type='subscription.verify' AND status='success'")
+	retry := view()
+	if retry.State != "incomplete" || len(retry.VerifyRevision) != 64 || retry.Revision != "" {
+		t.Fatal(retry)
+	}
+	const verify = "/api/v1/subscription-page/server?connection_id=rw&view=verify"
+	b := map[string]string{"revision": retry.VerifyRevision}
+	before := calls.Load()
+	call(verify, q, 400)
+	call(verify, map[string]string{"revision": ready.Revision}, 409)
+	call(url, b, 400)
+	exec("UPDATE admins SET is_bootstrap_superuser=false")
+	call(verify, b, 403)
+	exec("UPDATE admins SET is_bootstrap_superuser=true")
+	exec("UPDATE agents SET capabilities_json='{}'")
+	call(verify, b, 409)
+	exec(`UPDATE agents SET capabilities_json='{"subscription_delivery":true}'`)
+	s.adoptionCheck = func(ctx context.Context, c subpage.Server) (subpage.Report, error) {
+		moved := report
+		moved.Current = c.Origin
+		return moved, nil
+	}
+	call(verify, b, 502)
+	if view().VerifyRevision != retry.VerifyRevision {
+		t.Fatal("failed verification lost journal")
+	}
+	s.adoptionCheck = func(ctx context.Context, c subpage.Server) (subpage.Report, error) {
+		exec("UPDATE admins SET is_bootstrap_superuser=false")
+		return report, nil
+	}
+	call(verify, b, 403)
+	exec("UPDATE admins SET is_bootstrap_superuser=true")
+	s.adoptionCheck = func(ctx context.Context, c subpage.Server) (subpage.Report, error) { return report, nil }
+	if res := call(verify, b, 200); res["ok"] != true {
+		t.Fatal(res)
+	}
+	call(verify, b, 409)
+	if st := view(); st.State != "linked" || st.VerifyRevision != "" || st.Node != id || before != calls.Load() || len(script) != 0 {
+		t.Fatal("verification repeated login or changed node", st)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM node_install_steps WHERE type='subscription.verify' AND status='success' AND result#>>'{previous_check,error}'='busy'`).Scan(&n); err != nil || n != 1 {
+		t.Fatal("original error missing", n, err)
 	}
 }

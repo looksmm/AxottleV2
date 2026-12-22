@@ -558,7 +558,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
       ssh_password:'', ssh_private_key:'key-fixture',
     });
     adoptions++;
-    adoption = {state:'linked', name:'SUB-1', node_id:'node-1', online:true};
+    adoption = {state:'incomplete', name:'SUB-1', node_id:'node-1', online:true, verify_revision:'b'.repeat(64)};
     return route.fulfill({status:202, json:{id:'node-1',recipe_id:'recipe-1',status:'running'}});
   };
   await page.route(adoptURL, adoptRequest);
@@ -580,7 +580,24 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await capture('subscription-adopt-key-320');
   await locate('[data-adopt-key]').fill('key-fixture');
   await click('[data-adopt-submit]');
+  await show('[data-adoption=incomplete] [data-adopt-verify]');
+  assert.equal(await locate('[data-adopt-dialog],[data-adopt-open]').count(),0);
+  await layout('subscription-adopt-recheck');
+  const verifyURL = base + server + '?view=verify&connection_id=rw';
+  let verified = 0;
+  await page.route(verifyURL, route => {
+    const req = route.request();
+    assert.equal(req.method(),'POST');
+    assert.equal(req.headers()['x-axottle-project'],'p');
+    assert.deepEqual(req.postDataJSON(), {revision:'b'.repeat(64)});
+    verified++;
+    adoption = {state:'linked', name:'SUB-1', node_id:'node-1', online:true};
+    return route.fulfill({json:{ok:true}});
+  });
+  await click('[data-adopt-verify]');
   await show('[data-adoption=linked] a[data-adopt-link]');
+  await page.unroute(verifyURL);
+  assert.equal(verified,1);
   assert.equal(await locate('[data-adopt-dialog],[data-adopt-open]').count(),0);
   assert.match(await locate('[data-adoption=linked]').textContent(), /Агент на связи.*по SSH/s);
   assert.equal(adoptions,1);

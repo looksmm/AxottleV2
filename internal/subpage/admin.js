@@ -1921,10 +1921,45 @@ class Editor extends HTMLElement {
         !['ready', 'running', 'linked', 'incomplete', 'failed', 'conflict', 'unavailable'].includes(a.state)) return null;
     return a;
   }
-  canAdopt(a) {
-    return !!a && ['ready', 'failed'].includes(a.state) && string(a.revision) && !!a.revision.trim() &&
-      !this.waitForInstall && !this.waitForAdoption && !this.checking && !this.busy &&
+  adoptionIdle() {
+    return !this.waitForInstall && !this.waitForAdoption && !this.checking && !this.busy &&
       !this.confirming && !this.inspecting && !this.binding;
+  }
+  canAdopt(a) {
+    return !!a && ['ready', 'failed'].includes(a.state) && string(a.revision) && !!a.revision.trim() && this.adoptionIdle();
+  }
+  canVerifyAdoption(a) {
+    return a?.state === 'incomplete' && a.online === true && string(a.verify_revision) &&
+      /^[a-f0-9]{64}$/i.test(a.verify_revision) && this.adoptionIdle() && !this.adoptEditor;
+  }
+  async verifyAdoption(a) {
+    const { cid, project, server } = this;
+    const { signal } = this.cancel;
+    const current = () => this.active(signal) && this.cid === cid && this.pane === 'server' &&
+      this.server === server && this.adoption() === a;
+    if (!current() || !this.canVerifyAdoption(a)) return;
+    this.lock('server');
+    try {
+      const params = new URLSearchParams({ view: 'verify', connection_id: cid });
+      const result = await get('/api/v1/subscription-page/server?' + params, {
+        method: 'POST', signal, redirect: 'error',
+        headers: { 'X-Axottle-Project': project, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: a.verify_revision }),
+      }, 140000, [200]);
+      if (result?.ok !== true) throw Error();
+    } catch (e) {
+      if (!current()) return;
+      if (rejected(e)) return this.denied();
+      if (e.status !== 409) {
+        this.server = null;
+        this.serverError = 'verify';
+        this.delivery();
+        return;
+      }
+    } finally {
+      if (this.active(signal)) this.lock('');
+    }
+    if (current()) await this.serverStatus();
   }
   adoptionPanel() {
     const a = this.adoption();
@@ -1948,7 +1983,10 @@ class Editor extends HTMLElement {
           'Install the agent to monitor this server in Nodes.'),
       running: t('Статус обновится автоматически. Установку можно оставить в фоне.',
           'Status updates automatically. Installation can continue in the background.'),
-      incomplete: t('Агент уже зарегистрирован. Откройте карточку ноды и проверьте журнал установки.',
+      incomplete: this.canVerifyAdoption(a)
+        ? t('Агент уже зарегистрирован. Повторите проверку без переустановки и ввода данных SSH.',
+          'The agent is already registered. Retry the check without reinstalling or entering SSH credentials.')
+        : t('Агент уже зарегистрирован. Откройте карточку ноды и проверьте журнал установки.',
           'The agent is already registered. Open the node to review the installation log.'),
       conflict: t('Проверьте, какая нода уже использует этот адрес или домен.',
           'Check which node already uses this address or domain.'),
@@ -1963,6 +2001,7 @@ class Editor extends HTMLElement {
         <span class="pill ${warning ? 'warn' : linked ? 'ok' : ''}" data-adopt-status role="status">${labels[a.state]}</span>
       </div>
       ${card ? `<a class="button" data-adopt-link href="/new/nodes/${encodeURIComponent(a.node_id)}" target="_blank" rel="noopener noreferrer">${t('Карточка ноды', 'Open node')}</a>` : ''}
+      ${this.canVerifyAdoption(a) ? `<button type="button" data-adopt-verify data-variant="primary">${t('Повторить проверку', 'Retry check')}</button>` : ''}
       ${this.canAdopt(a) ? `<button type="button" data-adopt-open data-variant="primary">${t('Подключить ноду', 'Connect node')}</button>` : ''}</div>
       <div class="binding-title">
         ${note ? `<p>${esc(note)}</p>` : ''}
@@ -2290,6 +2329,8 @@ class Editor extends HTMLElement {
     const { t, server: s } = this;
     const adopt = slot.querySelector('[data-adopt-open]');
     if (adopt) adopt.onclick = () => this.openAdopt();
+    const verify = slot.querySelector('[data-adopt-verify]');
+    if (verify) verify.onclick = () => this.verifyAdoption(s.adoption);
     const partners = s.partners || [];
     if (!partners.some((p) => p.id === this.partner)) this.partner = partners[0]?.id || '';
     const button = (kind) =>
@@ -2454,6 +2495,8 @@ class Editor extends HTMLElement {
     } else if (this.serverError) {
       const reason = this.waitForInstall || this.waitForAdoption ? 'waiting' : this.serverError;
       const problem = {
+        verify: t('Итоговая проверка не подтверждена. Проверьте журнал ноды и обновите состояние выдачи.',
+          'Final check not confirmed. Review the node log and refresh delivery status.'),
         waiting: t('Статус установки временно недоступен. Повторим проверку без повторного запуска.',
           'Installation status unavailable. We will check again without restarting the task.'),
         sub_90: t('Проверьте параметры выдачи и наличие Python 3.', 'Check delivery settings and Python 3 availability.'),

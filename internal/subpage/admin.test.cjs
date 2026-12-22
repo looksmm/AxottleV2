@@ -2070,3 +2070,74 @@ test('unconfirmed and rejected installations never retry automatically or echo s
     if (expected !== 'denied') assert.doesNotMatch(slot.innerHTML, /sample|data-adopt-open/);
   }
 });
+
+function verificationView(fields = {}) {
+  const view = adoptionView();
+  view.editor.server = adoptionReport('incomplete', {
+    revision:undefined, verify_revision:'b'.repeat(64), online:true, node_id:'node-1', ...fields,
+  });
+  const button = {};
+  view.slot.querySelector = s => s === '[data-adopt-verify]' && view.slot.innerHTML.includes('data-adopt-verify') ? button : null;
+  view.editor.delivery();
+  return { ...view, button };
+}
+
+test('rechecking a registered agent posts the verify revision once, then reloads the SSH site', async () => {
+  const { editor, state, calls, slot, button } = verificationView();
+  editor.lang = 'ru';
+  editor.delivery();
+  assert.match(slot.innerHTML, /Повторить проверку/);
+  assert.doesNotMatch(slot.innerHTML, /data-adopt-open|data-adopt-password/);
+  let release;
+  state.next = () => new Promise(resolve => { release = resolve; });
+  const pending = button.onclick();
+  await button.onclick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].url, '/api/v1/subscription-page/server?view=verify&connection_id=c');
+  assert.deepEqual(calls[0].body, { revision:'b'.repeat(64) });
+  assert.equal(calls[0].headers['X-Axottle-Project'], 'p');
+  assert.equal(editor.busy, 'server');
+  state.next = () => reply(adoptionReport('linked', { online:true, node_id:'node-1' }));
+  release(reply({ ok:true }));
+  await pending;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].method, 'GET');
+  assert.equal(calls[1].url, '/api/v1/subscription-page/server?connection_id=c');
+  assert.equal(editor.busy, '');
+  assert.equal(editor.settings.brand, 'Draft');
+  assert.match(slot.innerHTML, /Агент на связи/);
+  assert.doesNotMatch(slot.innerHTML, /data-adopt-verify/);
+});
+
+test('verification requires a current online incomplete node and an exact server revision', async () => {
+  for (const fields of [{ online:false }, { online:undefined }, { verify_revision:undefined },
+    { verify_revision:'0'.repeat(63) }, { verify_revision:'q'.repeat(64) }, { state:'linked' }]) {
+    const { editor, calls, slot } = verificationView(fields);
+    assert.doesNotMatch(slot.innerHTML, /data-adopt-verify/);
+    await editor.verifyAdoption(editor.server.adoption);
+    assert.equal(calls.length, 0);
+  }
+  const { editor, state, button, calls } = verificationView();
+  state.next = () => reply({ok:true});
+  const pending = button.onclick();
+  editor.clear('loading');
+  await pending;
+  await button.onclick();
+  assert.equal(calls.length, 1);
+  assert.equal(editor.server, null);
+});
+
+test('verification refreshes conflicts without retry and requires a confirmed 200 result', async () => {
+  for (const [result, refresh] of [[reply({},409), true], [reply({},503), false],
+    [reply({ok:false}), false], [accepted({ok:true}), false]]) {
+    const { button, calls, slot, state, editor } = verificationView();
+    state.next = call => call.method === 'POST' ? result : reply(adoptionReport('linked'));
+    await button.onclick();
+    assert.equal(calls.length, refresh ? 2 : 1);
+    if (refresh) assert.equal(calls[1].method, 'GET');
+    else assert.match(slot.innerHTML, /Final check not confirmed/);
+    assert.equal(editor.busy, '');
+    assert.doesNotMatch(slot.innerHTML, /data-adopt-verify/);
+  }
+});
