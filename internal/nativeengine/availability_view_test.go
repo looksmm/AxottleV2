@@ -250,3 +250,43 @@ func TestAvailabilityViewPostgres(t *testing.T) {
 	f.exec(`UPDATE admins SET permissions='["nodes.view"]'`)
 	get("p", "n", 403)
 }
+
+func TestAvailabilityListCounts(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	p := healthpolicy.Default()
+	p.Front, p.Peers = true, true
+	good := availability.Reading{Sample: availability.Sample{Code: "ok", HTTP: 403}, At: now.Unix(), OK: 1, Total: 1}
+	old, passing, inconsistent := good, good, good
+	passing.At -= availability.SourceTTL("peer", p)
+	passing.Passed, passing.Alarm = 1, true
+	old.At = passing.At - 1
+	inconsistent.HTTP = 503
+	n := availability.Node{ID: "target", Updated: now, Target: availability.Target{IP: "1.1.1.1", Host: "test.example"},
+		State: availability.State{Sources: map[string]availability.Reading{
+			"core": good, "peer": passing, "stale": old, "retired": good, "missing": {}, "inconsistent": inconsistent,
+			"bad":  {Sample: availability.Sample{Code: "tcp"}, At: now.Unix(), Total: 1, Alarm: true},
+			"xray": {Sample: availability.Sample{Code: "tunnel"}, At: now.Unix(), Total: 24, OK: 23, Alarm: true},
+		}}}
+	peers := map[string]string{"peer": "A", "stale": "B", "missing": "C", "bad": "D", "inconsistent": "E"}
+	get := func(at time.Time) map[string]any { return availabilityView(n, p, at, peers, false, false) }
+	item := get(now)
+	want := pathCounts{Core: pathCount{1, 1}, Peers: pathCount{1, 2}, Xray: pathCount{23, 24}, Expires: now.Add(time.Second)}
+	if item["path_counts"] != want || item["sources"] != nil || !slices.Equal(item["recovering_sources"].([]string), []string{"peer"}) {
+		t.Fatal(item)
+	}
+	next := get(now.Add(time.Second))
+	if c := next["path_counts"].(pathCounts); c.Peers != (pathCount{0, 1}) || !c.Expires.Equal(now.Add(3*time.Minute)) || !slices.Equal(next["incident_sources"].([]string), []string{"bad", "xray"}) {
+		t.Fatal(next)
+	}
+	p.Front, p.Peers = false, false
+	if c := get(now)["path_counts"].(pathCounts); c.Core.Total+c.Peers.Total != 0 || c.Xray.Total != 24 {
+		t.Fatal(c)
+	}
+	if get(now.Add(181 * time.Second))["path_counts"] != nil || availabilityView(n, p, now, peers, false, true)["path_counts"] != nil {
+		t.Fatal("unexpected list counts")
+	}
+	n.Paused = true
+	if get(now)["path_counts"] != nil {
+		t.Fatal("paused target")
+	}
+}

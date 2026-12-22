@@ -297,40 +297,57 @@ func (a remote) pageLookup(ctx context.Context, path string, auth bool, dst any)
 }
 
 func RunGate(ctx context.Context) error {
+	g, err := LoadGateway(os.Getenv("AXOTTLE_FRANCHISE_GATE"))
+	if err != nil {
+		return err
+	}
+	g.edge = startEdge(ctx, g.store)
+	return serveGate(ctx, g.listen, g)
+}
+
+// Gateway serves the configured subscription routes. Only RunGate starts
+// the background registry refresh and opens the HTTP listener.
+type Gateway struct {
+	gate
+	listen string
+}
+
+// LoadGateway validates the local inventory and builds the HTTP handler.
+func LoadGateway(path string) (*Gateway, error) {
 	var cfg struct {
 		Listen, Backend, Page, TokenFile, Registry, Prefix, StoreOrigin string
 		SubscriptionPageToken, Container                                bool
 		Domains                                                         map[string]string
 	}
 	invalid := errors.New("проверьте конфигурацию AXOTTLE_FRANCHISE_GATE")
-	raw, e := os.ReadFile(os.Getenv("AXOTTLE_FRANCHISE_GATE"))
+	raw, e := os.ReadFile(path)
 	if e != nil || json.Unmarshal(raw, &cfg) != nil || (len(cfg.Domains) == 0 && cfg.Registry == "") {
-		return invalid
+		return nil, invalid
 	}
 	cfg.StoreOrigin = strings.TrimSuffix(cfg.StoreOrigin, "/")
 	if cfg.StoreOrigin != "" {
 		u, err := url.Parse(cfg.StoreOrigin)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return invalid
+			return nil, invalid
 		}
 	}
 	for d, id := range cfg.Domains {
 		if !domainRE.MatchString(d) || !uuidRE.MatchString(id) {
-			return invalid
+			return nil, invalid
 		}
 	}
 	if cfg.Registry != "" {
 		if _, e = readRoutes(cfg.Registry); e != nil {
-			return invalid
+			return nil, invalid
 		}
 	}
 	cfg.Prefix = strings.Trim(cfg.Prefix, "/")
 	if cfg.Prefix != "" && !regexp.MustCompile(`^[a-zA-Z0-9._~-]+(/[a-zA-Z0-9._~-]+)*$`).MatchString(cfg.Prefix) {
-		return invalid
+		return nil, invalid
 	}
 	host, _, e := net.SplitHostPort(cfg.Listen)
 	if e != nil || (!cfg.Container && !net.ParseIP(host).IsLoopback()) {
-		return invalid
+		return nil, invalid
 	}
 	parse := func(src string) *url.URL {
 		u, e := url.Parse(src)
@@ -341,11 +358,11 @@ func RunGate(ctx context.Context) error {
 	}
 	page := parse(cfg.Page)
 	if page == nil || parse(cfg.Backend) == nil {
-		return invalid
+		return nil, invalid
 	}
 	key, e := readSecret(cfg.TokenFile)
 	if e != nil {
-		return invalid
+		return nil, invalid
 	}
 	proxy := &httputil.ReverseProxy{ModifyResponse: pageResponse, Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(page)
@@ -365,7 +382,14 @@ func RunGate(ctx context.Context) error {
 		http.Error(w, "Subscription service unavailable", 502)
 	}}
 	api := remote{strings.TrimSuffix(strings.TrimRight(cfg.Backend, "/"), "/api") + "/api", key}
-	return serveGate(ctx, cfg.Listen, gate{edge: startEdge(ctx, cfg.StoreOrigin), store: cfg.StoreOrigin, themes: &themeCache{}, api: api, domains: cfg.Domains, page: proxy, registry: cfg.Registry, prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken})
+	return &Gateway{
+		listen: cfg.Listen,
+		gate: gate{
+			store: cfg.StoreOrigin, themes: &themeCache{}, api: api,
+			domains: cfg.Domains, page: proxy, registry: cfg.Registry,
+			prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken,
+		},
+	}, nil
 }
 func serveGate(ctx context.Context, listen string, h http.Handler) error {
 	srv := http.Server{Addr: listen, Handler: h, ReadTimeout: 20 * time.Second, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 60 * time.Second}

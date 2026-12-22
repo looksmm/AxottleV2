@@ -19,8 +19,11 @@ function sample(mode = 'list') {
   if (mode === 'list') {
     const normal = { ...failed, signal: { status: 'ok' }, incident_sources: [] };
     report.nodes = [
-      failed,
+      { ...failed, incident_sources: ['xray', 'de'], recovering_sources: [],
+        path_counts: { expires_at: new Date(Date.now() + 175000).toISOString(),
+          peers: { ok: 12, total: 13 }, core: { ok: 1, total: 1 }, xray: { ok: 23, total: 24 } } },
       { ...normal, id: 'de', name: 'Frankfurt', host: 'fra.example.org' },
+      { ...failed, id: 'br', name: 'Brussels', host: 'br.example.org', incident_sources: ['de'] },
       { ...normal, id: 'fi', name: 'Helsinki', host: 'hel.example.org', relay: { port: 4443 }, stale: true, live: false,
         updated_at: new Date(Date.now() - 600000).toISOString(), signal: { status: 'unknown' } },
       { ...normal, id: 'nl', name: 'Rotterdam', host: 'rtm.example.org', paused: true, signal: { status: 'unknown' } },
@@ -88,7 +91,7 @@ function availabilityScenarios(page, fixtures) {
         if (el.clientWidth && el.scrollWidth > el.clientWidth + 2)
           issues.push(el.className + ' overflows by ' + (el.scrollWidth - el.clientWidth));
       }
-      const buttons = [...document.querySelectorAll('.hp-actions button, .av-stats button, .av-group button')]
+      const buttons = [...document.querySelectorAll('.hp-actions button, .av-stats button, .av-group button, .av-origin-list button')]
         .filter(el => el.offsetWidth && el.offsetHeight);
       for (let i = 0; i < buttons.length; i++) {
         const a = buttons[i].getBoundingClientRect();
@@ -105,15 +108,20 @@ function availabilityScenarios(page, fixtures) {
 
   async function list(checkWidths) {
     await page.locator('.av-node[data-node-id="wl"][data-state="incident"]').waitFor();
-    assert.equal(await page.locator('.av-node').count(), 4);
+    assert.equal(await page.locator('.av-node').count(), 5);
     await themes('availability-monitor', '.av-overview', checkWidths);
+    const origin = page.locator('.av-origin-list button[data-origin="de"]');
+    await origin.click();
+    assert.deepEqual(await page.locator('.av-node').evaluateAll(nodes => nodes.map(n => n.dataset.nodeId)), ['wl', 'br']);
+    assert.match(await page.locator('.av-outcomes').innerText(), /12 \/ 13/);
+    await origin.click();
     await page.locator('.av-stats button[data-state="incident"]').click();
-    assert.equal(await page.locator('.av-node').count(), 1);
+    assert.equal(await page.locator('.av-node').count(), 2);
     const node = page.locator('.av-node[data-node-id="wl"]');
     const link = name => node.getByRole('link', { name, exact: true }).getAttribute('href');
     assert.equal(await link('Проверки и история · Amsterdam'), '/new/nodes/wl?tab=monitoring');
     assert.equal(await link('Паузы Telegram · Amsterdam'), '/new/nodes/wl?tab=monitoring#telegram-pauses');
-    await page.locator('.av-search input').fill('Frankfurt');
+    await page.locator('.av-search input').fill('Helsinki');
     await page.getByText('Нет совпадений.', { exact: false }).waitFor();
     await page.locator('.av-root').getByRole('button', { name: 'Сбросить' }).click();
     await page.locator('.av-node[data-node-id="de"]').waitFor();

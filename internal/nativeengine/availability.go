@@ -68,6 +68,42 @@ func availabilityPeerIDs(n availability.Node, list []availability.Node, p health
 	return ids
 }
 
+type pathCount struct {
+	OK    int `json:"ok"`
+	Total int `json:"total"`
+}
+
+// The list needs the outcome of the other checks to put an alarm in
+// context. Keep it bounded per target, with no history, IPs or probe details.
+type pathCounts struct {
+	Core    pathCount `json:"core"`
+	Peers   pathCount `json:"peers"`
+	Xray    pathCount `json:"xray"`
+	Expires time.Time `json:"expires_at"`
+}
+
+func (c *pathCounts) add(key string, r availability.Reading, until time.Time) {
+	if r.Stale || r.Total <= 0 || r.Code == "" || r.Code == "unknown" || r.Code == "unsupported" ||
+		r.OK == r.Total && (r.Code != "ok" || r.HTTP >= 500) {
+		return
+	}
+	switch key {
+	case "core":
+		c.Core = pathCount{r.OK, r.Total}
+	case "xray":
+		c.Xray = pathCount{r.OK, r.Total}
+	default:
+		// Count distinct origin nodes, not attempts or configured peers.
+		c.Peers.Total++
+		if r.OK == r.Total {
+			c.Peers.OK++
+		}
+	}
+	if c.Expires.IsZero() || until.Before(c.Expires) {
+		c.Expires = until
+	}
+}
+
 func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time, peers map[string]string, independent, detail bool) map[string]any {
 	mode := "axottle_managed"
 	supported := n.Valid()
@@ -113,6 +149,7 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 		state.Signal.Title = strings.Replace(state.Signal.Title, " через "+n.Relay.SNI, "", 1)
 	}
 	incidents, recovering := []string{}, []string{}
+	var counts pathCounts
 	expires := n.Updated.Add(3 * time.Minute)
 	if stale {
 		state.Signal = availability.Signal{Status: "unknown"}
@@ -127,10 +164,14 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 		if !r.Stale && r.OK < r.Total && state.Signal.Status == "ok" {
 			state.Signal.Status = "pending"
 		}
-		if !r.Stale && r.Total > 0 && (r.Alarm || r.Failed > 0 || r.OK < r.Total) {
+		if !r.Stale && r.Total > 0 {
 			// SDK observations remain valid through the final whole second.
-			if until := time.Unix(r.At+availability.SourceTTL(key, p)+1, 0).UTC(); until.Before(expires) {
+			until := time.Unix(r.At+availability.SourceTTL(key, p)+1, 0).UTC()
+			if (r.Alarm || r.Failed > 0 || r.OK < r.Total) && until.Before(expires) {
 				expires = until
+			}
+			if !detail && !independent && key != n.ID && (key == "xray" || supported) {
+				counts.add(key, r, until)
 			}
 		}
 		if !r.Stale && r.Total > 0 && r.Alarm {
@@ -153,6 +194,12 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 	}
 	if !stale {
 		item["expires_at"] = expires
+		if !counts.Expires.IsZero() {
+			if expires.Before(counts.Expires) {
+				counts.Expires = expires
+			}
+			item["path_counts"] = counts
+		}
 	}
 	if detail {
 		item["ip"] = n.IP
