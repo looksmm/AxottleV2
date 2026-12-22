@@ -9,6 +9,7 @@ ExecStart=/usr/bin/python3 -I -B /usr/local/lib/axottle-delivery/bootstrap.py --
 TimeoutStartSec=15min
 UMask=0077
 StandardOutput=null
+StandardError=journal
 NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes
