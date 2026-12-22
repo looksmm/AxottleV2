@@ -44,6 +44,10 @@ function sample(mode = 'list') {
 
 function prepare(fixtures) {
   fixtures[availabilityPath] = sample();
+  fixtures['/api/v1/health/notification-mutes'] = {
+    project: 'p', node_id: 'wl', now: new Date().toISOString(), ready: true, can_manage: true,
+    options: [{ source: 'iwtsy', port: 443 }], rules: [],
+  };
   fixtures[settingsPath] = {
     can_manage: true, revision: 'initial', scheduler_enabled: true, node_reachability_interval: 60,
     node_service_interval: 120, unit_synthetic_interval: 300, metrics_retention_days: 7,
@@ -105,7 +109,10 @@ function availabilityScenarios(page, fixtures) {
     await themes('availability-monitor', '.av-overview', checkWidths);
     await page.locator('.av-stats button[data-state="incident"]').click();
     assert.equal(await page.locator('.av-node').count(), 1);
-    assert.equal(await page.locator('.av-node a').getAttribute('href'), '/new/nodes/wl?tab=monitoring');
+    const node = page.locator('.av-node[data-node-id="wl"]');
+    const link = name => node.getByRole('link', { name, exact: true }).getAttribute('href');
+    assert.equal(await link('Проверки и история · Amsterdam'), '/new/nodes/wl?tab=monitoring');
+    assert.equal(await link('Паузы Telegram · Amsterdam'), '/new/nodes/wl?tab=monitoring#telegram-pauses');
     await page.locator('.av-search input').fill('Frankfurt');
     await page.getByText('Нет совпадений.', { exact: false }).waitFor();
     await page.locator('.av-root').getByRole('button', { name: 'Сбросить' }).click();
@@ -124,6 +131,7 @@ function availabilityScenarios(page, fixtures) {
       await page.getByRole('button', { name: 'Все разделы', exact: true }).click();
       await page.getByRole('dialog').getByRole('button', { name: 'Доступность', exact: true }).click();
       await page.locator('.av-target[data-mode="agentless"] .av-source[data-source="xray"]').waitFor();
+      await page.locator('#telegram-pauses').getByText('Пауз нет.', { exact: false }).waitFor();
       await page.locator('.av-source[data-source=core]').getByText('Есть ответ', { exact: true }).waitFor();
       const report = page.waitForEvent('download');
       await page.getByRole('button', { name: 'Отчёт для хостера' }).click();
