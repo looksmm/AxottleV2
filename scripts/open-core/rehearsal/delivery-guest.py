@@ -42,12 +42,14 @@ def role(action):
 def prepare(data):
     require(not KIT.exists() and not Path("/opt/axottle-subscription").exists())
     require(not run("docker", "ps", "-aq"))
+    run("sha256sum", "--check", "images.sha256", cwd=FIXTURE)
     run("docker", "load", "-i", FIXTURE / "images.tar", timeout=140)
     compose = (FIXTURE / "compose.yml").read_text()
     for service in ("page", "caddy"):
         local = "axottle-lab-" + service + ":local"
-        require(run("docker", "image", "inspect", "-f", "{{.Id}}", local) ==
-                (FIXTURE / (service + ".id")).read_bytes().strip())
+        layers = json.loads((FIXTURE / (service + ".layers")).read_bytes())
+        require(layers and layers == json.loads(run("docker", "image", "inspect", "-f",
+                                                    "{{json .RootFS.Layers}}", local)))
         prefix = "  " + service + ":\n    image: "
         require(compose.count(prefix) == 1)
         image = compose.split(prefix)[1].splitlines()[0]
@@ -133,6 +135,7 @@ def main():
     mark("boot")
     run("ip", "link", "set", "eth0", "up")
     run("ip", "address", "replace", "10.0.2.15/24", "dev", "eth0")
+    run("ip", "route", "replace", "default", "via", "10.0.2.2")
     run("systemctl", "is-active", "--quiet", "docker.service")
     with open("/dev/vdb", "rb") as fp:
         data = json.loads(fp.read(65536).rstrip(b"\0"))

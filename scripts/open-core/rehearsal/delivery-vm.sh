@@ -26,20 +26,21 @@ sudo mmdebstrap --variant=minbase --include="$packages" --keyring=/usr/share/key
   "deb $mirror noble-security main universe"
 echo 'Ubuntu 24.04 with Docker Engine, Compose and systemd prepared'
 go run -mod=readonly ./cmd/axottle-subscription-page > "$work/horizon.tar.gz"
-# A Docker save/load round trip loses registry aliases. Verify the pinned
-# manifest before export and the image ID after import on the isolated VM.
+# Containerd and the classic Docker store can report different image IDs.
+# Compare the ordered layer digests and verify the whole exported archive.
 for service in page caddy; do
   image=$(awk -v service="$service:" '$1 == service {found=1; next} found && $1=="image:" {print $2; exit}' "$kit/compose.yml")
   [[ $image =~ ^(remnawave/subscription-page|caddy)@sha256:[0-9a-f]{64}$ ]]
   docker pull --quiet "$image"
-  docker image inspect --format '{{.Id}}' "$image" > "$work/$service.id"
+  docker image inspect --format '{{json .RootFS.Layers}}' "$image" > "$work/$service.layers"
   docker tag "$image" "axottle-lab-$service:local"
 done
 docker save axottle-lab-page:local axottle-lab-caddy:local -o "$work/images.tar"
+(cd "$work" && sha256sum images.tar > images.sha256)
 # Everything inside /opt/fixture is disposable. Credentials for the synthetic
 # account and panel arrive later, on a separate read-only disk.
 sudo install -d -m 700 "$root/opt/fixture"
-sudo install -m 600 "$work"/{page.id,caddy.id,horizon.tar.gz,images.tar} \
+sudo install -m 600 "$work"/{page.layers,caddy.layers,horizon.tar.gz,images.tar,images.sha256} \
  "$kit"/{Caddyfile,compose.yml,bootstrap.py,role.py,refresh.py,control.py,snapshot.cjs,axottle-page-refresh.service,axottle-page-refresh.timer,axottle-subscription-bootstrap.service} \
  scripts/open-core/rehearsal/delivery-guest.py "$root/opt/fixture/"
 sudo tee "$root/etc/systemd/system/axottle-lab.service" >/dev/null <<'UNIT'
