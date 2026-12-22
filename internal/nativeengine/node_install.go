@@ -17,11 +17,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/looksmm/AxottleV2/internal/releasechannel"
+	"github.com/looksmm/AxottleV2/internal/subpage"
 	"github.com/looksmm/AxottleV2/packaging/nativeagent"
 	"golang.org/x/crypto/ssh"
 )
 
 type nodeInstaller struct {
+	adoptionCheck             func(context.Context, subpage.Server) (subpage.Report, error)
 	logins                    installLogins
 	verifyRelay               func(context.Context, tcprelay.Config) error
 	verifySite                func(context.Context, tcprelay.Config) error
@@ -98,17 +100,18 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
-	CDNSite      string           `json:"cdn_site,omitempty"`
-	CDN          string           `json:"yandex_cdn,omitempty"`
-	RelayBackend tcprelay.Backend `json:"relay_backend,omitempty"`
-	RelayTarget  string           `json:"relay_target_id"`
-	RelayLimit   int              `json:"relay_limit"`
-	Primary      bool             `json:"use_primary"`
-	Standby      bool             `json:"standby"`
-	SSHFrom      []netip.Addr     `json:"ssh_sources"`
-	APIFrom      []netip.Addr     `json:"api_sources"`
-	UFW          bool             `json:"setup_ufw"`
-	Inkdown      bool             `json:"publish_inkdown"`
+	adopt        *subscriptionAdoption // Only populated from verified Core inventory, never from a wizard payload.
+	CDNSite      string                `json:"cdn_site,omitempty"`
+	CDN          string                `json:"yandex_cdn,omitempty"`
+	RelayBackend tcprelay.Backend      `json:"relay_backend,omitempty"`
+	RelayTarget  string                `json:"relay_target_id"`
+	RelayLimit   int                   `json:"relay_limit"`
+	Primary      bool                  `json:"use_primary"`
+	Standby      bool                  `json:"standby"`
+	SSHFrom      []netip.Addr          `json:"ssh_sources"`
+	APIFrom      []netip.Addr          `json:"api_sources"`
+	UFW          bool                  `json:"setup_ufw"`
+	Inkdown      bool                  `json:"publish_inkdown"`
 	setupSSH
 	Notes    string            `json:"notes"`
 	Name     string            `json:"name"`
@@ -423,7 +426,12 @@ func (job *setupJob) loginAndReserve(ctx context.Context, access setupSSH, progr
 		client.Close()
 		return loginFailure(422, err.Error())
 	}
-	if q.Mode == "subscription" {
+	if q.adopt != nil {
+		if err = job.confirmAdoption(ctx); err != nil {
+			client.Close()
+			return loginFailure(409, err.Error())
+		}
+	} else if q.Mode == "subscription" {
 		// The original check can predate a slow login and host inspection.
 		if err = job.preparePanel(ctx); err != nil {
 			client.Close()
@@ -491,7 +499,9 @@ func (j *setupJob) steps() []setupStep {
 	steps := []setupStep{
 		{"agent.dependencies", "Проверка и установка недостающих пакетов для агента", j.prepareTools},
 	}
-	if j.q.Mode == "subscription" {
+	if j.q.adopt != nil {
+		steps = []setupStep{{"subscription.backup", "Проверка и резервная копия действующей выдачи", j.backupSubscription}}
+	} else if j.q.Mode == "subscription" {
 		steps = append([]setupStep{{"subscription.prepare", "Подготовка Python, Docker и Compose для сервера подписок", j.prepareSubscription}}, steps...)
 	}
 	if j.q.CDN != "" {
@@ -500,6 +510,9 @@ func (j *setupJob) steps() []setupStep {
 	steps = append(steps,
 		setupStep{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
 		setupStep{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat})
+	if j.q.adopt != nil {
+		return append(steps, setupStep{"subscription.verify", "Повторная проверка выдачи после регистрации", j.confirmAdoption})
+	}
 	if j.q.Mode == "bot_runner" || j.q.Mode == "subscription" {
 		return steps
 	}
@@ -560,6 +573,11 @@ func (j *setupJob) reserve(ctx context.Context) error {
 	if q.Mode == "subscription" {
 		if e = j.lockSubscriptionAccess(ctx, tx); e != nil {
 			return e
+		}
+		if q.adopt != nil {
+			if e = j.lockAdoption(ctx, tx); e != nil {
+				return e
+			}
 		}
 	}
 	nodeType, runtimeMode := q.nodeRole()
@@ -658,7 +676,7 @@ func (j *setupJob) recordSetup(ctx context.Context, tx *sql.Tx, mode string) err
 	q := j.q
 	// No form, password, private key or invitation is written to the recipe.
 	params, _ := json.Marshal(map[string]any{
-		"use_primary": q.Primary, "registration_agent_id": j.agent,
+		"use_primary": q.Primary, "registration_agent_id": j.agent, "adopt_subscription": q.adopt != nil,
 		"setup_ufw": q.UFW, "publish_inkdown": q.Inkdown, "cdn_site": q.CDNSite, "cdn_origin": q.Domain, "cdn_address": q.CDN, "deferred_registration": j.deferred(), "ip": q.IP, "connection_id": q.Conn,
 		"config_profile_uuid": q.Profile, "active_inbounds": q.Inbounds, "node_port": q.NodePort, "remnawave_attach_mode": q.Mode})
 	if _, e := tx.ExecContext(ctx, `INSERT INTO node_install_recipes(id,node_id,mode,status,created_by,params) VALUES($1,$2,$5,'running',$3,$4::jsonb)`, j.recipe, j.node, j.op.Username, string(params), mode); e != nil {

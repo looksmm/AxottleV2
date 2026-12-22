@@ -121,7 +121,19 @@ func setupTestSSHWith(t *testing.T, s *nodeInstaller, script chan<- string, auth
 					req.Reply(true, nil)
 					raw, _ := io.ReadAll(link)
 					var status uint32
-					if bytes.Contains(req.Payload, []byte("AXO_SUB_READY")) {
+					if bytes.Contains(req.Payload, []byte("AXOTTLE_ADOPT")) {
+						switch string(raw) {
+						case "check\nsub.example.org\n1.2.3.4\n11.22.33.45\nsub\n":
+							io.WriteString(link, "amd64\n")
+						case "backup\nsub.example.org\n1.2.3.4\n11.22.33.45\nsub\n":
+							if failTools != nil && failTools.Swap(false) {
+								status = 98
+							}
+						default:
+							t.Error("unexpected input when adopting SUB")
+							status = 90
+						}
+					} else if bytes.Contains(req.Payload, []byte("AXO_SUB_READY")) {
 						switch string(raw) {
 						case "check\n1.2.3.4\n":
 							io.WriteString(link, "amd64\n")

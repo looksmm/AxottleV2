@@ -265,7 +265,7 @@ function rebase(base, draft, latest) {
   return result;
 }
 const rejected = (e) => [401, 403].includes(e?.status);
-async function get(url, options, timeout) {
+async function get(url, options, timeout, expectedStatuses) {
   const cancel = new AbortController();
   const abort = () => cancel.abort();
   const timer = setTimeout(abort, timeout);
@@ -274,7 +274,14 @@ async function get(url, options, timeout) {
   parent.addEventListener('abort', abort, { once: true });
   try {
     const response = await fetch(url, { ...options, signal: cancel.signal, cache: 'no-store' });
-    if (!response.ok) throw Object.assign(Error(), { status: response.status });
+    if (!response.ok || expectedStatuses && !expectedStatuses.includes(response.status)) {
+      const error = Object.assign(Error(), { status: response.status });
+      if (expectedStatuses && response.status === 422) {
+        const detail = await response.json().catch(() => null);
+        if (string(detail?.code)) error.code = detail.code;
+      }
+      throw error;
+    }
     const result = await response.json();
     cancel.signal.throwIfAborted();
     return result;
@@ -483,6 +490,7 @@ class Editor extends HTMLElement {
   connectedCallback() {
     document.addEventListener('visibilitychange', this.refreshReadiness);
     window.addEventListener('pageshow', this.refreshReadiness);
+    window.addEventListener('pagehide', this.closeAdopt);
     this.classList.add('axo-panel-editor');
     this.language = new MutationObserver(() => {
       if (!this.lang) this.translate();
@@ -493,7 +501,9 @@ class Editor extends HTMLElement {
   disconnectedCallback() {
     document.removeEventListener('visibilitychange', this.refreshReadiness);
     window.removeEventListener('pageshow', this.refreshReadiness);
+    window.removeEventListener('pagehide', this.closeAdopt);
     clearTimeout(this.readinessTimer);
+    this.closeAdopt();
     this.closeProbe();
     this.clearBinding();
     clearTimeout(this.installTimer);
@@ -557,10 +567,12 @@ class Editor extends HTMLElement {
   clear(state) {
     clearTimeout(this.readinessTimer);
     this.monitor = null;
+    this.closeAdopt();
     this.closeProbe();
     this.clearBinding();
     clearTimeout(this.installTimer);
     this.waitForInstall = false;
+    this.waitForAdoption = false;
     clearTimeout(this.agentTimer);
     this.agent = null;
     this.agentNotice = '';
@@ -916,6 +928,7 @@ class Editor extends HTMLElement {
     out.querySelector('[data-rebase]')?.addEventListener('click', () => this.merge());
   }
   draw() {
+    this.closeAdopt();
     this.closeProbe();
     const { state, t, data, settings: d } = this;
     const opened = new Set([...this.querySelectorAll('details[open]')].map((el) => el.dataset.block));
@@ -1290,7 +1303,7 @@ class Editor extends HTMLElement {
   }
   serverActions(view) {
     const s = this.server?.server;
-    if (!s || !this.canManageServer()) return {};
+    if (!s || !this.canManageServer() || this.waitForAdoption) return {};
     const actions = {};
     const active = s.current === s.target;
     const agentReady = !s.agent || s.agent.state === 'ready';
@@ -1541,6 +1554,7 @@ class Editor extends HTMLElement {
     </div>`;
   }
   showPane(pane) {
+    if (pane !== 'server') this.closeAdopt();
     if (pane !== 'agent') this.closeProbe();
     if (pane !== 'server' && this.binding) this.closeBinding();
     clearTimeout(this.installTimer);
@@ -1552,7 +1566,7 @@ class Editor extends HTMLElement {
       button.setAttribute('aria-pressed', String(button.dataset.paneButton === pane));
     }
     if (pane === 'agent') void this.loadAgent();
-    if (pane === 'server' && this.serverError !== 'node' && (!this.server || this.waitForInstall) && !this.checking)
+    if (pane === 'server' && this.serverError !== 'node' && (!this.server || this.waitForInstall || this.waitForAdoption) && !this.checking)
       void this.serverStatus();
   }
   probeControls(row, index) {
@@ -1899,6 +1913,219 @@ class Editor extends HTMLElement {
       button.onclick = () => button.dataset.probeAction === 'assign' ? this.openProbe(row) : this.saveProbe(row);
     }
   }
+  adoption() {
+    const s = this.server?.server;
+    const a = this.server?.adoption;
+    if (!this.canManageServer() || this.setupNode || this.server.setup_node ||
+        !s || s.agent || s.current !== s.target || !string(a?.name) || !a.name.trim() ||
+        !['ready', 'running', 'linked', 'incomplete', 'failed', 'conflict', 'unavailable'].includes(a.state)) return null;
+    return a;
+  }
+  canAdopt(a) {
+    return !!a && ['ready', 'failed'].includes(a.state) && string(a.revision) && !!a.revision.trim() &&
+      !this.waitForInstall && !this.waitForAdoption && !this.checking && !this.busy &&
+      !this.confirming && !this.inspecting && !this.binding;
+  }
+  adoptionPanel() {
+    const a = this.adoption();
+    if (!a) return '';
+    const t = this.t;
+    const labels = {
+      ready: t('Готов к подключению', 'Ready to connect'),
+      running: t('Установка агента', 'Installing agent'),
+      linked: a.online === true ? t('Агент на связи', 'Agent online')
+        : a.online === false ? t('Агент не на связи', 'Agent offline') : t('Нода подключена', 'Node connected'),
+      incomplete: t('Ошибка итоговой проверки', 'Final check failed'),
+      failed: t('Не удалось установить агент', 'Agent installation failed'),
+      conflict: t('Конфликт нод', 'Node conflict'),
+      unavailable: t('Подключение недоступно', 'Connection unavailable'),
+    };
+    const linked = a.state === 'linked';
+    const card = (linked || a.state === 'incomplete' || a.state === 'failed') && string(a.node_id) && /^[a-zA-Z0-9_-]+$/.test(a.node_id);
+    const warning = ['incomplete', 'failed', 'conflict', 'unavailable'].includes(a.state) || linked && a.online === false;
+    const notes = {
+      ready: t('Добавьте сервер в «Ноды» для мониторинга. Достаточно установить агент.',
+          'Install the agent to monitor this server in Nodes.'),
+      running: t('Статус обновится автоматически. Установку можно оставить в фоне.',
+          'Status updates automatically. Installation can continue in the background.'),
+      incomplete: t('Агент уже зарегистрирован. Откройте карточку ноды и проверьте журнал установки.',
+          'The agent is already registered. Open the node to review the installation log.'),
+      conflict: t('Проверьте, какая нода уже использует этот адрес или домен.',
+          'Check which node already uses this address or domain.'),
+      unavailable: t('Проверьте состояние выдачи и доступность установщика на панели.',
+          'Check delivery status and installer availability on the panel.'),
+      failed: t('Проверьте журнал установки перед повтором.', 'Check the installation log before retrying.'),
+    };
+    const note = string(a.message) && a.message ? t(a.message, notes[a.state]) : notes[a.state];
+    return `<section class="binding" data-adoption="${a.state}">
+      <div class="row"><div class="binding-title">
+        <h3>${t('Нода', 'Node')} ${esc(a.name)}</h3>
+        <span class="pill ${warning ? 'warn' : linked ? 'ok' : ''}" data-adopt-status role="status">${labels[a.state]}</span>
+      </div>
+      ${card ? `<a class="button" data-adopt-link href="/new/nodes/${encodeURIComponent(a.node_id)}" target="_blank" rel="noopener noreferrer">${t('Карточка ноды', 'Open node')}</a>` : ''}
+      ${this.canAdopt(a) ? `<button type="button" data-adopt-open data-variant="primary">${t('Подключить ноду', 'Connect node')}</button>` : ''}</div>
+      <div class="binding-title">
+        ${note ? `<p>${esc(note)}</p>` : ''}
+        <p>${t('Управление выдачей остаётся по SSH. DNS не меняется.', 'Delivery stays managed over SSH. DNS stays unchanged.')}</p>
+      </div>
+    </section>`;
+  }
+  closeAdopt = () => {
+    const editor = this.adoptEditor;
+    if (!editor) return;
+    this.adoptEditor = null;
+    editor.clear();
+    if (editor.dialog.open) editor.dialog.close();
+    editor.dialog.remove();
+  };
+  openAdopt() {
+    const { cid, server, t } = this;
+    const { signal } = this.cancel;
+    const a = this.adoption();
+    const current = () => this.active(signal) && this.pane === 'server' && this.cid === cid &&
+      server === this.server && this.adoption() === a && this.canAdopt(a);
+    if (this.adoptEditor || !current()) return;
+    const dialog = document.createElement('dialog');
+    const title = t('Подключить ноду', 'Connect node');
+    const existing = !!a.node_id;
+    dialog.className = 'adopt-dialog';
+    dialog.setAttribute('data-adopt-dialog', '');
+    dialog.setAttribute('aria-label', title);
+    dialog.innerHTML = `<div class="stack">
+      <h2>${title}</h2>
+      <dl>
+        <div><dt>${t('Домен подписок', 'Subscription domain')}</dt><dd>${esc(server.server.domain)}</dd></div>
+        <div><dt>SSH</dt><dd>${esc(server.server.target)} · ${t('порт', 'port')} 22</dd></div>
+      </dl>
+      <p>${t('Сверим ключ хоста SSH с сохранённым, создадим резервную копию и установим только агент. Выдача продолжит работать по прежнему адресу. DNS и управление ролью по SSH сохранятся.',
+        'We will verify the saved SSH host key, create a backup and install only the agent. Delivery will continue at its current address. DNS and role management over SSH stay unchanged.')}</p>
+      <div class="adopt-fields">
+        <label class="binding-field">${t('Имя ноды', 'Node name')}
+          <input type="text" data-adopt-name value="${esc(a.name)}" ${existing ? 'readonly' : 'required'} autocomplete="off" spellcheck="false">
+          <small>${existing ? t('Повтор для этой ноды', 'Retrying this node') : t('От 3 до 30 символов', '3 to 30 characters')}</small>
+        </label>
+        <label class="binding-field">${t('Пользователь SSH', 'SSH user')}
+          <input type="text" data-adopt-user value="root" required autocomplete="off" autocapitalize="off" spellcheck="false">
+          <small>${t('root или sudo без пароля', 'root or passwordless sudo')}</small>
+        </label>
+      </div>
+      <label class="binding-field">${t('Способ входа', 'Sign-in method')}
+        <select data-adopt-mode autocomplete="off">
+          <option value="password">${t('Пароль', 'Password')}</option>
+          <option value="key">${t('Закрытый ключ', 'Private key')}</option>
+        </select>
+      </label>
+      <label class="binding-field" data-adopt-password-field>${t('Пароль SSH', 'SSH password')}
+        <input type="password" data-adopt-password autocomplete="new-password" spellcheck="false">
+      </label>
+      <label class="binding-field" data-adopt-key-field hidden>${t('Закрытый ключ SSH', 'SSH private key')}
+        <textarea data-adopt-key rows="4" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      </label>
+      <div class="actions">
+        <button type="button" data-adopt-cancel>${t('Отмена', 'Cancel')}</button>
+        <button type="button" data-adopt-submit disabled data-variant="primary">${t('Установить только агент', 'Install agent only')}</button>
+      </div>
+    </div>`;
+    const field = key => dialog.querySelector(`[data-adopt-${key}]`);
+    const name = field('name'), user = field('user'), mode = field('mode');
+    const password = field('password'), key = field('key'), submit = field('submit');
+    const clear = () => { password.value = key.value = ''; };
+    const editor = this.adoptEditor = {dialog, clear};
+    const update = () => {
+      const length = Array.from(name.value.trim()).length;
+      const valid = mode.value === 'key' ? key.value.trim() : mode.value === 'password' && password.value;
+      submit.disabled = !valid || length < 3 || length > 30 || /[\r\n\0]/.test(name.value) ||
+        existing && name.value !== a.name || !/^[a-zA-Z_][a-zA-Z0-9_.-]{0,62}$/.test(user.value.trim());
+    };
+    mode.onchange = () => {
+      clear();
+      field('password-field').hidden = mode.value !== 'password';
+      field('key-field').hidden = mode.value !== 'key';
+      update();
+    };
+    name.oninput = user.oninput = password.oninput = key.oninput = update;
+    dialog.onclose = field('cancel').onclick = () => {
+      if (this.adoptEditor === editor) this.closeAdopt();
+    };
+    submit.onclick = () => {
+      if (this.adoptEditor !== editor) return;
+      if (!current()) return this.closeAdopt();
+      update();
+      if (submit.disabled) return;
+      const nodeName = name.value.trim();
+      const body = JSON.stringify({
+        revision: a.revision, name: nodeName, ssh_user: user.value.trim(), ssh_auth_mode: mode.value,
+        ssh_password: mode.value === 'password' ? password.value : '',
+        ssh_private_key: mode.value === 'key' ? key.value : '',
+      });
+      this.closeAdopt();
+      return this.startAdoption(body, nodeName);
+    };
+    decoratePanel(dialog);
+    this.append(dialog);
+    dialog.showModal();
+  }
+  async startAdoption(body, name) {
+    const { cid, project, server, t } = this;
+    const { signal } = this.cancel;
+    const headers = { 'X-Axottle-Project': project, 'Content-Type': 'application/json' };
+    const current = () => this.active(signal) && this.cid === cid && this.server === server;
+    const options = { method: 'POST', headers, signal, redirect: 'error' };
+    const params = new URLSearchParams({ view: 'adopt', connection_id: cid });
+    this.lock('server');
+    const showProgress = stage => {
+      const message = stage === 'register' ? t('Регистрируем ноду…', 'Registering node…')
+        : stage === 'check' ? t('Проверяем сервер выдачи…', 'Checking delivery server…')
+        : t('Подключаемся по SSH…', 'Connecting over SSH…');
+      for (const selector of ['[data-progress]', '[data-adopt-status]']) {
+        const status = this.querySelector(selector);
+        if (status && status.textContent !== message) status.textContent = message;
+      }
+    };
+    try {
+      // Only the first request includes SSH credentials. Follow the ticket even
+      // when the login is slow, without replaying the install on a timeout.
+      showProgress('login');
+      const request = get('/api/v1/subscription-page/server?' + params, { ...options, body }, 40000, [202]);
+      body = '';
+      let result = await request;
+      let failures = 0;
+      const ticket = result?.ticket;
+      while (current() && result?.status === 'connecting') {
+        if (!string(ticket) || !/^[a-f0-9]{48}$/i.test(ticket) || result.ticket !== ticket) throw Error();
+        showProgress(result.stage);
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        if (!current()) return;
+        try {
+          result = await get('/api/v1/nodes/install/start-status', { ...options, body: JSON.stringify({ ticket }) }, 20000, [200, 202]);
+          failures = 0;
+        } catch (e) {
+          if (e.status < 500 || ++failures >= 3) throw e;
+        }
+      }
+      if (!current()) return;
+      if (result?.status !== 'running' || !string(result.id) || !result.id ||
+          !string(result.recipe_id) || !result.recipe_id) throw Error();
+      this.waitForAdoption = true;
+      this.server = { ...server, adoption: { state: 'running', name } };
+    } catch (e) {
+      if (!current()) return;
+      if (rejected(e)) return this.denied();
+      // Require a fresh report before offering another attempt. Never insert
+      // SSH error text or a submitted credential into the page.
+      this.server = null;
+      this.serverError = /^subscription\.check\.9[0-7]$/.test(e.code) ? 'sub_' + e.code.slice(-2)
+        : e.code === 'ssh.host_key_changed' ? 'host_key'
+        : e.code === 'ssh.auth_rejected' || e.code === 'ssh.auth_method' ? 'ssh_auth'
+        : e.status === 409 ? 'changed'
+        : e.status === 404 ? 'pending'
+        : e.status >= 400 && e.status < 500 ? 'adopt' : 'pending';
+    } finally {
+      if (this.active(signal)) this.lock('');
+    }
+    if (this.waitForAdoption) await this.serverStatus();
+    else this.delivery();
+  }
   canBind() {
     const s = this.server;
     return s?.can_bind === true && !!s.delivery && !s.delivery.check_only &&
@@ -1925,11 +2152,15 @@ class Editor extends HTMLElement {
       : bindingNotice === 'unbind'
         ? t('Привязка снята. Комплект и токен сохранены.', 'Binding removed. The kit and token have been kept.')
         : '';
-    const title = `<h3>${t('Привязка агента', 'Agent binding')}</h3>`;
+    const adoption = this.adoption();
+    const title = `<h3>${adoption ? t('Управление ролью', 'Role management') : t('Привязка агента', 'Agent binding')}</h3>`;
     if (!editor) {
       const { server } = this.server;
       const active = server && server.current === server.target;
-      const description = active
+      const description = adoption
+        ? t('Во время выдачи подписок нельзя передать управление ролью от SSH агенту.',
+            'You cannot transfer role management from SSH to the agent while delivery is active.')
+        : active
         ? t('Пока сервер выдаёт подписки, доступен только просмотр.', 'Read only while this server is serving subscriptions.')
         : t('Нода определяется по IP сервера выдачи.', 'The delivery server IP identifies the node.');
       return `<div class="binding" data-binding="closed">
@@ -1992,7 +2223,7 @@ class Editor extends HTMLElement {
     const { cid, project, t, server, binding } = this;
     const { signal } = this.cancel;
     if (!this.active(signal) || this.checking || this.busy || this.confirming ||
-        this.inspecting || this.waitForInstall || binding?.loading || !this.canBind()) return;
+        this.inspecting || this.waitForInstall || this.waitForAdoption || this.adoptEditor || binding?.loading || !this.canBind()) return;
     const url = '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid, view: 'binding', ...(this.setupNode ? {node_id:this.setupNode} : {}) });
     const headers = { 'X-Axottle-Project': project, 'Content-Type': 'application/json' };
     const current = () => this.active(signal) && this.cid === cid && this.server === server && this.canBind();
@@ -2057,6 +2288,8 @@ class Editor extends HTMLElement {
   }
   deliveryTools(slot) {
     const { t, server: s } = this;
+    const adopt = slot.querySelector('[data-adopt-open]');
+    if (adopt) adopt.onclick = () => this.openAdopt();
     const partners = s.partners || [];
     if (!partners.some((p) => p.id === this.partner)) this.partner = partners[0]?.id || '';
     const button = (kind) =>
@@ -2089,7 +2322,7 @@ class Editor extends HTMLElement {
       'beforeend',
       `
       ${this.canBind() ? this.bindingPanel()
-        : s.server?.agent ? '' : `<div class="row delivery-action">${agentSetupGuide(t)}</div>`}
+        : s.server?.agent || this.adoption() ? '' : `<div class="row delivery-action">${agentSetupGuide(t)}</div>`}
       ${s.can_inspect === true ? `<div class="row delivery-action">${button('main')}<p>${t('Отдельная проверка ответов по служебной ссылке для браузера и Happ. Ссылки и DNS не изменятся.', 'Check browser and Happ responses for the service link separately. Links and DNS stay unchanged.')}</p></div>${this.report('main')}${guide}` : s.can_inspect === false ? `<p>${t('Для проверки выдачи нужны права управления Remnawave.', 'Checking delivery requires permission to manage Remnawave.')}</p>` : ''}
       ${
         s.can_inspect === true && (Array.isArray(s.partners) || s.partners_unavailable)
@@ -2148,6 +2381,8 @@ class Editor extends HTMLElement {
       this.checking ||
       this.inspecting ||
       this.binding ||
+      this.waitForAdoption ||
+      this.adoptEditor ||
       server?.can_inspect !== true ||
       !['main', 'partner'].includes(kind)
     )
@@ -2210,28 +2445,37 @@ class Editor extends HTMLElement {
       slot.innerHTML = `<div role="alert" class="notice">${t('Нода SUB недоступна в этом проекте. Откройте её из списка нод.', 'This SUB node is unavailable in this project. Open it from the node list.')}</div>`;
       return;
     }
-    if ((this.checking && server?.installation !== 'running') || (!this.server && !this.serverError)) {
+    if ((this.checking && server?.installation !== 'running' && !(this.waitForAdoption && server)) || (!this.server && !this.serverError)) {
       slot.innerHTML = `${title}<p role="status">${
         this.busy === 'server'
           ? t('Ожидаем подтверждения…', 'Waiting for confirmation…')
           : t('Читаем параметры выдачи…', 'Loading delivery settings…')
       }</p>`;
     } else if (this.serverError) {
-      const problem =
-        this.waitForInstall
-          ? t('Статус установки временно недоступен. Повторим проверку без повторного запуска.',
-              'Installation status unavailable. We will check again without restarting the task.')
-          : this.serverError === 'inventory'
-          ? t('Установка не запущена. Проверьте закрытый файл Subscription Page и адрес Remnawave на Core.',
-              'Installation did not start. Check the private Subscription Page file and Remnawave URL on Core.')
-          : this.serverError === 'changed'
-          ? t('Состояние изменилось или сервер не готов.', 'The state changed or the server is not ready.')
-          : this.serverError === 'pending'
-            ? t(
-                'Результат операции неизвестен. Сверьте состояние сервера перед повтором.',
-                'Result unknown. Check the server before retrying.',
-              )
-            : t('Нет подтверждения от сервера выдачи.', 'No response from the delivery server.');
+      const reason = this.waitForInstall || this.waitForAdoption ? 'waiting' : this.serverError;
+      const problem = {
+        waiting: t('Статус установки временно недоступен. Повторим проверку без повторного запуска.',
+          'Installation status unavailable. We will check again without restarting the task.'),
+        sub_90: t('Проверьте параметры выдачи и наличие Python 3.', 'Check delivery settings and Python 3 availability.'),
+        sub_91: t('Данные выдачи на сервере отличаются от данных Core. Сверьте домен, адреса и префикс.', 'Check the domain, addresses and prefix against Core.'),
+        sub_92: t('Проверьте владельца и права доступа к файлам выдачи.', 'Check delivery file ownership and permissions.'),
+        sub_93: t('Файлы выдачи отличаются от штатной версии. Подключение остановлено.', 'Delivery files do not match the supported release. Connection stopped.'),
+        sub_94: t('На сервере обнаружены другие службы или незавершённая установка.', 'Conflicting services or an incomplete installation were found.'),
+        sub_95: t('Проверьте Docker, Compose и состав контейнеров выдачи.', 'Check Docker, Compose and the delivery containers.'),
+        sub_96: t('Сервер занят. Повторите после завершения текущей операции.', 'The server is busy. Retry when the current operation finishes.'),
+        sub_97: t('Проверьте HTTPS и синхронизацию страниц.', 'Check HTTPS and page synchronization.'),
+        host_key: t('Ключ хоста SSH изменился. Перед повтором сверьте ключ с консолью сервера.',
+          'The SSH host key changed. Verify the key in the server console before retrying.'),
+        ssh_auth: t('Вход по SSH отклонён. Проверьте пользователя, способ входа и данные доступа.',
+          'SSH sign-in was rejected. Check the user, sign-in method and credentials.'),
+        adopt: t('Не удалось подключить ноду. Проверьте параметры SSH и обновите состояние сервера перед повтором.',
+          'Could not connect the node. Check SSH settings and refresh the server status before retrying.'),
+        inventory: t('Установка не запущена. Проверьте закрытый файл Subscription Page и адрес Remnawave на Core.',
+          'Installation did not start. Check the private Subscription Page file and Remnawave URL on Core.'),
+        changed: t('Состояние изменилось или сервер не готов.', 'The state changed or the server is not ready.'),
+        pending: t('Результат операции неизвестен. Сверьте состояние сервера перед повтором.',
+          'Result unknown. Check the server before retrying.'),
+      }[reason] || t('Нет подтверждения от сервера выдачи.', 'No response from the delivery server.');
       slot.innerHTML = `<div class="row">${title}${check}</div><div role="alert" class="notice">${problem}</div>`;
     } else if (this.server.delivery?.check_only) {
       const { domain, prefix } = this.server.delivery;
@@ -2318,6 +2562,7 @@ class Editor extends HTMLElement {
           ${metric(t('Сейчас в DNS', 'Current DNS'), s.current)}
           ${metric(t('Сервер выдачи', 'Delivery server'), s.target)}
         </div>
+        ${this.adoptionPanel()}
         <section data-server-checks data-monitor="${view.external}">${this.serverChecks(s, view)}</section>
         ${!s.agent && !this.canManageServer() ? `<p>${t('Только просмотр. Управление сервером доступно владельцу.',
           'Read only. Server management requires owner access.')}</p>` : ''}
@@ -2343,9 +2588,10 @@ class Editor extends HTMLElement {
           'A switch affects every link on this domain. Franchise domains are configured separately.',
         )}</p>`;
     }
-    if (this.server && !this.checking) this.deliveryTools(slot);
+    if (this.server && !this.checking && !this.waitForAdoption) this.deliveryTools(slot);
     decoratePanel(slot);
     slot.querySelectorAll('button[data-server-action]').forEach((button) => {
+      if (this.checking) button.disabled = true;
       button.onclick = () => {
         if (!button.disabled) void this.serverStatus(button.dataset.serverAction);
       };
@@ -2353,8 +2599,8 @@ class Editor extends HTMLElement {
   }
   pollInstallation(signal) {
     clearTimeout(this.installTimer);
-    if (!this.active(signal) || !this.waitForInstall ||
-        (this.agentAllowed && this.pane !== 'server')) return;
+    if (!this.active(signal) || (!this.waitForInstall && !this.waitForAdoption) ||
+        ((this.agentAllowed || this.waitForAdoption) && this.pane !== 'server')) return;
     this.installTimer = setTimeout(() => {
       if (document.hidden || this.busy || this.confirming || this.inspecting) this.pollInstallation(signal);
       else if (this.active(signal)) void this.serverStatus();
@@ -2363,7 +2609,8 @@ class Editor extends HTMLElement {
   async serverStatus(action = '') {
     const { cid, project, t } = this;
     const { signal } = this.cancel;
-    if (!this.active(signal) || this.checking || this.busy || this.inspecting || this.binding || this.serverError === 'node') return;
+    if (!this.active(signal) || this.checking || this.busy || this.inspecting || this.binding ||
+        this.adoptEditor || this.serverError === 'node') return;
     const previous = this.server?.server;
     if (action) {
       if (this.serverActions()[action] !== true) return;
@@ -2483,11 +2730,12 @@ class Editor extends HTMLElement {
         !!(awaitingStatus && s.agent && ['busy', 'offline', 'unavailable'].includes(s.agent.state));
       this.monitor = s ? monitorWindow(s, started) : null;
       this.server = response;
+      this.waitForAdoption = this.adoption()?.state === 'running';
       this.moved = action === 'move';
     } catch (e) {
       if (!this.active(signal)) return;
       if (rejected(e)) return this.denied();
-      if (e.status >= 400 && e.status < 500 && e.status !== 429) this.waitForInstall = false;
+      if (e.status >= 400 && e.status < 500 && e.status !== 429) this.waitForInstall = this.waitForAdoption = false;
       this.server = null;
       this.serverError = e.status === 422 && action === 'install' ? 'inventory' : e.status === 409 ? 'changed' : action ? 'pending' : 'unavailable';
     } finally {

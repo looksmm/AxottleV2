@@ -1728,3 +1728,345 @@ test('the configured partner gateway is distinct from live DNS and certificate c
     assert.match(slot.innerHTML,/Prepare after DNS updates/);
   }
 });
+
+function adoptionReport(state = 'ready', fields = {}) {
+  return {
+    ...roleReport('ready', { ...installedRole, agent: undefined, current: 'target' }),
+    delivery: { domain: 'sub.example.org', prefix: 'sub', check_only: false },
+    adoption: { state, name: 'SUB-1', revision: 'active-v2', ...fields },
+  };
+}
+
+function adoptionView() {
+  const view = fixture();
+  const { editor, document, change } = view;
+  change();
+  editor.pane = 'server';
+  editor.server = adoptionReport();
+  const progress = {};
+  const slot = deliveryView(editor);
+  const fields = { name: { value: 'SUB-1' }, user: { value: 'root' }, mode: { value: 'password' } };
+  const dialog = {
+    setAttribute() {},
+    querySelector(selector) {
+      const field = selector.match(/^\[data-adopt-([\w-]+)\]$/)[1];
+      return fields[field] ??= { value: '' };
+    },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    remove() { this.removed = true; },
+  };
+  document.createElement = () => dialog;
+  editor.append = () => {};
+  editor.querySelector = selector => ({ '[data-progress]': progress, '[data-delivery]': slot })[selector] || null;
+  return { ...view, dialog, fields, slot, progress };
+}
+
+const accepted = value => ({ ...reply(value, 202), ok: true });
+const installing = { status: 'running', id: 'n_1', recipe_id: 'r' };
+
+test('only an active SSH target with a fresh adoption revision offers agent installation', () => {
+  const { editor, slot, dialog } = adoptionView();
+  assert.match(slot.innerHTML, /data-adopt-open.*Connect node/);
+  editor.lang = 'ru';
+  editor.server = adoptionReport('failed', { message: 'Не удалось <b>проверить</b>' });
+  editor.delivery();
+  assert.match(slot.innerHTML, /data-adopt-open.*Подключить ноду/);
+  assert.match(slot.innerHTML, /&lt;b&gt;проверить/);
+  for (const fields of [
+    { adoption: undefined }, { manage: false },
+    { server: roleReport('ready', { current: 'target' }).server },
+    { server: { ...adoptionReport().server, current: 'origin' } },
+    { delivery: { check_only: true }, server: null },
+    adoptionReport('failed', { revision: undefined }), adoptionReport('ready', { revision: '' }),
+    adoptionReport('conflict'), adoptionReport('unavailable'), adoptionReport('running'),
+  ]) {
+    editor.server = { ...adoptionReport(), ...fields };
+    editor.delivery();
+    assert.doesNotMatch(slot.innerHTML, /data-adopt-open/);
+    editor.openAdopt();
+    assert.ok(!dialog.open);
+  }
+  editor.setupNode = 'other';
+  editor.server = adoptionReport();
+  editor.delivery();
+  assert.doesNotMatch(slot.innerHTML, /data-adopt-open/);
+  editor.setupNode = '';
+  editor.server = adoptionReport('linked', { node_id: '../other', online: false });
+  editor.delivery();
+  assert.match(slot.innerHTML, /Агент не на связи/);
+  assert.doesNotMatch(slot.innerHTML, /data-adopt-link/);
+  editor.data.deploy = false;
+  editor.server = adoptionReport();
+  editor.delivery();
+  assert.doesNotMatch(slot.innerHTML, /data-adoption/);
+});
+
+test('a failed final check links the registered node without offering another install', async () => {
+  const { editor, state, slot } = adoptionView();
+  state.next = () => reply(adoptionReport('incomplete', { node_id: 'node-1', revision: undefined, online: true }));
+  await editor.serverStatus();
+  assert.equal(editor.waitForAdoption, false);
+  assert.match(slot.innerHTML, /data-adoption="incomplete"/);
+  assert.match(slot.innerHTML, /Final check failed/);
+  assert.match(slot.innerHTML, /already registered/);
+  assert.match(slot.innerHTML, /data-adopt-link href="\/new\/nodes\/node-1"/);
+  assert.doesNotMatch(slot.innerHTML, /data-adopt-open|Agent online/);
+  editor.lang = 'ru';
+  editor.delivery();
+  assert.match(slot.innerHTML, /Агент уже зарегистрирован/);
+  editor.openAdopt();
+  assert.ok(!editor.adoptEditor);
+});
+
+test('retry targets the same named node and requires a valid SSH user', () => {
+  const { editor, dialog, fields, calls, slot } = adoptionView();
+  editor.server = adoptionReport('failed', { node_id: 'n_1' });
+  editor.delivery();
+  assert.match(slot.innerHTML, /data-adopt-link href="\/new\/nodes\/n_1"/);
+  editor.openAdopt();
+  assert.match(dialog.innerHTML, /data-adopt-name value="SUB-1" readonly/);
+  fields.password.value = 'sample';
+  fields.name.value = 'SUB-2';
+  fields.submit.onclick();
+  assert.equal(fields.submit.disabled, true);
+  fields.name.value = 'SUB-1';
+  fields.user.value = 'two words';
+  fields.submit.onclick();
+  assert.equal(fields.submit.disabled, true);
+  fields.user.value = 'root';
+  fields.user.oninput();
+  assert.equal(fields.submit.disabled, false);
+  assert.equal(calls.length, 0);
+  editor.closeAdopt();
+});
+
+test('agent-only install clears the password before awaiting a single request and keeps the page draft', async () => {
+  const { editor, calls, state, slot, dialog, fields } = adoptionView();
+  editor.lang = 'ru';
+  editor.openAdopt();
+  assert.match(dialog.innerHTML, /резервную копию/);
+  assert.match(dialog.innerHTML, /ключ хоста SSH/);
+  assert.match(dialog.innerHTML, /порт 22/);
+  assert.match(dialog.innerHTML, /data-adopt-name value="SUB-1"/);
+  assert.match(dialog.innerHTML, /data-adopt-user value="root"/);
+  assert.match(dialog.innerHTML, /Установить только агент/);
+  assert.doesNotMatch(dialog.innerHTML, /<form| name="/);
+  const { name, password, submit, key } = fields;
+  password.value = ' sample ';
+  for (name.value of ['AB', ' '.repeat(5), 'A'.repeat(31)]) {
+    name.oninput();
+    assert.equal(submit.disabled, true);
+    submit.onclick();
+  }
+  assert.equal(calls.length, 0);
+  name.value = ' SUB-2 ';
+  name.oninput();
+  assert.equal(submit.disabled, false);
+  let release;
+  state.next = () => new Promise(resolve => { release = resolve; });
+  const pending = submit.onclick();
+  assert.equal(editor.busy, 'server');
+  assert.equal(dialog.removed, true);
+  assert.equal(password.value + key.value, '');
+  submit.onclick();
+  editor.openAdopt();
+  await editor.serverStatus('rollback');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].url, '/api/v1/subscription-page/server?view=adopt&connection_id=c');
+  assert.equal(calls[0].headers['X-Axottle-Project'], 'p');
+  assert.equal(calls[0].cache, 'no-store');
+  assert.equal(calls[0].redirect, 'error');
+  assert.deepEqual(calls[0].body, {
+    revision: 'active-v2', name: 'SUB-2', ssh_user: 'root', ssh_auth_mode: 'password',
+    ssh_password: ' sample ', ssh_private_key: '',
+  });
+  state.next = () => reply(adoptionReport('linked', { online: true, node_id: 'n_1', name: 'SUB-2' }));
+  release(accepted(installing));
+  await pending;
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].method, 'GET');
+  assert.equal(calls[1].url, '/api/v1/subscription-page/server?connection_id=c');
+  assert.match(slot.innerHTML, /Агент на связи/);
+  assert.match(slot.innerHTML, /Управление выдачей остаётся по SSH/);
+  assert.match(slot.innerHTML, /data-adopt-link href="\/new\/nodes\/n_1"/);
+  assert.doesNotMatch(slot.innerHTML, /data-adopt-open| sample /);
+  assert.equal(editor.dirty, true);
+  assert.equal(editor.settings.brand, 'Draft');
+  assert.equal(editor.busy, '');
+});
+
+test('closing or changing scope clears both credentials and invalidates the old dialog', () => {
+  for (const close of [
+    ({ fields }) => fields.cancel.onclick(),
+    ({ dialog }) => dialog.onclose(),
+    ({ editor }) => editor.showPane('edit'),
+    ({ editor }) => editor.clear('loading'),
+    ({ editor }) => { editor.server = adoptionReport('conflict'); },
+    ({ state }) => { state.workspace = 'other'; },
+  ]) {
+    const view = adoptionView();
+    const { editor, fields, calls } = view;
+    editor.openAdopt();
+    const { password, mode, key, submit } = fields;
+    password.value = 'sample';
+    mode.value = 'key';
+    mode.onchange();
+    assert.equal(password.value, '');
+    assert.equal(submit.disabled, true);
+    key.value = 'fixture';
+    key.oninput();
+    close(view);
+    submit.onclick();
+    assert.equal(key.value, '');
+    assert.equal(calls.length, 0);
+    assert.ok(!editor.adoptEditor);
+  }
+});
+
+test('a slow SSH login uses only the ticket, then serial GETs until linked without replaying the key', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { editor, state, calls, fields, slot, progress } = adoptionView();
+  editor.openAdopt();
+  fields.mode.value = 'key';
+  fields.mode.onchange();
+  fields.user.value = 'manage';
+  fields.key.value = 'sample\nkey\n';
+  fields.key.oninput();
+  const ticket = 'a0'.repeat(24);
+  const connecting = stage => accepted({ status: 'connecting', stage, ticket });
+  state.next = () => connecting('login');
+  const pending = fields.submit.onclick();
+  await tick();
+  assert.equal(fields.key.value, '');
+  assert.equal(calls[0].body.ssh_password, '');
+  assert.equal(calls[0].body.ssh_auth_mode, 'key');
+  assert.equal(calls[0].body.ssh_private_key, 'sample\nkey\n');
+  assert.equal(calls[0].body.ssh_user, 'manage');
+  assert.match(progress.textContent, /Connecting over SSH/);
+  const step = async ms => { t.mock.timers.tick(ms); await tick(); };
+  await step(2499);
+  assert.equal(calls.length, 1);
+  state.next = () => connecting('check');
+  await step(1);
+  assert.match(progress.textContent, /Checking delivery server/);
+  state.next = () => connecting('register');
+  await step(2500);
+  assert.match(progress.textContent, /Registering node/);
+  let release;
+  state.next = call => call.method === 'POST' ? accepted(installing) : new Promise(resolve => { release = resolve; });
+  await step(2500);
+  assert.equal(calls.length, 5);
+  for (const call of calls.slice(1, 4)) {
+    assert.equal(call.url, '/api/v1/nodes/install/start-status');
+    assert.equal(call.headers['X-Axottle-Project'], 'p');
+    assert.deepEqual(call.body, { ticket });
+    assert.equal(call.cache, 'no-store');
+  }
+  assert.equal(editor.busy, '');
+  assert.equal(editor.checking, true);
+  assert.match(slot.innerHTML, /data-adoption="running"/);
+  assert.doesNotMatch(slot.innerHTML, /data-adopt-open|data-server-action="rollback"/);
+  await step(15000);
+  assert.equal(calls.length, 5);
+  release(reply(adoptionReport('running')));
+  await pending;
+  state.next = () => reply({}, 503);
+  await step(10000);
+  assert.equal(calls.length, 6);
+  assert.match(slot.innerHTML, /check again without restarting/);
+  state.next = () => reply(adoptionReport('linked', { node_id: 'n_1', online: true }));
+  await step(20000);
+  await step(30000);
+  assert.equal(calls.length, 7);
+  assert.ok(calls.slice(4).every(call => call.method === 'GET' && !call.body));
+  assert.match(slot.innerHTML, /Agent online/);
+  assert.doesNotMatch(slot.innerHTML, /sample|ticket/);
+  assert.equal(editor.settings.brand, 'Draft');
+});
+
+test('a temporary ticket error retries status only and shows a localised SSH warning on rejection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { editor, state, fields, calls, slot } = adoptionView();
+  state.next = () => accepted({ status: 'connecting', stage: 'login', ticket: 'f'.repeat(48) });
+  editor.openAdopt();
+  fields.password.value = 'sample';
+  const pending = fields.submit.onclick();
+  await tick();
+  state.next = () => reply({}, 503);
+  t.mock.timers.tick(2500);
+  await tick();
+  state.next = () => reply({ code: 'ssh.host_key_changed', error: 'sample' }, 422);
+  t.mock.timers.tick(2500);
+  await pending;
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].body, calls[2].body);
+  assert.match(slot.innerHTML, /host key changed/);
+  assert.doesNotMatch(slot.innerHTML, /sample|data-adopt-open/);
+});
+
+test('a reloaded running adoption polls only in the delivery pane and stops after failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { editor, state, calls, slot } = adoptionView();
+  state.next = () => reply(adoptionReport('running', { revision: undefined }));
+  await editor.serverStatus();
+  assert.equal(editor.waitForAdoption, true);
+  editor.showPane('edit');
+  t.mock.timers.tick(15000);
+  assert.equal(calls.length, 1);
+  state.next = () => reply(adoptionReport('failed'));
+  const select = editor.querySelector;
+  editor.querySelector = s => s === '[data-subpage]' ? { dataset: {}, querySelectorAll: () => [] } : select(s);
+  editor.showPane('server');
+  await tick();
+  assert.match(slot.innerHTML, /Agent installation failed/);
+  assert.match(slot.innerHTML, /data-adopt-open/);
+  t.mock.timers.tick(30000);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+test('scope changes stop login polling and a late success never replaces a different project', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const result of [installing, { status: 'connecting', stage: 'login', ticket: 'f'.repeat(48) }]) {
+    const { editor, state, calls, fields } = adoptionView();
+    state.next = () => accepted(result);
+    editor.openAdopt();
+    fields.password.value = 'sample';
+    const pending = fields.submit.onclick();
+    if (result.ticket) await tick();
+    editor.clear('loading');
+    t.mock.timers.tick(3000);
+    await pending;
+    assert.equal(calls.length, 1);
+    assert.equal(editor.server, null);
+    assert.equal(editor.busy, '');
+  }
+});
+
+test('unconfirmed and rejected installations never retry automatically or echo submitted input', async () => {
+  for (const [response, expected] of [
+    [reply({ error: 'sample' }, 409), 'changed'],
+    [reply({ error: 'sample' }, 422), 'adopt'],
+    [reply({ error: 'sample' }, 500), 'pending'],
+    [accepted({ status: 'connecting', ticket: 'invalid' }), 'pending'],
+    [accepted({ status: 'running' }), 'pending'],
+    [reply(installing), 'pending'],
+    [reply({}, 403), 'denied'],
+  ]) {
+    const { editor, state, calls, fields, slot } = adoptionView();
+    state.next = () => response;
+    editor.openAdopt();
+    fields.password.value = 'sample';
+    await fields.submit.onclick();
+    editor.openAdopt();
+    fields.submit.onclick();
+    assert.equal(calls.length, 1);
+    assert.equal(editor.server, null);
+    assert.equal(editor.serverError || editor.state, expected);
+    assert.equal(fields.password.value, '');
+    assert.equal(editor.busy, '');
+    if (expected !== 'denied') assert.doesNotMatch(slot.innerHTML, /sample|data-adopt-open/);
+  }
+});

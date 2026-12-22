@@ -141,14 +141,14 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
     Object.assign(target, {installed:true, ready:true, healthy:true, https:true, days:15, synced:true, pages:1,
       checked, evaluated_at:checked+30, checked_until:checked+660});
   };
-  let installs = 0;
+  let installs = 0, adoption;
   const roleRequest = r => {
     if (r.request().method() === 'POST') {
       assert.deepEqual(r.request().postDataJSON(), {action:'install',domain:target.domain,revision:target.revision});
       installs++;
       target.installation = 'running';
     }
-    return r.fulfill({json:{project_id:'p', connection_id:'rw', manage:true, server:target,
+    return r.fulfill({json:{project_id:'p', connection_id:'rw', manage:true, server:target, adoption,
       can_bind:true,can_inspect:true,delivery:{domain:target.domain,prefix:target.prefix,check_only:false}}});
   };
   await page.route(roleEndpoint, roleRequest);
@@ -543,7 +543,60 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   assert.equal(await locate('[data-binding-save],[data-binding-token]').count(),0);
   await click('[data-binding-close]');
   assert.equal(await locate('[data-server-action=rollback]').isEnabled(), true);
+  // An existing SSH site can join Nodes without another role install or DNS switch.
+  delete target.agent;
+  installed();
+  adoption = {state:'ready', name:'SUB-1', revision:'a'.repeat(64)};
+  const adoptURL = base + server + '?view=adopt&connection_id=rw';
+  let adoptions = 0;
+  const adoptRequest = route => {
+    const req = route.request();
+    assert.equal(req.method(),'POST');
+    assert.equal(req.headers()['x-axottle-project'],'p');
+    assert.deepEqual(req.postDataJSON(), {
+      revision:'a'.repeat(64), name:'SUB-1', ssh_user:'root', ssh_auth_mode:'key',
+      ssh_password:'', ssh_private_key:'key-fixture',
+    });
+    adoptions++;
+    adoption = {state:'linked', name:'SUB-1', node_id:'node-1', online:true};
+    return route.fulfill({status:202, json:{id:'node-1',recipe_id:'recipe-1',status:'running'}});
+  };
+  await page.route(adoptURL, adoptRequest);
+  await click('[data-server-action=""]');
+  await show('[data-adoption=ready] [data-adopt-open]');
+  await page.setViewportSize({width:320,height:830});
+  await layout('subscription-adopt-ready');
+  await click('[data-adopt-open]');
+  await show('dialog[data-adopt-dialog]');
+  assert.equal(await locate('[data-adopt-name]').inputValue(),'SUB-1');
+  assert.equal(await locate('[data-adopt-user]').inputValue(),'root');
+  assert.equal(await locate('[data-adopt-mode]').inputValue(),'password');
+  await locate('[data-adopt-password]').fill('discard-fixture');
+  await locate('[data-adopt-mode]').selectOption('key');
+  assert.equal(await locate('[data-adopt-password]').inputValue(),'');
+  assert.ok(await locate('[data-adopt-submit]').isDisabled());
+  await checkActions(page, 'subscription-adopt-key', 'dialog[data-adopt-dialog]');
+  assert.ok(await prompt.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await capture('subscription-adopt-key-320');
+  await locate('[data-adopt-key]').fill('key-fixture');
+  await click('[data-adopt-submit]');
+  await show('[data-adoption=linked] a[data-adopt-link]');
+  assert.equal(await locate('[data-adopt-dialog],[data-adopt-open]').count(),0);
+  assert.match(await locate('[data-adoption=linked]').textContent(), /Агент на связи.*по SSH/s);
+  assert.equal(adoptions,1);
   assert.equal(installs, 2);
+  await layout('subscription-adopt-linked');
+  const cardURL = base + '/new/nodes/node-1';
+  assert.equal(await locate('[data-adopt-link]').getAttribute('href'), '/new/nodes/node-1');
+  const card = route => route.fulfill({contentType:'text/html', body:'<h1>SUB-1</h1>'});
+  await page.context().route(cardURL, card);
+  const [nodeTab] = await Promise.all([page.context().waitForEvent('page', {timeout:5000}), click('[data-adopt-link]')]);
+  assert.equal(await nodeTab.locator('h1').textContent(),'SUB-1');
+  assert.equal(nodeTab.url(),cardURL);
+  await nodeTab.close();
+  await page.context().unroute(cardURL, card);
+  await page.unroute(adoptURL, adoptRequest);
+  await page.setViewportSize({width:1440,height:960});
   await page.unroute(bindingEndpoint,bindingRequest);
   await page.unroute(roleEndpoint, roleRequest);
   await click('[data-pane-button=edit]');

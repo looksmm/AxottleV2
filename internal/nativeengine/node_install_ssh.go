@@ -70,13 +70,14 @@ func (s *nodeInstaller) dns(ctx context.Context, q setupRequest) setupDNS {
 }
 
 type setupSSH struct {
-	IP          string `json:"ip"`
-	Port        int    `json:"ssh_port"`
-	User        string `json:"ssh_user"`
-	Fingerprint string `json:"ssh_fingerprint"`
-	Auth        string `json:"ssh_auth_mode"`
-	Password    string `json:"ssh_password"`
-	Key         string `json:"ssh_key"`
+	pinnedED25519 bool
+	IP            string `json:"ip"`
+	Port          int    `json:"ssh_port"`
+	User          string `json:"ssh_user"`
+	Fingerprint   string `json:"ssh_fingerprint"`
+	Auth          string `json:"ssh_auth_mode"`
+	Password      string `json:"ssh_password"`
+	Key           string `json:"ssh_key"`
 }
 
 // Connecting to the port and authenticating have separate budgets. A slow
@@ -109,6 +110,9 @@ func (s *nodeInstaller) connect(ctx context.Context, q setupSSH, preview bool) (
 		return nil
 	}}
 	var offered, partial bool
+	if q.pinnedED25519 {
+		cfg.HostKeyAlgorithms = []string{ssh.KeyAlgoED25519}
+	}
 	if !preview {
 		if !installPin.MatchString(q.Fingerprint) {
 			return nil, "", errors.New("Подтвердите отпечаток ключа SSH.")
@@ -249,7 +253,10 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 	defer cancel()
 	command := sshReadiness
 	var stdin io.Reader
-	if q.Mode == "subscription" {
+	if q.adopt != nil {
+		command += sshAdoptSubscription + "\n"
+		stdin = q.adopt.input("check")
+	} else if q.Mode == "subscription" {
 		command += sshSubscription + "\n"
 		stdin = strings.NewReader("check\n" + q.IP + "\n")
 	}
@@ -273,6 +280,9 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 	}
 	var e *ssh.ExitError
 	if errors.As(err, &e) {
+		if q.adopt != nil && e.ExitStatus() >= 90 {
+			return "", adoptionError(e.ExitStatus())
+		}
 		if q.Mode == "subscription" && e.ExitStatus() >= 80 {
 			return "", subscriptionSetupError(e.ExitStatus())
 		}

@@ -181,24 +181,36 @@ axottle-subpage .probe-controls {
 axottle-subpage .probe-controls .stack { flex:1 1 210px; gap:4px }
 axottle-subpage .probe-controls small { color:var(--axo-text-muted) }
 axottle-subpage .probe-controls button { background:var(--axo-surface,var(--axo-card)) }
-axottle-subpage .probe-dialog {
+axottle-subpage :is(.probe-dialog,.adopt-dialog) {
   margin:auto; padding:clamp(14px,4vw,24px); border:1px solid var(--axo-border);
   border-radius:var(--axo-radius-lg,18px); width:min(520px,calc(100vw - 24px)); max-height:94dvh;
   background:var(--axo-surface,var(--axo-card)); color:var(--axo-text); line-height:1.5; overflow:auto;
 }
-axottle-subpage .probe-dialog::backdrop { background:#12141d82 }
-axottle-subpage .probe-dialog > .stack { gap:16px }
-axottle-subpage .probe-dialog dl {
+axottle-subpage :is(.probe-dialog,.adopt-dialog)::backdrop { background:#12141d82 }
+axottle-subpage :is(.probe-dialog,.adopt-dialog) > .stack { gap:16px }
+axottle-subpage :is(.probe-dialog,.adopt-dialog) dl {
   display:grid; gap:10px; padding:14px; margin:0;
   border-radius:var(--axo-radius-sm,12px); background:var(--axo-surface-2)
 }
-axottle-subpage .probe-dialog dl div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px }
-axottle-subpage .probe-dialog dt { color:var(--axo-text-muted) }
-axottle-subpage .probe-dialog dd { margin:0; font-weight:550 }
+axottle-subpage :is(.probe-dialog,.adopt-dialog) dl div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px }
+axottle-subpage :is(.probe-dialog,.adopt-dialog) dt { color:var(--axo-text-muted) }
+axottle-subpage :is(.probe-dialog,.adopt-dialog) dd { margin:0; font-weight:550 }
 axottle-subpage .probe-dialog .check { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:12px }
 axottle-subpage .probe-dialog [aria-invalid=true]+small { color:var(--axo-status-crit) }
 axottle-subpage .probe-dialog [data-probe-retry] { margin-top:12px }
-axottle-subpage .probe-dialog .actions { justify-content:flex-end }
+axottle-subpage :is(.probe-dialog,.adopt-dialog) .actions { justify-content:flex-end }
+axottle-subpage [data-adoption] .pill { justify-self:start }
+axottle-subpage .adopt-dialog :is(h2,p,dd,input,textarea,select,button) {
+  min-width:0; max-width:100%; overflow-wrap:anywhere; margin:0;
+}
+axottle-subpage .adopt-dialog :is(input,textarea,select) { width:100%; box-sizing:border-box }
+axottle-subpage .adopt-dialog .adopt-fields {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));
+  align-items:start; gap:16px
+}
+axottle-subpage .adopt-dialog [hidden] { display:none !important }
+axottle-subpage .adopt-dialog .actions { display:flex; flex-wrap:wrap; gap:12px }
+axottle-subpage .adopt-dialog button { white-space:normal }
 axottle-subpage .draft-control :is(.actions,.pill,button) {
   min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere
 }
@@ -208,8 +220,8 @@ axottle-subpage .draft-control .actions { display:flex; flex-wrap:wrap; gap:12px
   axottle-subpage [data-delivery-agent] :is(button,a.button) { width:100% }
   axottle-subpage .agent-entry .pill { white-space:normal; overflow-wrap:anywhere }
   axottle-subpage .draft-control .actions { width:100% }
-  axottle-subpage .probe-dialog .actions button { flex:1 1 100%; max-width:100% }
-  axottle-subpage .probe-dialog dl div { display:grid }
+  axottle-subpage :is(.probe-dialog,.adopt-dialog) .actions button { flex:1 1 100%; max-width:100% }
+  axottle-subpage :is(.probe-dialog,.adopt-dialog) dl div { display:grid }
 }
 axottle-subpage [data-subpage]:not([data-pane=server]) [data-sub-target] { display:none }
 axottle-subpage [data-sub-target] { min-width:0; gap:8px }

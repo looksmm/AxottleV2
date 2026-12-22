@@ -199,6 +199,10 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, partner := r.URL.Query().Get("view"), r.URL.Query().Get("partner")
+	if view == "adopt" {
+		a.adoptSubscription(w, r, op, cfg)
+		return
+	}
 	if view == "setup" || r.URL.Query().Has("node_id") {
 		if !canSetupDelivery(op) || r.URL.Query().Has("partner") {
 			fail(403, "Устанавливать сервер подписок может владелец панели.")
@@ -485,6 +489,9 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result["server"] = report
+	if view == "" && r.Method == http.MethodGet && !r.URL.Query().Has("node_id") && canSetupSubscription(op) && canAdoptServer(cfg) && report.Current == cfg.Target {
+		result["adoption"] = a.adoptionView(ctx, cfg, report)
+	}
 	writeJSON(w, 200, result)
 }
 
