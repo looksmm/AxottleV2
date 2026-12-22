@@ -352,6 +352,7 @@ func (a *APIPlane) listRollouts(ctx context.Context, project string) ([]map[stri
 // Credentials are only used internally for registration, never in the preview.
 type rolloutCandidate struct {
 	Auto                                               *bool
+	Staged                                             bool
 	ID, Prefix, Name, Version, Status, Reason, Message string
 	Heartbeat                                          sql.NullTime
 }
@@ -400,7 +401,7 @@ func (a *APIPlane) rolloutCandidates(ctx context.Context, pid string, ids []stri
 	}
 	if a.RolloutPolicy != nil {
 		reader, detailed := a.RolloutPolicy.(interface {
-			RolloutStatus(string, string, string, string) (string, bool)
+			RolloutStatus(string, string, string, string) (string, bool, bool)
 		})
 		for id, g := range out {
 			if g.Reason != "" && (!detailed || g.ID == "") {
@@ -410,9 +411,10 @@ func (a *APIPlane) rolloutCandidates(ctx context.Context, pid string, ids []stri
 				return nil, ctx.Err()
 			}
 			if detailed {
-				reason, on := reader.RolloutStatus(pid, id, g.ID, g.Prefix)
+				reason, on, staged := reader.RolloutStatus(pid, id, g.ID, g.Prefix)
 				if reason != "policy_error" && reason != "registration" {
 					g.Auto = &on
+					g.Staged = on && staged
 				}
 				if g.Reason == "" {
 					g.Reason = reason

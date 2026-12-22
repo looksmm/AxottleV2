@@ -96,6 +96,17 @@ func agentTag() string {
 	build, _ := AgentBuild()
 	return "flow-" + build
 }
+
+// Keep the saved preference intact. A hold applies only to the paired tag,
+// so the next release follows the operator's usual automatic update policy.
+func agentReleaseStaged() bool {
+	return os.Getenv("AXOTTLE_AGENT_STAGED_TAG") == agentTag()
+}
+
+func (p nodePolicy) manualDuringStage() bool {
+	return p.Enabled && p.V2Channel && v2AgentChannel() && agentReleaseStaged()
+}
+
 func v2AgentChannel() bool {
 	build, _ := AgentBuild()
 	n, err := strconv.Atoi(build)
@@ -165,7 +176,7 @@ func (s *AgentPolicies) rolloutPolicy(project, node, id, prefix string) (string,
 		return "", nodePolicy{}, "registration"
 	case v2AgentChannel() && !p.V2Channel:
 		return "", p, "migration_required"
-	case p.Enabled:
+	case p.Enabled && !p.manualDuringStage():
 		return "", p, "auto_update"
 	case p.SourceTarget != "":
 		return "", p, "scheduled"
@@ -173,12 +184,12 @@ func (s *AgentPolicies) rolloutPolicy(project, node, id, prefix string) (string,
 	return key, p, ""
 }
 
-// RolloutStatus reads both fields from the same policy snapshot.
-func (s *AgentPolicies) RolloutStatus(project, node, id, prefix string) (string, bool) {
+// Return the saved preference and its temporary hold from the same snapshot.
+func (s *AgentPolicies) RolloutStatus(project, node, id, prefix string) (reason string, automatic, staged bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, p, reason := s.rolloutPolicy(project, node, id, prefix)
-	return reason, p.Enabled
+	return reason, p.Enabled, p.manualDuringStage()
 }
 
 func (s *AgentPolicies) CheckRollout(project, node, id, prefix string) string {
@@ -375,14 +386,14 @@ func (s *AgentPolicies) Serve(w http.ResponseWriter, r *http.Request, read Reade
 		}
 		// A staged release is offered to new installs and explicit one-time
 		// updates only. Do not rewrite per-node automatic update preferences.
-		auto := p.Enabled && os.Getenv("AXOTTLE_AGENT_STAGED_TAG") != agentTag()
+		auto := p.Enabled && !agentReleaseStaged()
 		if available := availableSourceAgent(); manager != "" && available != "" && (auto || p.SourceTarget == available) {
 			policy["source_version"], policy["source_tag"] = available, agentTag()
 			if p.SourceTarget == available && p.SourceAttempt != "" {
 				policy["source_attempt"] = p.SourceAttempt
 			}
 		}
-		if s.Rollout != nil && manager != "" && p.Node != "" && !p.Enabled && p.SourceTarget == "" && availableSourceAgent() != "" {
+		if s.Rollout != nil && manager != "" && p.Node != "" && (!p.Enabled || p.manualDuringStage()) && p.SourceTarget == "" && availableSourceAgent() != "" {
 			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 			attempt, err := s.Rollout(ctx, p.Project, key, s.seen[key].State)
 			cancel()

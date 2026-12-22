@@ -1,6 +1,7 @@
 package flowtools
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -337,4 +338,95 @@ func TestV2AgentMigrationPreservesConsent(t *testing.T) {
 	poll("", "", "migration_required")
 	poll("axottlev2", "flow-230", "auto_update")
 	poll("", "", "migration_required")
+}
+
+func TestStagedAgentOnlyDeliversManualOrder(t *testing.T) {
+	before, rev := agentBuild, agentCommit
+	t.Cleanup(func() { agentBuild, agentCommit = before, rev })
+	agentBuild, agentCommit = "232", strings.Repeat("a", 40)
+	t.Setenv("AXOTTLE_AGENT_STAGED_TAG", "flow-232")
+	s := AgentPolicies{Dir: t.TempDir()}
+	const aid, prefix = "ag_test", "testprefix12"
+	key := enrollmentHandle(aid, "n", prefix)
+	if err := s.RegisterNative("p", "n", aid, prefix, "looksmm-111111111111"); err != nil {
+		t.Fatal(err)
+	}
+	var ordered bool
+	calls := 0
+	s.Rollout = func(ctx context.Context, project, registration, state string) (string, error) {
+		calls++
+		if project != "p" || registration != key {
+			t.Error("wrong enrollment")
+		}
+		if ordered {
+			return "0123456789abcdef", nil
+		}
+		return "", nil
+	}
+	poll := func(channel, version, attempt string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/agent-policy/v1/"+key, nil)
+		r.Header.Set("X-Axottle-Update-Proof", pollProof(aid, "n", prefix))
+		r.Header.Set("X-Axottle-Manager-Version", "2026.12.21")
+		r.Header.Set("X-Axottle-Agent-Channel", channel)
+		s.Serve(w, r, nil)
+		var result struct {
+			Tag     string `json:"source_tag"`
+			Attempt string `json:"source_attempt"`
+			Version string `json:"source_version"`
+			Enabled bool   `json:"enabled"`
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Enabled || result.Attempt != attempt || result.Tag != version ||
+			(version == "" && result.Version != "") || (version != "" && result.Version != availableSourceAgent()) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if p, e := s.load(key); e != nil || !p.Enabled {
+			t.Fatal("preference changed")
+		}
+	}
+	poll("", "", "")
+	if calls != 0 || s.CheckRollout("p", "n", aid, prefix) != "migration_required" {
+		t.Fatal("legacy channel")
+	}
+	poll("axottlev2", "", "")
+	if reason, auto, staged := s.RolloutStatus("p", "n", aid, prefix); reason != "" || !auto || !staged {
+		t.Fatal(reason, auto, staged)
+	}
+	if got, e := s.RegisterRollout("p", "n", aid, prefix); e != nil || got != key {
+		t.Fatal(got, e)
+	}
+	poll("axottlev2", "", "")
+	ordered = true
+	poll("axottlev2", "flow-232", "0123456789abcdef")
+	ordered = false
+	poll("axottlev2", "", "")
+	if calls != 4 {
+		t.Fatal(calls)
+	}
+	p, err := s.load(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.SourceTarget = availableSourceAgent()
+	p.SourceAttempt = "manual"
+	if e := s.store(key, p); e != nil {
+		t.Fatal(e)
+	}
+	if s.CheckRollout("p", "n", aid, prefix) != "scheduled" {
+		t.Fatal("one-time order not protected")
+	}
+	poll("axottlev2", "flow-232", "manual")
+	if calls != 4 {
+		t.Fatal("overrode individual update")
+	}
+	p.SourceTarget, p.SourceAttempt = "", ""
+	if e := s.store(key, p); e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("AXOTTLE_AGENT_STAGED_TAG", "flow-230")
+	poll("axottlev2", "flow-232", "")
+	if reason, auto, staged := s.RolloutStatus("p", "n", aid, prefix); reason != "auto_update" || !auto || staged || calls != 4 {
+		t.Fatal(reason, auto, staged, calls)
+	}
 }

@@ -84,6 +84,10 @@ func TestRolloutAdmissionPostgres(t *testing.T) {
 
 type rolloutFixture struct{ orders int }
 
+func (*rolloutFixture) RolloutStatus(project, node, agent, prefix string) (string, bool, bool) {
+	return "", true, true
+}
+
 func (*rolloutFixture) Release() (string, string)                               { return "looksmm-123456789abc", "flow-000" }
 func (*rolloutFixture) CheckRollout(project, node, agent, prefix string) string { return "" }
 func (f *rolloutFixture) RegisterRollout(project, node, agent, prefix string) (string, error) {
@@ -126,13 +130,32 @@ func TestTaskAndRolloutScopePostgres(t *testing.T) {
 	}
 	fetch("other", "GET", "nodes/n/agent/tasks/tk_52?view=summary", "", 403)
 	preview := fetch("p", "GET", "agent/update-rollouts?candidates=1", "", 200)
-	if !strings.Contains(preview, `"eligible":true`) || strings.Contains(preview, "prefix") {
+	if !strings.Contains(preview, `"eligible":true`) || !strings.Contains(preview, `"staged":true`) || !strings.Contains(preview, `"auto_update":true`) || strings.Contains(preview, "prefix") {
 		t.Fatal(preview)
 	}
 	exec(`UPDATE agents SET last_heartbeat_at=now()-interval '10 minutes'`)
 	err := fetch("p", "POST", "agent/update-rollouts", `{"node_ids":["n"]}`, 409)
 	if scheduler.orders != 0 || !strings.Contains(err, "Node") || !strings.Contains(err, "rollout.ineligible") {
 		t.Fatal(scheduler.orders, err)
+	}
+	exec(`UPDATE agents SET last_heartbeat_at=now()`)
+	fetch("p", "POST", "agent/update-rollouts", `{"node_ids":["n"], "target_version":"looksmm-123456789abc"}`, 201)
+	if scheduler.orders != 1 {
+		t.Fatal("expected one manual order")
+	}
+	for _, c := range []struct {
+		project, key string
+		delivered    bool
+	}{{"other", "order", false}, {"p", "unselected", false}, {"p", "order", true}} {
+		attempt, e := api.PollRollout(t.Context(), c.project, c.key, "checking")
+		if e != nil || (attempt != "") != c.delivered {
+			t.Fatal(c, attempt, e)
+		}
+	}
+	exec(`UPDATE agents SET agent_version='looksmm-123456789abc'`)
+	attempt, e := api.PollRollout(t.Context(), "p", "order", "updated")
+	if e != nil || attempt != "" {
+		t.Fatal("completed order issued twice", attempt, e)
 	}
 }
 
