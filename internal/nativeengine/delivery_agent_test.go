@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2/internal/franchise"
 	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
@@ -111,6 +112,13 @@ func TestDeliveryAgentAPIPostgres(t *testing.T) {
 		}
 		return partner
 	}
+	for ip, want := range map[string]string{"": "unknown", cfg.Target: "shared", "192.0.2.99": "separate"} {
+		api.delivery.partnerDNS = func([]franchise.Record) franchise.DNSInfo { return franchise.DNSInfo{IP: ip} }
+		if got := read().EdgePlacement; got != want {
+			t.Fatalf("placement %q want %q", got, want)
+		}
+	}
+	api.delivery.partnerDNS = nil
 	change := func(action, version string) string {
 		return fmt.Sprintf(`{"action":%q,"id":"one","version":%q}`, action, version)
 	}

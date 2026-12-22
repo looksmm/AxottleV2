@@ -56,6 +56,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   const click = selector => locate(selector).click();
   const button = name => page.getByRole('button', {name, exact: true});
   let subscription = subscriptionSnapshot();
+  let subNodes = [];
   const revisions = [];
   fixtures[geo] = routingSnapshot();
   fixtures[status] = statusSnapshot();
@@ -75,7 +76,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
     }
     assert.equal(r.request().method(), 'GET');
     if (!params.has('connection_id'))
-      return r.fulfill({json: {...init, agent_connection_id: 'rw', connections: [{id: 'rw', name: 'Основное подключение'}]}});
+      return r.fulfill({json: {...init, sub_nodes: subNodes, agent_connection_id: 'rw', connections: [{id: 'rw', name: 'Основное подключение'}]}});
     if (!params.has('page_id'))
       return r.fulfill({json: {...init, connection_id: 'rw', pages: [{uuid: 'main', name: 'Основная'}]}});
     return r.fulfill({json: subscription});
@@ -581,6 +582,60 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   assert.equal(await dirty(), false);
   assert.deepEqual(revisions, ['v1','v2']);
   assert.equal(subscription.settings.brand, updated);
+
+  // Follow the wizard handoff with the primary still active. The new site
+  // has no DNS authority, even after it starts answering HTTPS.
+  subNodes = [{connection_id:'rw',id:'sub1',name:'SUB-2'}];
+  const siteURL = base + server + '**node_id=sub1';
+  let bound = false, started = false;
+  const site = async r => {
+    const url = new URL(r.request().url());
+    const response = {project_id:'p',connection_id:'rw',setup_node:'sub1'};
+    const domain = 'standby.example.org';
+    const scope = {domain,origin:bound?'11.22.33.44':'',target:'11.22.33.45',current:'',revision:'site-v1'};
+    if (url.searchParams.get('view')==='binding') {
+      if (r.request().method()==='POST') {
+        assert.deepEqual(r.request().postDataJSON(), {domain,revision:'site-v1',action:'bind',node_id:'sub1',
+          origin:'11.22.33.44',prefix:'sub',token:'page-test-fixture'});
+        bound=true;
+        return r.fulfill({json:{ok:true}});
+      }
+      return r.fulfill({json:{...response,binding:{...scope,setup_node:'sub1',node:subNodes[0],state:'ready',
+        mode:'pending',has_token:false,panel_url:'https://panel.example.org'}}});
+    }
+    if (r.request().method()==='POST') {
+      assert.deepEqual(r.request().postDataJSON(), {domain,revision:'site-v1',action:'install'});
+      assert.ok(bound && !started);
+      started=true;
+    }
+    return r.fulfill({json:{...response,can_bind:true,manage:bound,can_inspect:false,delivery:{domain,prefix:bound?'sub':'',check_only:false},
+      server:bound?{...stagedServer(),...scope,origin_ready:false,agent:{name:'SUB-2',state:'ready'},installation:started?'running':'staged'}:null}});
+  };
+  await page.route(siteURL,site);
+  await navigate(base + '/new/subscription-page/?pane=server&connection_id=rw&node_id=sub1');
+  await show('[data-binding-open]');
+  assert.equal(await locate('[data-sub-node]').inputValue(),'sub1');
+  await click('[data-binding-open]');
+  await show('[data-sub-origin]');
+  for (const width of [320,390,1440]) {
+    await page.setViewportSize({width,height:width===1440?960:844});
+    await layout('subscription-handoff-'+width);
+    await capture('subscription-handoff-'+width);
+  }
+  await locate('[data-sub-origin]').fill('11.22.33.44');
+  await locate('[data-sub-prefix]').fill('sub');
+  await locate('[data-binding-token]').fill('page-test-fixture');
+  await click('[data-binding-save=bind]');
+  await prompt.locator('input').fill('standby.example.org');
+  await confirm('Привязать');
+  await show('[data-server-action=install]');
+  await click('[data-server-action=install]');
+  await confirm('Запустить');
+  await show('[data-installation=running]');
+  assert.ok(started);
+  assert.equal(await locate('[data-server-action=move],[data-server-action=rollback]').count(),0);
+  await page.unroute(siteURL,site);
+  subNodes = [];
 
   // Check immediate revocation, conflict reconciliation and a delayed write.
   await go('status');

@@ -248,6 +248,11 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 	ctx, cancel := context.WithTimeout(ctx, sshCheckBudget)
 	defer cancel()
 	command := sshReadiness
+	var stdin io.Reader
+	if q.Mode == "subscription" {
+		command += sshSubscription + "\n"
+		stdin = strings.NewReader("check\n" + q.IP + "\n")
+	}
 	if q.Mode == "relay" && q.RelayBackend.Effective() == "systemd" {
 		command += "test -x /usr/lib/systemd/systemd-socket-proxyd || exit 46\n"
 	}
@@ -255,7 +260,7 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 		command += "test ! -e /opt/remnanode/.env && test ! -e /opt/remnanode/docker-compose.yml || exit 45\n"
 	}
 	arch := make(setupTail, 6)
-	err := setupRun(ctx, client, q.User, command+"echo \"$arch\"\n", nil, arch)
+	err := setupRun(ctx, client, q.User, command+"echo \"$arch\"\n", stdin, arch)
 	if err == nil {
 		switch string(arch[:]) {
 		case "amd64\n", "arm64\n":
@@ -268,6 +273,9 @@ func checkSSH(ctx context.Context, client *ssh.Client, q setupRequest) (string, 
 	}
 	var e *ssh.ExitError
 	if errors.As(err, &e) {
+		if q.Mode == "subscription" && e.ExitStatus() >= 80 {
+			return "", subscriptionSetupError(e.ExitStatus())
+		}
 		switch e.ExitStatus() {
 		case 41, 42:
 			return "", errors.New("Нужен Linux с systemd на amd64 или arm64.")

@@ -36,6 +36,7 @@ type deliverySample struct {
 }
 
 type deliveryTarget struct {
+	EdgePlacement  string          `json:"edge_placement,omitempty"`
 	ProbeConfig    *probeConfig    `json:"probe_config,omitempty"`
 	CanSchedule    bool            `json:"can_schedule,omitempty"`
 	Scheduled      bool            `json:"scheduled,omitempty"`
@@ -89,6 +90,17 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 	inventory := remnapage.Hash(cfg)
 	for i := range rows {
 		t := &rows[i]
+		if t.Kind == "published" && t.domain.Partner || t.Kind == "draft" {
+			// Compare configured destinations, not DNS reachability or TLS.
+			// Do not expose the private inventory or edge key to the browser.
+			t.EdgePlacement = "unknown"
+			if edge.IP != "" && cfg.Target != "" && !cfg.CheckOnly {
+				t.EdgePlacement = "separate"
+				if edge.IP == cfg.Target {
+					t.EdgePlacement = "shared"
+				}
+			}
+		}
 		t.CanSchedule = t.Kind == "draft" && t.Managed && !t.Bound && t.IP != ""
 		t.base = base
 		t.Version = deliveryTargetVersion(cfg, *t)
@@ -98,7 +110,7 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 	}
 	for i := range rows {
 		t := &rows[i]
-		t.key = remnapage.Hash([]any{t.Version, inventory, t.ProbeConfig, connectionRevision})
+		t.key = remnapage.Hash([]any{t.Version, inventory, t.ProbeConfig, connectionRevision, edge.IP})
 	}
 	return rows, nil
 }

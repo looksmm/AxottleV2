@@ -167,8 +167,9 @@ var errAgentUnavailable = errors.New("Для этой ноды задания а
 func enqueueAgentTask(ctx context.Context, db healthExecutor, id, node, kind, payload, actor string) error {
 	res, err := db.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,kind,payload_json,status,created_by,created_at,updated_at)
  SELECT $1,n.id,$3,$4::jsonb,'pending',$5,now(),now() FROM nodes n
- WHERE n.id=$2 AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless' FOR SHARE OF n`,
-		id, node, kind, payload, actor)
+ WHERE n.id=$2 AND n.status<>'removed' AND n.management_mode IS DISTINCT FROM 'agentless'
+ AND (n.node_type<>'subscription' OR $6) FOR SHARE OF n`,
+		id, node, kind, payload, actor, nodeTaskConflict("subscription", kind) == "")
 	if err != nil {
 		return err
 	}

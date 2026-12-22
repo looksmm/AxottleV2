@@ -1691,3 +1691,40 @@ test('closing the probe or switching workspace prevents late assignments and del
   assert.equal(editor.agent,null);
   assert.equal(editor.state,'empty');
 });
+
+test('SUB handoff cannot silently switch to main after node removal', async () => {
+  const {editor,state,calls}=fixture();
+  state.next=()=>reply({project_id:'p',connections:[{id:'c',name:'RW'}],sub_nodes:[]});
+  await editor.load('c','',true,'gone');
+  await editor.serverStatus();
+  assert.equal(editor.serverError,'node');
+  assert.equal(calls.length,1);
+});
+
+test('a prepared SUB offers installation without moving DNS or updating the main site', async () => {
+  const {editor,state,calls}=fixture();
+  editor.setupNode='newsite';
+  const replySite=roleReport('ready',{current:'',origin_ready:false,installation:'staged'});
+  replySite.setup_node='newsite';
+  state.next=()=>reply(replySite);
+  await editor.serverStatus();
+  assert.match(calls.at(-1).url,/node_id=newsite/);
+  const slot=deliveryView(editor);
+  assert.match(slot.innerHTML,/data-server-action="install"/);
+  assert.doesNotMatch(slot.innerHTML,/data-server-action="(move|update|rollback)"/);
+  for (const action of ['move','update','rollback']) await editor.serverStatus(action);
+  assert.equal(calls.length,1);
+  state.next=()=>reply({...replySite,setup_node:'wrong'});
+  await editor.serverStatus();
+  assert.equal(editor.server,null);
+});
+
+test('the configured partner gateway is distinct from live DNS and certificate checks',async()=>{
+  for (const [edge_placement,label] of [['shared','On the SUB server'],['separate','On a different server'],['unknown','Unknown']]) {
+    const {editor,state,slot}=agentFixture();
+    state.next=()=>reply(agentDraft({edge_placement}));
+    await editor.loadAgent();
+    assert.ok(slot.innerHTML.includes(label));
+    assert.match(slot.innerHTML,/Prepare after DNS updates/);
+  }
+});

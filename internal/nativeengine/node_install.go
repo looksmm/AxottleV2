@@ -181,6 +181,8 @@ func (q setupRequest) valid() bool {
 		return false
 	}
 	switch q.Mode {
+	case "subscription":
+		return q.validSubscription()
 	case "bot_runner":
 		return q.Conn == "" && q.Node == "" && q.NodePort == 0 && q.Domain == "" && q.DNS == "manual" && q.Cert == "none" && q.Profile == "" && len(q.Inbounds) == 0 && q.CDN == "" && !q.Primary && !q.Standby
 	case "relay":
@@ -270,6 +272,10 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	ctx := r.Context()
+	if q.Mode == "subscription" && !canSetupSubscription(op) {
+		fail(403, "Только владелец панели может установить сервер подписок.")
+		return
+	}
 	if action == "dns" && q.Domain != "" {
 		writeJSON(w, 200, s.dns(ctx, q))
 		return
@@ -308,6 +314,10 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	if !q.valid() {
+		if q.Mode == "subscription" {
+			fail(400, "Для сервера подписок нужны публичный IPv4, основной домен и подключение Remnawave. TCP 80 и 443 должны быть свободны.")
+			return
+		}
 		fail(400, "Проверьте имя ноды (3–30 символов), порт, профиль Remnawave и параметры TLS.")
 		return
 	}
@@ -315,7 +325,12 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		fail(403, "Нужны права на управление безопасностью для UFW и на управление SelfSteal для публикации сайта. Отключите недоступные действия или обратитесь к администратору.")
 		return
 	}
-	dns := s.dns(ctx, q)
+	// A new delivery node is prepared before the domain is moved. Do not
+	// expect DNS to point to this host, change it or queue certificate work.
+	dns := setupDNS{Addresses: []string{}}
+	if q.Mode != "subscription" {
+		dns = s.dns(ctx, q)
+	}
 	if q.Mode == "relay" && q.Domain != "" && (!dns.Ready || len(dns.Addresses) != 1 || dns.Addresses[0] != q.IP) {
 		fail(422, "Укажите одну A-запись на адрес Relay или оставьте домен пустым.")
 		return
@@ -325,6 +340,11 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 		return
 	}
 	job := &setupJob{api: a, project: pid, op: op, recipe: "nr_" + randomHex(12), node: randomHex(16), dns: dns}
+	if q.Mode == "subscription" {
+		token, _ := extractOperatorToken(r)
+		digest := sha256.Sum256([]byte(token))
+		job.ownerSessionHash = hex.EncodeToString(digest[:])
+	}
 	// Validate the selected project, panel and profile before logging in.
 	access := q.setupSSH
 	q.Password, q.Key = "", ""
@@ -403,8 +423,18 @@ func (job *setupJob) loginAndReserve(ctx context.Context, access setupSSH, progr
 		client.Close()
 		return loginFailure(422, err.Error())
 	}
+	if q.Mode == "subscription" {
+		// The original check can predate a slow login and host inspection.
+		if err = job.preparePanel(ctx); err != nil {
+			client.Close()
+			return loginFailure(422, err.Error())
+		}
+	}
 	if err = job.reserve(ctx); err != nil {
 		client.Close()
+		if errors.Is(err, errSubscriptionAccess) {
+			return loginFailure(403, err.Error())
+		}
 		if errors.Is(err, errSetupConflict) {
 			return loginFailure(409, err.Error())
 		}
@@ -429,6 +459,7 @@ type setupJob struct {
 	q                                    setupRequest
 	project, recipe, node, agent, ticket string
 	panel, token, arch                   string
+	ownerSessionHash                     string
 	dns                                  setupDNS
 	client                               *ssh.Client
 }
@@ -460,13 +491,16 @@ func (j *setupJob) steps() []setupStep {
 	steps := []setupStep{
 		{"agent.dependencies", "Проверка и установка недостающих пакетов для агента", j.prepareTools},
 	}
+	if j.q.Mode == "subscription" {
+		steps = append([]setupStep{{"subscription.prepare", "Подготовка Python, Docker и Compose для сервера подписок", j.prepareSubscription}}, steps...)
+	}
 	if j.q.CDN != "" {
 		steps = append(steps, setupStep{"cdn.prepare", "Подготовка Nginx и Certbot для Yandex Cloud CDN", j.prepareCDN})
 	}
 	steps = append(steps,
 		setupStep{"agent.ssh_install", "Установка подписанного агента по SSH", j.bootstrap},
 		setupStep{"agent.await_heartbeat", "Регистрация и первый отчёт агента", j.heartbeat})
-	if j.q.Mode == "bot_runner" {
+	if j.q.Mode == "bot_runner" || j.q.Mode == "subscription" {
 		return steps
 	}
 	if j.q.Mode == "relay" {
@@ -499,6 +533,19 @@ func (j *setupJob) steps() []setupStep {
 
 var errSetupConflict = errors.New("Эта нода уже добавлена или устанавливается. Проверьте её карточку и журнал установки.")
 
+func (q setupRequest) nodeRole() (string, string) {
+	switch q.Mode {
+	case "subscription":
+		return "subscription", "subscription_page"
+	case "bot_runner":
+		return "bot_runner", "telegram"
+	case "relay":
+		return "relay", "systemd_relay"
+	default:
+		return "worker", "remnanode_docker"
+	}
+}
+
 func (j *setupJob) reserve(ctx context.Context) error {
 	tx, e := j.api.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -510,11 +557,23 @@ func (j *setupJob) reserve(ctx context.Context) error {
 	if _, e = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext('axottle.node.setup'))"); e != nil {
 		return e
 	}
+	if q.Mode == "subscription" {
+		if e = j.lockSubscriptionAccess(ctx, tx); e != nil {
+			return e
+		}
+	}
+	nodeType, runtimeMode := q.nodeRole()
+	primary, err := j.primaryForStandby()
+	if err != nil {
+		return err
+	}
 	rows, e := tx.QueryContext(ctx, `SELECT id,coalesce(management_mode,''),status,coalesce(remnawave_node_id,''),coalesce(connection_id,''),coalesce(project_id,''),
- (ip=$1 AND domain=$2 AND name=$5 AND (node_type='relay')=$6 AND EXISTS(SELECT 1 FROM node_install_recipes r WHERE r.node_id=n.id AND mode='native_ssh' AND status='failed')),
+ (ip=$1 AND domain=$2 AND name=$5 AND node_type=$6 AND EXISTS(SELECT 1 FROM node_install_recipes r WHERE r.node_id=n.id AND mode='native_ssh' AND status='failed')),
  EXISTS(SELECT 1 FROM agents WHERE node_id=n.id), EXISTS(SELECT 1 FROM node_install_recipes WHERE node_id=n.id AND status='running')
  FROM nodes n WHERE status<>'removed' AND
- (ip=$1 OR ($2<>'' AND (lower(domain)=$2 OR domain_config_json#>>'{yandex_cdn,address}'=$2)) OR ($3<>'' AND remnawave_node_id=$3) OR (project_id=$4 AND lower(name)=lower($5))) FOR UPDATE`, q.IP, q.Domain, q.Node, j.project, q.Name, q.Mode == "relay")
+ (ip=$1 OR ($2<>'' AND ((lower(domain)=$2 AND NOT coalesce(
+   $7<>'' AND ip=$7 AND project_id=$4 AND connection_id=$8 AND node_type='subscription' AND runtime_mode='subscription_page',false))
+   OR domain_config_json#>>'{yandex_cdn,address}'=$2)) OR ($3<>'' AND remnawave_node_id=$3) OR (project_id=$4 AND lower(name)=lower($5))) FOR UPDATE`, q.IP, q.Domain, q.Node, j.project, q.Name, nodeType, primary, q.Conn)
 	if e != nil {
 		return e
 	}
@@ -527,7 +586,7 @@ func (j *setupJob) reserve(ctx context.Context) error {
 			return e
 		}
 		attach := q.Mode == "attach_existing" && status == "imported" && mgmt == "unmanaged"
-		retry = retry && (q.Mode == "create_new" || q.Mode == "relay" || q.Mode == "bot_runner") && mgmt == "managed" && status == "active"
+		retry = retry && (q.Mode == "create_new" || q.Mode == "relay" || q.Mode == "bot_runner" || q.Mode == "subscription") && mgmt == "managed" && status == "active"
 		if reuse || agent || running || !(attach || retry) || conn != q.Conn || remote != q.Node || p != j.project || !j.op.Can("nodes.edit") {
 			return errSetupConflict
 		}
@@ -538,13 +597,6 @@ func (j *setupJob) reserve(ctx context.Context) error {
 		return e
 	}
 	if !reuse {
-		nodeType, runtimeMode := "worker", "remnanode_docker"
-		if q.Mode == "bot_runner" {
-			nodeType, runtimeMode = "bot_runner", "telegram"
-		}
-		if q.Mode == "relay" {
-			nodeType, runtimeMode = "relay", "systemd_relay"
-		}
 		loc, _ := json.Marshal(q.Location)
 		_, e = tx.ExecContext(ctx, `INSERT INTO nodes(id,project_id,name,display_name,ip,domain,dns_mode,cert_mode,ssh_user,ssh_port,ssh_auth_mode,
     node_port,connection_id,remnawave_node_id,config_profile_uuid,status,management_mode,traffic_status,agent_status,health_status,
@@ -575,7 +627,9 @@ func (j *setupJob) reserve(ctx context.Context) error {
 			return e
 		}
 	}
-	if q.Domain != "" {
+	// The primary-domain trigger already handles the SUB row. Do not mark
+	// an intentional pre-cutover DNS state as a failed or completed check.
+	if q.Domain != "" && q.Mode != "subscription" {
 		ips, _ := json.Marshal(j.dns.Addresses)
 		_, e = tx.ExecContext(ctx, `INSERT INTO node_domains(id,node_id,domain,managed,dns_mode,cert_mode,dns_ready,dns_addresses,dns_last_error,dns_checked_at)
   VALUES($1,$2,$3,true,$4,$5,$6,$7::jsonb,$8,now())
@@ -708,6 +762,9 @@ func (j *setupJob) heartbeat(ctx context.Context) error {
     WHERE id=$1 AND project_id=$2 AND status<>'removed'`, j.node, j.project, q.IP, q.User, q.Port, q.Auth, q.Domain, q.DNS, q.Cert, q.NodePort, q.Profile)
 	if err != nil || !oneSetupRow(result) {
 		return errors.New("Агент подключён, но обновить карточку не удалось.")
+	}
+	if q.Mode == "subscription" {
+		return j.verifySubscriptionAgent(ctx)
 	}
 	return nil
 }

@@ -22,6 +22,10 @@ import (
 // Addresses, SSH keys, commands and images cannot be selected over HTTP.
 type Server struct {
 	// Fields derived from a binding never come from the inventory or HTTP.
+	// SetupNode is an isolated deployment from the node wizard. It has no DNS
+	// controller and can never move, roll back or update the main publication.
+	SetupNode                                                                           string `json:"-"`
+	SetupRetired                                                                        bool   `json:"-"`
 	BindingRevision                                                                     string `json:"-"`
 	BoundPanelURL                                                                       string `json:"-"`
 	PanelBinding                                                                        bool   `json:",omitempty"`
@@ -174,6 +178,11 @@ func (s Server) valid() bool {
 	if s.CheckOnly {
 		return true
 	}
+	if s.SetupNode != "" {
+		return !s.SetupRetired && s.TargetNodeID == s.SetupNode && s.BoundPanelURL != "" && s.BindingRevision != "" &&
+			s.PageTokenFile == "" && s.Identity == "" && s.OriginKey == "" && s.TargetKey == "" &&
+			s.Target != s.Origin && ValidServerIP(s.Origin) && ValidServerIP(s.Target)
+	}
 	if s.Target == s.Origin || !filepath.IsAbs(s.Identity) || (!s.PanelBinding && s.TargetNodeID == "" && !fingerprint.MatchString(s.TargetKey)) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
 		return false
 	}
@@ -263,7 +272,7 @@ func (s Server) revision(current string) string {
 }
 
 func (s Server) Run(ctx context.Context, action, rev, domain string) (Report, error) {
-	if s.TargetNodeID != "" || s.PanelBinding {
+	if s.TargetNodeID != "" || s.PanelBinding || s.SetupNode != "" {
 		return Report{}, ErrInventory
 	}
 	return s.run(ctx, action, rev, domain, s.call)
@@ -279,9 +288,17 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 	default:
 		return r, ErrChanged
 	}
-	origin, err := call(ctx, true, "status")
-	if err != nil || (origin.Current != s.Origin && origin.Current != s.Target) {
-		return r, ErrDNS
+	var origin remoteState
+	if s.SetupNode != "" {
+		if action != "check" && action != "install" {
+			return r, ErrChanged
+		}
+	} else {
+		var err error
+		origin, err = call(ctx, true, "status")
+		if err != nil || (origin.Current != s.Origin && origin.Current != s.Target) {
+			return r, ErrDNS
+		}
 	}
 	r.Current = origin.Current
 	r.OriginReady = origin.OriginReady
@@ -332,6 +349,8 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 				r.Problem = "Проверьте HTTPS, срок сертификата и файлы «Горизонта»."
 			case !r.Synced || r.Pages < 1:
 				r.Problem = "Ожидается синхронизация страниц Remnawave."
+			case s.SetupNode != "":
+				// The agent confirms the local service only. DNS is separate.
 			case r.CheckedUntil == 0:
 				r.Problem = "Нет свежего результата внешней проверки. Проверьте таймер на исходном сервере."
 			case !r.Healthy:

@@ -53,7 +53,9 @@ func (s Service) token(ctx context.Context, id string) (string, error) {
 }
 func (s Service) eligible(ctx context.Context, pid, node string) bool {
 	var yes bool
-	return s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM nodes n JOIN agents a ON a.node_id=n.id WHERE n.id=$1 AND n.project_id=$2 AND n.status='active' AND n.management_mode='axottle_managed' AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true')`, node, pid).Scan(&yes) == nil && yes
+	return s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM nodes n JOIN agents a ON a.node_id=n.id
+ WHERE n.id=$1 AND n.project_id=$2 AND n.status='active' AND n.management_mode='axottle_managed' AND n.node_type<>'subscription'
+ AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true')`, node, pid).Scan(&yes) == nil && yes
 }
 func (s Service) Change(ctx context.Context, pid, actor, action string, in Change) (Record, error) {
 	var v Record
@@ -120,7 +122,7 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		}
 		if c.Node != "" {
 			var present int
-			if s.DB.QueryRowContext(ctx, "SELECT 1 FROM nodes WHERE project_id=$1 AND id=$2 AND status='active' AND management_mode='axottle_managed'", pid, c.Node).Scan(&present) != nil {
+			if s.DB.QueryRowContext(ctx, "SELECT 1 FROM nodes WHERE project_id=$1 AND id=$2 AND status='active' AND management_mode='axottle_managed' AND node_type<>'subscription'", pid, c.Node).Scan(&present) != nil {
 				return v, errors.New("Нода недоступна в проекте.")
 			}
 		}

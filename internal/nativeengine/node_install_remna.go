@@ -86,6 +86,9 @@ func (j *setupJob) preparePanel(ctx context.Context) error {
 	if q.Mode == "bot_runner" {
 		return nil
 	}
+	if q.Mode == "subscription" {
+		return j.api.validateSubscriptionSetup(ctx, j.project, q.Conn, q.Domain, q.IP)
+	}
 	if q.Mode == "relay" {
 		var err error
 		j.relay, err = resolveRelay(ctx, j.api.db, j.project, q.Conn, q.IP, q.NodePort, q.RelayLimit, q.RelayTarget)

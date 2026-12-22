@@ -10,6 +10,17 @@ import (
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
+func TestSubNodeExcludedFromFlowInventory(t *testing.T) {
+	db := engineFixture(t, "nodes node_ips")
+	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip,node_type,status) VALUES
+ ('worker','project','Entry','192.0.2.1','worker','active'),
+ ('sub','project','SUB','192.0.2.2','subscription','active')`)
+	nodes, err := loadProjectNodes(t.Context(), db, "project")
+	if err != nil || len(nodes) != 1 || nodes["worker"].ID != "worker" {
+		t.Fatalf("unexpected VPN inventory: %v %v", nodes, err)
+	}
+}
+
 func TestNodeListEvidence(t *testing.T) {
 	db := engineFixture(t, `nodes agents node_current_status node_metrics node_services node_groups node_group_members node_suppressions agent_tasks
  connection_bundles node_config_contributions flow_generated_resources remnawave_nodes_snapshot remnawave_connections`)

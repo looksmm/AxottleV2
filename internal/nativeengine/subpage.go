@@ -69,6 +69,16 @@ func (a *APIPlane) handleSubscriptionPage(w http.ResponseWriter, r *http.Request
 			return
 		}
 		out["connections"] = list
+		if canSetupDelivery(op) && a.Secrets != nil && a.agents != nil {
+			nodes, err := a.deliveryNodes(ctx, pid)
+			if err != nil {
+				storageFailure(w)
+				return
+			}
+			if len(nodes) > 0 {
+				out["sub_nodes"] = nodes
+			}
+		}
 		if op.IsBootstrapSuperuser {
 			if cfg, err := subpage.ConfiguredServer(); err == nil && cfg != nil && cfg.Project == pid {
 				out["agent_connection_id"] = cfg.Connection
@@ -189,6 +199,29 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, partner := r.URL.Query().Get("view"), r.URL.Query().Get("partner")
+	if view == "setup" || r.URL.Query().Has("node_id") {
+		if !canSetupDelivery(op) || r.URL.Query().Has("partner") {
+			fail(403, "Устанавливать сервер подписок может владелец панели.")
+			return
+		}
+		if view == "setup" {
+			if r.Method != "GET" || r.URL.Query().Has("node_id") {
+				fail(400, "Неверные параметры проверки.")
+				return
+			}
+			a.setupDeliveryOverview(w, r, pid, cid, cfg)
+			return
+		}
+		if (view != "" && view != "binding") || a.Secrets == nil || a.agents == nil {
+			fail(409, "Подготовка SUB недоступна.")
+			return
+		}
+		cfg, err = setupDeliveryServer(r.Context(), a.db, pid, cid, r.URL.Query().Get("node_id"))
+		if err != nil {
+			fail(409, "Проверьте ноду SUB и подключение Remnawave.")
+			return
+		}
+	}
 	canBind := op.IsBootstrapSuperuser && manage && cfg != nil && !cfg.CheckOnly && cfg.TargetNodeID == "" && a.Secrets != nil && a.agents != nil
 	if view == "binding" {
 		if !op.IsBootstrapSuperuser || !manage || r.URL.Query().Has("partner") {
@@ -267,6 +300,11 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	result := map[string]any{"project_id": pid, "connection_id": cid, "manage": manage && cfg != nil && !cfg.CheckOnly, "server": nil, "can_inspect": canInspect}
 	if cfg != nil {
 		result["delivery"] = map[string]any{"domain": cfg.Domain, "prefix": cfg.Prefix, "check_only": cfg.CheckOnly}
+		if cfg.SetupNode != "" {
+			result["setup_node"] = cfg.SetupNode
+			result["can_inspect"] = false
+			canPartners = false
+		}
 	}
 	if canBind && view == "" {
 		result["can_bind"] = true
@@ -426,7 +464,7 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		event, success := deliveryAudit(in.Action, report, err)
 		a.recordAudit(audit, op, event, "remnawave_connection", cid, cfg.Domain, "Сервер выдачи "+cfg.Target, success)
 	}
-	if canBind && r.Method == "GET" && errors.Is(err, subpage.ErrDNS) {
+	if canBind && cfg.SetupNode == "" && r.Method == "GET" && errors.Is(err, subpage.ErrDNS) {
 		result["manage"] = false
 		result["binding_error"] = true
 		writeJSON(w, 200, result)

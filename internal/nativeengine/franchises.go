@@ -105,7 +105,8 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 	if r.Method == "GET" {
 		switch path {
 		case "", "status":
-			rows, e := a.db.QueryContext(ctx, `SELECT n.id,n.name,n.node_type='bot_runner',EXISTS(SELECT FROM agents a WHERE a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true') FROM nodes n WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' ORDER BY n.name`, pid)
+			rows, e := a.db.QueryContext(ctx, `SELECT n.id,n.name,n.node_type='bot_runner',EXISTS(SELECT FROM agents a WHERE a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true')
+ FROM nodes n WHERE n.project_id=$1 AND n.management_mode='axottle_managed' AND n.status='active' AND n.node_type<>'subscription' ORDER BY n.name`, pid)
 			if e != nil {
 				fail(503, "Не удалось получить ноды.")
 				return
@@ -385,7 +386,9 @@ func (a *APIPlane) HandleFranchiseAgent(w http.ResponseWriter, r *http.Request) 
 	}
 	var pid string
 	ctx := r.Context()
-	if a.db.QueryRowContext(ctx, `SELECT n.project_id FROM nodes n JOIN agents a ON a.node_id=n.id WHERE n.id=$1 AND a.id=$2 AND a.auth_token_prefix=$3 AND n.status='active' AND n.management_mode='axottle_managed' AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true'`, ident.NodeID, ident.ID, key[:12]).Scan(&pid) != nil {
+	if a.db.QueryRowContext(ctx, `SELECT n.project_id FROM nodes n JOIN agents a ON a.node_id=n.id
+ WHERE n.id=$1 AND a.id=$2 AND a.auth_token_prefix=$3 AND n.status='active' AND n.management_mode='axottle_managed' AND n.node_type<>'subscription'
+ AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes' AND a.capabilities_json->>'can_franchise_bot'='true'`, ident.NodeID, ident.ID, key[:12]).Scan(&pid) != nil {
 		deny()
 		return
 	}

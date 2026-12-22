@@ -2641,7 +2641,7 @@ func loadProjectNodes(ctx context.Context, db *sql.DB, project string) (map[stri
 		         WHERE i.node_id = n.id AND i.family = 'v6' AND i.present = true AND coalesce(i.standby, false) = false
 		           AND (i.ip LIKE '2%' OR i.ip LIKE '3%')
 		       ), '')
-		FROM nodes n WHERE n.project_id=$1 AND n.status <> 'removed'`, project)
+		FROM nodes n WHERE n.project_id=$1 AND n.status <> 'removed' AND n.node_type <> 'subscription'`, project)
 	if err != nil {
 		return nil, err
 	}

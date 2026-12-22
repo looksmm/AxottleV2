@@ -102,18 +102,20 @@ const bindingStates = {
 };
 function validBinding(b, response) {
   const s = response.server;
+  const setup = !!response.setup_node;
   return object(b) && b.domain === response.delivery.domain &&
-    ['origin', 'target', 'revision'].every((k) => string(b[k]) && b[k]) && b.origin !== b.target &&
+    (setup ? b.setup_node === response.setup_node && (!b.node || b.node.id === b.setup_node) && string(b.origin) : !b.setup_node && string(b.origin) && b.origin) &&
+    ['target', 'revision'].every((k) => string(b[k]) && b[k]) && b.origin !== b.target &&
     (!s || (b.domain === s.domain && b.target === s.target && b.origin === s.origin)) &&
     ['ssh', 'pending', 'agent'].includes(b.mode) && string(b.state) && Object.hasOwn(bindingStates, b.state) &&
-    (b.state === 'unavailable' ? string(b.current) : b.current === (b.state === 'active' ? b.target : b.origin)) &&
+    (setup ? b.current === '' && b.mode !== 'ssh' : b.state === 'unavailable' ? string(b.current) : b.current === (b.state === 'active' ? b.target : b.origin)) &&
     (b.node === null || (string(b.node?.id) && b.node.id && string(b.node.name) && b.node.name.trim())) &&
     typeof b.has_token === 'boolean' && string(b.panel_url) &&
     (!b.panel_url || (https(b.panel_url) && new URL(b.panel_url).origin === b.panel_url)) &&
     (b.state !== 'ready' || !!(b.node && b.panel_url));
 }
 function bindingAction(b) {
-  if (!b || b.current !== b.origin || ['active', 'busy', 'unavailable'].includes(b.state)) return '';
+  if (!b || (b.setup_node ? b.current !== '' : b.current !== b.origin) || ['active', 'busy', 'unavailable'].includes(b.state)) return '';
   if (b.mode === 'agent') return 'unbind';
   return b.state === 'ready' && b.node && b.panel_url ? 'bind' : '';
 }
@@ -515,7 +517,9 @@ class Editor extends HTMLElement {
     this.project = selected;
     this.platform = undefined;
     this.translation = undefined;
-    void this.load('', '');
+    const params = new URLSearchParams(globalThis.location?.search || '');
+    const handoff = params.get('pane') === 'server';
+    void this.load(handoff ? params.get('connection_id') || '' : '', '', handoff, handoff ? params.get('node_id') || '' : '');
   }
   active(signal) {
     return (
@@ -562,6 +566,8 @@ class Editor extends HTMLElement {
     this.agentNotice = '';
     this.agentAllowed = this.agentBusy = false;
     this.pane = 'edit';
+    this.subNodes = [];
+    this.setupNode = '';
     this.cancel?.abort();
     this.cancel = new AbortController();
     this.state = state;
@@ -578,7 +584,7 @@ class Editor extends HTMLElement {
     this.clear('denied');
     this.draw();
   }
-  async load(connection, page) {
+  async load(connection, page, serverPane = false, node = '') {
     this.clear(this.project ? 'loading' : 'empty');
     const { signal } = this.cancel;
     this.draw();
@@ -589,6 +595,18 @@ class Editor extends HTMLElement {
       this.connections = first.connections;
       if (!this.connections.length) return this.empty();
       this.cid = this.connections.find((c) => c.id === connection)?.id || this.connections[0].id;
+      this.subNodes = Array.isArray(first.sub_nodes)
+        ? first.sub_nodes.filter(n => n?.connection_id === this.cid && string(n.id) && n.id && string(n.name)) : [];
+      if (serverPane) {
+        this.pane = 'server';
+        if (connection && this.cid !== connection || node && !this.subNodes.some(n => n.id === node)) {
+          this.state = 'error';
+          this.serverError = 'node';
+          this.draw();
+          return;
+        }
+        this.setupNode = node;
+      }
       this.agentAllowed = first.agent_connection_id === this.cid;
       const list = await this.request(this.cid, '', false, signal);
       if (!this.active(signal)) return;
@@ -603,19 +621,19 @@ class Editor extends HTMLElement {
       if (!this.active(signal)) return;
       this.accept(data);
       this.draw();
-      if (!this.agentAllowed) void this.serverStatus();
+      if (!this.agentAllowed || this.pane === 'server') void this.serverStatus();
     } catch (e) {
       if (!this.active(signal)) return;
       if (rejected(e)) return this.denied();
       this.state = 'error';
       this.draw();
-      if (this.cid && !this.agentAllowed) void this.serverStatus();
+      if (this.cid && (!this.agentAllowed || this.pane === 'server')) void this.serverStatus();
     }
   }
   empty() {
     this.state = 'empty';
     this.draw();
-    if (this.cid && !this.agentAllowed) void this.serverStatus();
+    if (this.cid && (!this.agentAllowed || this.pane === 'server')) void this.serverStatus();
   }
   accept(data) {
     this.state = 'ready';
@@ -655,7 +673,7 @@ class Editor extends HTMLElement {
   }
   async switchTo(connection, page) {
     const { signal } = this.cancel;
-    if ((await this.leave()) && this.active(signal)) void this.load(connection, page);
+    if ((await this.leave()) && this.active(signal)) void this.load(connection, page, this.pane === 'server', connection === this.cid ? this.setupNode : '');
   }
   lock(operation) {
     this.busy = operation;
@@ -964,6 +982,10 @@ class Editor extends HTMLElement {
         <div class="stack" data-feedback hidden></div>
         <div data-alert hidden></div>
         ${this.agentAllowed ? '<div class="stack" data-delivery-agent></div>' : ''}
+        ${this.subNodes?.length ? `<label class="stack" data-sub-target>${t('Сервер подписок', 'Subscription server')}
+          <select data-sub-node><option value="">${t('Основная выдача', 'Main delivery')}</option>
+          ${this.subNodes.map(n => `<option value="${esc(n.id)}" ${n.id === this.setupNode ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select>
+        </label>` : ''}
         ${this.cid ? '<section class="stack" data-delivery></section>' : ''}
         ${data ? this.form(d) : ''}
       </div>`;
@@ -988,6 +1010,20 @@ class Editor extends HTMLElement {
       button.onclick = () => this.showPane(button.dataset.paneButton);
     }
     this.delivery();
+    const subNode = this.querySelector('[data-sub-node]');
+    if (subNode) subNode.onchange = async () => {
+      const desired = subNode.value;
+      subNode.value = this.setupNode;
+      const { signal } = this.cancel;
+      if (this.checking || this.confirming || this.binding?.loading || !await this.leave() || !this.active(signal)) return;
+      const url = new URL(location.href);
+      url.searchParams.set('pane', 'server');
+      url.searchParams.set('connection_id', this.cid);
+      if (desired) url.searchParams.set('node_id',desired);
+      else url.searchParams.delete('node_id');
+      history.replaceState(history.state,'',url);
+      void this.load(this.cid, this.pid, true, desired);
+    };
     if (this.pane === 'agent') this.renderAgent();
     if (!data) return;
     const form = this.querySelector('form');
@@ -1258,6 +1294,9 @@ class Editor extends HTMLElement {
     const actions = {};
     const active = s.current === s.target;
     const agentReady = !s.agent || s.agent.state === 'ready';
+    if (this.server.setup_node) {
+      return { install: !!s.agent && agentReady && !s.installed && ['staged','failed'].includes(s.installation) };
+    }
     // Rollback runs on the origin even if the target agent is unreachable.
     if (active) actions.rollback = s.origin_ready;
     if (s.installation === 'running') return actions;
@@ -1513,7 +1552,7 @@ class Editor extends HTMLElement {
       button.setAttribute('aria-pressed', String(button.dataset.paneButton === pane));
     }
     if (pane === 'agent') void this.loadAgent();
-    if (pane === 'server' && (!this.server || this.waitForInstall) && !this.checking)
+    if (pane === 'server' && this.serverError !== 'node' && (!this.server || this.waitForInstall) && !this.checking)
       void this.serverStatus();
   }
   probeControls(row, index) {
@@ -1810,6 +1849,14 @@ class Editor extends HTMLElement {
           control = `<button type="button" data-agent-action="${row.auto ? 'disable' : 'enable'}" data-index="${index}" ${busy || (!row.auto && !enable) ? 'disabled' : ''}>${row.auto ? t('Отключить восстановление', 'Disable repair') : t('Включить восстановление', 'Enable repair')}</button>`;
         }
       }
+      if (row.edge_placement && (partner || draft)) {
+        const placement = {
+          shared: t('На сервере SUB', 'On the SUB server'),
+          separate: t('На другом сервере', 'On a different server'),
+          unknown: t('Нет данных', 'Unknown'),
+        };
+        facts += metric(t('Адрес шлюза в настройках','Configured gateway address'), placement[row.edge_placement] || placement.unknown);
+      }
       return `<section class="stack agent-entry" data-agent-kind="${row.kind}">
         <div class="row"><div class="agent-domain"><small>${title}</small><h3>${esc(row.domain)}</h3></div><span class="pill">${esc(when)}</span></div>
         ${facts ? `<div class="delivery-info">${facts}</div>` : ''}
@@ -1897,7 +1944,7 @@ class Editor extends HTMLElement {
     const [label, hint] = entry ? bindingStates[entry.state](t) : [];
     const problem = {
       changed: t('Настройки изменились. Обновите привязку и сверьте ноду.', 'Settings changed. Refresh the binding and verify the node.'),
-      invalid: t('Нужен отдельный токен Subscription Page. Проверьте адрес Remnawave.', 'A dedicated Subscription Page token is required. Check the Remnawave URL.'),
+      invalid: t('Проверьте адрес исходной площадки, префикс, подключение Remnawave и отдельный токен Subscription Page.', 'Check the origin address, prefix, Remnawave connection and dedicated Subscription Page token.'),
       uncertain: t('Нет подтверждения операции. Сначала проверьте текущую привязку.', 'The change was not confirmed. Check the current binding first.'),
       unavailable: t('Не удалось получить привязку. Повторите проверку.', 'Could not load the binding. Try again.'),
     }[error];
@@ -1918,6 +1965,14 @@ class Editor extends HTMLElement {
         'В хранилище нет токена этой привязки. Чтобы указать новый токен, снимите привязку и создайте её заново.',
         'This binding has no saved token. To supply a new token, remove the binding and create it again.',
       )}</p>` : ''}` : ''}
+      ${act === 'bind' && entry.setup_node ? `<div class="sub-source">
+        <label class="binding-field">${t('IPv4 исходного сервера', 'Origin server IPv4')}
+          <input data-sub-origin required autocomplete="off" value="${esc(entry.origin)}" ${entry.origin ? 'readonly' : ''}>
+          <small>${t('Сюда Caddy отправляет подтверждения доменов партнёров. Укажите адрес основной площадки.', 'Caddy forwards partner domain confirmations here. Use your origin server address.')}</small></label>
+        <label class="binding-field">${t('Префикс ссылки', 'Subscription prefix')}
+          <input data-sub-prefix maxlength="100" placeholder="sub" value="${esc(entry.prefix || '')}" ${entry.origin ? 'readonly' : ''}>
+          <small>${t('Укажите путь без слешей. Для ссылок в корне оставьте пустым.', 'Enter the path without slashes. Leave empty for links at the root.')}</small></label>
+      </div>` : ''}
       ${act === 'bind' ? `<label class="binding-field">
         ${t('Токен Subscription Page', 'Subscription Page token')}
         <input type="password" data-binding-token autocomplete="off" spellcheck="false" maxlength="8192" required>
@@ -1938,7 +1993,7 @@ class Editor extends HTMLElement {
     const { signal } = this.cancel;
     if (!this.active(signal) || this.checking || this.busy || this.confirming ||
         this.inspecting || this.waitForInstall || binding?.loading || !this.canBind()) return;
-    const url = '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid, view: 'binding' });
+    const url = '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid, view: 'binding', ...(this.setupNode ? {node_id:this.setupNode} : {}) });
     const headers = { 'X-Axottle-Project': project, 'Content-Type': 'application/json' };
     const current = () => this.active(signal) && this.cid === cid && this.server === server && this.canBind();
     if (!save) {
@@ -1966,6 +2021,11 @@ class Editor extends HTMLElement {
     const bind = action === 'bind';
     const input = this.querySelector('[data-binding-token]');
     if (!action || (bind && !input?.value.trim())) return;
+    const setup = bind && b.setup_node ? {
+      origin: this.querySelector('[data-sub-origin]')?.value.trim(),
+      prefix: this.querySelector('[data-sub-prefix]')?.value.trim(),
+    } : {};
+    if (bind && b.setup_node && (!setup.origin || !/^[a-zA-Z0-9_-]{0,100}$/.test(setup.prefix))) return;
     const question = bind
       ? t('Привязать ноду «' + b.node.name + '» (' + b.target + ')? Установка и перенос DNS выполняются отдельно.',
           'Bind node “' + b.node.name + '” (' + b.target + ')? Installation and DNS changes are separate actions.')
@@ -1975,7 +2035,7 @@ class Editor extends HTMLElement {
     if (!current() || this.busy || this.binding !== binding ||
         (bind && (this.querySelector('[data-binding-token]') !== input || !input.value.trim()))) return;
     const body = JSON.stringify({ action, domain: b.domain, revision: b.revision,
-      ...(bind ? { node_id: b.node.id, token: input.value.trim() } : {}) });
+      ...(bind ? { node_id: b.node.id, token: input.value.trim(), ...setup } : {}) });
     if (input) input.value = '';
     this.lock('server');
     try {
@@ -2047,7 +2107,12 @@ class Editor extends HTMLElement {
     const token = slot.querySelector('[data-binding-token]');
     if (save) save.onclick = () => void this.editBinding(true);
     if (save && token) {
-      token.oninput = () => { save.disabled = !token.value.trim(); };
+      const origin = slot.querySelector('[data-sub-origin]');
+      const prefix = slot.querySelector('[data-sub-prefix]');
+      token.oninput = () => {
+        save.disabled = !token.value.trim() || !!origin && (!origin.value.trim() || !/^[a-zA-Z0-9_-]{0,100}$/.test(prefix.value.trim()));
+      };
+      if (origin && prefix) origin.oninput = prefix.oninput = token.oninput;
       token.onkeydown = (event) => {
         if (event.key === 'Enter' && !event.isComposing && !save.disabled) {
           event.preventDefault();
@@ -2138,9 +2203,13 @@ class Editor extends HTMLElement {
     const slot = this.querySelector('[data-delivery]');
     if (!slot) return;
     const t = this.t;
-    const title = `<h2>${t('Основная выдача', 'Main delivery')}</h2>`;
+    const title = `<h2>${this.setupNode ? t('Сервер подписок · SUB', 'Subscription server · SUB') : t('Основная выдача', 'Main delivery')}</h2>`;
     const check = `<button type="button" data-server-action="" data-icon="refresh">${this.server?.delivery?.check_only ? t('Перечитать параметры', 'Reload settings') : t('Проверить', 'Check')}</button>`;
     const server = this.server?.server;
+    if (this.serverError === 'node') {
+      slot.innerHTML = `<div role="alert" class="notice">${t('Нода SUB недоступна в этом проекте. Откройте её из списка нод.', 'This SUB node is unavailable in this project. Open it from the node list.')}</div>`;
+      return;
+    }
     if ((this.checking && server?.installation !== 'running') || (!this.server && !this.serverError)) {
       slot.innerHTML = `${title}<p role="status">${
         this.busy === 'server'
@@ -2189,6 +2258,25 @@ class Editor extends HTMLElement {
       )}</p></div>
         <a class="button" data-icon="open" target="_blank" rel="noopener noreferrer"
           href="https://github.com/looksmm/AxottleV2/blob/main/docs/subscription-page.md#сервер-выдачи">${t('Как подключить', 'Setup guide')}</a></div>`;
+    } else if (this.server.setup_node) {
+      const s = server;
+      const ready = s.installed && s.synced && s.pages > 0 && s.https && s.days >= 1 && !s.problem && !s.installation && s.agent.state === 'ready';
+      const status = s.installation === 'running' ? t('Идёт установка','Installing')
+        : s.installation === 'staged' ? t('Можно установить','Ready to install')
+        : ready ? t('Службы запущены','Services running') : t('Требуется проверка','Check required');
+      slot.innerHTML = `<div class="row"><div class="sub-heading">${title}
+        <span class="pill ${ready ? 'ok' : ''}" role="status" data-installation="${s.installation || ''}">${status}</span></div>
+        <div class="actions">${check}${this.serverActions().install ? `<button type="button" data-server-action="install">${t('Установить роль','Install role')}</button>` : ''}</div></div>
+        ${this.roleAgent(s.agent)}
+        <div class="delivery-info server-facts">
+          ${this.metric(t('Домен','Domain'), s.domain)}
+          ${this.metric(t('Адрес SUB','SUB address'), s.target)}
+          ${this.metric('HTTPS', s.https ? t('Осталось ','Valid for ') + s.days + t(' дн.',' days') : '—')}
+          ${this.metric(t('Страницы','Pages'), s.synced ? s.pages : '—')}
+        </div>
+        ${s.problem ? `<div role="alert" class="notice">${esc(t(s.problem,'Check the agent, service, certificate and page sync.'))}</div>` : ''}
+        <p>${t('Агент устанавливает Subscription Page и Caddy. Публичный сертификат требует подтверждения домена. Основная выдача, DNS и входы партнёров остаются без изменений.',
+          'The agent installs Subscription Page and Caddy. A public certificate requires domain validation. Main delivery, DNS and partner sign-in stay unchanged.')}</p>`;
     } else {
       const s = server;
       const agentBlocked = s.agent && s.agent.state !== 'ready';
@@ -2275,7 +2363,7 @@ class Editor extends HTMLElement {
   async serverStatus(action = '') {
     const { cid, project, t } = this;
     const { signal } = this.cancel;
-    if (!this.active(signal) || this.checking || this.busy || this.inspecting || this.binding) return;
+    if (!this.active(signal) || this.checking || this.busy || this.inspecting || this.binding || this.serverError === 'node') return;
     const previous = this.server?.server;
     if (action) {
       if (this.serverActions()[action] !== true) return;
@@ -2339,7 +2427,7 @@ class Editor extends HTMLElement {
     const started = clock();
     try {
       const response = await get(
-        '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid }),
+        '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid, ...(this.setupNode ? {node_id:this.setupNode} : {}) }),
         {
           method: action ? 'POST' : 'GET',
           signal,
@@ -2353,6 +2441,7 @@ class Editor extends HTMLElement {
       if (
         response?.project_id !== project ||
         response.connection_id !== cid ||
+        (response.setup_node !== undefined && (!this.setupNode || response.setup_node !== this.setupNode)) ||
         (response.delivery !== undefined &&
           (!string(response.delivery?.domain) ||
             !response.delivery.domain ||
@@ -2366,8 +2455,8 @@ class Editor extends HTMLElement {
             ))) ||
         (s !== null &&
           (!object(s) ||
-            !['target', 'origin', 'current', 'domain', 'revision'].every((k) => string(s[k]) && s[k]) ||
-            ![s.target, s.origin].includes(s.current) ||
+            !['target', 'origin', 'domain', 'revision'].every((k) => string(s[k]) && s[k]) ||
+            (response.setup_node ? s.current !== '' || !s.agent || s.ready || s.origin_ready : ![s.target, s.origin].includes(s.current)) ||
             s.target === s.origin ||
             (s.agent !== undefined && (!object(s.agent) || !string(s.agent.name) ||
               !string(s.agent.state) || !Object.hasOwn(roleAgentStates, s.agent.state) ||

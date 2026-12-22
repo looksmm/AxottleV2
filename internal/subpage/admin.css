@@ -211,3 +211,7 @@ axottle-subpage .draft-control .actions { display:flex; flex-wrap:wrap; gap:12px
   axottle-subpage .probe-dialog .actions button { flex:1 1 100%; max-width:100% }
   axottle-subpage .probe-dialog dl div { display:grid }
 }
+axottle-subpage [data-subpage]:not([data-pane=server]) [data-sub-target] { display:none }
+axottle-subpage [data-sub-target] { min-width:0; gap:8px }
+axottle-subpage [data-sub-target] select { width:100%; min-width:0 }
+axottle-subpage .sub-source { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:16px; align-items:start }

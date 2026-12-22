@@ -830,6 +830,24 @@ func botHostTask(kind string) bool {
 	return false
 }
 
+// Dedicated delivery nodes retain host monitoring, maintenance and the
+// subscription role. A stale VPN task must not replace their HTTPS listener.
+func nodeTaskConflict(nodeType, kind string) string {
+	switch nodeType {
+	case "bot_runner":
+		if !botHostTask(kind) {
+			return "Для ноды «Только боты» эта задача недоступна."
+		}
+	case "subscription":
+		family, _, _ := strings.Cut(kind, ".")
+		switch family {
+		case "remnanode", "relay", "warp", "haproxy", "decoy", "webserver":
+			return "Для сервера подписок эта задача недоступна."
+		}
+	}
+	return ""
+}
+
 func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pollID string) (*leasedTaskEnvelope, error) {
 	// Only replay a lost response to the same poll of the enrolled agent.
 	// The secret and the poll binding expire with the live setup job.
@@ -899,23 +917,23 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		}
 	}
 
-	// Bot polling runs on a separate lease. Never deliver a queued VPN or
-	// web-server task to a dedicated bot node, even from a legacy client.
+	// Bot polling runs on a separate lease. Recheck dedicated node roles
+	// here as well, even for requests made by a legacy client.
 	if taskNode != "" {
 		// Check only after finding work. An idle long poll should not lock a
 		// node row. Removal and mode changes take the node first.
-		var botOnly bool
-		err := tx.QueryRowContext(ctx, `SELECT node_type='bot_runner' FROM nodes
+		var nodeType string
+		err := tx.QueryRowContext(ctx, `SELECT node_type FROM nodes
 			WHERE id=$1 AND status<>'removed' AND management_mode<>'agentless'
-			FOR SHARE SKIP LOCKED`, taskNode).Scan(&botOnly)
+			FOR SHARE SKIP LOCKED`, taskNode).Scan(&nodeType)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		if botOnly && ident.Role != "remnawave" && !botHostTask(kind) {
-			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',agent_id=$2,finished_at=now(),updated_at=now(),lease_expires_at=NULL,error_message='Для ноды «Только боты» эта задача недоступна.' WHERE id=$1`, id, ident.ID); err != nil {
+		if reason := nodeTaskConflict(nodeType, kind); reason != "" && ident.Role != "remnawave" {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='failed',agent_id=$2,finished_at=now(),updated_at=now(),lease_expires_at=NULL,error_message=$3 WHERE id=$1`, id, ident.ID, reason); err != nil {
 				return nil, err
 			}
 			if err := tx.Commit(); err != nil {

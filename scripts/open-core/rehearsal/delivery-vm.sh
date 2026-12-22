@@ -42,7 +42,7 @@ docker save axottle-lab-page:local axottle-lab-caddy:local -o "$work/images.tar"
 sudo install -d -m 700 "$root/opt/fixture"
 sudo install -m 600 "$work"/{page.layers,caddy.layers,horizon.tar.gz,images.tar,images.sha256} \
  "$kit"/{Caddyfile,compose.yml,bootstrap.py,role.py,refresh.py,control.py,snapshot.cjs,axottle-page-refresh.service,axottle-page-refresh.timer,axottle-subscription-bootstrap.service} \
- scripts/open-core/rehearsal/delivery-guest.py "$root/opt/fixture/"
+ scripts/open-core/rehearsal/delivery-guest.py internal/nativeengine/node_install_subscription.sh "$root/opt/fixture/"
 sudo tee "$root/etc/systemd/system/axottle-lab.service" >/dev/null <<'UNIT'
 [Unit]
 Description=Check a clean subscription server and the next boot

@@ -143,8 +143,9 @@ func (a *APIPlane) queueRoleTask(ctx context.Context, r *http.Request, owner str
 	}
 	binding := roleBinding(cfg, id, kind, tgt.registration, session)
 	result, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,created_by)
- SELECT $1,$2,$3,$4,jsonb_build_object('binding',$5::text,'enrollment',$6::text),'axottle-delivery'
- WHERE NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND kind IN ('subscription.install','subscription.check') AND status IN ('pending','leased','running'))`, id, cfg.TargetNodeID, cfg.TargetAgentID, kind, binding, tgt.enrollment)
+ SELECT $1,$2,$3,$4,jsonb_build_object('binding',$5::text,'enrollment',$6::text) ||
+ CASE WHEN $7 THEN '{"setup_node":true}'::jsonb ELSE '{}'::jsonb END,'axottle-delivery'
+ WHERE NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND kind IN ('subscription.install','subscription.check') AND status IN ('pending','leased','running'))`, id, cfg.TargetNodeID, cfg.TargetAgentID, kind, binding, tgt.enrollment, cfg.SetupNode != "")
 	if err != nil {
 		return status, err
 	}
@@ -216,10 +217,7 @@ func (a *APIPlane) runRoleTask(ctx context.Context, r *http.Request, owner strin
 }
 
 func rolePayload(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind string, vault *secretstore.Service) (json.RawMessage, error) {
-	cfg, err := subpage.ConfiguredServer()
-	if err == nil {
-		cfg, err = effectiveServer(ctx, tx, cfg)
-	}
+	cfg, err := roleTaskServer(ctx, tx, id, ident.NodeID)
 	if err != nil || cfg == nil || ident.Role != "node" || cfg.TargetNodeID != ident.NodeID || cfg.TargetAgentID != ident.ID || ident.credentialHash == "" {
 		return nil, nil
 	}
@@ -282,10 +280,7 @@ func roleResult(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, status
 		return "", "", false, err
 	}
 	var dst subpage.TargetState
-	cfg, err := subpage.ConfiguredServer()
-	if err == nil {
-		cfg, err = effectiveServer(ctx, tx, cfg)
-	}
+	cfg, err := roleTaskServer(ctx, tx, id, ident.NodeID)
 	if status != "succeeded" || len(raw) > 4096 || json.Unmarshal(raw, &dst) != nil || err != nil || cfg == nil || cfg.TargetAgentID != ident.ID || cfg.TargetNodeID != ident.NodeID ||
 		dst.Domain != cfg.Domain || dst.Origin != cfg.Origin || dst.Target != cfg.Target || dst.Prefix != cfg.Prefix || dst.Pages < 0 || dst.Days < -100000 || dst.Days > 100000 {
 		return "failed", "{}", true, nil

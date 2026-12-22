@@ -42,6 +42,17 @@ def role(action):
 def prepare(data):
     require(not KIT.exists() and not Path("/opt/axottle-subscription").exists())
     require(not run("docker", "ps", "-aq"))
+    # Execute the same prerequisites as the wizard on a real, empty host.
+    # The offline guest already has the signed Ubuntu packages installed.
+    for mode in ("check", "prepare"):
+        result = subprocess.run(["/bin/bash", "-eu", FIXTURE / "node_install_subscription.sh"],
+                                input=(mode + "\n10.0.2.15\n").encode(), capture_output=True, timeout=30)
+        if result.returncode:
+            mark("prerequisites-" + str(result.returncode))
+            raise RuntimeError()
+        if mode == "prepare":
+            require(result.stdout.strip() == b"AXO_SUB_READY")
+    mark("wizard-prerequisites")
     run("sha256sum", "--check", "images.sha256", cwd=FIXTURE)
     run("docker", "load", "-i", FIXTURE / "images.tar", timeout=140)
     compose = (FIXTURE / "compose.yml").read_text()

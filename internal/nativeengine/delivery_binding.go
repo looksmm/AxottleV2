@@ -18,6 +18,8 @@ import (
 // A binding selects a registration on that destination. An unbound record
 // retains a fresh version so a stale confirmation cannot survive bind/unbind.
 type deliveryBinding struct {
+	Origin     string `json:"origin,omitempty"`
+	Prefix     string `json:"prefix,omitempty"`
 	Version    string `json:"version"`
 	Inventory  string `json:"inventory,omitempty"`
 	Node       string `json:"node,omitempty"`
@@ -31,19 +33,23 @@ type bindingNode struct {
 	Name string `json:"name"`
 }
 type bindingView struct {
-	Domain   string       `json:"domain"`
-	Target   string       `json:"target"`
-	Origin   string       `json:"origin"`
-	Current  string       `json:"current"`
-	Revision string       `json:"revision"`
-	Mode     string       `json:"mode"`
-	State    string       `json:"state"`
-	Node     *bindingNode `json:"node"`
-	PanelURL string       `json:"panel_url"`
-	HasToken bool         `json:"has_token"`
+	SetupNode string       `json:"setup_node,omitempty"`
+	Prefix    string       `json:"prefix,omitempty"`
+	Domain    string       `json:"domain"`
+	Target    string       `json:"target"`
+	Origin    string       `json:"origin"`
+	Current   string       `json:"current"`
+	Revision  string       `json:"revision"`
+	Mode      string       `json:"mode"`
+	State     string       `json:"state"`
+	Node      *bindingNode `json:"node"`
+	PanelURL  string       `json:"panel_url"`
+	HasToken  bool         `json:"has_token"`
 }
 
 type bindingInput struct {
+	Origin   string `json:"origin"`
+	Prefix   string `json:"prefix"`
 	Action   string `json:"action"`
 	Revision string `json:"revision"`
 	Domain   string `json:"domain"`
@@ -52,6 +58,9 @@ type bindingInput struct {
 }
 
 func bindingKey(c *subpage.Server) string {
+	if c.SetupNode != "" {
+		return "delivery.sub.v1." + remnapage.Hash([]string{c.Project, c.Connection, c.SetupNode})
+	}
 	return "delivery.target.v1." + remnapage.Hash([]string{c.Project, c.Connection})
 }
 func deliveryInventory(c *subpage.Server) string {
@@ -84,6 +93,9 @@ func readBinding(ctx context.Context, q bindingReader, c *subpage.Server) (deliv
 // File-pinned registrations and inspection-only inventories remain independent
 // of the panel editor. Never fall back to SSH when a saved binding is stale.
 func effectiveServer(ctx context.Context, q bindingReader, c *subpage.Server) (*subpage.Server, error) {
+	if c != nil && c.SetupRetired {
+		return nil, subpage.ErrChanged
+	}
 	if c == nil || c.CheckOnly || c.TargetNodeID != "" {
 		return c, nil
 	}
@@ -95,6 +107,14 @@ func effectiveServer(ctx context.Context, q bindingReader, c *subpage.Server) (*
 		next := *c
 		next.BindingRevision = b.Version
 		return &next, nil
+	}
+	if c.SetupNode != "" {
+		if c.SetupNode != b.Node || c.Origin != "" && (c.Origin != b.Origin || c.Prefix != b.Prefix) {
+			return nil, subpage.ErrChanged
+		}
+		copy := *c
+		copy.Origin, copy.Prefix = b.Origin, b.Prefix
+		c = &copy
 	}
 	if b.Inventory != deliveryInventory(c) {
 		return nil, subpage.ErrChanged
@@ -129,7 +149,7 @@ func roleWire(ctx context.Context, tx *sql.Tx, vault *secretstore.Service, c *su
 }
 
 func (a *APIPlane) bindingStatus(ctx context.Context, tx *sql.Tx, c *subpage.Server, current string) (bindingView, deliveryBinding, error) {
-	view := bindingView{Domain: c.Domain, Target: c.Target, Origin: c.Origin, Current: current, Mode: "ssh", State: "missing"}
+	view := bindingView{SetupNode: c.SetupNode, Domain: c.Domain, Target: c.Target, Origin: c.Origin, Current: current, Mode: "ssh", State: "missing"}
 	b, err := readBinding(ctx, tx, c)
 	if err != nil {
 		return view, b, err
@@ -142,6 +162,14 @@ func (a *APIPlane) bindingStatus(ctx context.Context, tx *sql.Tx, c *subpage.Ser
 	view.PanelURL = c.PanelURL(base)
 	if c.PanelBinding {
 		view.Mode = "pending"
+	}
+	if c.SetupNode != "" {
+		if b.Node != "" && c.Origin == "" {
+			copy := *c
+			copy.Origin, copy.Prefix = b.Origin, b.Prefix
+			c = &copy
+		}
+		view.Origin, view.Prefix = c.Origin, c.Prefix
 	}
 	if b.Node != "" {
 		view.Mode = "agent"
@@ -183,12 +211,12 @@ func (a *APIPlane) bindingStatus(ctx context.Context, tx *sql.Tx, c *subpage.Ser
 			}
 			enrollment = tgt.enrollment
 			view.State = tgt.State
-			if _, err := c.WithTarget(node.ID, agent, enrollment, "check", view.PanelURL); err != nil {
+			if _, err := c.WithTarget(node.ID, agent, enrollment, "check", view.PanelURL); (err != nil && (c.SetupNode == "" || c.Origin != "")) || (c.SetupNode != "" && c.SetupNode != node.ID) {
 				view.State = "mismatch"
 			}
 		}
 	}
-	if candidates > 1 || view.PanelURL == "" || b.Node != "" && (!view.HasToken || b.Inventory != deliveryInventory(c) || b.Node != node.ID || b.Agent != agent || b.Enrollment != enrollment || b.PanelURL != view.PanelURL) {
+	if c.SetupRetired || candidates > 1 || view.PanelURL == "" || b.Node != "" && (!view.HasToken || b.Inventory != deliveryInventory(c) || b.Node != node.ID || b.Agent != agent || b.Enrollment != enrollment || b.PanelURL != view.PanelURL) {
 		view.State = "mismatch"
 	}
 	busy, err := roleJobsBusy(ctx, tx, node.ID, b.Node)
@@ -196,7 +224,7 @@ func (a *APIPlane) bindingStatus(ctx context.Context, tx *sql.Tx, c *subpage.Ser
 		return view, b, err
 	}
 	switch {
-	case current == "":
+	case current == "" && c.SetupNode == "":
 		view.State = "unavailable"
 	case current == c.Target:
 		view.State = "active"
@@ -245,17 +273,14 @@ func (a *APIPlane) editDeliveryBinding(w http.ResponseWriter, r *http.Request, o
 			return
 		}
 	}
-	var current string
-	if a.bindingOrigin != nil {
-		current, err = a.bindingOrigin(ctx, *c)
+	current := a.deliveryCurrent(ctx, c)
+	var fresh *subpage.Server
+	if c.SetupNode != "" {
+		fresh, err = setupDeliveryServer(ctx, tx, c.Project, c.Connection, c.SetupNode)
 	} else {
-		current, err = c.BindingOrigin(ctx)
+		fresh, err = subpage.LoadServer(c.Project, c.Connection)
 	}
-	if err != nil || current != c.Target && current != c.Origin {
-		current = ""
-	}
-	fresh, err := subpage.LoadServer(c.Project, c.Connection)
-	if err != nil || fresh == nil || remnapage.Hash(fresh) != remnapage.Hash(c) {
+	if err != nil || fresh == nil || fresh.SetupNode != c.SetupNode || fresh.SetupRetired != c.SetupRetired || remnapage.Hash(fresh) != remnapage.Hash(c) {
 		fail(409, "Обновите настройки сервера выдачи.")
 		return
 	}
@@ -273,17 +298,29 @@ func (a *APIPlane) editDeliveryBinding(w http.ResponseWriter, r *http.Request, o
 		writeJSON(w, 200, map[string]any{"project_id": c.Project, "connection_id": c.Connection, "binding": view})
 		return
 	}
-	if current == "" {
+	if current == "" && c.SetupNode == "" {
 		fail(502, "Не удалось проверить действующий адрес домена.")
 		return
 	}
-	if current != c.Origin || view.Revision != in.Revision || view.State == "busy" || in.Action == "bind" && (view.Mode == "agent" || view.State != "ready" || in.Node != b.Node) || in.Action == "unbind" && view.Mode != "agent" {
+	if c.SetupNode == "" && current != c.Origin || view.Revision != in.Revision || view.State == "busy" || in.Action == "bind" && (view.Mode == "agent" || view.State != "ready" || in.Node != b.Node) || in.Action == "unbind" && view.Mode != "agent" {
 		fail(409, "Состояние сервера изменилось. Повторите проверку.")
 		return
 	}
 	nodeID := b.Node
 	version := randomHex(16)
 	if in.Action == "bind" {
+		if c.SetupNode != "" {
+			if c.Origin == "" {
+				c.Origin, c.Prefix = in.Origin, in.Prefix
+			} else if c.Origin != in.Origin || c.Prefix != in.Prefix {
+				fail(409, "Настройки исходного сервера изменились.")
+				return
+			}
+			b.Origin, b.Prefix, b.Inventory = c.Origin, c.Prefix, deliveryInventory(c)
+		} else if in.Origin != "" || in.Prefix != "" {
+			fail(400, "Параметры исходного сервера задаёт контроллер.")
+			return
+		}
 		b.Version = version
 		bound, err := c.WithTarget(b.Node, b.Agent, b.Enrollment, version, b.PanelURL)
 		if err != nil {

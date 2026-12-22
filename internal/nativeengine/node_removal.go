@@ -173,6 +173,7 @@ func (n *nodeRemoval) checkUse(ctx context.Context, tx *sql.Tx, project string) 
     AND NOT EXISTS(SELECT FROM node_install_recipes WHERE node_id=$1 AND status='running')
     AND NOT EXISTS(SELECT FROM agent_tasks WHERE node_id=$1 AND kind='relay.apply'))),
  EXISTS(SELECT FROM node_install_recipes WHERE node_id=$1 AND status='running'),
+ EXISTS(SELECT FROM system_settings WHERE (key LIKE 'delivery.sub.v1.%' OR key LIKE 'delivery.target.v1.%') AND value_json->>'node'=$1) OR
  EXISTS(SELECT FROM haproxy_park_resources WHERE node_id=$1) OR EXISTS(SELECT FROM subscription_page_instances WHERE node_id=$1 AND status NOT IN ('deleted','removed')),
  EXISTS(SELECT FROM agent_tasks WHERE node_id=$1 AND status IN ('leased','running') AND lease_expires_at>now()),
  EXISTS(SELECT FROM franchise_services WHERE project_id=$2 AND running AND live->>'Node'=$1)`, n.ID, project).Scan(&n.Agent, &flows, &pools, &relay, &install, &service, &task, &bot)

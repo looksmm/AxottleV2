@@ -1869,7 +1869,7 @@ func syncPoolMembersFromGraph(ctx context.Context, tx *sql.Tx, gid string, graph
 		var invalid bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
  SELECT 1 FROM nodes n JOIN node_groups g ON g.id=$1 WHERE n.id=ANY($2::text[])
- AND (n.project_id IS DISTINCT FROM g.project_id OR n.status='removed'))`, gid, ids).Scan(&invalid)
+ AND (n.project_id IS DISTINCT FROM g.project_id OR n.status='removed' OR n.node_type='subscription'))`, gid, ids).Scan(&invalid)
 		if err != nil {
 			return err
 		}
@@ -2198,7 +2198,7 @@ func (a *APIPlane) mutatePoolMember(w http.ResponseWriter, r *http.Request, op *
 	}
 	if action == "add" {
 		var valid bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=$1 AND project_id=$2 AND status<>'removed' AND node_type<>'bot_runner')`, nodeID, project).Scan(&valid); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM nodes WHERE id=$1 AND project_id=$2 AND status<>'removed' AND node_type NOT IN ('bot_runner','subscription'))`, nodeID, project).Scan(&valid); err != nil {
 			storageFailure(w)
 			return
 		}
@@ -2230,7 +2230,8 @@ func (a *APIPlane) mutatePoolMember(w http.ResponseWriter, r *http.Request, op *
 		query = `INSERT INTO node_group_members(group_id,node_id,enabled,drained,priority,weight,created_at)
         VALUES($1,$2,$3,$4,$5,$6,now()) ON CONFLICT(node_id,group_id) DO UPDATE SET enabled=excluded.enabled,drained=excluded.drained,priority=excluded.priority,weight=excluded.weight`
 	case "update":
-		query = `UPDATE node_group_members SET enabled=coalesce($3,enabled),drained=coalesce($4,drained),priority=coalesce($5,priority),weight=coalesce($6,weight) WHERE group_id=$1 AND node_id=$2`
+		query = `UPDATE node_group_members SET enabled=coalesce($3,enabled),drained=coalesce($4,drained),priority=coalesce($5,priority),weight=coalesce($6,weight)
+ WHERE group_id=$1 AND node_id=$2 AND NOT EXISTS (SELECT FROM nodes WHERE id=$2 AND node_type='subscription')`
 	case "delete":
 		query = `DELETE FROM node_group_members WHERE group_id=$1 AND node_id=$2`
 	default:

@@ -35,7 +35,7 @@ type readinessData struct {
 	InUse   bool   `json:"used"`
 }
 
-const readinessSettingsSQL = `SELECT n.id,coalesce(s.value_json->>'role','universal'),coalesce(n.country_code,''),
+const readinessSettingsSQL = `SELECT n.id,CASE WHEN n.node_type='subscription' THEN 'subscription' ELSE coalesce(s.value_json->>'role','universal') END,coalesce(n.country_code,''),
  coalesce((SELECT i.ip FROM node_ips i WHERE i.node_id=n.id AND i.family='v6' AND i.present AND NOT coalesce(i.standby,false)
  AND (i.ip LIKE '2%' OR i.ip LIKE '3%') ORDER BY i.is_primary DESC,i.last_seen_at DESC LIMIT 1),''),
  coalesce(n.node_port,0),coalesce(n.ssh_port,0),
@@ -297,7 +297,7 @@ func (a *APIPlane) saveReadinessRole(w http.ResponseWriter, r *http.Request, op 
 	defer tx.Rollback()
 	var name string
 	err = tx.QueryRowContext(ctx, `SELECT name FROM nodes WHERE id=$1 AND project_id=$2 AND status='active'
- AND management_mode='axottle_managed' AND node_type<>'bot_runner' FOR UPDATE`, q.ID, q.Project).Scan(&name)
+ AND management_mode='axottle_managed' AND node_type NOT IN ('bot_runner','subscription') FOR UPDATE`, q.ID, q.Project).Scan(&name)
 	if err == sql.ErrNoRows {
 		writeJSON(w, 409, map[string]string{"error": "Нода изменилась. Обновите список"})
 		return

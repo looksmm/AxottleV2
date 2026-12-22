@@ -163,6 +163,15 @@ func TestStoreAndWorker(t *testing.T) {
 	trial.Stars = 0
 	plan.Kopecks = 50000
 	cfg := Config{Name: "Franchise", Support: "https://t.me/support", Connection: "rw", Node: node, External: external, Plans: []Plan{plan}, Trial: &trial}
+	// A general-purpose agent may advertise bot support on a delivery host.
+	exec("UPDATE nodes SET node_type='subscription' WHERE id=$1", node)
+	if s.eligible(ctx, pid, node) {
+		t.Fatal("delivery node was eligible to publish a bot")
+	}
+	if _, err := s.Change(ctx, pid, "admin", "save", Change{Project: pid, Draft: cfg}); err == nil || err.Error() != "Нода недоступна в проекте." {
+		t.Fatalf("delivery node accepted in a bot draft: %v", err)
+	}
+	exec("UPDATE nodes SET node_type='worker' WHERE id=$1", node)
 	isolated := cfg
 	isolated.External = ""
 	test, err := s.Change(ctx, pid, "admin", "save", Change{Project: pid, Draft: isolated})

@@ -65,15 +65,33 @@ func normalizeGraph(blocks []flowconfig.GraphBlock, edges []flowconfig.GraphEdge
 }
 
 var errFlowPointMissing = errors.New("Внутренняя точка недоступна. Обновите холст.")
+var errFlowSubscriptionNode = errors.New("Сервер подписок нельзя назначить нодой VPN. Выберите другую ноду.")
 
 // Graph saves and version restores use the same checks, locks and SQL.
 func replaceDraft(ctx context.Context, tx *sql.Tx, project, flow, graph string, blocks []flowconfig.GraphBlock, edges []flowconfig.GraphEdge) error {
+	var nodes []string
 	for _, b := range blocks {
+		nodes = append(nodes, extractBlockNodeIDs(b.Data)...)
+		if id := strField(b.Data, "relay_id"); id != "" {
+			nodes = append(nodes, id)
+		}
 		if err := lockFlowPoint(ctx, tx, project, b.Data); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return errFlowPointMissing
 			}
 			return err
+		}
+	}
+	// A stale editor or restored version may still refer to a delivery node.
+	// Validate the full selection once, before replacing any existing blocks.
+	if len(nodes) > 0 {
+		var hasDelivery bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM nodes WHERE project_id=$1
+ AND id=ANY($2::text[]) AND node_type='subscription')`, project, nodes).Scan(&hasDelivery); err != nil {
+			return err
+		}
+		if hasDelivery {
+			return errFlowSubscriptionNode
 		}
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM flow_edges WHERE graph_id=$1", graph); err != nil {

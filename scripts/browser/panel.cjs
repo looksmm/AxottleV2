@@ -16,6 +16,7 @@ const { infrastructureScenarios } = require('./infrastructure-scenarios.cjs');
 const { settingsWorkflows } = require('./settings-workflows.cjs');
 const { managementScenarios } = require('./management-scenarios.cjs');
 const { nodeScenarios } = require('./node-scenarios.cjs');
+const { subscriptionWizard } = require('./subscription-wizard.cjs');
 const { checkActions, checkSheet, verifyActions } = require('./action-layout.cjs');
 const { graphScenarios } = require('./graph-scenarios.cjs');
 const base = process.argv[2];
@@ -824,6 +825,7 @@ const fixtures = {
           await modal.waitFor();
           await country();
           await checkSheet(page, 'node-create', '[data-node-create]');
+          await subscriptionWizard(page, fixtures, capture);
         } else if (route === 'new/nodes/wl') {
           await controlGap(page.locator('main button[aria-label^="Скопировать "]'), 8, 'Copy address and domain');
           await btn('Все разделы').click();

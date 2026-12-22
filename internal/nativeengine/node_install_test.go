@@ -121,7 +121,17 @@ func setupTestSSHWith(t *testing.T, s *nodeInstaller, script chan<- string, auth
 					req.Reply(true, nil)
 					raw, _ := io.ReadAll(link)
 					var status uint32
-					if bytes.Contains(req.Payload, []byte("AXO_MISSING")) {
+					if bytes.Contains(req.Payload, []byte("AXO_SUB_READY")) {
+						switch string(raw) {
+						case "check\n1.2.3.4\n":
+							io.WriteString(link, "amd64\n")
+						case "prepare\n1.2.3.4\n":
+							io.WriteString(link, "AXO_SUB_READY\n")
+						default:
+							t.Error("unexpected subscription bootstrap input")
+							status = 80
+						}
+					} else if bytes.Contains(req.Payload, []byte("AXO_MISSING")) {
 						if len(raw) != 0 {
 							t.Error("credentials sent to package manager")
 						}
@@ -157,6 +167,7 @@ func TestInstallSSHKeyMismatch(t *testing.T) {
 }
 
 func TestNodeInstallPostgres(t *testing.T) {
+	t.Run("subscription", func(t *testing.T) { checkNodeInstall(t, "subscription") })
 	t.Run("bot_runner", func(t *testing.T) { checkNodeInstall(t, "bot_runner") })
 	t.Run("relay", func(t *testing.T) { checkNodeInstall(t, "relay") })
 	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, "immediate") })
@@ -165,6 +176,7 @@ func TestNodeInstallPostgres(t *testing.T) {
 }
 func checkNodeInstall(t *testing.T, mode string) {
 	bots := mode == "bot_runner"
+	subscription := mode == "subscription"
 	standby, attach, relay := mode == "standby", mode == "attach", mode == "relay"
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("node_install_recipes node_install_steps node_domains node_current_status remnawave_connections agent_enrollment_tokens admins admin_projects admin_totp sessions") {
@@ -182,7 +194,7 @@ func checkNodeInstall(t *testing.T, mode string) {
  CREATE TRIGGER primary_setup_domain AFTER INSERT ON nodes FOR EACH ROW EXECUTE FUNCTION init_install_domain();`)
 	var created atomic.Int32
 	rw := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if relay || bots {
+		if relay || bots || subscription {
 			t.Error("agent only installation contacted Remnawave")
 			w.WriteHeader(403)
 			return
@@ -304,6 +316,32 @@ func checkNodeInstall(t *testing.T, mode string) {
 		q.Cert = "existing"
 	}
 	base := "/api/v1/nodes/install/"
+	if subscription {
+		t.Setenv("AXOTTLE_SUBSCRIPTION_SERVER", "")
+		q.Mode, q.Cert, q.Profile, q.Inbounds, q.NodePort = "subscription", "none", "", nil, 0
+		call("POST", base+"start", q, 403)
+		exec(`CREATE TABLE franchise_claims (LIKE public.franchise_claims INCLUDING ALL);
+ UPDATE admins SET is_bootstrap_superuser=true WHERE id='admin';
+ UPDATE remnawave_connections SET api_url='https://panel.example.org/api' WHERE id='c';
+ INSERT INTO franchise_claims(resource,service) VALUES ('host:partner.example.org','partner')`)
+		partner := q
+		partner.Domain = "partner.example.org"
+		call("POST", base+"start", partner, 422)
+		// The existing SUB keeps the main domain while a second machine is prepared.
+		inventory := t.TempDir() + "/delivery.json"
+		if err := os.WriteFile(inventory, []byte(`{"Project":"p","Connection":"c","Domain":"ru6.example.org","Target":"11.22.33.44","Origin":"11.22.33.45","Prefix":"sub","Identity":"/fixture","OriginKey":"SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PanelBinding":true}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AXOTTLE_SUBSCRIPTION_SERVER", inventory)
+		exec(`INSERT INTO nodes(id,project_id,name,ip,domain,status,node_type,runtime_mode,management_mode,connection_id)
+ VALUES('primary','p','SUB-primary','11.22.33.44','ru6.example.org','active','subscription','subscription_page','axottle_managed','c')`)
+		// The subscription domain stays on the original machine until the
+		// owner verifies the service and chooses to transfer DNS separately.
+		s.lookup = func(context.Context, string) ([]string, error) {
+			t.Error("delivery setup must not require DNS changes")
+			return nil, errors.New("unexpected lookup")
+		}
+	}
 	if relay {
 		exec(tcprelay.Schema)
 		exec(`CREATE TABLE node_config_contributions (LIKE public.node_config_contributions INCLUDING ALL);
@@ -330,12 +368,12 @@ func checkNodeInstall(t *testing.T, mode string) {
 		call("POST", base+"start", q, 400)
 		q.Profile = ""
 	}
-	if !attach && !standby && !relay && !bots {
+	if !attach && !standby && !relay && !bots && !subscription {
 		q.UFW = true
 		call("POST", base+"start", q, 403)
 		exec(`UPDATE admins SET permissions='["nodes.create","nodes.operate","nodes.edit","nodes.view","remnawave.manage","security.manage"]' WHERE id='admin'`)
 	}
-	if !bots {
+	if !bots && !subscription {
 		if call("POST", base+"dns", q, 200)["dns_ready"] != true {
 			t.Fatal("dns")
 		}
@@ -375,6 +413,13 @@ func checkNodeInstall(t *testing.T, mode string) {
 	}
 	if prepError != toolSetupError(61, []byte("\nAXO_MISSING python3\n")).Error() || len(script) != 0 {
 		t.Fatal("unexpected tool failure or premature enrollment", prepError)
+	}
+	if subscription {
+		// A failed VPN setup sharing the same name, IP, connection and
+		// domain must never be repurposed as a delivery node on retry.
+		exec("UPDATE nodes SET node_type='worker' WHERE ip='1.2.3.4'")
+		call("POST", base+"start", q, 409)
+		exec("UPDATE nodes SET node_type='subscription' WHERE ip='1.2.3.4'")
 	}
 	// Failed downloads must revoke an unused invitation, keep only the safe
 	// selection and allow a fresh attempt without a second node row.
@@ -437,9 +482,13 @@ func checkNodeInstall(t *testing.T, mode string) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("missing SSH bootstrap")
 	}
-	call("POST", "/agent/v1/heartbeat", map[string]string{"version": "test"}, 200)
+	heartbeat := map[string]any{"version": "test"}
+	if subscription {
+		heartbeat["capabilities"] = map[string]bool{"subscription_delivery": true}
+	}
+	call("POST", "/agent/v1/heartbeat", heartbeat, 200)
 	tasks := []string{"cert.issue", "remnanode.install"}
-	if bots {
+	if bots || subscription {
 		tasks = nil
 	}
 	if relay {
@@ -564,6 +613,24 @@ func checkNodeInstall(t *testing.T, mode string) {
 		}
 	}
 	waitRecipe(start["recipe_id"])
+	if subscription {
+		var ok bool
+		err := db.QueryRow(`SELECT n.node_type='subscription' AND n.runtime_mode='subscription_page'
+ AND n.connection_id='c' AND n.domain='ru6.example.org' AND n.cert_mode='none' AND n.dns_mode='manual'
+ AND n.remnawave_node_id IS NULL AND n.node_port=0 AND n.management_mode='axottle_managed'
+ AND NOT EXISTS (SELECT 1 FROM agent_tasks WHERE node_id=n.id)
+ AND NOT EXISTS (SELECT 1 FROM node_domains WHERE node_id=n.id AND dns_checked_at IS NOT NULL)
+ FROM nodes n WHERE n.id=$1`, node).Scan(&ok)
+		if err != nil || !ok || created.Load() != 0 {
+			t.Fatal("subscription role must remain unbound and ready for the delivery wizard", err)
+		}
+		job := &setupJob{api: api, agent: registeredID, node: node, project: "p", q: q}
+		exec("UPDATE agents SET capabilities_json='{}'")
+		if job.verifySubscriptionAgent(t.Context()) == nil {
+			t.Fatal("accepted a delivery agent without subscription support")
+		}
+		return
+	}
 	if bots {
 		var ok bool
 		if err := db.QueryRow(`select node_type='bot_runner' and runtime_mode='telegram' and connection_id IS NULL and remnawave_node_id IS NULL and status='active' and management_mode='axottle_managed' and NOT EXISTS(select 1 from agent_tasks where node_id=n.id) from nodes n where id=$1`, node).Scan(&ok); err != nil || !ok {

@@ -698,6 +698,8 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 	if err = replaceDraft(ctx, tx, projID, flowID, graphID, req.Blocks, req.Edges); err != nil {
 		if errors.Is(err, errFlowPointMissing) {
 			writeJSON(w, 409, map[string]string{"error": err.Error(), "code": "pool.missing"})
+		} else if errors.Is(err, errFlowSubscriptionNode) {
+			writeJSON(w, 400, map[string]string{"error": err.Error(), "code": "flow.subscription_node"})
 		} else {
 			storageFailure(w)
 		}
