@@ -13,6 +13,7 @@ import (
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2/internal/franchise"
+	"github.com/looksmm/AxottleV2/internal/subpage"
 	"github.com/looksmm/AxottleV2/internal/subpool"
 )
 
@@ -40,6 +41,58 @@ func TestPoolDNS(t *testing.T) {
 	e := checkPoolDomain(t.Context(), d, poolFixtureDNS{d.TXT, []netip.Addr{addr}}, probe)
 	if !e.Ready() || !e.HTTPS || calls != 1 {
 		t.Fatal("verified endpoint lost")
+	}
+}
+
+func TestPoolServices(t *testing.T) {
+	now := time.Now()
+	n := poolNode{ID: "n", Domain: "sub.example.org", IP: "11.22.33.44"}
+	if s := n.serviceStatus(n.IP); s.Agent != "unknown" || s.Gateway != "unknown" || s.HeartbeatAt != nil {
+		t.Fatal("address is not service health", s)
+	}
+	n.heartbeat = &now
+	if s := n.serviceStatus(""); s.Agent != "offline" || s.Gateway != "unknown" || !s.HeartbeatAt.Equal(now) {
+		t.Fatal(s)
+	}
+	n.Online, n.Ready = true, true
+	cfg := &subpage.Server{Origin: "11.22.33.66", Prefix: "sub"}
+	healthy := subpage.TargetState{Domain: n.Domain, Target: n.IP, Origin: cfg.Origin, Prefix: cfg.Prefix,
+		Installed: true, Synced: true, Pages: 1, HTTPS: true, Days: 3}
+	for _, tc := range []struct {
+		name                 string
+		configured, setup    bool
+		change               func(*subpage.TargetState)
+		checked, page, caddy bool
+	}{
+		{"main", true, false, nil, true, true, true},
+		{"setup", false, true, nil, true, true, true},
+		{"removed main", false, false, nil, false, false, false},
+		{"changed origin", true, false, func(s *subpage.TargetState) { s.Origin = "11.22.33.77" }, false, false, false},
+		{"different domain", false, true, func(s *subpage.TargetState) { s.Domain = "old.example.org" }, false, false, false},
+		{"different IP", false, true, func(s *subpage.TargetState) { s.Target = "11.22.33.45" }, false, false, false},
+		{"busy", false, true, func(s *subpage.TargetState) { s.Problem = "busy" }, false, false, false},
+		{"installing", false, true, func(s *subpage.TargetState) { s.Installation = "running" }, false, false, false},
+		{"not installed", false, true, func(s *subpage.TargetState) { s.Installed = false }, true, false, false},
+		{"empty snapshot", false, true, func(s *subpage.TargetState) { s.Pages = 0 }, true, false, true},
+		{"sync pending", false, true, func(s *subpage.TargetState) { s.Synced = false }, true, false, true},
+		{"no HTTPS", false, true, func(s *subpage.TargetState) { s.HTTPS = false }, true, true, false},
+		{"expired certificate", false, true, func(s *subpage.TargetState) { s.Days = 0 }, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node, state := n, healthy
+			node.Configured = tc.configured
+			if tc.change != nil {
+				tc.change(&state)
+			}
+			raw, _ := json.Marshal(state)
+			node.Services = node.serviceStatus("11.22.33.55")
+			node.observeServices(cfg, tc.setup, now, raw)
+			s := node.Services
+			if s.Agent != "online" || s.Gateway != "separate" || (s.CheckedAt != nil) != tc.checked ||
+				(s.Subpage == "running") != tc.page || (s.Caddy == "running") != tc.caddy {
+				t.Fatal(s)
+			}
+		})
 	}
 }
 
@@ -85,6 +138,10 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 	p := get()
 	if !p.node("n").Ready || len(p.Domains) != 0 || len(p.Revision) != 64 {
 		t.Fatal(p)
+	}
+	if s := p.node("n").Services; s == nil || s.Agent != "online" || s.HeartbeatAt == nil || s.CheckedAt != nil ||
+		s.Subpage != "unknown" || s.Caddy != "unknown" || s.Gateway != "separate" {
+		t.Fatal("prepared node without a domain", s)
 	}
 	req := poolRequest{"add", "gateway", "partner.example.org", p.Revision}
 	request("staff", &req, 403)
@@ -155,8 +212,37 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 	if p = get(); p.Requested != d.Domain || p.domain(d.Domain).Kind == "main" {
 		t.Fatal("staged change misreported", p)
 	}
-	exec("UPDATE agents SET last_heartbeat_at=now()-interval '10 minutes'")
-	if get().domain(d.Domain).Primary {
+	exec(`INSERT INTO agent_tasks(id,node_id,agent_id,kind,created_by,status,payload_json,result_json,finished_at)
+ SELECT 'observed',node_id,id,'subscription.check','axottle-delivery','succeeded',
+ jsonb_build_object('enrollment',extract(epoch from enrolled_at)::text,'setup_node',true),
+ '{"Domain":"sub.example.org","Target":"11.22.33.44","Installed":true,"Synced":true,"Pages":2,"HTTPS":true,"Days":1}',now()
+ FROM agents WHERE id='a';
+ UPDATE agents SET last_heartbeat_at=now()`)
+	if observed := get(); observed.Revision != p.Revision || observed.node("n").Services.CheckedAt == nil ||
+		observed.node("n").Services.Subpage != "running" || observed.node("n").Services.Caddy != "running" {
+		t.Fatal("observation changed revision or failed to populate services", observed)
+	}
+	unknown := func(reason string) {
+		t.Helper()
+		if s := get().node("n").Services; s.CheckedAt != nil || s.Caddy != "unknown" || s.Subpage != "unknown" {
+			t.Fatal(reason, s)
+		}
+	}
+	exec(`INSERT INTO agent_tasks(id,node_id,agent_id,kind,created_by,status)
+ VALUES('retry','n','a','subscription.check','axottle-delivery','failed')`)
+	unknown("newer check failed")
+	exec(`DELETE FROM agent_tasks WHERE id='retry';
+ UPDATE agent_tasks SET finished_at=now()+interval '1 minute' WHERE id='observed'`)
+	unknown("future timestamp")
+	exec(`UPDATE agent_tasks SET finished_at=now() WHERE id='observed';
+ UPDATE agents SET enrolled_at=now()-interval '10 minutes'`)
+	unknown("different registration")
+	exec(`UPDATE agent_tasks SET created_at=now()-interval '4 minutes',finished_at=now()-interval '210 seconds',
+ payload_json=jsonb_build_object('enrollment',extract(epoch from a.enrolled_at)::text,'setup_node',true)
+ FROM agents a WHERE agent_tasks.id='observed' AND a.id='a'`)
+	unknown("expired result")
+	exec("UPDATE agents SET last_heartbeat_at=now()-interval '5 minutes'")
+	if offline := get(); offline.domain(d.Domain).Primary || offline.node("n").Services.Agent != "offline" {
 		t.Fatal("offline target")
 	}
 }

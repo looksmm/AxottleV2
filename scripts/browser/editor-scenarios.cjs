@@ -57,6 +57,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   const button = name => page.getByRole('button', {name, exact: true});
   let subscription = subscriptionSnapshot();
   let subNodes = [];
+  let enablePool = false;
   const revisions = [];
   fixtures[geo] = routingSnapshot();
   fixtures[status] = statusSnapshot();
@@ -76,7 +77,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
     }
     assert.equal(r.request().method(), 'GET');
     if (!params.has('connection_id'))
-      return r.fulfill({json: {...init, sub_nodes: subNodes, agent_connection_id: 'rw', connections: [{id: 'rw', name: 'Основное подключение'}]}});
+      return r.fulfill({json: {...init, pool: enablePool, sub_nodes: subNodes, agent_connection_id: 'rw', connections: [{id: 'rw', name: 'Основное подключение'}]}});
     if (!params.has('page_id'))
       return r.fulfill({json: {...init, connection_id: 'rw', pages: [{uuid: 'main', name: 'Основная'}]}});
     return r.fulfill({json: subscription});
@@ -706,6 +707,63 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   assert.equal(await locate('[data-server-action=move],[data-server-action=rollback]').count(),0);
   await page.unroute(siteURL,site);
   subNodes = [];
+
+  // Visual contract for owners. Keep the legacy checks above for projects
+  // without the pool and verify geometry independently of the API mutations.
+  const poolEndpoint = base + server + '?view=pool&connection_id=rw';
+  const poolReply = async route => {
+    assert.equal(route.request().method(), 'GET');
+    const stamp = new Date().toISOString();
+    await route.fulfill({ json: {
+      project_id:'p', connection_id:'rw', revision:'7'.repeat(64), gateway_ip:'192.0.2.9',
+      nodes:[{id:'sub1',name:'SUB-1',ip:'192.0.2.1',domain:'main.example.org',online:true,ready:true,configured:true,
+        services:{agent:'online',heartbeat_at:stamp,checked_at:stamp,subpage:'running',caddy:'running',gateway:'separate'}}],
+      domains:[
+        {domain:'main.example.org',ip:'192.0.2.1',kind:'main',node_id:'sub1',state:'ready'},
+        {domain:'spare.example.org',ip:'192.0.2.1',kind:'free',node_id:'sub1',state:'ready',can_primary:true},
+        {domain:'client.example.org',ip:'192.0.2.9',kind:'free',node_id:'gateway',state:'ready',can_partner:true},
+      ],
+    }});
+  };
+  await page.route(poolEndpoint, poolReply);
+  enablePool = true;
+  await navigate(base + '/new/subscription-page/?pane=server&connection_id=rw');
+  await show('[data-pool-servers]');
+  const ownerPanel = locate('axottle-subpage');
+  for (const width of [1440,320]) {
+    await page.setViewportSize({width,height:960});
+    for (const [pane,view] of [['server','servers'],['agent','domains'],['edit','editor']]) {
+      await click('[data-pane-button='+pane+']');
+      await show('[data-pool-'+view+']');
+      await checkActions(page,'owner-'+view+'-'+width,'axottle-subpage [data-subpage]');
+      const tabs = ownerPanel.locator('[data-pane-button] svg');
+      assert.equal(await tabs.count(),3);
+      if (pane==='edit') {
+        await brand.fill('Север <live> & Co');
+        await locate('[name=pool-primary]').selectOption('spare.example.org');
+        assert.equal(await ownerPanel.locator('[name=brand]').count(),1);
+        assert.equal(await ownerPanel.locator('[data-primary-sample]').innerText(),'Север <live> & Co');
+        assert.equal(await ownerPanel.locator('.primary-address').innerText(),'spare.example.org');
+        assert.equal(await ownerPanel.locator('[data-save]').isEnabled(),true);
+        const left=await ownerPanel.locator('.primary-config').boundingBox();
+        const right=await ownerPanel.locator('[data-primary-preview]').boundingBox();
+        assert.ok(width===320 ? right.y>=left.y+left.height+12 : right.x>=left.x+left.width+12,
+          'The domain form and live subscription preview must have separate space');
+        await checkActions(page,'owner-draft-'+width,'[data-pool-editor]');
+      }
+      await capture('owner-'+view+'-'+width);
+    }
+    await click('[data-pane-button=agent]');
+    await click('[data-pane-button=edit]');
+    assert.equal(await brand.inputValue(),'Север <live> & Co');
+    await click('axottle-subpage [data-reset]');
+    await confirm('Сбросить');
+    assert.equal(await brand.inputValue(),updated);
+  }
+  assert.deepEqual(revisions,['v1','v2']);
+  await page.setViewportSize({width:1440,height:960});
+  await page.unroute(poolEndpoint,poolReply);
+  enablePool = false;
 
   // Check immediate revocation, conflict reconciliation and a delayed write.
   await go('status');

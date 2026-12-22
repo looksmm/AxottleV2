@@ -21,13 +21,15 @@ import (
 )
 
 type poolNode struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	IP         string `json:"ip"`
-	Domain     string `json:"domain"`
-	Online     bool   `json:"online"`
-	Ready      bool   `json:"ready"`
-	Configured bool   `json:"configured"`
+	ID         string        `json:"id"`
+	Name       string        `json:"name"`
+	IP         string        `json:"ip"`
+	Domain     string        `json:"domain"`
+	Online     bool          `json:"online"`
+	Ready      bool          `json:"ready"`
+	Configured bool          `json:"configured"`
+	Services   *poolServices `json:"services,omitempty"`
+	heartbeat  *time.Time
 }
 type poolDomain struct {
 	Domain    string     `json:"domain"`
@@ -99,8 +101,9 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 		p.Gateway = edge.IP
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT n.id,n.name,n.ip,coalesce(n.domain,''),
- coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '3 minutes',false),
- coalesce(a.capabilities_json @> '{"subscription_delivery":true}',false),coalesce(a.id,''),coalesce(a.enrolled_at::text,'')
+ coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '3 minutes' AND a.last_heartbeat_at BETWEEN a.enrolled_at AND now(),false),
+ coalesce(a.capabilities_json @> '{"subscription_delivery":true}',false),coalesce(a.id,''),coalesce(a.enrolled_at::text,''),
+ CASE WHEN a.last_heartbeat_at BETWEEN a.enrolled_at AND now() THEN a.last_heartbeat_at END
  FROM nodes n LEFT JOIN agents a ON a.node_id=n.id AND a.role='node'
  WHERE n.project_id=$1 AND n.connection_id=$2 AND n.status='active' AND n.node_type='subscription'
  AND n.runtime_mode='subscription_page' AND n.management_mode='axottle_managed' ORDER BY n.name,n.id`, pid, cid)
@@ -113,7 +116,7 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 	for rows.Next() {
 		var n poolNode
 		var agent, enrolled string
-		if err := rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.Online, &n.Ready, &agent, &enrolled); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.Online, &n.Ready, &agent, &enrolled, &n.heartbeat); err != nil {
 			return p, err
 		}
 		n.Ready = n.Online && n.Ready && subpage.ValidServerIP(n.IP)
@@ -358,6 +361,11 @@ func (a *APIPlane) deliveryPool(w http.ResponseWriter, r *http.Request, op *Oper
 		return
 	}
 	p, err := a.readPool(ctx, read, pid, cid, cfg)
+	if err == nil && r.Method == "GET" {
+		// Observations are not configuration. A heartbeat or a new check must
+		// not invalidate a pending domain assignment.
+		err = p.readServices(ctx, read, cfg)
+	}
 	read.Rollback()
 	if err != nil {
 		storageFailure(w)

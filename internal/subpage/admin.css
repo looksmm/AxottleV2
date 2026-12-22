@@ -228,87 +228,157 @@ axottle-subpage [data-sub-target] { min-width:0; gap:8px }
 axottle-subpage [data-sub-target] select { width:100%; min-width:0 }
 axottle-subpage .sub-source { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:16px; align-items:start }
 
-/* The pool, domain registry and primary address share the same scoped editor. */
+/* Pool, service status and domain registry */
 axottle-subpage [data-subpage]:not([data-pane=agent]) [data-pool-diagnostics],
-axottle-subpage [data-with-pool] [data-delivery][hidden],
+axottle-subpage [data-subpage]:not([data-pane=server]) [data-pool-settings],
+axottle-subpage [data-with-pool] :is([data-delivery],[data-pool-settings])[hidden],
 axottle-subpage [data-with-pool]:not([data-pane=edit]) .toolbar:has([name=connection] option:only-child) { display:none !important }
+axottle-subpage .pool-icon { flex:none; width:17px; height:17px; vertical-align:middle }
 axottle-subpage [data-with-pool] .agent-tabs {
-  flex-wrap:nowrap; border-bottom:1px solid var(--axo-border); gap:12px; align-items:stretch
+  flex-wrap:nowrap; border-bottom:1px solid var(--axo-border); gap:24px;
+  align-items:stretch; scroll-margin-top:16px
 }
 axottle-subpage [data-with-pool] .agent-tabs button {
   flex:0 1 auto; background:none; border:0; border-radius:0; border-bottom:2px solid transparent;
-  padding:10px 8px; font-size:14px; color:var(--axo-text-muted); box-shadow:none
+  padding:4px 1px 12px; min-height:39px; gap:7px; font-size:14px; font-weight:600;
+  color:var(--axo-text-muted); box-shadow:none
 }
 axottle-subpage [data-with-pool] .agent-tabs button[aria-pressed=true] {
-  background:var(--axo-accent-soft); color:var(--axo-accent); border-color:currentColor
+  background:none; color:var(--axo-accent); border-color:currentColor
 }
-axottle-subpage [data-pool-diagnostics] summary { cursor:pointer }
-axottle-subpage [data-pool-diagnostics][open] summary { margin-bottom:16px }
+axottle-subpage [data-with-pool] .agent-tabs button[aria-pressed=false]:enabled:hover {
+  background:none; color:var(--axo-text); border-color:transparent
+}
+axottle-subpage :is([data-pool-diagnostics],[data-pool-settings],.pool-extra) > summary {
+  cursor:pointer; font-size:13px; font-weight:550; color:var(--axo-text-muted)
+}
+axottle-subpage :is([data-pool-diagnostics],[data-pool-settings],.pool-extra)[open] > summary { margin-bottom:16px }
 axottle-subpage [data-sub-pool] { min-width:0 }
-axottle-subpage.axo-panel-editor .pool-sheet { padding:0; display:grid; grid-template-columns:minmax(0,1fr) }
-axottle-subpage .pool-sheet > * { margin:0; padding:18px 20px; min-width:0 }
-axottle-subpage .pool-sheet > * + * { border-top:1px solid var(--axo-border) }
+axottle-subpage [data-sub-pool] [data-pool-verified] {
+  color:var(--axo-text); background:var(--axo-accent-soft); border-left:3px solid var(--axo-accent); border-radius:8px
+}
 axottle-subpage [data-sub-pool] :where(div,span,b,strong,a,button,label,code) {
   min-width:0; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box
 }
-axottle-subpage [data-sub-pool] :is(button,a.button) { white-space:normal; padding-inline:14px }
+axottle-subpage [data-sub-pool] :is(button,a.button) {
+  white-space:normal; padding:8px 13px; min-height:38px; gap:7px; font-size:13px; font-weight:570; border-radius:10px
+}
 axottle-subpage [data-sub-pool] button[data-variant=subtle] {
   color:var(--axo-accent); background:var(--axo-accent-soft); border-color:transparent
 }
-axottle-subpage [data-sub-pool] button[data-variant=subtle]:hover { border-color:currentColor }
-axottle-subpage .pool-sheet :is(strong,b) { font-size:14px; font-weight:600 }
-axottle-subpage .pool-sheet :is(small,time) { display:block; font-size:13px; line-height:1.55; color:var(--axo-text-muted) }
-axottle-subpage .pool-sheet .pool-good { color:var(--axo-status-ok,var(--axo-accent)) }
-axottle-subpage .pool-sheet .pill { justify-self:start; white-space:normal }
-axottle-subpage :is(.pool-head,.pool-buttons) { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
+axottle-subpage [data-sub-pool] button[data-variant=ghost] {
+  background:none; color:var(--axo-text-muted); box-shadow:none; border-color:transparent
+}
+axottle-subpage [data-sub-pool] button:is([data-variant=ghost],[data-variant=subtle]):enabled:hover {
+  color:var(--axo-accent); border-color:currentColor
+}
+
+axottle-subpage.axo-panel-editor .pool-sheet {
+  display:grid; grid-template-columns:minmax(0,1fr); padding:0; font-size:14px; line-height:1.55
+}
+axottle-subpage .pool-sheet:not(.pool-card) > * { margin:0; padding:16px 20px; min-width:0 }
+axottle-subpage .pool-sheet:not(.pool-card) > * + * { border-top:1px solid var(--axo-border) }
+axottle-subpage.axo-panel-editor .pool-card { padding:20px; gap:15px; align-content:start }
+axottle-subpage .pool-sheet :is(h2,h3) { margin:0; font-weight:650; letter-spacing:-.25px }
+axottle-subpage .pool-sheet h3 { font-size:15px }
+axottle-subpage .pool-sheet :is(strong,b) { font-size:14px; font-weight:620 }
+axottle-subpage .pool-sheet :is(small,time) { display:block; font-size:12px; line-height:1.5; color:var(--axo-text-muted) }
+axottle-subpage :is(.pool-head,.pool-buttons,.pool-tags,.pool-finish) {
+  display:flex; flex-wrap:wrap; gap:12px; align-items:center
+}
 axottle-subpage .pool-head { justify-content:space-between }
-axottle-subpage .pool-head > div:first-child:not(.pool-buttons) { flex:1 1 200px }
-axottle-subpage .pool-buttons { justify-content:flex-start }
-axottle-subpage .pool-identity { display:flex; gap:12px; align-items:center }
+axottle-subpage .pool-divider { border-top:1px solid var(--axo-border); padding-top:24px }
+axottle-subpage .pool-finish { justify-content:flex-end; border-top:1px solid var(--axo-border); padding-top:16px }
+axottle-subpage .pool-identity { display:flex; gap:12px; align-items:center; --tint:var(--axo-accent) }
+axottle-subpage .pool-identity[data-tint=sky] { --tint:#2879b3 }
+axottle-subpage .pool-identity[data-tint=purple] { --tint:#7955b8 }
+html[data-axo-mode=dark] axottle-subpage .pool-identity[data-tint=sky] { --tint:#82c3ff }
+html[data-axo-mode=dark] axottle-subpage .pool-identity[data-tint=purple] { --tint:#ba9aff }
+axottle-subpage .pool-identity[data-tint=neutral] { --tint:var(--axo-text-muted) }
 axottle-subpage .pool-identity svg {
-  background:var(--axo-accent-soft); color:var(--axo-accent); border-radius:11px;
-  width:36px; height:36px; padding:9px; box-sizing:border-box; flex:none
+  background:color-mix(in srgb,var(--tint) 11%,transparent); color:var(--tint);
+  border-radius:11px; width:35px; height:35px; padding:9px; box-sizing:border-box
 }
+axottle-subpage :is(.pool-info,.pool-foot) {
+  display:flex; gap:10px; align-items:center; color:var(--axo-text-muted); font-size:13px; line-height:1.5
+}
+axottle-subpage .pool-info { padding:13px 15px; border-radius:11px; background:var(--axo-surface-2); align-items:flex-start; color:var(--axo-text) }
+axottle-subpage .pool-info > svg { color:var(--axo-accent); margin-top:1px }
+axottle-subpage [data-sub-pool] button[data-pool-command=reload][aria-label] {
+  margin-left:auto; padding:4px; min-height:28px; min-width:28px; align-self:center
+}
+
 axottle-subpage :is(.pool-node,.pool-domain) { display:grid; align-items:center; gap:16px }
-axottle-subpage .pool-node { grid-template-columns:repeat(3,minmax(0,1fr)) 280px }
+axottle-subpage .pool-node { grid-template-columns:1fr 1fr .95fr 258px }
 axottle-subpage .pool-node > .pool-buttons { justify-content:flex-end }
-axottle-subpage .pool-domain { grid-template-columns:1.6fr 1fr 1fr 1fr 118px }
+axottle-subpage .pool-domain { grid-template-columns:1.43fr .8fr 1fr .69fr 102px; gap:12px }
 axottle-subpage .pool-domain > button { justify-self:end }
-axottle-subpage .pool-legend {
-  font-size:12px; font-weight:600; color:var(--axo-text-muted);
-  background:var(--axo-surface-2); padding-block:10px
+axottle-subpage .pool-sheet:not(.pool-card) > .pool-legend {
+  font-size:12px; font-weight:600; color:var(--axo-text-muted); background:var(--axo-surface-2); padding-block:10px
 }
+axottle-subpage :is(.pool-status,.pool-tag,.pool-node-link) { display:inline-flex; align-items:center; gap:6px; font-size:13px }
+axottle-subpage .pool-node-link { color:inherit; font-size:inherit; text-decoration:none }
+axottle-subpage .pool-node-link svg { color:var(--axo-text-muted); width:15px }
+axottle-subpage .pool-node-link:hover { color:var(--axo-accent) }
+axottle-subpage .pool-tag {
+  justify-self:start; background:var(--axo-surface-2); color:var(--axo-text-muted); padding:4px 9px;
+  font-size:12px; line-height:1.5; font-weight:560; border-radius:8px
+}
+axottle-subpage .pool-tag svg { width:14px; height:14px }
+axottle-subpage .pool-tag i { width:7px; height:7px; flex:none; background:currentColor; border-radius:50% }
+axottle-subpage .pool-tag[data-tone=ok] { background:var(--axo-status-ok-soft,var(--axo-accent-soft)) }
+axottle-subpage .pool-tag[data-tone=wait] { background:var(--axo-status-warn-soft) }
+axottle-subpage .pool-services { display:grid; gap:14px; padding:0; margin:0; list-style:none }
+axottle-subpage .pool-services li { display:flex; align-items:center; flex-wrap:wrap; gap:5px 11px }
+axottle-subpage .pool-services small { margin-left:auto }
+axottle-subpage .pool-services [data-tone=neutral] svg,
+axottle-subpage .pool-status[data-tone=neutral] { color:var(--axo-text-muted) }
+axottle-subpage :is(.pool-tag,.pool-status)[data-tone=ok],
+axottle-subpage .pool-services [data-tone=ok] svg { color:var(--axo-status-ok,var(--axo-accent)) }
+axottle-subpage .pool-tag[data-tone=wait],
+axottle-subpage .pool-services [data-tone=wait] svg { color:var(--axo-status-warn) }
+
 axottle-subpage .pool-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start }
-axottle-subpage .pool-fields label { display:grid; gap:8px }
+axottle-subpage .pool-fields label { display:grid; gap:7px; font-size:13px; font-weight:580 }
+axottle-subpage .pool-fields :is(input,select) { width:100%; height:43px; font-size:14px; font-weight:450 }
 axottle-subpage .pool-fields [aria-invalid=true]+small { color:var(--axo-status-crit) }
 axottle-subpage .pool-records > div {
-  display:grid; align-items:start; gap:12px; grid-template-columns:42px minmax(0,1fr) minmax(0,1fr);
-  border-radius:var(--axo-radius-sm,12px); padding:12px; background:var(--axo-surface-2)
+  display:grid; align-items:start; gap:10px; grid-template-columns:54px minmax(0,1fr) minmax(0,1fr);
+  border-top:1px solid var(--axo-border); padding-top:12px
 }
 axottle-subpage .pool-records > div + div { margin-top:12px }
-axottle-subpage .pool-records code { user-select:all; white-space:normal }
-@container subpage (max-width:870px) {
-  axottle-subpage .pool-node { grid-template-columns:repeat(3,minmax(0,1fr)) }
-  axottle-subpage .pool-node > .pool-buttons { grid-column:1/-1; justify-content:flex-start }
-  axottle-subpage .pool-domain { grid-template-columns:1fr 1fr minmax(0,auto) }
-  axottle-subpage .pool-domain .pool-identity { grid-column:1/3 }
-  axottle-subpage .pool-domain .pill { grid-column:3; grid-row:1; justify-self:end }
-  axottle-subpage .pool-legend { display:none }
+axottle-subpage .pool-records code {
+  user-select:all; white-space:normal; font:12px/1.6 ui-monospace,monospace;
+  color:var(--axo-text); padding:3px 8px; border-radius:6px; background:var(--axo-surface-2)
 }
-@container subpage (max-width:620px) {
-  axottle-subpage .pool-sheet > * { padding:16px 14px }
-  axottle-subpage .pool-fields,axottle-subpage .pool-records > div,axottle-subpage .pool-node { grid-template-columns:minmax(0,1fr) }
-  axottle-subpage .pool-domain { grid-template-columns:repeat(2,minmax(0,1fr)) }
-  axottle-subpage .pool-domain .pool-identity { grid-column:1/-1 }
-  axottle-subpage .pool-domain .pill { grid-column:1; grid-row:3; justify-self:start }
-  axottle-subpage [data-with-pool] .agent-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) }
-  axottle-subpage [data-with-pool] .agent-tabs button { font-size:12px; padding-inline:1px }
+@container subpage (max-width:820px) {
+  axottle-subpage .pool-node { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  axottle-subpage .pool-node > .pool-buttons { justify-content:flex-start }
 }
-@container subpage (max-width:320px) {
-  axottle-subpage .pool-domain { grid-template-columns:minmax(0,1fr) }
-  axottle-subpage .pool-domain .pill { grid-row:auto }
-  axottle-subpage .pool-domain > button { justify-self:start }
+@container subpage (max-width:670px) {
+  axottle-subpage .pool-sheet:not(.pool-card) > *,axottle-subpage.axo-panel-editor .pool-card { padding:16px 14px }
+  axottle-subpage .pool-fields { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage .pool-records > div { grid-template-columns:46px minmax(0,1fr) }
+  axottle-subpage .pool-records code { grid-column:2 }
+  axottle-subpage .pool-domain { grid-template-columns:minmax(0,1fr) auto }
+  axottle-subpage .pool-domain .pool-identity { grid-area:1/1 }
+  axottle-subpage .pool-domain .pool-tag { grid-area:1/2; justify-self:end }
+  axottle-subpage .pool-location { grid-area:2/1 }
+  axottle-subpage .pool-owner { grid-area:3/1; margin-top:-10px }
+  axottle-subpage .pool-domain > button { grid-area:2/2/4/3 }
+  axottle-subpage .pool-legend,axottle-subpage .pool-location small { display:none }
+  axottle-subpage [data-with-pool] .agent-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px }
+  axottle-subpage [data-with-pool] .agent-tabs button { font-size:12px; padding-inline:1px; min-height:42px }
+  axottle-subpage [data-with-pool] .agent-tabs svg { display:none }
+}
+@container subpage (max-width:410px) {
+  axottle-subpage .pool-node { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage .pool-domain .pool-identity svg { display:none }
+  axottle-subpage .pool-tag { font-size:11px; padding-inline:7px }
+  axottle-subpage .pool-domain :is(strong,b) { font-size:13px }
+  axottle-subpage .pool-finish > button { flex:auto }
 }
 @container subpage (max-width:245px) {
-  axottle-subpage [data-with-pool] .agent-tabs { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage [data-with-pool] .agent-tabs,axottle-subpage .pool-domain { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage .pool-domain > *:is(div,span,button) { grid-area:auto; justify-self:start }
 }

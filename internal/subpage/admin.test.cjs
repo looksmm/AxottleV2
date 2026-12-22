@@ -2488,3 +2488,161 @@ test('back to pool aborts a slow server read and its stale response cannot repla
   assert.equal(editor.server,null);
   assert.equal(editor.serverError,'unavailable');
 });
+
+test('the franchise shortcut opens the domain form without choosing an unrelated connection or writing', async () => {
+  for (const id of ['c', 'missing']) {
+    const { editor, slot, state, calls } = poolView();
+    const sequence = [
+      {project_id:'p',connections:[{id:'c',name:'Main'}],pool:true},
+      {project_id:'p',connection_id:'c',pages:[]}, poolReport(),
+    ];
+    state.next = () => reply(sequence.shift());
+    await editor.load(id,'',false,'','agent','',true);
+    await tick();
+    assert.equal(editor.pane,'agent');
+    assert.equal(calls.length,id === 'c' ? 3 : 1);
+    assert.ok(calls.every(call => call.method === 'GET'));
+    if (id === 'c') {
+      assert.match(slot.innerHTML,/data-pool-form="add"/);
+      assert.match(slot.innerHTML,/value="" selected/);
+      assert.match(slot.innerHTML,/data-pool-command="create"[^>]+disabled/);
+    } else assert.equal(editor.poolError, 'scope');
+  }
+});
+
+test('service and heartbeat freshness expire independently even when the pool is left open', t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'], now:2_000_000_000_000});
+  const { editor, slot, calls } = poolView();
+  editor.poolReadAt = {wall:Date.now(),monotonic:performance.now()};
+  const n = editor.pool.nodes[0];
+  editor.pool.nodes = [n];
+  n.services = {agent:'online',heartbeat_at:new Date(Date.now()-175000).toISOString(),
+    subpage:'running',caddy:'running',checked_at:new Date(Date.now()-178000).toISOString()};
+  editor.renderPool();
+  assert.match(slot.innerHTML,/Ready · 1 of 1/);
+  assert.match(slot.innerHTML,/Agent online/);
+  t.mock.timers.tick(2500);
+  assert.match(slot.innerHTML,/Agents online · 1 of 1/);
+  assert.match(slot.innerHTML,/Open to check services/);
+  assert.doesNotMatch(slot.innerHTML,/Ready for setup|Ready · 0 of 1/);
+  assert.match(slot.innerHTML,/Agent online/);
+  assert.doesNotMatch(slot.innerHTML,/RW-Subpage is running/);
+  t.mock.timers.tick(3000);
+  assert.doesNotMatch(slot.innerHTML,/Agent online/);
+  assert.equal(calls.length,0);
+});
+
+test('node service signals require matching, recent local evidence, independent of the remote origin', t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'], now:2_000_000_000_000});
+  const { editor, slot } = poolView();
+  const n = editor.pool.nodes[0];
+  editor.pool.gateway_ip = '192.0.2.77';
+  editor.poolNode = n.id;
+  editor.poolReadAt = editor.reportReadAt = {wall:Date.now(),monotonic:performance.now()};
+  n.services = {agent:'online',heartbeat_at:new Date().toISOString(),subpage:'running',caddy:'running',checked_at:new Date().toISOString()};
+  const server = {target:n.ip,domain:n.domain,installed:true,synced:true,pages:1,https:true,days:2,
+    evaluated_at:Date.now()/1000-1,checked:1,problem:'origin'};
+  const signals = () => {
+    editor.renderPool();
+    return [...slot.innerHTML.matchAll(/data-service="(\w+)" data-tone="ok"/g)].map(m => m[1]);
+  };
+  editor.server = {server};
+  assert.deepEqual(signals(),['agent','subpage','caddy']);
+  assert.match(slot.innerHTML,/On another server/);
+  editor.pool.gateway_ip = n.ip;
+  editor.server = {server:{...server,days:0}};
+  assert.deepEqual(signals(),['agent','subpage']);
+  assert.doesNotMatch(slot.innerHTML,/On another server/);
+  editor.server = {server:{...server,pages:0}};
+  assert.deepEqual(signals(),['agent','caddy']);
+  for (const invalid of [{installed:false},{installation:'failed'},{domain:'other.example.org'},{target:'192.0.2.99'},
+    {evaluated_at:undefined},{evaluated_at:Date.now()/1000-180},{evaluated_at:Date.now()/1000+15}]) {
+    editor.server = {server:{...server,...invalid}};
+    assert.deepEqual(signals(),['agent']);
+  }
+  for (const scope of [{binding_error:'mismatch'}, {setup_node:'sub2'}]) {
+    editor.server = {server,...scope};
+    assert.deepEqual(signals(),['agent']);
+  }
+  editor.server = null;
+  editor.serverError = 'unavailable';
+  assert.deepEqual(signals(),['agent']);
+});
+
+test('return from a checked node reloads the pool service report once without contacting other servers', async () => {
+  const { editor, state, calls, slot, click } = poolView();
+  const fresh = poolReport();
+  const n = fresh.nodes[0];
+  const checked = new Date(Date.now()-3000).toISOString();
+  n.services = {agent:'online',heartbeat_at:checked,subpage:'running',caddy:'running',checked_at:checked};
+  editor.pool.nodes[0].services = {...n.services,subpage:'unknown',caddy:'unknown'};
+  state.next = call => call.url === poolURL ? reply(fresh) :
+    reply(roleReport('ready',{target:n.ip,domain:n.domain,evaluated_at:Math.floor(Date.now()/1000)}));
+  await click('node',n.id);
+  await tick();
+  await click('servers');
+  await tick();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].url,poolURL);
+  assert.equal(calls[1].method,'GET');
+  assert.match(slot.innerHTML,/Ready · 1 of 4/);
+});
+
+function pageInPool(state, cid, pid, status = 200) {
+  const responses = [
+    {project_id:'p', connections:[{id:'c',name:'First'},{id:'d',name:'Second'}], pool:true},
+    {project_id:'p', connection_id:cid, pages:[{uuid:'one',name:'First'},{uuid:'two',name:'Second'}]},
+    {...page(), connection_id:cid, page_id:pid},
+    {...poolReport(), connection_id:cid},
+  ];
+  state.next = () => reply(responses.shift(), responses.length ? 200 : status);
+}
+
+test('changing pages preserves a proposed domain only inside the current connection', async () => {
+  const {editor, state, calls} = poolView();
+  editor.pane = 'edit';
+  editor.poolPrimary = 'next.example.org';
+  for (const [cid,pid,expected] of [['c','two','next.example.org'],['d','one','']]) {
+    pageInPool(state,cid,pid);
+    await editor.switchTo(cid,pid);
+    await tick();
+    assert.equal(editor.pid, pid);
+    assert.equal(editor.poolPrimary,expected);
+    assert.equal(editor.pane,'edit');
+  }
+  assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+test('a failed pool read still updates the scope in the URL and reveals the name field', async t => {
+  const {editor, state} = poolView();
+  const advanced = {open:false};
+  const query = editor.querySelector;
+  editor.querySelector = s => s === '.primary-advanced' ? advanced : query(s);
+  editor.pane = 'edit';
+  const address = new URL('https://panel.test/?pane=edit&connection_id=c');
+  globalThis.location = address;
+  globalThis.history = {replaceState(_, title, url) { address.href = url.href; }};
+  t.after(() => { delete globalThis.location; delete globalThis.history; });
+  pageInPool(state,'d','one',503);
+  await editor.switchTo('d','one');
+  await tick();
+  assert.equal(editor.poolError,'offline');
+  assert.equal(editor.state,'ready');
+  assert.equal(address.searchParams.get('connection_id'),'d');
+  assert.equal(advanced.open,true);
+});
+
+test('reset after an unavailable write reloads the same page in the editor', async () => {
+  const {editor, state, change} = poolView();
+  editor.pane = 'edit';
+  change();
+  state.next = () => reply({},503);
+  await editor.save();
+  assert.ok(editor.problem);
+  pageInPool(state,'c','one');
+  await editor.reset();
+  await tick();
+  assert.equal(editor.pane,'edit');
+  assert.equal(editor.settings.brand, 'Brand');
+  assert.equal(editor.dirty,false);
+});

@@ -16,6 +16,9 @@ var source []byte
 //go:embed admin.css
 var editorStyle []byte
 
+//go:embed primary.css
+var primaryStyle []byte
+
 //go:embed legacy.js
 var adapter []byte
 
@@ -24,7 +27,7 @@ var previewDocument = sync.OnceValues(func() (adminui.Asset, string) {
 	content, policy := horizon.PreviewDocument()
 	return adminui.Encode(content), policy
 })
-var editor = adminui.Editor(source, editorStyle)
+var editor = adminui.Editor(source, bytes.Join([][]byte{editorStyle, primaryStyle}, []byte("\n")))
 var legacy = adminui.Route(editor, adapter)
 
 const path = "/_next/static/chunks/app/new/subscription-page/"
