@@ -51,9 +51,8 @@ Wants=docker.service
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 -I -B /opt/fixture/delivery-guest.py
-StandardOutput=tty
+StandardOutput=null
 StandardError=null
-TTYPath=/dev/ttyS0
 UMask=0077
 
 [Install]

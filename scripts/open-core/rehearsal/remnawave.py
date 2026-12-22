@@ -119,7 +119,7 @@ def delivery_vm(root, token, short):
                             "--clear-groups", "--no-new-privs", "--"])
     command += ["qemu-system-x86_64", "-nodefaults", "-display", "none", "-no-reboot",
                 "-accel", "kvm" if cpu == "host" else "tcg", "-cpu", cpu, "-m", "2560", "-smp", "2",
-                "-kernel", "vmlinuz", "-initrd", "initrd",
+                "-smbios", "type=1,product=AxottleDeliveryLab", "-kernel", "vmlinuz", "-initrd", "initrd",
                 "-append", "root=/dev/vda rw console=ttyS0 net.ifnames=0 panic=1 systemd.show_status=yes axottle_lab=1",
                 "-drive", "file=guest.img,if=virtio,format=raw",
                 "-drive", "file=fixture.img,if=virtio,format=raw,readonly=on",
@@ -141,9 +141,7 @@ def delivery_vm(root, token, short):
                      "Check a clean", "Failed to", "No working init", "Unable to mount",
                      "Kernel panic", "Out of memory", "reboot:", "Power down"]
             print("Guest boot", len(boot), [s for s in signs if s.encode() in boot], flush=True)
-            steps = re.findall(rb"DELIVERY_LAB ([a-z0-9-]{1,48})", result.read_bytes() or boot)
-            if not steps:
-                steps = re.findall(rb"DELIVERY_LAB ([a-z0-9-]{1,48})", boot)
+            steps = re.findall(rb"DELIVERY_LAB ([a-z0-9-]{1,48})", result.read_bytes())
             print("Guest checkpoints", [v.decode() for v in steps], flush=True)
         require(steps and steps[-1].decode() == expected, "delivery VM did not confirm " + expected)
     print("Verified HTTPS, browser assets and client profiles after a full cold boot", flush=True)

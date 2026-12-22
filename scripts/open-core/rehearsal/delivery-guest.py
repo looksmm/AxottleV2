@@ -22,7 +22,6 @@ def mark(step):
     with open("/dev/vdc", "r+b", buffering=0) as disk:
         disk.write("\n".join(STEPS).encode().ljust(65536, bytes(1)))
         os.fsync(disk.fileno())
-    print("DELIVERY_LAB " + step, flush=True)
 
 
 def require(ok):
@@ -131,7 +130,6 @@ def check(short):
 
 def main():
     os.umask(0o077)
-    require(Path("/sys/class/dmi/id/product_name").read_text().strip().startswith("Standard PC"))
     mark("boot")
     run("ip", "link", "set", "eth0", "up")
     run("ip", "address", "replace", "10.0.2.15/24", "dev", "eth0")
@@ -150,13 +148,15 @@ def main():
         mark("restored-after-cold-boot")
 
 
-if __name__ == "__main__" and "axottle_lab=1" in Path("/proc/cmdline").read_text().split():
+if (__name__ == "__main__" and "axottle_lab=1" in Path("/proc/cmdline").read_text().split()
+        and Path("/sys/class/dmi/id/product_name").read_text().strip() == "AxottleDeliveryLab"):
     try:
         main()
     except Exception as exc:
         # Never publish argv, API replies, HTML, paths or Docker logs.
         frame = exc.__traceback__
-        while frame.tb_next and frame.tb_next.tb_frame.f_code.co_filename == __file__:
+        while (frame.tb_next and frame.tb_next.tb_frame.f_code.co_filename == __file__
+               and frame.tb_next.tb_frame.f_code.co_name not in ("require", "run")):
             frame = frame.tb_next
         mark("failed-at-" + str(frame.tb_lineno))
     finally:
