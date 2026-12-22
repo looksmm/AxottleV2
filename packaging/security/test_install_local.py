@@ -111,7 +111,16 @@ class InstallerTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 setup.ssh_ports(value)
 
-    def test_check_archive(self):
+    def test_check_stable_archive(self):
+        self.setup.files["BUILD.txt"] = b"AxottleV2-1.22.0-linux-amd64\n"
+        for name in setup.UPDATE_UNITS:
+            self.setup.files[setup.SECURITY + "/" + name] = Path(__file__).with_name(name).read_bytes()
+        self.check_archive()
+
+    def test_check_dev_archive(self):
+        self.check_archive()
+
+    def check_archive(self):
         sums = []
         bundle = self.root / "archive"
         for name, data in self.setup.files.items():

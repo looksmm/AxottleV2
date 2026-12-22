@@ -31,14 +31,15 @@ def verified(bundle):
     # development archive remains the responsibility of the operator.
     bundle = bundle.resolve()
     sums = {}
+    update_files = [SECURITY + "/" + n for n in UPDATE_UNITS]
     for line in (bundle / "SHA256SUMS").read_text().splitlines():
         digest, name = line.split("  ", 1)
-        if name in sums or not re.fullmatch(r"[a-z0-9A-Z._/-]+", name) or ".." in Path(name).parts:
+        if (name in sums or ".." in Path(name).parts or Path(name).is_absolute()
+                or (name not in update_files and not re.fullmatch(r"[a-z0-9A-Z._/-]+", name))):
             raise ValueError("Invalid archive manifest")
         sums[name] = digest
     needed = ["axottle", "install.sh", "BUILD.txt", SECURITY + "/install_local.py",
               SECURITY + "/axottle-sshd.local"] + [SECURITY + "/" + n for n in UNITS]
-    update_files = [SECURITY + "/" + n for n in UPDATE_UNITS]
     if not set(needed).issubset(sums):
         raise ValueError("Missing security files in the manifest")
     files = {}
