@@ -4,9 +4,9 @@ GO_BUILD = go build -mod=readonly -trimpath -buildvcs=false
 VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 FLOW_PKG = github.com/looksmm/AxottleV2/internal/flowtools
 PAIRED_AGENT = -X $(FLOW_PKG).agentBuild=229 -X $(FLOW_PKG).agentCommit=391911a7c1b0d347cc82393686d273e30e1d4171
-RELEASE_AGENT = -X $(FLOW_PKG).agentBuild=234 -X $(FLOW_PKG).agentCommit=4f6f22a060e4430aade0c5fb376bffd309b21408
+RELEASE_AGENT = -X $(FLOW_PKG).agentBuild=235 -X $(FLOW_PKG).agentCommit=59bca7a226a461091251d828f5d1fa2f694d7944
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
-AGENT = github.com/looksmm/AxottleV2-agent/cmd/axottle-agent
+BUILD_AGENT = python3 -I scripts/open-core/package_agent.py build
 ENGINE = github.com/looksmm/AxottleV2-engine
 
 .PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev verify-dev package-release migrate-1.9.5-amd64
@@ -14,7 +14,7 @@ ENGINE = github.com/looksmm/AxottleV2-engine
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
 	$(GO_BUILD) -o bin/axottle-engine $(ENGINE)/cmd/axottle-engine
-	$(GO_BUILD) -o bin/axottle-agent $(AGENT)
+	$(BUILD_AGENT) bin/axottle-agent "" ""
 
 web:
 	python3 scripts/open-core/build-ui.py
@@ -27,7 +27,7 @@ test: web
 	python3 -m unittest discover -s packaging/security -p test_install_local.py
 	python3 -B -m unittest discover -s packaging/subscription-pages -p 'test_*.py'
 	node --test packaging/subscription-pages/partner-edge/health.test.cjs
-	node --test internal/statuspage/admin.test.cjs internal/subpage/admin.test.cjs
+	node --test internal/statuspage/admin.test.cjs internal/subpage/admin.test.cjs internal/subpage/horizon/web/account.test.cjs
 	node --test scripts/browser/action-layout.test.cjs internal/flowtools/*_test.cjs
 	npm --prefix web/admin test
 	go test -mod=readonly ./... $(ENGINE)/...
@@ -74,7 +74,7 @@ migrate-1.9.5-amd64: web
 release-binaries:
 	test -n "$(RELEASE_OUT)" && test -n "$(RELEASE_VERSION)" && test -n "$(RELEASE_COMMIT)" && test -n "$(RELEASE_BUILD)"
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) $(EMBEDDED) $(RELEASE_AGENT) -X $(FLOW_PKG).Build=$(RELEASE_BUILD) -X $(FLOW_PKG).distribution=archive-v1" -o "$(RELEASE_OUT)/axottle" ./cmd/axottle-core
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP)" -o "$(RELEASE_OUT)/axottle-agent" $(AGENT)
+	$(BUILD_AGENT) "$(RELEASE_OUT)/axottle-agent" "$(STAMP)" "$(RELEASE_ARCH)"
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP)" -o "$(RELEASE_OUT)/axottle-watch" ./cmd/axottle-watch
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) -X $(VERSION_PKG).EngineBase=v2.0.5" -o "$(RELEASE_OUT)/axottle-engine" $(ENGINE)/cmd/axottle-engine
 
@@ -84,4 +84,4 @@ STAMP = -s -w -X $(VERSION_PKG).Version=$(RELEASE_VERSION) -X $(VERSION_PKG).Com
 linux-amd64 linux-arm64: web
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w $(EMBEDDED)" -o bin/$@/axottle ./cmd/axottle-core
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w" -o bin/$@/axottle-engine $(ENGINE)/cmd/axottle-engine
-	CGO_ENABLED=0 GOOS=linux GOARCH=$(@:linux-%=%) $(GO_BUILD) -ldflags="-s -w" -o bin/$@/axottle-agent $(AGENT)
+	$(BUILD_AGENT) bin/$@/axottle-agent "-s -w" "$(@:linux-%=%)"

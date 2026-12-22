@@ -98,6 +98,20 @@ func TestSubscriptionGatewayRefresh(t *testing.T) {
 				return w
 			}
 			link := "https://" + host + "/" + short
+			// A staged destination may answer the challenge, never the
+			// existing subscription URL. Activation preserves the URL for
+			// browser, Happ and INCY even with a non-empty upstream prefix.
+			if restricted {
+				registry := &edgeRegistry{at: time.Now(), attempt: time.Now(), table: map[string]edgeGrant{}}
+				grant := edgeGrant{External: squad, Proof: strings.Repeat("a", 64), Expires: time.Now().Unix() + 60}
+				registry.table[host] = grant
+				g.domains, g.edge = nil, registry
+				if read(g, link, "Happ", false).Code != 204 || read(g, "https://"+host+challenge, "Mozilla", false).Code != 200 {
+					t.Fatal("pending gateway must only answer the challenge")
+				}
+				grant.Live = true
+				registry.table[host] = grant
+			}
 			for _, state := range []string{"ACTIVE", "EXPIRED", "ACTIVE", "LIMITED", "DISABLED"} {
 				status = state
 				for _, app := range []string{"Mozilla", "Happ", "INCY"} {
@@ -133,7 +147,7 @@ func TestSubscriptionGatewayRefresh(t *testing.T) {
 					}
 				}
 			}
-			if read(g, "https://other.example.org/"+short, "Happ", false).Code != 404 {
+			if code := read(g, "https://other.example.org/"+short, "Happ", false).Code; code != 404 && !(restricted && code == 204) {
 				t.Fatal("accepted wrong domain")
 			}
 			owner = ""
@@ -183,6 +197,7 @@ func TestSubscriptionDomainsPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	exec("CREATE TABLE system_settings (LIKE public.system_settings INCLUDING ALL)")
 	pid, id := uid(), uid()
 	live := Config{Connection: "panel", Domain: "published.example.org", External: external, PartnerDomain: true}
 	draft := Config{Connection: "other", Domain: "draft.example.org", External: primary}

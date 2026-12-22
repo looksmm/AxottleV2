@@ -92,7 +92,7 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 	inventory := remnapage.Hash(cfg)
 	for i := range rows {
 		t := &rows[i]
-		if t.Kind == "published" && t.domain.Partner || t.Kind == "draft" {
+		if t.Kind == "published" && t.domain.UsesGateway() || t.Kind == "draft" {
 			// Compare configured destinations, not DNS reachability or TLS.
 			// Do not expose the private inventory or edge key to the browser.
 			t.EdgePlacement = "unknown"

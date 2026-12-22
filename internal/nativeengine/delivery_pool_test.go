@@ -152,13 +152,176 @@ func TestDeliveryPoolPostgres(t *testing.T) {
  INSERT INTO franchise_claims(resource,service) VALUES ('host:test1.example.org','zone')`)
 		view := get()
 		existing := view.domain(name)
-		if existing.Kind != "legacy" || existing.Franchise != "zone" || existing.Name != "Shop" || existing.TXT != "" || existing.IP != "" || existing.Remove || existing.Move {
+		if existing.Kind != "legacy" || existing.Franchise != "zone" || existing.Name != "Shop" || existing.TXT != "" || existing.IP != "" || existing.Remove || existing.Move || existing.MoveBlocked != "squad" {
 			t.Fatal(existing)
 		}
 		for _, action := range []string{"add", "remove", "move", "check", "gateway", "primary"} {
 			request("owner", &poolRequest{action, "n", name, view.Revision}, 409)
 		}
 		exec(`DELETE FROM franchise_claims WHERE service='zone';DELETE FROM franchise_services WHERE id='zone'`)
+	})
+	t.Run("a managed unpublished address keeps its draft and both claims", func(t *testing.T) {
+		const host = "draft.managed.example.org"
+		const squad = "00000000-1111-2222-3333-444444444444"
+		zones := t.TempDir() + "/zones"
+		setZone := func(connection string) {
+			t.Helper()
+			if err := os.WriteFile(zones, []byte(`[{"Suffix":"managed.example.org","Control":"zone.example.org","Project":"p","Connection":"`+connection+`"}]`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("AXOTTLE_FRANCHISE_ZONES", zones)
+		setZone("another")
+		exec(`UPDATE nodes SET domain='main.example.org' WHERE id='n';
+ INSERT INTO franchise_services(id,project_id,revision,draft) VALUES('shop','p',3,'{"Name":"Shop","Connection":"rw","Domain":"` + host + `","External":"` + squad + `"}')`)
+		defer exec(`DELETE FROM system_settings WHERE key LIKE '%.` + host + `';DELETE FROM franchise_partner_domains;DELETE FROM franchise_claims WHERE service='shop';DELETE FROM franchise_services WHERE id='shop';UPDATE nodes SET domain='' WHERE id='n'`)
+		if d := get().domain(host); d.Move || d.MoveBlocked != "zone" {
+			t.Fatal(d)
+		}
+		setZone("rw")
+		free := get()
+		if d := free.domain(host); d.Kind != "draft" || !d.Move || d.IP != "" || d.Node != "" || d.TXT != "" {
+			t.Fatal(d)
+		}
+		exec("INSERT INTO franchise_claims(resource,service) VALUES ('host:" + host + "','shop')")
+		request("owner", &poolRequest{"move", "n", host, free.Revision}, 409)
+		if get().domain(host).Move {
+			t.Fatal("partial binding")
+		}
+		exec("INSERT INTO franchise_claims(resource,service) VALUES ('external:" + squad + "','shop')")
+		request("owner", &poolRequest{"move", "n", host, get().Revision}, 200)
+		if d := get().domain(host); d.Node != "n" || d.State != "gateway" || !d.Move || d.Remove {
+			t.Fatal(d)
+		}
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := gatewayJob{Domain: host, Draft: "shop", Revision: 3, ManagedDraft: true}
+		entry, err := job.reservation(t.Context(), tx, "p", "rw")
+		tx.Rollback()
+		if err != nil || entry.Node != "n" || entry.Initial {
+			t.Fatal(entry, err)
+		}
+		request("owner", &poolRequest{"move", "gateway", host, get().Revision}, 200)
+		if d := get().domain(host); d.Node != "gateway" || d.TXT == "" || d.TXT == entry.TXT || d.Kind != "draft" {
+			t.Fatal(d)
+		}
+		exec("INSERT INTO franchise_partner_domains VALUES('" + host + "','shop','" + squad + "',now()+interval '10 minutes')")
+		request("owner", &poolRequest{"move", "n", host, get().Revision}, 409)
+		var ok bool
+		if err := db.QueryRow(`SELECT revision=3 AND live IS NULL AND NOT(draft ? 'PartnerDomain') AND
+ (SELECT count(*) FROM franchise_claims WHERE service='shop')=2 FROM franchise_services WHERE id='shop'`).Scan(&ok); err != nil || !ok {
+			t.Fatal("draft or ownership changed", err)
+		}
+	})
+	t.Run("transfer a published managed host without changing the owner or the old assignment", func(t *testing.T) {
+		const name = "test1.managed.example.org"
+		const squad = "00000000-1111-2222-3333-444444444444"
+		const key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		dir := t.TempDir()
+		for file, contents := range map[string]string{
+			"zones": `[{"Suffix":"managed.example.org","Control":"zone.example.org","Project":"p","Connection":"rw"}]`,
+			"edges": `[{"Project":"p","Connection":"rw","Node":"n","IP":"11.22.33.44","Key":"` + key + `"}]`,
+		} {
+			if err := os.WriteFile(dir+"/"+file, []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("AXOTTLE_FRANCHISE_ZONES", dir+"/zones")
+		t.Setenv("AXOTTLE_FRANCHISE_EDGES", dir+"/edges")
+		t.Setenv("AXOTTLE_FRANCHISE_EDGE", dir+"/missing")
+		exec(`UPDATE nodes SET domain='main.example.org' WHERE id='n';
+ INSERT INTO franchise_services(id,project_id,revision,draft) VALUES('zone','p',3,'{"Name":"Shop","Connection":"rw","Domain":"` + name + `","External":"` + squad + `"}');
+ UPDATE franchise_services SET live=draft,published=revision WHERE id='zone';
+ INSERT INTO franchise_claims(resource,service) VALUES ('host:` + name + `','zone'),('external:` + squad + `','zone')`)
+		defer exec(`DELETE FROM system_settings WHERE key LIKE '%.` + name + `';DELETE FROM franchise_partner_domains;DELETE FROM franchise_claims WHERE service='zone';DELETE FROM franchise_services WHERE id='zone';UPDATE nodes SET domain='' WHERE id='n'`)
+		type grant struct {
+			Live            bool
+			External, Proof string
+		}
+		getGrant := func() map[string]grant {
+			t.Helper()
+			r := httptest.NewRequest("GET", "/franchise-store/domains", nil)
+			r.Header.Set("X-Axottle-Edge", key)
+			w := httptest.NewRecorder()
+			api.franchises().Store(w, r)
+			var grants map[string]grant
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &grants) != nil {
+				t.Fatal(w.Code, w.Body.String())
+			}
+			return grants
+		}
+		// Editing the bot after publication must not publish the new draft or
+		// prevent assigning the live name to the only SUB on this connection.
+		exec(`UPDATE franchise_services SET draft=draft||'{"Name":"Pending"}'::jsonb,revision=5 WHERE id='zone'`)
+		move := poolRequest{"move", "n", name, get().Revision}
+		if d := get().domain(name); d.Kind != "legacy" || !d.Move || d.Remove {
+			t.Fatal(d)
+		}
+		request("staff", &move, 403)
+		exec("INSERT INTO node_domains(id,node_id,domain) VALUES ('occupied','n','" + name + "')")
+		if get().domain(name).Move {
+			t.Fatal("address also assigned to a node")
+		}
+		request("owner", &move, 409)
+		exec("DELETE FROM node_domains WHERE id='occupied'")
+		exec("UPDATE franchise_services SET published=4,revision=6 WHERE id='zone'")
+		request("owner", &move, 409)
+		t.Setenv("AXOTTLE_FRANCHISE_EDGES", dir+"/unconfigured")
+		exec(`INSERT INTO system_settings(key,value_json) VALUES('delivery.sub.v1.fixture','{"node":"n"}');
+ UPDATE agents SET capabilities_json=capabilities_json||'{"subscription_gateway":true}'::jsonb WHERE id='a'`)
+		move.Revision = get().Revision
+		request("owner", &move, 200)
+		if d := get().domain(name); d.GatewayAction != subpool.GatewayInstall || d.TXT != "" {
+			t.Fatal("first transfer cannot prepare gateway", d)
+		}
+		t.Setenv("AXOTTLE_FRANCHISE_EDGES", dir+"/edges")
+		exec(`DELETE FROM system_settings WHERE key='delivery.sub.v1.fixture';
+ UPDATE agents SET capabilities_json=capabilities_json-'subscription_gateway' WHERE id='a'`)
+		staged := get().domain(name)
+		if !staged.Transferring || staged.TXT == "" || staged.Node != "n" || len(getGrant()) != 0 {
+			t.Fatal(staged)
+		}
+		request("owner", &poolRequest{"cancel_transfer", "n", name, get().Revision}, 200)
+		if get().domain(name).Transferring {
+			t.Fatal("cancel failed")
+		}
+		move.Revision = get().Revision
+		request("owner", &move, 200)
+		d := get().domain(name)
+		if d.TXT == staged.TXT {
+			t.Fatal("stale authorization")
+		}
+		observe := func(action string, https bool) {
+			t.Helper()
+			now := time.Now().UTC()
+			e := subpool.Entry{Domain: name, Node: "n", IP: d.IP, TXT: d.TXT, CheckedAt: now, VerifiedAt: now, HTTPS: https}
+			if err := api.writePool(t.Context(), "p", "rw", poolRequest{action, "n", name, get().Revision}, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		observe("verify_txt", false)
+		if g := getGrant()[name]; g.Live || g.External != squad || len(g.Proof) != 64 {
+			t.Fatal("expected only a challenge", g)
+		}
+		observe("activate", false)
+		if e, err := subpool.Read(t.Context(), db, name, false); err != nil || e.Domain != "" || !get().domain(name).Transferring {
+			t.Fatal("failed HTTPS replaced active route", err)
+		}
+		observe("activate", true)
+		active := get()
+		if v := active.domain(name); v.Transferring || v.Kind != "partner" || v.State != "ready" || v.Franchise != "zone" || !getGrant()[name].Live || active.node("n").Domain != "main.example.org" {
+			t.Fatal(v)
+		}
+		var intact bool
+		if err := db.QueryRow("SELECT published=4 AND revision=6 AND live->>'Name'='Shop' AND draft->>'Name'='Pending' AND NOT (live ? 'PartnerDomain') FROM franchise_services WHERE id='zone'").Scan(&intact); err != nil || !intact {
+			t.Fatal("publication modified", err)
+		}
+		request("owner", &poolRequest{"move", "gateway", name, active.Revision}, 200)
+		if !getGrant()[name].Live || get().domain(name).PreviousIP != d.IP {
+			t.Fatal("staging a second move interrupted delivery")
+		}
 	})
 	t.Run("existing node alias and managed suffix", func(t *testing.T) {
 		exec(`INSERT INTO node_domains(id,node_id,domain) VALUES ('existing','n','alias.example.org')`)
@@ -376,6 +539,11 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 		t.Fatal("staged change misreported", p)
 	}
 	request("owner", &poolRequest{"remove", "n", d.Domain, p.Revision}, 409)
+	request("owner", &poolRequest{"cancel_primary", "n", "wrong.example.org", p.Revision}, 409)
+	request("owner", &poolRequest{"cancel_primary", "n", d.Domain, p.Revision}, 200)
+	if p = get(); p.Requested != "" || !p.domain(d.Domain).Primary {
+		t.Fatal("cancellation affected active binding", p)
+	}
 	exec(`INSERT INTO agent_tasks(id,node_id,agent_id,kind,created_by,status,payload_json,result_json,finished_at)
  SELECT 'observed',node_id,id,'subscription.check','axottle-delivery','succeeded',
  jsonb_build_object('enrollment',extract(epoch from enrolled_at)::text,'setup_node',true),

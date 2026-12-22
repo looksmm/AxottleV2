@@ -20,6 +20,7 @@ type DeliveryDomain struct {
 	GatewayIP                                      string `json:"-"`
 	gatewayProject, gatewayConnection, gatewayNode string
 	registration                                   gatewayRegistration
+	assigned                                       bool
 }
 
 // DeliveryDomains uses the same ownership checks as the public site. A host
@@ -76,9 +77,7 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 			return nil, ErrUnavailable
 		}
 		items = append(items, d)
-		if d.Partner {
-			hosts = append(hosts, d.Domain)
-		}
+		hosts = append(hosts, d.Domain)
 	}
 	if err = rows.Err(); err != nil || len(hosts) == 0 {
 		return items, err
@@ -87,19 +86,17 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 	if err != nil {
 		return nil, err
 	}
-	if routes.empty() {
-		return items, nil
-	}
 	entries, err := subpool.ReadMany(ctx, db, hosts)
 	if err != nil {
 		return nil, err
 	}
 	for i := range items {
 		d := &items[i]
-		if !d.Partner {
+		entry := entries[d.Domain]
+		d.assigned = entry.Domain != ""
+		if !d.UsesGateway() {
 			continue
 		}
-		entry := entries[d.Domain]
 		cfg, ok := routes.resolve(partnerHost{project, connection, d.ID, d.Domain}, entry)
 		if !ok {
 			continue
@@ -113,6 +110,10 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 	return items, nil
 }
 
+// A transferred zone still has its original publication. Losing a gateway
+// registration must never downgrade its signed check to a plain marker.
+func (d DeliveryDomain) UsesGateway() bool { return d.Partner || d.assigned || d.GatewayIP != "" }
+
 // CheckGateway performs only the public routing challenge. It must not issue
 // domain grants, bind a domain, or change DNS (unlike publishing a franchise).
 func (d DeliveryDomain) CheckGateway(ctx context.Context) bool {
@@ -123,7 +124,7 @@ func (d DeliveryDomain) CheckGateway(ctx context.Context) bool {
 // The delivery DTO never contains credentials or a reusable proof.
 func (s Service) CheckGateway(ctx context.Context, d DeliveryDomain) bool {
 	var proof string
-	if d.Partner {
+	if d.UsesGateway() {
 		routes, err := managedRoutes(ctx, s.DB, s.Vault)
 		if err != nil || routes.managed[d.gatewayNode] != d.registration {
 			return false

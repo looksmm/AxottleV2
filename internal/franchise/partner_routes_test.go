@@ -155,12 +155,23 @@ func TestPartnerGatewayScope(t *testing.T) {
 	if !d.CheckGateway(t.Context()) {
 		t.Fatal("additional gateway proof rejected")
 	}
+	plan := Transfer{Service: h.service, Squad: external, Published: 3, Target: entry, Until: time.Now().Unix() + 60}
+	if !(Service{}).CheckTransfer(t.Context(), plan) {
+		t.Fatal("new gateway did not prove the active squad")
+	}
 	signer = main
+	if (Service{}).CheckTransfer(t.Context(), plan) {
+		t.Fatal("the previous gateway cannot confirm the transfer")
+	}
+	plan.Until = time.Now().Unix() - 1
+	if (Service{}).CheckTransfer(t.Context(), plan) || calls != 3 {
+		t.Fatal("expired challenge")
+	}
 	if d.CheckGateway(t.Context()) {
 		t.Fatal("proof from other gateway")
 	}
 	d.gatewayConnection = "other"
-	if d.CheckGateway(t.Context()) || calls != 2 {
+	if d.CheckGateway(t.Context()) || calls != 4 {
 		t.Fatal("reassigned gateway challenge")
 	}
 }
@@ -267,6 +278,11 @@ func TestPartnerGatewaysPostgres(t *testing.T) {
 	if grants := list(extra.Key, 200); len(grants) != 1 || grants[c.Domain].Live || grants[c.Domain].Proof != proof || len(list(main.Key, 200)) != 0 {
 		t.Fatal("draft grant misrouted")
 	}
+	exec("UPDATE franchise_services SET draft=draft-'PartnerDomain' WHERE id=$1", v.ID)
+	if grant := list(extra.Key, 200)[c.Domain]; grant.Live || grant.Proof != proof || len(list(main.Key, 200)) != 0 {
+		t.Fatal("managed draft did not receive a challenge on the assigned gateway")
+	}
+	exec(`UPDATE franchise_services SET draft=draft||'{"PartnerDomain":true}'::jsonb WHERE id=$1`, v.ID)
 	exec("UPDATE franchise_services SET live=draft,published=revision WHERE id=$1", v.ID)
 	exec("INSERT INTO franchise_claims(resource,service) VALUES ($1,$3),($2,$3)", "host:"+c.Domain, "external:"+external, v.ID)
 	legacy := c
@@ -312,5 +328,24 @@ func TestPartnerGatewaysPostgres(t *testing.T) {
 	}
 	renew(rotatingDNS{dns, func() { put(pending) }}, false)
 	put(e)
+	// A transferred zone keeps its original publication and is renewed
+	// by the assigned gateway only while both live claims remain intact.
+	exec("UPDATE franchise_services SET live=live-'PartnerDomain' WHERE id=$1", v.ID)
+	if err := os.WriteFile(path+".zones", Encode([]zone{{Project: "p", Connection: "rw", Suffix: "example.org", Control: "zone.example.org"}}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AXOTTLE_FRANCHISE_ZONES", path+".zones")
 	renew(dns, true)
+	exec("UPDATE franchise_partner_domains SET expires=now()+interval '20 minutes' WHERE service=$1", v.ID)
+	t.Setenv("AXOTTLE_FRANCHISE_EDGES", path+".missing")
+	domains, err = s.DeliveryDomains(ctx, "p", "rw", v.ID)
+	if err != nil || len(domains) != 1 || !domains[0].UsesGateway() || s.CheckGateway(ctx, domains[0]) {
+		t.Fatal("lost gateway accepted unsigned proof", err)
+	}
+	t.Setenv("AXOTTLE_FRANCHISE_EDGES", path)
+	exec("DELETE FROM franchise_claims WHERE service=$1 AND resource=$2", v.ID, "external:"+external)
+	renew(dns, false)
+	if granted := list(extra.Key, 200)[c.Domain]; granted.Live {
+		t.Fatal("revoked squad still has a live route")
+	}
 }

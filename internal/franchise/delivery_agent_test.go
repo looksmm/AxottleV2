@@ -130,6 +130,7 @@ func TestReconcileDeliveryPagePostgres(t *testing.T) {
 		}
 		return cid, deliveryTestBase + "/api", "fixture", nil
 	}
+	exec("CREATE TABLE system_settings (LIKE public.system_settings INCLUDING ALL)")
 	exec("CREATE TABLE remnawave_connections (id text PRIMARY KEY,project_id text,api_url text)")
 	exec("INSERT INTO projects(id,name) VALUES($1,$1)", pid)
 	exec("INSERT INTO remnawave_connections VALUES($1,$2,$3)", cid, pid, deliveryTestBase+"/")

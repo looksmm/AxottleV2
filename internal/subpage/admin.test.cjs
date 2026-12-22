@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const source = fs.readFileSync(require.resolve('./admin.js'), 'utf8');
+const source = ['./horizon/web/colors.js', './admin.js'].map(file => fs.readFileSync(require.resolve(file), 'utf8')).join('\n');
 const tick = () => new Promise(setImmediate);
 const page = () => ({
   project_id: 'p',
@@ -2512,6 +2512,11 @@ test('only an explicitly confirmed domain can be requested and preparation keeps
   assert.match(slot.innerHTML,/Change prepared for <strong>next\.example\.org/);
   assert.match(slot.innerHTML,/SUB_PUBLIC_DOMAIN/);
   assert.doesNotMatch(slot.innerHTML,/data-pool-command="primary"/);
+  state.next = call => call.method === 'POST' ? reply({ok:true}) : reply(poolReport());
+  await click('cancel_primary','next.example.org');
+  assert.equal(calls[2].body.action,'cancel_primary');
+  assert.doesNotMatch(slot.innerHTML,/data-pool-requested/);
+  assert.match(slot.innerHTML,/Current · main\.example\.org/);
   assert.equal(editor.dirty,true);
   assert.equal(editor.settings.brand,'Draft');
 });
@@ -2800,9 +2805,6 @@ test('changing pages preserves a proposed domain only inside the current connect
 
 test('a failed pool read still updates the scope in the URL and reveals the name field', async t => {
   const {editor, state} = poolView();
-  const advanced = {open:false};
-  const query = editor.querySelector;
-  editor.querySelector = s => s === '.primary-advanced' ? advanced : query(s);
   editor.pane = 'edit';
   const address = new URL('https://panel.test/?pane=edit&connection_id=c');
   globalThis.location = address;
@@ -2814,7 +2816,8 @@ test('a failed pool read still updates the scope in the URL and reveals the name
   assert.equal(editor.poolError,'offline');
   assert.equal(editor.state,'ready');
   assert.equal(address.searchParams.get('connection_id'),'d');
-  assert.equal(advanced.open,true);
+  assert.match(editor.form(editor.settings), /name="brand"/);
+  assert.doesNotMatch(editor.form(editor.settings), /primary-advanced/);
 });
 
 test('reset after an unavailable write reloads the same page in the editor', async () => {
@@ -3224,7 +3227,8 @@ test('direct draft move opens the only eligible SUB without a gateway and keeps 
   assert.equal(address.href,moveLink);
   assert.equal(editor.poolMode,'move');
   assert.match(slot.innerHTML,/data-pool-form="move"/);
-  assert.match(slot.innerHTML,/value="sub1" selected[^>]*>SUB-1 · 192\.0\.2\.1 · setup needed/);
+  assert.match(slot.innerHTML,/value="sub1" selected[^>]*>SUB-1 · 192\.0\.2\.1<\/option>/);
+  assert.match(slot.innerHTML,/data-pool-setup-hint *>The selected node requires gateway setup/);
   assert.match(slot.innerHTML,/Automatic binding|automatic binding/);
   assert.ok(calls.every(c => c.method==='GET'));
   assert.equal(calls.length,4);
@@ -3303,4 +3307,59 @@ test('the registry exposes change node for both free and draft addresses, then r
   assert.match(slot.innerHTML,/Состояние изменилось/);
   assert.match(slot.innerHTML,/Сменить ноду пока нельзя/);
   assert.doesNotMatch(slot.innerHTML,/data-pool-command="move"/);
+});
+
+test('a franchise outside the pool explains missing ownership and helps prepare empty SUBs', async () => {
+  const {editor,slot,click,calls}=poolView();
+  const row={domain:'test1.example.org',name:'Shop',kind:'legacy',franchise_id:'shop',move_blocked:'squad',state:'unknown',ip:'',node_id:''};
+  editor.pool.domains.push(row);
+  editor.showPane('agent');
+  await click('domain',row.domain);
+  assert.match(slot.innerHTML,/external squad/);
+  assert.doesNotMatch(slot.innerHTML,/name="pool-node"|data-pool-command="move"/);
+  await editor.changePool(editor.pool,'move',row.domain,'sub1');
+  assert.equal(calls.length,0);
+  editor.pool.gateway_ip='';
+  editor.pool.nodes=editor.pool.nodes.slice(2);
+  Object.assign(row,{can_move:true,move_blocked:''});
+  editor.renderPool();
+  assert.match(slot.innerHTML,/data-pool-command="add" data-value="sub3"/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="move"/);
+  await click('add','sub3');
+  assert.equal(editor.poolTarget,'sub3');
+  assert.match(slot.innerHTML,/data-pool-form="add"/);
+});
+
+test('published transfers preserve the franchise, require TXT before activation and allow cancellation', async () => {
+  const {editor,slot,click,calls,state}=poolView();
+  const domain='test1.managed.example.org';
+  const live={domain,name:'Shop',kind:'legacy',franchise_id:'shop',can_move:true,state:'unknown',ip:'',node_id:''};
+  editor.pool.domains.push(live);
+  const target=editor.pool.nodes[1];
+  target.partner_gateway=true;
+  const next=structuredClone(editor.pool);
+  const d=next.domains.at(-1);
+  editor.showPane('agent');
+  await click('domain',domain);
+  assert.match(slot.innerHTML,/Shop/);
+  assert.match(slot.innerHTML,/name="pool-node"/);
+  assert.match(slot.innerHTML,/data-pool-command="move"/);
+  assert.doesNotMatch(slot.innerHTML,/<option value="sub3"/);
+  state.next=call=>call.method==='POST'?reply({ok:true}):reply(next);
+  Object.assign(d,{transferring:true,ip:target.ip,node_id:target.id,txt:'new-proof',state:'dns'});
+  await editor.changePool(editor.pool,'move',domain,target.id);
+  assert.match(slot.innerHTML,/new-proof/);
+  assert.match(slot.innerHTML,/data-pool-command="verify_txt"/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="(activate|remove|transfer|check)"/);
+  d.challenge_until=Math.floor(Date.now()/1000)+600;
+  await click('verify_txt',domain);
+  assert.match(slot.innerHTML,/data-pool-command="activate"/);
+  state.answer=()=>false;
+  await click('activate',domain);
+  assert.equal(calls.length,4);
+  state.answer=()=>true;
+  next.domains[next.domains.length-1]=live;
+  await click('cancel_transfer',domain);
+  assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>c.body.action),['move','verify_txt','cancel_transfer']);
+  assert.match(slot.innerHTML,/data-pool-command="move"/);
 });

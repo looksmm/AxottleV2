@@ -36,23 +36,29 @@ type poolNode struct {
 	enrolled        *time.Time
 }
 type poolDomain struct {
-	Domain        string                `json:"domain"`
-	Node          string                `json:"node_id"`
-	IP            string                `json:"ip"`
-	Kind          string                `json:"kind"`
-	State         string                `json:"state"`
-	Name          string                `json:"name,omitempty"`
-	TXT           string                `json:"txt,omitempty"`
-	Checked       *time.Time            `json:"checked_at,omitempty"`
-	Primary       bool                  `json:"can_primary,omitempty"`
-	Partner       bool                  `json:"can_partner,omitempty"`
-	Move          bool                  `json:"can_move,omitempty"`
-	Remove        bool                  `json:"can_remove,omitempty"`
-	Franchise     string                `json:"franchise_id,omitempty"`
-	GatewayAction subpool.GatewayAction `json:"gateway_action,omitempty"`
-	draftID       string
-	draftRevision int64
-	onGateway     bool
+	Domain         string                `json:"domain"`
+	Node           string                `json:"node_id"`
+	IP             string                `json:"ip"`
+	Kind           string                `json:"kind"`
+	State          string                `json:"state"`
+	Name           string                `json:"name,omitempty"`
+	TXT            string                `json:"txt,omitempty"`
+	Checked        *time.Time            `json:"checked_at,omitempty"`
+	Primary        bool                  `json:"can_primary,omitempty"`
+	Partner        bool                  `json:"can_partner,omitempty"`
+	Move           bool                  `json:"can_move,omitempty"`
+	MoveBlocked    string                `json:"move_blocked,omitempty"`
+	Remove         bool                  `json:"can_remove,omitempty"`
+	Franchise      string                `json:"franchise_id,omitempty"`
+	GatewayAction  subpool.GatewayAction `json:"gateway_action,omitempty"`
+	Transferring   bool                  `json:"transferring,omitempty"`
+	ChallengeUntil int64                 `json:"challenge_until,omitempty"`
+	PreviousIP     string                `json:"previous_ip,omitempty"`
+	transfer       franchise.Transfer
+	draftID        string
+	managedDraft   bool
+	draftRevision  int64
+	onGateway      bool
 }
 type poolView struct {
 	Project      string       `json:"project_id"`
@@ -166,10 +172,20 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 		}
 		domains[e.Domain] = poolDomain{Domain: e.Domain, Node: e.Node, IP: e.IP, TXT: e.TXT, Kind: "free", State: "dns"}
 	}
+	drafts, err := franchise.ManagedDrafts(ctx, tx, pid, cid)
+	if err != nil {
+		return p, err
+	}
 	// A managed-zone name belongs to its franchise just like an external
 	// domain. Expose its owner, without inventing a SUB assignment or DNS proof.
 	rows, err = tx.QueryContext(ctx, `SELECT x.doc->>'Domain',coalesce(x.doc->>'Name',''),
  CASE WHEN x.doc @> '{"PartnerDomain":true}' THEN x.kind ELSE 'legacy' END,s.id,s.revision,
+ CASE WHEN x.kind='draft' AND s.live IS NOT NULL THEN 'publication'
+      WHEN x.kind='draft' THEN ''
+      WHEN coalesce(x.doc->>'External','')='' THEN 'squad'
+      WHEN NOT EXISTS (SELECT FROM franchise_claims WHERE service=s.id AND resource='host:'||(x.doc->>'Domain'))
+        OR NOT EXISTS (SELECT FROM franchise_claims WHERE service=s.id AND resource='external:'||(x.doc->>'External')) THEN 'claims'
+      ELSE 'reserved' END,
  x.kind='draft' AND s.published IS NULL AND s.live IS NULL AND s.deletion IS NULL
  AND NOT EXISTS (SELECT FROM franchise_claims WHERE resource='host:'||(s.draft->>'Domain'))
  AND NOT EXISTS (SELECT FROM franchise_partner_domains WHERE host=s.draft->>'Domain' AND expires>now())
@@ -185,19 +201,31 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 	for rows.Next() {
 		var d poolDomain
 		var id string
-		if err = rows.Scan(&d.Domain, &d.Name, &d.Kind, &id, &d.draftRevision, &d.Move); err != nil {
+		if err = rows.Scan(&d.Domain, &d.Name, &d.Kind, &id, &d.draftRevision, &d.MoveBlocked, &d.Move); err != nil {
 			return p, err
 		}
 		if !subpage.ValidServerDomain(d.Domain) {
 			continue
 		}
 		d.Franchise = id
+		d.State = "unknown"
 		if d.Kind == "legacy" {
-			d.Move, d.State = false, "unknown"
-			domains[d.Domain] = d
-			continue
+			d.Move = false
+			switch {
+			case !franchise.CanRouteHost(pid, cid, d.Domain):
+				d.MoveBlocked = "zone"
+			case drafts[d.Domain] == id:
+				d.Kind, d.Move, d.managedDraft = "draft", true, true
+			case d.MoveBlocked == "":
+				d.MoveBlocked = "reserved"
+			}
+			if d.Kind == "legacy" {
+				domains[d.Domain] = d
+				continue
+			}
+		} else {
+			d.IP, d.Node = p.Gateway, p.member(p.Gateway)
 		}
-		d.IP, d.Node, d.State = p.Gateway, p.member(p.Gateway), "unknown"
 		if d.Kind == "draft" {
 			d.draftID = id
 			registrations = append(registrations, id, strconv.FormatInt(d.draftRevision, 10))
@@ -208,7 +236,7 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 			d.Node, d.IP, d.TXT, d.State = e.Node, e.IP, e.TXT, "dns"
 			d.Move = d.Move && !e.Initial
 		}
-		if d.TXT == "" && d.Kind == "draft" {
+		if d.TXT == "" && d.Kind == "draft" && !d.managedDraft {
 			records = append(records, franchise.Record{ID: id, Project: pid, Draft: franchise.Config{Domain: d.Domain, Connection: cid, PartnerDomain: true}})
 		}
 		domains[d.Domain] = d
@@ -225,10 +253,9 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 			}
 		}
 	}
-	// An unpublished replacement can leave a claim for the previous name.
-	// The host stays reserved even if it is absent from both draft and live.
+	// A transfer can require gateway setup before the first active pool entry.
 	bound := map[string]bool{}
-	if len(entries) > 0 {
+	if len(p.Nodes) > 0 {
 		rows, err = tx.QueryContext(ctx, `SELECT value_json->>'node' FROM system_settings WHERE (key LIKE 'delivery.sub.v1.%' OR key LIKE 'delivery.target.v1.%') AND value_json->>'node' IN
  (SELECT id FROM nodes WHERE project_id=$1 AND connection_id=$2)`, pid, cid)
 		if err != nil {
@@ -245,6 +272,9 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 		if err = rows.Err(); err != nil {
 			return p, err
 		}
+	}
+	// A previous address stays reserved even after a draft changes its name.
+	if len(entries) > 0 {
 		rows, err = tx.QueryContext(ctx, `SELECT substring(c.resource from 6) FROM franchise_claims c
   JOIN system_settings x ON x.key='delivery.domain.v1.'||substring(c.resource from 6)
   WHERE c.resource LIKE 'host:%' AND x.value_json->>'project'=$1 AND x.value_json->>'connection'=$2`, pid, cid)
@@ -272,6 +302,10 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 			bound[cfg.TargetNodeID] = true
 		}
 	}
+	transfers, err := franchise.LiveTransfers(ctx, tx, pid, cid)
+	if err != nil {
+		return p, err
+	}
 	var free []string
 	for host := range entries {
 		if domains[host].Kind == "free" {
@@ -283,9 +317,28 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 		return p, err
 	}
 	for _, d := range domains {
+		entry := entries[d.Domain]
+		if v, ok := transfers[d.Domain]; ok && d.Franchise == v.Service && (d.Kind == "legacy" || d.Kind == "partner") && !entry.Initial {
+			d.Move = true
+			d.MoveBlocked = ""
+			d.transfer = v
+			if entry.Domain != "" {
+				d.Kind, d.Node, d.IP, d.TXT, d.State = "partner", entry.Node, entry.IP, entry.TXT, "dns"
+			}
+			if v.Target.Node != "" {
+				d.PreviousIP = d.IP
+				d.Transferring = true
+				d.ChallengeUntil = v.Until
+				entry = v.Target
+				d.Node, d.IP, d.TXT, d.State = entry.Node, entry.IP, entry.TXT, "dns"
+			}
+		}
+		if cfg != nil && cfg.CheckOnly && (d.managedDraft || d.transfer.Service != "") {
+			d.Move, d.MoveBlocked = false, "check_only"
+		}
 		n := p.node(d.Node)
 		d.onGateway = d.IP != "" && (d.IP == p.Gateway || n.IP == d.IP && n.PartnerGateway)
-		e := entries[d.Domain]
+		e := entry
 		if d.Kind == "free" && (e.Initial || n.Domain == d.Domain) {
 			d.onGateway = false
 		}
@@ -312,12 +365,12 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 			d.Remove = d.Move && (!entry.Initial || n.ID != "" && n.IP == entry.IP && n.Domain == entry.Domain)
 		}
 		secondary := d.Kind == "free" && d.Move && n.Domain != "" && n.Domain != d.Domain && !entries[d.Domain].Initial
-		if (d.Kind == "draft" || secondary) && (!d.onGateway || d.TXT == "") {
+		if (d.Kind == "draft" && (!d.managedDraft || d.Node != "") || secondary || d.Transferring) && (!d.onGateway || d.TXT == "") {
 			d.TXT = ""
 			d.Checked = nil
 			d.State = "gateway"
 			if d.Move && n.ID != "" {
-				d.GatewayAction = p.gatewayTarget(n, gateways[n.ID]).Plan(entries[d.Domain], entries[d.Domain])
+				d.GatewayAction = p.gatewayTarget(n, gateways[n.ID]).Plan(entry, entry)
 				if d.GatewayAction == subpool.GatewayInstall {
 					if !bound[n.ID] {
 						d.GatewayAction = subpool.GatewayPrimaryRequired
@@ -333,14 +386,14 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 		if d.Kind == "free" {
 			d.Partner = d.State == "ready" && d.onGateway && e.Ready() && franchise.ValidatePartnerHost(d.Domain) == nil
 			d.Primary = d.State == "ready" && n.Ready && n.Domain == d.Domain && e.HTTPS && !d.onGateway
-			if settings.Requested == d.Domain && n.Domain == d.Domain {
+			if settings.Requested == d.Domain {
 				p.Requested = d.Domain
 			}
 		}
 		p.Domains = append(p.Domains, d)
 	}
 	sort.Slice(p.Domains, func(i, j int) bool { return p.Domains[i].Domain < p.Domains[j].Domain })
-	p.Revision = remnapage.Hash([]any{p, registrations, settings.Version, cfg})
+	p.Revision = remnapage.Hash([]any{p, registrations, settings.Version, cfg, transfers})
 	return p, nil
 }
 
@@ -385,7 +438,7 @@ func checkPoolDomain(ctx context.Context, d poolDomain, resolver poolResolver, h
 		}
 	}
 	e.VerifiedAt = e.CheckedAt
-	if d.Kind == "main" || d.Kind == "partner" || d.Kind == "free" && !d.onGateway {
+	if d.Transferring || d.Kind == "main" || d.Kind == "partner" || d.Kind == "free" && !d.onGateway {
 		e.HTTPS = https(ctx, d.IP, d.Domain)
 	}
 	return e
@@ -409,7 +462,7 @@ func (a *APIPlane) deliveryPool(w http.ResponseWriter, r *http.Request, op *Oper
 	if r.Method == "POST" {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !subpage.ValidServerDomain(req.Domain) || len(req.Domain) > 244 || req.Revision == "" || !slices.Contains([]string{"add", "check", "move", "primary", "gateway", "remove"}, req.Action) {
+		if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !subpage.ValidServerDomain(req.Domain) || len(req.Domain) > 244 || req.Revision == "" || !slices.Contains([]string{"add", "check", "move", "primary", "cancel_primary", "gateway", "remove", "cancel_transfer", "verify_txt", "activate"}, req.Action) {
 			fail(400, "Проверьте домен и выбранное действие.")
 			return
 		}
@@ -470,8 +523,26 @@ func (a *APIPlane) deliveryPool(w http.ResponseWriter, r *http.Request, op *Oper
 		return
 	}
 	var observed subpool.Entry
-	if req.Action == "check" {
-		if d.Domain == "" || d.Node != req.Node || !subpage.ValidServerIP(d.IP) || d.State == "gateway" || d.Kind == "draft" && d.TXT == "" {
+	if req.Action == "verify_txt" || req.Action == "activate" {
+		if !d.Transferring || d.Node != req.Node || !d.onGateway || d.TXT == "" || d.State == "offline" {
+			conflict()
+			return
+		}
+		checkCtx, stop := context.WithTimeout(ctx, 9*time.Second)
+		if req.Action == "verify_txt" {
+			observed = d.transfer.Target
+			observed.VerifiedAt = time.Time{}
+			observed.CheckedAt = time.Now().UTC()
+			records, err := net.DefaultResolver.LookupTXT(checkCtx, "_axottle."+d.Domain+".")
+			if err == nil && slices.Contains(records, d.TXT) {
+				observed.VerifiedAt = observed.CheckedAt
+			}
+		} else {
+			observed = checkPoolDomain(checkCtx, d, net.DefaultResolver, func(ctx context.Context, _, _ string) bool { return a.franchises().CheckTransfer(ctx, d.transfer) })
+		}
+		stop()
+	} else if req.Action == "check" {
+		if d.Transferring || d.Domain == "" || d.Node != req.Node || !subpage.ValidServerIP(d.IP) || d.State == "gateway" || d.Kind == "draft" && d.TXT == "" {
 			conflict()
 			return
 		}
@@ -522,7 +593,7 @@ func (a *APIPlane) writePool(ctx context.Context, pid, cid string, req poolReque
 	if err = tx.QueryRowContext(ctx, "SELECT api_url FROM remnawave_connections WHERE project_id=$1 AND id=$2 FOR SHARE", pid, cid).Scan(&base); err != nil {
 		return subpage.ErrChanged
 	}
-	if req.Node != "" && req.Node != "gateway" && (req.Action != "remove" || entry.Initial) {
+	if req.Node != "" && req.Node != "gateway" && req.Action != "cancel_transfer" && req.Action != "cancel_primary" && (req.Action != "remove" || entry.Initial) {
 		var id string
 		err = tx.QueryRowContext(ctx, "SELECT id FROM nodes WHERE id=$1 AND project_id=$2 AND connection_id=$3 FOR UPDATE", req.Node, pid, cid).Scan(&id)
 		if err != nil {
@@ -551,6 +622,16 @@ func (a *APIPlane) writePool(ctx context.Context, pid, cid string, req poolReque
 	}
 	s.Version = randomHex(16)
 	d, n := p.domain(req.Domain), p.node(req.Node)
+	if d.Transferring || req.Action == "move" && d.transfer.Service != "" {
+		if err := writeTransfer(ctx, tx, p, d, n, req, observed, base); err != nil {
+			return err
+		}
+		delete(s.Checks, d.Domain)
+		if err = writePoolJSON(ctx, tx, key, s); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	draftMove := req.Action == "move" && d.Kind == "draft"
 	remove := req.Action == "remove"
 	if remove && (d.Kind != "free" || !d.Remove || req.Node != d.Node || entry.Node != d.Node || entry.IP != d.IP || entry.Domain != d.Domain) {
@@ -586,7 +667,7 @@ func (a *APIPlane) writePool(ctx context.Context, pid, cid string, req poolReque
 		if protected[req.Domain] {
 			return subpage.ErrChanged
 		}
-	} else if !draftMove && !remove && (req.Action != "check" || d.Kind == "free") {
+	} else if !draftMove && !remove && req.Action != "cancel_primary" && (req.Action != "check" || d.Kind == "free") {
 		var taken bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(
  SELECT FROM franchise_services WHERE draft->>'Domain'=$1 OR live->>'Domain'=$1
@@ -625,7 +706,7 @@ func (a *APIPlane) writePool(ctx context.Context, pid, cid string, req poolReque
 			return subpage.ErrChanged
 		}
 		initial := n.ID != "" && n.Domain == "" && !n.PartnerGateway
-		if !subscriptionTLD.MatchString(req.Domain) || !initial && franchise.ValidatePartnerHost(req.Domain) != nil {
+		if !subscriptionTLD.MatchString(req.Domain) || !initial && !d.managedDraft && franchise.ValidatePartnerHost(req.Domain) != nil {
 			return subpage.ErrChanged
 		}
 		if req.Action == "move" && ip == d.IP {
@@ -671,6 +752,11 @@ func (a *APIPlane) writePool(ctx context.Context, pid, cid string, req poolReque
 			}
 			s.Checks[d.Domain] = observed
 		}
+	case "cancel_primary":
+		if p.Requested != req.Domain || req.Node != d.Node {
+			return subpage.ErrChanged
+		}
+		s.Requested = ""
 	case "primary":
 		if !d.Primary || req.Node != d.Node {
 			return subpage.ErrChanged
@@ -706,7 +792,7 @@ func movePartnerDraft(ctx context.Context, tx *sql.Tx, p poolView, d poolDomain,
 	if state == "started" {
 		return subpage.ErrChanged
 	}
-	if err = subpool.LockDraft(ctx, tx, p.Project, p.Connection, d.Domain, d.draftID, d.draftRevision); err != nil {
+	if err = lockPoolDraft(ctx, tx, p.Project, p.Connection, d.Domain, d.draftID, d.draftRevision, d.managedDraft); err != nil {
 		return subpage.ErrChanged
 	}
 	next, err := subpool.ReassignDraft(prev, p.Project, p.Connection, d.Domain, node, ip, "axottle="+randomHex(16))
@@ -721,4 +807,11 @@ func movePartnerDraft(ctx context.Context, tx *sql.Tx, p poolView, d poolDomain,
 		}
 	}
 	return subpool.Save(ctx, tx, next)
+}
+
+func lockPoolDraft(ctx context.Context, tx *sql.Tx, project, connection, host, service string, revision int64, managed bool) error {
+	if managed {
+		return franchise.LockManagedDraft(ctx, tx, project, connection, host, service, revision)
+	}
+	return subpool.LockDraft(ctx, tx, project, connection, host, service, revision)
 }

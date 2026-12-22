@@ -160,3 +160,34 @@ func TestSubscriptionEditorRevision(t *testing.T) {
 		t.Fatal("stale script path after editor change")
 	}
 }
+
+func TestGuideColors(t *testing.T) {
+	cfg, _ := fixture(t)
+	app := list(section(section(cfg, "platforms"), "ios"), "apps")[1].(object)
+	block := list(app, "blocks")[0].(object)
+	block["svgIconColor"] = "teal"
+	s, err := Read(cfg)
+	if err != nil || s.Apps["ios"][1].Blocks[0].Color != "teal" {
+		t.Fatal(s, err)
+	}
+	for _, color := range []string{"", "#138579", "red;background:url(https://example.org)"} {
+		s.Apps["ios"][1].Blocks[0].Color = color
+		out, err := Merge(cfg, s)
+		if strings.HasPrefix(color, "red") {
+			if err == nil {
+				t.Fatal("invalid color accepted")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		actual, err := Read(out)
+		if color == "" {
+			color = "teal"
+		}
+		if err != nil || actual.Apps["ios"][1].Blocks[0].Color != color || block["svgIconColor"] != "teal" {
+			t.Fatal("failed to preserve color", actual, err)
+		}
+	}
+}

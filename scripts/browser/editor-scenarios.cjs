@@ -412,6 +412,15 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   const brand = locate('axottle-subpage input[name=brand]');
   const updated = 'Север — новый проект';
   await brand.fill(updated);
+  const sample = locate('[data-primary-preview] iframe').contentFrame();
+  await sample.getByText(updated, {exact:true}).first().waitFor();
+  await click('axottle-subpage [data-block="0"] summary');
+  await locate('axottle-subpage [data-accent] input[type=color]').fill('#ffcc77');
+  await locate('axottle-subpage [data-block="0"] input[type=text]').first().fill('Установите приложение');
+  await sample.locator('.guide-steps h3').filter({hasText:'Установите приложение'}).waitFor();
+  assert.equal(await sample.locator('.connect .primary').evaluate(el=>getComputedStyle(el).backgroundColor), 'rgb(255, 204, 119)');
+  await locate('axottle-subpage [name=lang]').selectOption('en');
+  await sample.locator('.guide-steps h3').filter({hasText:'Installation'}).waitFor();
   await click('[data-pane-button=agent]');
   await show('[data-agent-kind=draft]');
   assert.equal(await locate('[data-probe-source=file] button').count(),0);
@@ -653,6 +662,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   assert.equal(await dirty(), false);
   assert.deepEqual(revisions, ['v1','v2']);
   assert.equal(subscription.settings.brand, updated);
+  assert.equal(subscription.settings.apps.ios[0].blocks[0].color, '#ffcc77');
 
   // Follow the wizard handoff with the primary still active. The new site
   // has no DNS authority, even after it starts answering HTTPS.
@@ -711,7 +721,15 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   // Visual contract for owners. Keep the legacy checks above for projects
   // without the pool and verify geometry independently of the API mutations.
   const poolEndpoint = base + server + '?view=pool&connection_id=rw';
+  let staged = false;
   const poolReply = async route => {
+    if (route.request().method() === 'POST') {
+      assert.deepEqual(route.request().postDataJSON(), {
+        action:staged?'cancel_transfer':'move',domain:'test1.example.org',node_id:'sub1',revision:'7'.repeat(64),
+      });
+      staged = !staged;
+      return route.fulfill({ json:{ ok:true } });
+    }
     assert.equal(route.request().method(), 'GET');
     const stamp = new Date().toISOString();
     await route.fulfill({ json: {
@@ -721,12 +739,15 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
       domains:[
         {domain:'main.example.org',ip:'192.0.2.1',kind:'main',node_id:'sub1',state:'ready'},
         {domain:'spare.example.org',ip:'192.0.2.1',kind:'free',node_id:'sub1',state:'ready',can_primary:true},
-        {domain:'client.example.org',ip:'192.0.2.9',kind:'free',node_id:'gateway',state:'ready',can_partner:true},
+        {domain:'client.example.org',ip:'192.0.2.9',kind:'free',node_id:'gateway',state:'ready',can_partner:true,can_move:true},
+        {domain:'test1.example.org',ip:'',kind:'legacy',node_id:'',state:'unknown',name:'Север',franchise_id:'zone',can_move:true,
+          ...(staged ? {transferring:true,ip:'192.0.2.1',node_id:'sub1',state:'dns',txt:'axottle=fixture'} : {})},
       ],
     }});
   };
   await page.route(poolEndpoint, poolReply);
   enablePool = true;
+  await page.evaluate(() => localStorage.setItem('axo-new-mode','dark'));
   await navigate(base + '/new/subscription-page/?pane=server&connection_id=rw');
   await show('[data-pool-servers]');
   const ownerPanel = locate('axottle-subpage');
@@ -745,6 +766,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
         assert.equal(await ownerPanel.locator('[data-primary-sample]').innerText(),'Север <live> & Co');
         assert.equal(await ownerPanel.locator('.primary-address').innerText(),'spare.example.org');
         assert.equal(await ownerPanel.locator('[data-save]').isEnabled(),true);
+        await sample.locator('#brand').filter({hasText:'Север <live> & Co'}).waitFor();
         const left=await ownerPanel.locator('.primary-config').boundingBox();
         const right=await ownerPanel.locator('[data-primary-preview]').boundingBox();
         assert.ok(width===320 ? right.y>=left.y+left.height+12 : right.x>=left.x+left.width+12,
@@ -759,7 +781,39 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
     await click('axottle-subpage [data-reset]');
     await confirm('Сбросить');
     assert.equal(await brand.inputValue(),updated);
+    await sample.locator('#brand').filter({hasText:updated}).waitFor();
+    await capture('owner-saved-'+width);
+    await click('[data-pane-button=agent]');
+    await click('[data-pool-command=transfer][data-value="test1.example.org"]');
+    await show('[data-pool-form=move]');
+    await show('[data-pool-setup-hint]');
+    await locate('[name=pool-node]').selectOption('gateway');
+    assert.equal(await locate('[data-pool-setup-hint]').isVisible(), false);
+    await locate('[name=pool-node]').selectOption('sub1');
+    await show('[data-pool-setup-hint]');
+    await checkActions(page,'owner-move-'+width,'[data-pool-form=move]');
+    await capture('owner-move-'+width);
+    await click('[data-pool-form=move] [data-pool-command=domain]');
+    await click('[data-pool-command=domains]');
+    await click('[data-pool-command=domain][data-value="test1.example.org"]');
+    const card = locate('[data-pool-domain="test1.example.org"]');
+    await card.waitFor();
+    assert.match(await card.innerText(),/Север/);
+    assert.equal(await card.locator('[name=pool-node]').inputValue(),'sub1');
+    assert.equal(await card.locator('[data-pool-command=move]').isEnabled(),true);
+    await checkActions(page,'franchise-domain-'+width,'[data-pool-domain]');
+    await capture('franchise-domain-'+width);
+    await click('[data-pool-command=move]');
+    await confirm('Подготовить перенос');
+    await show('[data-pool-command=verify_txt]');
+    assert.match(await card.innerText(),/_axottle.test1.example.org/);
+    await click('[data-pool-command=cancel_transfer]');
+    await confirm('Отменить перенос');
+    await show('[data-pool-form=move]');
+    assert.equal(staged,false);
+    await click('[data-pool-command=domains]');
   }
+  await page.evaluate(() => localStorage.setItem('axo-new-mode','light'));
   assert.deepEqual(revisions,['v1','v2']);
   await page.setViewportSize({width:1440,height:960});
   await page.unroute(poolEndpoint,poolReply);

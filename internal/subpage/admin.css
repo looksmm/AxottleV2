@@ -1,8 +1,7 @@
 axottle-subpage.axo-panel-editor { container: subpage / inline-size; overflow-wrap:anywhere; }
 [data-section-art]+axottle-subpage .legacy-name { display:none }
 axottle-subpage.axo-panel-editor :where(h1,h2,h3,p,strong,span,small,button,summary,li,ol,dl,dd) { min-width:0 }
-axottle-subpage.axo-panel-editor section { background:var(--axo-surface,var(--axo-card)); padding:20px; border:1px solid var(--axo-border); border-radius:var(--axo-radius-lg,18px) }
-axottle-subpage .split { display:grid; grid-template-columns:minmax(265px,.9fr) minmax(0,1.3fr); gap:16px; align-items:start }
+axottle-subpage.axo-panel-editor section { padding:20px }
 axottle-subpage :is(.pickers,.delivery-info) { display:grid; gap:14px; grid-template-columns:repeat(2,minmax(0,1fr)) }
 axottle-subpage .delivery-info { grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr)) }
 axottle-subpage .delivery-info div,axottle-subpage .check,axottle-subpage .instruction,axottle-subpage .app-list li,axottle-subpage .compare {
@@ -41,9 +40,6 @@ axottle-subpage .preview[open] { display:flex; flex-direction:column; gap:16px }
 axottle-subpage .preview::backdrop { background:#12141d82; backdrop-filter:blur(4px) }
 axottle-subpage .preview iframe { display:block; margin-inline:auto; border:1px solid var(--axo-border); border-radius:14px; width:100%; min-height:180px; height:min(76dvh,820px); background:#f4f8fc }
 axottle-subpage .preview.mobile iframe { max-width:390px }
-@container subpage (max-width:780px) {
-  axottle-subpage .split { grid-template-columns:minmax(0,1fr) }
-}
 @container subpage (max-width:520px) {
   axottle-subpage .pickers { grid-template-columns:minmax(0,1fr) }
   axottle-subpage.axo-panel-editor section { padding:14px }
@@ -234,21 +230,7 @@ axottle-subpage [data-subpage]:not([data-pane=server]) :is([data-pool-settings],
 axottle-subpage [data-with-pool] :is([data-delivery],[data-pool-settings],[data-pool-links],[data-domain-agent])[hidden],
 axottle-subpage [data-with-pool]:not([data-pane=edit]) .toolbar:has([name=connection] option:only-child) { display:none !important }
 axottle-subpage .pool-icon { flex:none; width:17px; height:17px; vertical-align:middle }
-axottle-subpage [data-with-pool] .agent-tabs {
-  flex-wrap:nowrap; border-bottom:1px solid var(--axo-border); gap:24px;
-  align-items:stretch; scroll-margin-top:16px
-}
-axottle-subpage [data-with-pool] .agent-tabs button {
-  flex:0 1 auto; background:none; border:0; border-radius:0; border-bottom:2px solid transparent;
-  padding:4px 1px 12px; min-height:39px; gap:7px; font-size:14px; font-weight:600;
-  color:var(--axo-text-muted); box-shadow:none
-}
-axottle-subpage [data-with-pool] .agent-tabs button[aria-pressed=true] {
-  background:none; color:var(--axo-accent); border-color:currentColor
-}
-axottle-subpage [data-with-pool] .agent-tabs button[aria-pressed=false]:enabled:hover {
-  background:none; color:var(--axo-text); border-color:transparent
-}
+axottle-subpage [data-with-pool] .agent-tabs { scroll-margin-top:16px }
 axottle-subpage :is([data-domain-agent],[data-pool-settings],[data-pool-links],.pool-extra) > summary {
   cursor:pointer; font-size:13px; font-weight:550; color:var(--axo-text-muted)
 }
@@ -264,19 +246,6 @@ axottle-subpage [data-sub-pool] [data-pool-verified] {
 axottle-subpage [data-sub-pool] :where(div,span,b,strong,a,button,label,code) {
   min-width:0; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box
 }
-axottle-subpage [data-sub-pool] :is(button,a.button) {
-  white-space:normal; padding:8px 13px; min-height:38px; gap:7px; font-size:13px; font-weight:570; border-radius:10px
-}
-axottle-subpage [data-sub-pool] button[data-variant=subtle] {
-  color:var(--axo-accent); background:var(--axo-accent-soft); border-color:transparent
-}
-axottle-subpage [data-sub-pool] button[data-variant=ghost] {
-  background:none; color:var(--axo-text-muted); box-shadow:none; border-color:transparent
-}
-axottle-subpage [data-sub-pool] button:is([data-variant=ghost],[data-variant=subtle]):enabled:hover {
-  color:var(--axo-accent); border-color:currentColor
-}
-
 axottle-subpage.axo-panel-editor .pool-sheet {
   display:grid; grid-template-columns:minmax(0,1fr); padding:0; font-size:14px; line-height:1.55
 }
@@ -300,10 +269,6 @@ axottle-subpage .pool-finish [data-pool-command=remove] { margin-right:auto }
 axottle-subpage .pool-setup { display:grid; grid-template-columns:minmax(0,1fr); gap:16px }
 axottle-subpage .pool-setup [data-pool-command=gateway] { white-space:normal; overflow-wrap:anywhere; max-width:100% }
 axottle-subpage .pool-identity { display:flex; gap:12px; align-items:center; --tint:var(--axo-accent) }
-axottle-subpage .pool-identity[data-tint=sky] { --tint:#2879b3 }
-axottle-subpage .pool-identity[data-tint=purple] { --tint:#7955b8 }
-html[data-axo-mode=dark] axottle-subpage .pool-identity[data-tint=sky] { --tint:#82c3ff }
-html[data-axo-mode=dark] axottle-subpage .pool-identity[data-tint=purple] { --tint:#ba9aff }
 axottle-subpage .pool-identity[data-tint=neutral] { --tint:var(--axo-text-muted) }
 axottle-subpage .pool-identity svg {
   background:color-mix(in srgb,var(--tint) 11%,transparent); color:var(--tint);

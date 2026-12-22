@@ -195,7 +195,7 @@ func (h partnerHost) verify(ctx context.Context, dns dnsResolver, cfg edgeSettin
 	if expected == "" {
 		return errDomain
 	}
-	if err := ValidatePartnerHost(host); err != nil {
+	if err := ValidatePartnerHost(host); err != nil && (entry.Domain == "" || !CanRouteHost(h.project, h.connection, host)) {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
@@ -284,8 +284,12 @@ type edgeGrant struct {
 	Live            bool
 }
 
-const currentDomain = `(s.live->>'Domain'=d.host AND s.live->>'External'=d.squad AND s.live->>'PartnerDomain'='true')`
-const leasedDomain = ` FROM franchise_partner_domains d JOIN franchise_services s ON s.id=d.service WHERE s.deletion IS NULL AND `
+const currentDomain = `(s.live->>'Domain'=d.host AND s.live->>'External'=d.squad AND
+ (s.live->>'PartnerDomain'='true' OR (s.published>0 AND x.key IS NOT NULL AND
+ EXISTS (SELECT FROM franchise_claims WHERE service=s.id AND resource='host:'||d.host) AND
+ EXISTS (SELECT FROM franchise_claims WHERE service=s.id AND resource='external:'||d.squad))))`
+const leasedDomain = ` FROM franchise_partner_domains d JOIN franchise_services s ON s.id=d.service
+ LEFT JOIN system_settings x ON x.key='delivery.domain.v1.'||d.host WHERE s.deletion IS NULL AND `
 
 func (s Service) edgeList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -320,7 +324,8 @@ func (s Service) edgeList(w http.ResponseWriter, r *http.Request) {
  LEFT JOIN system_settings x ON x.key=$1||d.host
  WHERE s.deletion IS NULL AND d.expires>now() AND (`+currentDomain+`
  OR (s.draft->>'Domain'=d.host AND s.draft->>'External'=d.squad
- AND (x.key IS NULL OR s.draft @> '{"PartnerDomain":true}')))
+ AND (x.key IS NULL OR s.draft @> '{"PartnerDomain":true}'
+   OR (s.live IS NULL AND s.published IS NULL AND x.value_json->>'domain'=d.host))))
  AND ((x.key IS NULL AND $2) OR x.value_json->>'ip'=$3)`+scope, args...)
 	if e != nil {
 		w.WriteHeader(503)
@@ -343,7 +348,7 @@ func (s Service) edgeList(w http.ResponseWriter, r *http.Request) {
 		v.Proof = cfg.proof(h.service, h.domain, v.External)
 		data[h.domain] = v
 	}
-	if rows.Err() != nil {
+	if rows.Err() != nil || s.transferChallenges(r.Context(), routes, cfg, data) != nil {
 		w.WriteHeader(503)
 		return
 	}

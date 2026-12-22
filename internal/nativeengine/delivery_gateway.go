@@ -72,14 +72,16 @@ func (p *poolView) gatewayProgress(ctx context.Context, tx *sql.Tx) error {
 
 // Store the reservation fingerprint, never the gateway key or the DNS proof.
 type gatewayJob struct {
-	Binding    string `json:"binding"`
-	Enrollment string `json:"enrollment"`
-	Setup      bool   `json:"setup_node,omitempty"`
-	Domain     string `json:"domain"`
-	Draft      string `json:"draft"`
-	Revision   int64  `json:"revision"`
-	Assignment string `json:"assignment"`
-	Attempt    int    `json:"attempt"`
+	Binding      string `json:"binding"`
+	Enrollment   string `json:"enrollment"`
+	Setup        bool   `json:"setup_node,omitempty"`
+	Domain       string `json:"domain"`
+	Draft        string `json:"draft"`
+	ManagedDraft bool   `json:"managed_draft,omitempty"`
+	Transfer     bool   `json:"transfer,omitempty"`
+	Revision     int64  `json:"revision"`
+	Assignment   string `json:"assignment"`
+	Attempt      int    `json:"attempt"`
 }
 
 func gatewayOrigin() string {
@@ -112,7 +114,7 @@ func gatewayScope(c *subpage.Server, t roleTarget) subpool.ManagedGateway {
 
 func (a *APIPlane) startGateway(ctx context.Context, r *http.Request, op *Operator, p poolView, req poolRequest) error {
 	d := p.domain(req.Domain)
-	if d.GatewayAction != subpool.GatewayInstall || d.Node != req.Node || (d.Kind != "draft" && d.Kind != "free") || !d.Move || gatewayOrigin() == "" {
+	if d.GatewayAction != subpool.GatewayInstall || d.Node != req.Node || (!d.Transferring && d.Kind != "draft" && d.Kind != "free") || !d.Move || gatewayOrigin() == "" {
 		return subpage.ErrChanged
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -167,11 +169,9 @@ func (a *APIPlane) startGateway(ctx context.Context, r *http.Request, op *Operat
 	} else if busy {
 		return subpage.ErrChanged
 	}
-	e, err := subpool.Read(ctx, tx, d.Domain, true)
+	job := gatewayJob{Domain: d.Domain, Draft: d.draftID, ManagedDraft: d.managedDraft, Revision: d.draftRevision, Transfer: d.Transferring}
+	e, err := job.reservation(ctx, tx, p.Project, p.Connection)
 	if err != nil || p.gatewayTarget(p.node(d.Node), "").Plan(e, e) != subpool.GatewayInstall {
-		return subpage.ErrChanged
-	}
-	if err = checkGatewayReservation(ctx, tx, e, d.draftID, d.draftRevision); err != nil {
 		return subpage.ErrChanged
 	}
 	g, err := subpool.PrepareGateway(ctx, tx, a.Secrets, gatewayScope(c, t))
@@ -185,7 +185,7 @@ func (a *APIPlane) startGateway(ctx context.Context, r *http.Request, op *Operat
 	if _, err = franchise.ManagedPartnerGateways(ctx, tx, p.Project, p.Connection, a.Secrets); err != nil {
 		return subpage.ErrChanged
 	}
-	job := gatewayJob{Domain: d.Domain, Draft: d.draftID, Revision: d.draftRevision, Assignment: gatewayAssignment(e)}
+	job.Assignment = gatewayAssignment(e)
 	if err = job.enqueue(ctx, tx, c, t, gatewayInstall, session); err != nil {
 		return err
 	}
@@ -198,16 +198,27 @@ func (a *APIPlane) startGateway(ctx context.Context, r *http.Request, op *Operat
 
 // A secondary name can be prepared before the operator selects it in a
 // franchise. In that case the reservation must still be free at each step.
-// The caller holds the per-host advisory lock.
-func checkGatewayReservation(ctx context.Context, tx *sql.Tx, entry subpool.Entry, draft string, revision int64) error {
-	if draft != "" {
-		return subpool.LockDraft(ctx, tx, entry.Project, entry.Connection, entry.Domain, draft, revision)
+func (job gatewayJob) reservation(ctx context.Context, tx *sql.Tx, project, connection string) (subpool.Entry, error) {
+	entry, err := subpool.Read(ctx, tx, job.Domain, true)
+	if err != nil || entry.Domain != "" && (entry.Project != project || entry.Connection != connection) {
+		return subpool.Entry{}, subpage.ErrChanged
+	}
+	if job.Transfer {
+		plans, err := franchise.LiveTransfers(ctx, tx, project, connection)
+		v := plans[job.Domain]
+		if err != nil || v.Target.Node == "" || v.Lock(ctx, tx) != nil {
+			return subpool.Entry{}, subpage.ErrChanged
+		}
+		return v.Target, nil
+	}
+	if job.Draft != "" {
+		return entry, lockPoolDraft(ctx, tx, project, connection, entry.Domain, job.Draft, job.Revision, job.ManagedDraft)
 	}
 	protected, err := subpool.Protected(ctx, tx, []string{entry.Domain})
-	if err != nil || revision != 0 || protected[entry.Domain] {
-		return subpage.ErrChanged
+	if err != nil || job.Revision != 0 || protected[entry.Domain] {
+		return subpool.Entry{}, subpage.ErrChanged
 	}
-	return nil
+	return entry, nil
 }
 
 // A move, a new DNS proof, a different enrollment or a changed main site
@@ -225,11 +236,8 @@ func resolveGatewayJob(ctx context.Context, tx *sql.Tx, vault *secretstore.Servi
 	if err != nil || !supported || gatewayOrigin() == "" || json.Unmarshal(raw, &job) != nil || job.Attempt < 0 || job.Attempt > 120 || !subpage.ValidServerDomain(job.Domain) || vault == nil {
 		return job, none, subpage.ErrChanged
 	}
-	e, err := subpool.Read(ctx, tx, job.Domain, true)
+	e, err := job.reservation(ctx, tx, c.Project, c.Connection)
 	if err != nil || gatewayAssignment(e) != job.Assignment || e.IP != c.Target || e.Node != c.TargetNodeID || e.Project != c.Project || e.Connection != c.Connection || e.Initial || e.TXT == "" || e.Domain != job.Domain || e.Domain == c.Domain {
-		return job, none, subpage.ErrChanged
-	}
-	if err = checkGatewayReservation(ctx, tx, e, job.Draft, job.Revision); err != nil {
 		return job, none, subpage.ErrChanged
 	}
 	if _, err = franchise.ManagedPartnerGateways(ctx, tx, c.Project, c.Connection, vault); err != nil {

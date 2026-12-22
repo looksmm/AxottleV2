@@ -7,6 +7,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
 )
 
 const columns = `id,project_id,revision,coalesce(published,0),draft,coalesce(live->>'Node',''),username,bot_id is not null,running,seen,concat_ws(' ',nullif(fault,''),nullif(media_fault,'')),deletion IS NOT NULL,
@@ -194,11 +196,21 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	if tx.QueryRowContext(ctx, `SELECT revision,bot_id FROM franchise_services WHERE project_id=$1 AND id=$2 AND deletion IS NULL FOR NO KEY UPDATE`, pid, v.ID).Scan(&current, &bound) != nil || current != in.Revision {
 		return v, ErrConflict
 	}
+	// Managed reservations keep their original draft and publication.
+	// Bind using the selected gateway even on the first publication.
+	delivery := c
+	if !c.PartnerDomain && c.Domain != "" && (live == nil || previous.Domain == c.Domain) && (action == "publish" || action == "bind") {
+		entry, err := subpool.Read(ctx, tx, c.Domain, true)
+		if err != nil {
+			return v, ErrConflict
+		}
+		delivery.PartnerDomain = entry.Domain != ""
+	}
 	if selectsDomain(v.Draft, c) {
 		if err := selectPoolDomain(ctx, tx, pid, v.ID, c, s.Vault); err != nil {
 			return v, err
 		}
-	} else if c.PartnerDomain && c.Domain != "" && (action == "bind" || action == "publish") {
+	} else if delivery.PartnerDomain && c.Domain != "" && (action == "bind" || action == "publish") {
 		// Hold the host lock in the outer transaction along with the service
 		// row. The separately committed HTTPS challenge must not reacquire it.
 		h := partnerHost{pid, c.Connection, v.ID, c.Domain}
@@ -251,7 +263,7 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		}
 	}
 	if (action == "publish" || action == "bind") && c.Domain != "" {
-		if e = s.bindDomain(ctx, pid, v.ID, c); e != nil {
+		if e = s.bindDomain(ctx, pid, v.ID, delivery); e != nil {
 			return v, e
 		}
 		v.Bound = true

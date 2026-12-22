@@ -1,97 +1,48 @@
-/* A single set of native controls is shared with the non-pool editor. */
-axottle-subpage [data-primary-home],
-axottle-subpage [data-primary-control]:not([hidden]) { display:contents }
-axottle-subpage [data-primary-control][hidden],
-axottle-subpage [data-subpage]:not([data-pane=edit]) .primary-advanced,
-axottle-subpage .primary-heading [data-changes][data-dirty=false] { display:none !important }
-
-axottle-subpage.axo-panel-editor .primary-page {
-  display:grid; grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);
-  gap:20px; align-items:start; padding:20px; min-width:0
+axottle-subpage [data-subpage]:not([data-pane=edit]) .page-workspace { display:none }
+axottle-subpage .page-workspace {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  align-items:start; gap:20px
 }
-axottle-subpage .primary-config {
-  display:grid; grid-template-columns:minmax(0,1fr); align-content:start; gap:15px
+axottle-subpage .live-preview {
+  position:sticky; top:16px; min-width:0; gap:12px
 }
-axottle-subpage .primary-heading,
-axottle-subpage .primary-foot,
-axottle-subpage .primary-example > div {
-  display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px
+axottle-subpage .live-preview iframe {
+  width:100%; height:clamp(400px,70dvh,820px); display:block;
+  border:1px solid var(--axo-border); border-radius:var(--axo-radius-sm);
+  background:var(--axo-surface-2)
 }
-axottle-subpage .primary-page :is(.primary-heading h2, .primary-heading small) { margin:0 }
-axottle-subpage .primary-heading small { display:block; line-height:1.55 }
-axottle-subpage .primary-page small,
-axottle-subpage .primary-address,
-axottle-subpage .primary-node { color:var(--axo-text-muted); font-size:12px }
-axottle-subpage .primary-config label { display:grid; gap:7px; font-size:13px; font-weight:580 }
-axottle-subpage .primary-config :is(input,select) { width:100%; min-width:0; height:43px; font-size:14px; font-weight:450 }
-axottle-subpage .primary-node,
-axottle-subpage .primary-address,
-axottle-subpage .primary-notice { display:flex; gap:8px; align-items:center }
-axottle-subpage .primary-notice {
-  align-items:flex-start; background:var(--axo-surface-2); border-radius:11px;
-  padding:13px 15px; font-size:13px; line-height:1.5
+axottle-subpage .live-preview .primary-address {
+  font-size:13px; color:var(--axo-text-muted); margin-top:-8px
 }
-axottle-subpage .primary-notice b { display:block; margin-bottom:5px }
-axottle-subpage .primary-notice svg { color:var(--axo-accent); margin-top:1px }
-axottle-subpage .primary-page svg:not(.primary-horizon svg) { flex-shrink:0 }
-axottle-subpage .primary-actions {
-  display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:12px;
-  padding-top:16px; border-top:1px solid var(--axo-border)
+axottle-subpage .primary-address:empty { display:none }
+axottle-subpage .metadata summary { cursor:pointer; font-weight:500; color:var(--axo-text-muted) }
+axottle-subpage .metadata label { margin-top:12px }
+axottle-subpage .step-color { display:flex; flex-direction:row; align-items:center; justify-content:space-between }
+axottle-subpage .step-color input[type=color] {
+  flex:none; width:68px; height:36px; padding:3px; border:1px solid var(--axo-border);
+  border-radius:var(--axo-radius-sm); background:var(--axo-surface-2); cursor:pointer
 }
-axottle-subpage .primary-actions:not(:has(button)) { display:none }
-axottle-subpage .primary-page .primary-actions [data-pool-command=add],
-axottle-subpage .primary-page [data-preview] {
-  background:transparent; color:var(--axo-text-muted); box-shadow:none; border-color:transparent
+axottle-subpage .step-color input::-webkit-color-swatch-wrapper { padding:0 }
+axottle-subpage .step-color input::-webkit-color-swatch { border:none; border-radius:calc(var(--axo-radius-sm) - 3px) }
+axottle-subpage .step-color input::-moz-color-swatch { border:none; border-radius:calc(var(--axo-radius-sm) - 3px) }
+axottle-subpage .domain-picker {
+  display:flex; align-items:center; gap:16px; flex-wrap:wrap
 }
-axottle-subpage .primary-page :is([data-preview],[data-pool-command=add]):enabled:hover {
-  background:var(--axo-accent-soft); color:var(--axo-accent)
+axottle-subpage .domain-picker > :is(label,div) { flex:1 1 190px }
+axottle-subpage .domain-picker .actions { justify-content:flex-end; flex:0 1 auto }
+axottle-subpage .primary-node, axottle-subpage .primary-notice {
+  display:flex; align-items:center; gap:8px; font-size:13px; color:var(--axo-text-muted)
 }
-axottle-subpage .primary-preview {
-  min-width:0; padding:14px; background:var(--axo-surface-2); border:1px solid var(--axo-border);
-  border-radius:13px
+axottle-subpage.axo-panel-editor .primary-notice[role=status] {
+  flex-wrap:wrap; margin-top:16px; padding:12px; background:var(--axo-surface-2); border-radius:var(--axo-radius-sm)
 }
-axottle-subpage .primary-address { justify-content:center; padding-bottom:12px; gap:6px; text-align:center }
-axottle-subpage .primary-address svg { width:13px; height:13px }
-axottle-subpage .primary-screen { overflow:hidden; background:var(--axo-surface,var(--axo-card)); border-radius:11px }
-axottle-subpage .primary-horizon {
-  position:relative; isolation:isolate; display:grid; gap:8px; align-content:start;
-  padding:16px 18px; min-height:135px; background:linear-gradient(115deg,#112f3a,#106763); color:#fff
-}
-axottle-subpage .primary-horizon svg {
-  position:absolute; inset:0; width:100%; height:100%; z-index:-1
-}
-axottle-subpage .primary-horizon::after {
-  content:""; position:absolute; inset:0; z-index:-1;
-  background:linear-gradient(100deg,#0f283e8a 15%,#0f283e40 56%,transparent 80%)
-}
-axottle-subpage .primary-horizon strong { font-size:21px; line-height:1.45; color:#fff; font-weight:670; letter-spacing:-.45px }
-axottle-subpage .primary-horizon span { font-size:12px; color:#fff }
-axottle-subpage .primary-example { display:grid; gap:15px; padding:20px; font-size:14px }
-axottle-subpage .primary-example .pill { font-size:12px; padding:4px 9px }
-axottle-subpage .primary-foot { margin:8px 0 -6px; gap:8px }
-axottle-subpage [data-sub-pool] .primary-foot [data-preview] { font-size:12px; min-height:34px; padding:6px 8px }
-axottle-subpage .primary-advanced { min-width:0 }
-axottle-subpage .primary-advanced summary { cursor:pointer; padding:12px 0; font-size:14px; font-weight:560 }
-axottle-subpage .primary-advanced[open] summary { margin-bottom:6px }
-axottle-subpage [data-with-pool][data-pane=edit]:has([data-pool-editor]) .toolbar {
-  display:flex; flex-flow:row-reverse wrap; align-items:flex-end; padding:0;
-  background:transparent; border:none; box-shadow:none; gap:12px
-}
-axottle-subpage [data-pane=edit]:has([data-pool-editor]) .toolbar .sub-heading,
-axottle-subpage [data-pane=edit]:has([data-pool-editor]) .toolbar label:has(option:only-child) { display:none }
-axottle-subpage [data-pane=edit]:has([data-pool-editor]) .toolbar .pickers {
-  flex:1 1 270px; padding:0; border-top:0; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))
-}
-axottle-subpage [data-pane=edit]:has([data-pool-editor]) .toolbar:not(:has(option + option)) {
-  order:1; justify-content:flex-end
-}
+axottle-subpage .primary-notice span { flex:1 1 190px }
+axottle-subpage .primary-notice svg { color:var(--axo-accent) }
+axottle-subpage .primary-notice b { display:block }
+axottle-subpage [data-pane=edit] .toolbar .pickers:not(:has(option + option)),
+axottle-subpage [data-pane=edit] .toolbar label:has(option:only-child) { display:none }
 @container subpage (max-width:760px) {
-  axottle-subpage.axo-panel-editor .primary-page { grid-template-columns:minmax(0,1fr); gap:16px }
-}
-@container subpage (max-width:520px) {
-  axottle-subpage.axo-panel-editor .primary-page { padding:14px }
-  axottle-subpage .primary-actions button { flex:1 1 auto }
-  axottle-subpage .primary-example { padding:14px }
-  axottle-subpage .primary-preview { padding:11px }
-  axottle-subpage .primary-foot { margin-bottom:0 }
+  axottle-subpage .page-workspace { grid-template-columns:minmax(0,1fr); gap:16px }
+  axottle-subpage .live-preview { position:static }
+  axottle-subpage .domain-picker .actions { justify-content:flex-start }
 }

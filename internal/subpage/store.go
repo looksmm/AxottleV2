@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -40,6 +41,7 @@ type Block struct {
 	Title       map[string]string `json:"title"`
 	Description map[string]string `json:"description"`
 	Buttons     []Button          `json:"buttons"`
+	Color       string            `json:"color,omitempty"`
 }
 type Button struct {
 	Type string            `json:"type,omitempty"`
@@ -85,7 +87,7 @@ func Read(cfg object) (Settings, error) {
 				if !ok {
 					return Settings{}, remnapage.ErrInvalid
 				}
-				entry := Block{Title: translations(block, "title"), Description: translations(block, "description"), Buttons: []Button{}}
+				entry := Block{Color: text(block, "svgIconColor"), Title: translations(block, "title"), Description: translations(block, "description"), Buttons: []Button{}}
 				for _, v := range list(block, "buttons") {
 					button, ok := v.(object)
 					if !ok {
@@ -130,6 +132,11 @@ func setText(m object, key string, original, next map[string]string) error {
 	}
 	return nil
 }
+
+// Only author new RGB values. Existing named colors and formats from
+// Remnawave are preserved, including edits from older panel clients.
+var guideColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
 func mergeApp(m object, was, next App) error {
 	if next.Name != was.Name || len(next.Blocks) != len(was.Blocks) {
 		return invalid
@@ -140,6 +147,12 @@ func mergeApp(m object, was, next App) error {
 	for i, b := range next.Blocks {
 		old := was.Blocks[i]
 		raw := list(m, "blocks")[i].(object)
+		if b.Color != "" && b.Color != old.Color {
+			if !guideColor.MatchString(b.Color) {
+				return invalid
+			}
+			raw["svgIconColor"] = b.Color
+		}
 		if len(b.Buttons) != len(old.Buttons) || setText(raw, "title", old.Title, b.Title) != nil || setText(raw, "description", old.Description, b.Description) != nil {
 			return invalid
 		}

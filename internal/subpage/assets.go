@@ -14,6 +14,9 @@ import (
 	"github.com/looksmm/AxottleV2/internal/subpage/horizon"
 )
 
+//go:embed horizon/web/colors.js
+var colors []byte
+
 //go:embed admin.js
 var source []byte
 
@@ -42,7 +45,7 @@ func versionEditor(script, style []byte) ([]byte, string) {
 	return adminui.Editor(tagged, style), version
 }
 
-var editor, editorVersion = versionEditor(source, bytes.Join([][]byte{editorStyle, primaryStyle}, []byte("\n")))
+var editor, editorVersion = versionEditor(bytes.Join([][]byte{colors, source}, []byte("\n")), bytes.Join([][]byte{editorStyle, primaryStyle}, []byte("\n")))
 var legacy = adminui.Route(editor, adapter)
 
 const path = "/_next/static/chunks/app/new/subscription-page/"
