@@ -91,15 +91,19 @@ func (f *deliveryFixture) setup() {
 	if err := os.WriteFile(path, franchise.Encode(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var err error
-	f.gateway, err = franchise.LoadGateway(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	previousAPI, previousPublic := http.DefaultTransport, publicCheck.Transport
 	t.Cleanup(func() { http.DefaultTransport, publicCheck.Transport = previousAPI, previousPublic })
 	http.DefaultTransport = inspectTransport(f.origin)
 	publicCheck.Transport = inspectTransport(f.public)
+	// Recovery tests change the simulated origin after setup. Resolve the
+	// current fixture on each call, including calls from the HTTPS proxy.
+	var err error
+	f.gateway, err = franchise.LoadGatewayWithTransport(path, inspectTransport(func(r *http.Request) (*http.Response, error) {
+		return http.DefaultTransport.RoundTrip(r)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (f *deliveryFixture) api(w http.ResponseWriter, r *http.Request) {

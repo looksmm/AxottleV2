@@ -384,6 +384,12 @@ type Gateway struct {
 
 // LoadGateway validates the local inventory and builds the HTTP handler.
 func LoadGateway(path string) (*Gateway, error) {
+	return LoadGatewayWithTransport(path, edgeTransport())
+}
+
+// LoadGatewayWithTransport uses the supplied transport for remote calls,
+// so an embedded gateway can run against in-memory services.
+func LoadGatewayWithTransport(path string, transport http.RoundTripper) (*Gateway, error) {
 	var cfg struct {
 		Listen, Backend, Page, TokenFile, Registry, Prefix, StoreOrigin string
 		SubscriptionPageToken, Container                                bool
@@ -391,7 +397,7 @@ func LoadGateway(path string) (*Gateway, error) {
 	}
 	invalid := errors.New("проверьте конфигурацию AXOTTLE_FRANCHISE_GATE")
 	raw, e := os.ReadFile(path)
-	if e != nil || json.Unmarshal(raw, &cfg) != nil || (len(cfg.Domains) == 0 && cfg.Registry == "") {
+	if transport == nil || e != nil || json.Unmarshal(raw, &cfg) != nil || (len(cfg.Domains) == 0 && cfg.Registry == "") {
 		return nil, invalid
 	}
 	cfg.StoreOrigin = strings.TrimSuffix(cfg.StoreOrigin, "/")
@@ -451,7 +457,6 @@ func LoadGateway(path string) (*Gateway, error) {
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		http.Error(w, "Subscription service unavailable", 502)
 	}}
-	transport := edgeTransport()
 	if page.Scheme == "https" {
 		proxy.Transport = transport
 	}
