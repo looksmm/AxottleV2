@@ -16,7 +16,8 @@ jobs:
   integration:
     if: github.repository == 'looksmm/AxottleV2'
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    # Allow for cold Ubuntu archive mirrors and both guest boots.
+    timeout-minutes: 28
     env:
       GOPRIVATE: github.com/looksmm/*
       GOWORK: 'off'
