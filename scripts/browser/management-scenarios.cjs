@@ -53,12 +53,15 @@ async function managementScenarios(page, fixtures, navigate, base, capture) {
   await layout('filters', '.sc-nodes', '.sc-filters');
   Object.assign(overview, original);
 
-  const first = availability.nodes[0];
-  availability.nodes.push(...Array.from({ length: 22 }, (_, i) =>
-    ({ ...first, id: 'm' + i, name: 'Edge-' + i, signal: { status: 'ok' }, incident_sources: [] })));
+  const first = availability.nodes.find(n => n.signal.status === 'ok');
+  const total = 26;
+  assert.ok(first && availability.nodes.length < total);
+  availability.nodes.push(...Array.from({ length: total - availability.nodes.length }, (_, i) =>
+    ({ ...first, id: 'm' + i, name: 'Edge-' + i })));
   await go('health', '.av-more-nodes');
+  assert.equal(await page.locator('.av-node').count(), 24);
   await locate('.av-more-nodes').click();
-  assert.equal(await page.locator('.av-node').count(), 26);
+  assert.equal(await page.locator('.av-node').count(), total);
   await locate('.av-scope').selectOption('relay');
   await locate('.av-node[data-node-id=fi]').waitFor();
   assert.equal(await page.locator('.av-node').count(), 1);
