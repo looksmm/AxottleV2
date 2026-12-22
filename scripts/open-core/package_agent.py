@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "github.com/looksmm/AxottleV2-sdk/version"
-SEQUENCE = 231
+SEQUENCE = 232
 
 
 def main():
