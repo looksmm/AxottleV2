@@ -240,3 +240,69 @@ func TestDeliveryWholeProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryRemnawaveClientFormats(t *testing.T) {
+	const (
+		notice     = "vless://test@0.0.0.0:1#Expired"
+		jsonNotice = `{"remarks":"Expired","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"0.0.0.0","port":1}]}}]}`
+	)
+	for _, line := range []string{
+		"trojan://fixture@edge.example.org:443#Live",
+		"ss://dGVzdDp0ZXN0@edge.example.org:443#Live",
+		"hysteria2://fixture@[2001:db8::1]:443/#Live",
+	} {
+		for _, raw := range []string{line, base64.StdEncoding.EncodeToString([]byte(line))} {
+			if got := clientContent([]byte(raw), "ACTIVE", nil); got != "endpoints" {
+				t.Errorf("active URI classified as %s", got)
+			}
+		}
+		if got := clientContent([]byte(notice+"\n"+line), "EXPIRED", []string{"Expired"}); got != "endpoints" {
+			t.Errorf("remaining URI classified as %s", got)
+		}
+	}
+	for _, outbound := range []string{
+		`{"protocol":"trojan","settings":{"servers":[{"address":"edge.example.org","port":443}]}}`,
+		`{"protocol":"shadowsocks","settings":{"servers":[{"address":"edge.example.org","port":443}]}}`,
+		`{"protocol":"hysteria","settings":{"address":"edge.example.org","port":443,"version":2}}`,
+	} {
+		profile := `{"outbounds":[` + outbound + `,{"protocol":"freedom"},{"protocol":"blackhole"}]}`
+		if got := clientContent([]byte(profile), "ACTIVE", nil); got != "endpoints" {
+			t.Errorf("active JSON classified as %s", got)
+		}
+		for _, status := range []string{"EXPIRED", "DISABLED", "LIMITED"} {
+			raw := "[" + jsonNotice + "," + profile + "]"
+			if got := clientContent([]byte(raw), status, []string{"Expired"}); got != "endpoints" {
+				t.Errorf("%s: remaining JSON endpoint classified as %s", status, got)
+			}
+		}
+	}
+	for _, input := range []string{
+		"trojan://fixture@0.0.0.0:1#Expired",
+		"unsupported://fixture@edge.example.org:443",
+		`{"remarks":"Expired","outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"0.0.0.0","port":1}]}}]}`,
+		`{"outbounds":[{"protocol":"dns","settings":{"address":"resolver.example.org","port":53}}]}`,
+		`{"outbounds":[{"protocol":"trojan","settings":{"servers":[]}}]}`,
+		`{"outbounds":[{"protocol":"hysteria","settings":{"address":"edge.example.org","port":65536}}]}`,
+	} {
+		if got := clientContent([]byte(input), "EXPIRED", []string{"Expired"}); got != "unknown" {
+			t.Errorf("unrecognized client format classified as %s", got)
+		}
+	}
+}
+
+func TestDeliveryMatchesEveryRemarkInOrder(t *testing.T) {
+	const prefix = "vless://test@0.0.0.0:1#"
+	first, second := prefix+"%20Expired%20", prefix+"Renew%20now"
+	expected := []string{" Expired ", "Renew now"}
+	for input, want := range map[string]string{
+		first + "\n" + second:                 "remarks",
+		second + "\n" + first:                 "placeholder",
+		first:                                 "placeholder",
+		prefix + "Expired\n" + second:         "placeholder",
+		first + "\n" + second + "\n" + second: "placeholder",
+	} {
+		if got := clientContent([]byte(input), "EXPIRED", expected); got != want {
+			t.Errorf("multi-line notice classified as %s, want %s", got, want)
+		}
+	}
+}

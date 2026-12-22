@@ -95,7 +95,21 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   };
   await page.route(base + server + '**view=agent', deliveryAgent);
   const paths = {routes: 'geo-assets', geo: 'geo-assets', subscription: 'subscription-page', status: 'statuspage'};
-  const screens = ['status', 'subscription', 'delivery-agent', 'routes', 'geo', 'delivery'];
+  const screens = ['status', 'subscription', 'delivery-agent', 'delivery-role', 'routes', 'geo', 'delivery'];
+  const roleEndpoint = base + server + '?connection_id=rw';
+  const target = {domain:'sub.example.org', target:'192.0.2.2', origin:'192.0.2.1', current:'192.0.2.1',
+    revision:'installation-v1', prefix:'sub', installed:false, ready:false, https:false, synced:false,
+    healthy:false, origin_ready:true, installation:'staged'};
+  let installs = 0;
+  const roleRequest = r => {
+    if (r.request().method() === 'POST') {
+      assert.deepEqual(r.request().postDataJSON(), {action:'install',domain:target.domain,revision:target.revision});
+      installs++;
+      target.installation = 'running';
+    }
+    return r.fulfill({json:{project_id:'p', connection_id:'rw', manage:true, server:target}});
+  };
+  await page.route(roleEndpoint, roleRequest);
   const go = key => navigate(base + '/new/' + paths[key]);
   const layout = async key => {
     await checkActions(page, key);
@@ -141,6 +155,10 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
         await show('[data-agent-action=prepare]');
         await show('[data-agent-action=enable]');
         assert.equal(await locate('axottle-subpage input[name=brand]').isVisible(), false);
+      }
+      if (key === 'delivery-role') {
+        await click('[data-pane-button=server]');
+        await show('[data-installation=staged]');
       }
       if (key === 'routes') await show('[data-routing-tab=manual]');
       if (key === 'geo') await click('[data-routing-tab=geo]');
@@ -285,9 +303,22 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await click('[data-pane-button=agent]');
   await show('[data-agent-kind=draft]');
   await click('[data-pane-button=server]');
-  await show('[data-delivery] h2');
+  await show('[data-installation=staged]');
+  await click('[data-server-action=install]');
+  await confirm('Запустить');
+  await show('[data-installation=running]');
+  assert.equal(await locate('[data-server-action=move],[data-server-action=install]').count(),0);
+  await layout('subscription-install');
+  await capture('subscription-install');
   await click('[data-pane-button=edit]');
   assert.equal(await brand.inputValue(),updated);
+  target.installation = 'failed';
+  await click('[data-pane-button=server]');
+  await show('[data-installation=failed]');
+  assert.equal(installs, 1);
+  assert.equal(await locate('[data-server-action=move]').count(),0);
+  await page.unroute(roleEndpoint, roleRequest);
+  await click('[data-pane-button=edit]');
   await stay(brand, updated);
   await click('axottle-subpage [data-preview]');
   const frame = locate('axottle-subpage dialog[open] iframe');

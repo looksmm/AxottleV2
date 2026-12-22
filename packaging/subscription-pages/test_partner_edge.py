@@ -94,6 +94,16 @@ class PartnerEdgeTest(unittest.TestCase):
         with self.assertRaises(edge.SetupError):
             self.inputs()
 
+    def test_no_forced_page_for_all_squads(self):
+        primary = self.page.read_text()
+        for line in ("SUBPAGE_CONFIG_UUID=one", "SUBPAGE_CONFIG_UUID", "export SUBPAGE_CONFIG_UUID=one",
+                     " SUBPAGE_CONFIG_UUID: one", "SUBPAGE_CONFIG_UUID=", "SUBPAGE_CONFIG_UUID=''"):
+            with self.subTest(line=line), self.assertRaisesRegex(edge.SetupError, "SUBPAGE_CONFIG_UUID"):
+                self.page.write_text(primary + line + "\n")
+                self.inputs()
+        self.page.write_text(primary + "# SUBPAGE_CONFIG_UUID=one\nSUBPAGE_CONFIG_UUID=00000000-0000-0000-0000-000000000000\n")
+        self.assertEqual(self.inputs()[0]["Prefix"], "sub")
+
     def test_unchanged_primary_site_and_private_mount(self):
         original = (self.root / "Caddyfile").read_text()
         staged = self.stage()

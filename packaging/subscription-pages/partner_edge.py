@@ -66,6 +66,12 @@ def private(path):
 def settings(path, fields):
     values = {}
     for raw in private(path).splitlines():
+        # A forced page overrides the user's External Squad for every partner.
+        # Reject alternate Compose syntax too, including a bare inherited value.
+        if ("SUBPAGE_CONFIG_UUID" in fields and
+                re.match(r"^\s*(?:export\s+)?SUBPAGE_CONFIG_UUID\b", raw) and
+                raw.strip() != "SUBPAGE_CONFIG_UUID=00000000-0000-0000-0000-000000000000"):
+            raise SetupError("Уберите SUBPAGE_CONFIG_UUID из page.env для выбора страницы по группе.")
         key, sep, value = raw.strip().partition("=")
         if key.strip() not in fields:
             continue
@@ -86,7 +92,7 @@ def origin(value):
 def inputs(root, core, edge_file):
     main = settings(root / ".env", {"SUB_DOMAIN"}).get("SUB_DOMAIN")
     page = settings(root / "page.env", {"APP_PORT", "TRUST_PROXY", "REMNAWAVE_PANEL_URL",
-                                        "REMNAWAVE_API_TOKEN", "CUSTOM_SUB_PREFIX"})
+                                        "REMNAWAVE_API_TOKEN", "CUSTOM_SUB_PREFIX", "SUBPAGE_CONFIG_UUID"})
     require(main and page.get("APP_PORT") == "3010" and page.get("TRUST_PROXY") == "1",
             "Проверьте SUB_DOMAIN, APP_PORT=3010 и TRUST_PROXY=1.")
     panel = origin(page.get("REMNAWAVE_PANEL_URL", "").rstrip("/").removesuffix("/api"))

@@ -321,11 +321,27 @@ func (g gate) theme(r *http.Request, host, squad string) (site, error) {
 	return v, nil
 }
 
+// Match Subscription Page's IsBrowser (9045728). An app may include HTML
+// in Accept even for a profile import. Explicit client paths always go to
+// Subscription Page regardless of the user agent.
+func subscriptionBrowser(r *http.Request) bool {
+	if strings.Contains(strings.Trim(r.URL.Path, "/"), "/") {
+		return false
+	}
+	ua := r.UserAgent()
+	for _, name := range [...]string{"Mozilla", "Chrome", "Safari", "Firefox", "Opera", "Edge", "TelegramBot", "WhatsApp", "facebookexternalhit", "SteamChat"} {
+		if strings.Contains(ua, name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string, a account) bool {
 	if g.store == "" {
 		return false
 	}
-	browser := strings.Contains(r.Header.Get("Accept"), "text/html") && !strings.Contains(strings.Trim(r.URL.Path, "/"), "/")
+	browser := subscriptionBrowser(r)
 	v, e := g.theme(r, host, squad)
 	if e != nil {
 		if browser {

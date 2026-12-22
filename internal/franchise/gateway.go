@@ -258,6 +258,11 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, e := g.identity(r.Context(), parts[0])
+	if e != nil && !errors.Is(e, errMissing) {
+		// An unsuccessful lookup does not mean that the subscriber was removed.
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	if e != nil || v.ShortUUID != parts[0] || v.ExternalSquadUUID != squad {
 		http.NotFound(w, r)
 		return
@@ -280,23 +285,43 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // authoritative account before forwarding a browser or client request.
 func (g gate) identity(ctx context.Context, short string) (account, error) {
 	var v account
+	var username string
 	path := "/users/by-short-uuid/" + short
 	if g.byUsername {
 		var info struct {
-			IsFound bool
+			IsFound *bool
 			User    struct{ Username, ShortUUID string }
 		}
-		if g.api.pageLookup(ctx, "/sub/"+short+"/info", false, &info) != nil || !info.IsFound || info.User.ShortUUID != short || !idRE.MatchString(info.User.Username) {
+		if err := g.api.pageLookup(ctx, "/sub/"+short+"/info", false, &info); err != nil {
+			return v, err
+		}
+		if info.IsFound == nil {
+			return v, errRemote
+		}
+		if !*info.IsFound {
 			return v, errMissing
 		}
-		if g.api.pageLookup(ctx, "/users/by-username/"+info.User.Username, true, &v) != nil || v.Username != info.User.Username {
-			return account{}, errMissing
+		username = info.User.Username
+		if info.User.ShortUUID == "" || !idRE.MatchString(username) {
+			return v, errRemote
 		}
-		return v, nil
+		if info.User.ShortUUID != short {
+			return v, errMissing
+		}
+		path = "/users/by-username/" + username
 	}
-	e := g.api.call(ctx, "GET", path, nil, &v)
-	return v, e
+	if err := g.api.pageLookup(ctx, path, true, &v); err != nil {
+		return account{}, err
+	}
+	if v.ShortUUID == "" || g.byUsername && v.Username == "" {
+		return account{}, errRemote
+	}
+	if g.byUsername && v.Username != username {
+		return account{}, errMissing
+	}
+	return v, nil
 }
+
 func (a remote) pageLookup(ctx context.Context, path string, auth bool, dst any) error {
 	req, e := http.NewRequestWithContext(ctx, "GET", a.base+path, nil)
 	if e != nil {
@@ -312,8 +337,17 @@ func (a remote) pageLookup(ctx context.Context, path string, auth bool, dst any)
 		return errRemote
 	}
 	defer res.Body.Close()
-	var data struct{ Response json.RawMessage }
-	if res.StatusCode != 200 || json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&data) != nil || json.Unmarshal(data.Response, dst) != nil {
+	var data struct {
+		Response  json.RawMessage
+		ErrorCode string
+	}
+	if res.Header.Get("Content-Range") != "" || !readProviderJSON(res, 4<<20, &data) {
+		return errRemote
+	}
+	if res.StatusCode == http.StatusNotFound && (data.ErrorCode == "A025" || data.ErrorCode == "A063") {
+		return errMissing
+	}
+	if res.StatusCode != http.StatusOK || json.Unmarshal(data.Response, dst) != nil {
 		return errRemote
 	}
 	return nil

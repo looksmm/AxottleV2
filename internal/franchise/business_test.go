@@ -516,6 +516,7 @@ func TestBrandedPage(t *testing.T) {
 	defer func() { http.DefaultTransport = old }()
 	g := gate{store: h.URL, themes: &themeCache{}}
 	r := httptest.NewRequest("GET", "https://sub.example.org/abc", nil)
+	r.Header.Set("User-Agent", "Mozilla/5.0")
 	r.Header.Set("Accept", "text/html")
 	rec := httptest.NewRecorder()
 	if !g.branded(rec, r, "sub.example.org", external, account{ShortUUID: "abc", Status: "active", ExpireAt: time.Now().Add(time.Hour)}) || !strings.Contains(rec.Body.String(), "account-data") || !strings.Contains(rec.Body.String(), "OrbitBot") {
@@ -524,7 +525,8 @@ func TestBrandedPage(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "/assets/franchise/horizon.js") {
 		t.Fatal("missing local import")
 	}
-	r.Header.Set("Accept", "application/json")
+	r.Header.Set("User-Agent", "Happ/3.5.0")
+	r.Header.Set("Accept", "application/json, text/html;q=0")
 	rec = httptest.NewRecorder()
 	if g.branded(rec, r, "sub.example.org", external, account{ShortUUID: "abc"}) || rec.Header().Get("Profile-Title") == "" || calls.Load() != 1 {
 		t.Fatal("branded import or theme cache failed")

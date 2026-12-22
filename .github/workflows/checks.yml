@@ -58,7 +58,16 @@ jobs:
           unpack="$(mktemp -d)"
           tar -xzf "AxottleV2-$version-linux-amd64.tar.gz" -C "$unpack"
           cd "$unpack"
+          sha256sum --check SHA256SUMS
           bash install.sh --check
+          python3 -IB - <<'PY'
+          import hashlib, pathlib, runpy
+          kit = pathlib.Path('packaging/subscription-pages')
+          module = runpy.run_path(str(kit / 'bootstrap.py'))
+          page = kit / 'horizon.tar.gz'
+          assert module['frontend'](page, hashlib.sha256(page.read_bytes()).hexdigest())
+          assert (kit / 'role.py').is_file()
+          PY
           test "$(./axottle version)" = "$version"
           grep -Fx "Source commit $GITHUB_SHA" BUILD.txt
       - name: Validate the panel, SSH and protection units without starting them
@@ -69,6 +78,7 @@ jobs:
           done
           cp packaging/security/*.timer "$units/"
           cp packaging/security/opt-in/axottlev2-fail2ban.service "$units/"
+          cp packaging/subscription-pages/axottle-subscription-bootstrap.service "$units/"
           systemd-analyze verify --man=no "$units/"*.service "$units/"*.timer
       - name: Exercise engine fixtures, migrations and restore retries in disposable databases
         env:

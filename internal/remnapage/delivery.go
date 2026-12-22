@@ -22,31 +22,32 @@ func (d DeliverySettings) Messages(status string) []string { return d.texts[stat
 
 var versionPattern = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.-]{1,48})?$`)
 
-func (d *DeliverySettings) readRemarks(settings Object) {
+func (d *DeliverySettings) readSettings(settings Object) {
 	if value, ok := settings["isShowCustomRemarks"].(bool); ok {
 		d.Custom = &value
 	}
-	values, ok := settings["customRemarks"].(Object)
-	if !ok {
-		values = settings
+	if values, ok := settings["customRemarks"].(Object); ok {
+		d.replaceRemarks(values)
 	}
+}
+
+// Remnawave replaces the entire set when a squad supplies customRemarks.
+// Each line produces a separate placeholder. Skipping blank or malformed
+// lines would incorrectly confirm an incomplete response.
+func (d *DeliverySettings) replaceRemarks(values Object) {
 	for status, key := range map[string]string{"EXPIRED": "expiredUsers", "DISABLED": "disabledUsers", "LIMITED": "limitedUsers"} {
-		raw, has := values[key]
-		if !has {
-			continue
+		lines, ok := values[key].([]any)
+		if !ok {
+			lines = []any{values[key]} // Also accept a legacy single string.
 		}
 		var texts []string
-		add := func(v any) {
-			if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
-				texts = append(texts, strings.TrimSpace(s))
+		for _, line := range lines {
+			text, ok := line.(string)
+			if !ok || strings.TrimSpace(text) == "" {
+				texts = nil
+				break
 			}
-		}
-		if list, ok := raw.([]any); ok {
-			for _, text := range list {
-				add(text)
-			}
-		} else {
-			add(raw)
+			texts = append(texts, text)
 		}
 		d.texts[status] = texts
 		d.Remarks[status] = len(texts) != 0
@@ -62,7 +63,7 @@ func (c Client) Delivery(ctx context.Context, squad, page string) DeliverySettin
 	}
 	var settings Object
 	if c.resource(ctx, "GET", "/subscription-settings", nil, &settings) == nil {
-		d.readRemarks(settings)
+		d.readSettings(settings)
 	}
 	var metadata struct{ Version string }
 	if c.resource(ctx, "GET", "/system/metadata", nil, &metadata) == nil && versionPattern.MatchString(metadata.Version) {
@@ -89,14 +90,11 @@ func (c Client) Delivery(ctx context.Context, squad, page string) DeliverySettin
 		}
 		if len(v.SubscriptionSettings) != 0 {
 			d.Override = true
-			d.readRemarks(v.SubscriptionSettings)
+			d.readSettings(v.SubscriptionSettings)
 		}
-		// In Remnawave the squad replaces (rather than merges) customRemarks.
 		if len(v.CustomRemarks) != 0 {
 			d.Override = true
-			clear(d.texts)
-			clear(d.Remarks)
-			d.readRemarks(v.CustomRemarks)
+			d.replaceRemarks(v.CustomRemarks)
 		}
 		switch {
 		case page != "" && v.SubpageConfigUUID != page:

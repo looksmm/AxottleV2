@@ -84,8 +84,10 @@ func TestSubscriptionGatewayRefresh(t *testing.T) {
 			read := func(handler http.Handler, link, agent string, refresh bool) *httptest.ResponseRecorder {
 				r := httptest.NewRequest("GET", link, nil)
 				r.Header.Set("User-Agent", agent)
-				if agent == "Mozilla" {
+				if agent == "Happ" {
 					r.Header.Set("Accept", "text/html")
+				} else {
+					r.Header.Set("Accept", "*/*")
 				}
 				if refresh {
 					r.Header.Set("If-None-Match", "stale")
@@ -123,6 +125,13 @@ func TestSubscriptionGatewayRefresh(t *testing.T) {
 				if w := read(themed, link, "Mozilla", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"Status":"`+state+`"`) {
 					t.Fatal("stale branded browser state")
 				}
+				for _, client := range []string{"Happ", "INCY", ""} {
+					via := read(themed, link, client, true)
+					direct := read(origin, "https://sub.example.org/sub/"+short, client, false)
+					if via.Code != 200 || via.Body.String() != direct.Body.String() || via.Header().Get("Profile-Web-Page-Url") != link {
+						t.Fatalf("branded %s import changed for client %q", state, client)
+					}
+				}
 			}
 			if read(g, "https://other.example.org/"+short, "Happ", false).Code != 404 {
 				t.Fatal("accepted wrong domain")
@@ -133,6 +142,20 @@ func TestSubscriptionGatewayRefresh(t *testing.T) {
 			}
 			owner = squad
 		})
+	}
+}
+
+func TestSubscriptionBrowser(t *testing.T) {
+	for _, ua := range []string{"Mozilla/5.0", "TelegramBot", "WhatsApp/2", "Chrome/134", "Safari", "Firefox", "Opera", "Edge", "facebookexternalhit", "SteamChat"} {
+		r := httptest.NewRequest("GET", "https://shop.example.org/sample/", nil)
+		r.Header.Set("User-Agent", ua)
+		if !subscriptionBrowser(r) {
+			t.Errorf("missing browser page for %s", ua)
+		}
+		r.URL.Path += "json"
+		if subscriptionBrowser(r) {
+			t.Errorf("explicit client path treated as HTML for %s", ua)
+		}
 	}
 }
 

@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location('package_dev', Path(__file__).with
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 ROOT = bundle.ROOT
-SEQUENCE = 10
+SEQUENCE = 11
 
 
 def main():
@@ -28,6 +28,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=output) as temp:
         stage = Path(temp)
         archives = []
+        with (stage / 'horizon.tar.gz').open('xb') as horizon:
+            subprocess.run(['go', 'run', '-mod=readonly', './cmd/axottle-subscription-page'],
+                           cwd=ROOT, stdout=horizon, check=True)
         for arch in bundle.MACHINES:
             target = stage / ('linux-' + arch)
             target.mkdir()

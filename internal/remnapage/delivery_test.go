@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -82,5 +83,54 @@ func TestDeliveryAccountScope(t *testing.T) {
 			t.Fatalf("accepted invalid %s", k)
 		}
 		record[k] = old
+	}
+}
+
+func TestEffectiveSubscriptionRemarks(t *testing.T) {
+	const squad = "11111111-1111-1111-1111-111111111111"
+	group := Object{"uuid": squad, "subpageConfigUuid": defaultID}
+	global := Object{
+		"isShowCustomRemarks": true,
+		"customRemarks": Object{
+			"expiredUsers":  []string{"Expired", "Renew now"},
+			"limitedUsers":  []string{"Limit reached"},
+			"disabledUsers": []string{"Disabled"},
+		},
+	}
+	data := map[string]any{
+		"/api/subscription-page-configs": Object{"configs": []Page{{ID: defaultID}}},
+		"/api/system/metadata":           Object{"version": "3.4.5"},
+		"/api/subscription-settings":     global,
+		"/api/external-squads":           Object{"externalSquads": []Object{group}},
+	}
+	c := deliveryFixture(t, data)
+	read := func() DeliverySettings { return c.Delivery(t.Context(), squad, defaultID) }
+	// Remnawave treats an empty squad override as inheritance. The switch
+	// can change independently of the entire customRemarks object.
+	group["customRemarks"] = Object{}
+	group["subscriptionSettings"] = Object{"isShowCustomRemarks": false}
+	if d := read(); d.Custom == nil || *d.Custom || !slices.Equal(d.Messages("EXPIRED"), []string{"Expired", "Renew now"}) {
+		t.Fatal("global texts or squad switch lost")
+	}
+	group["subscriptionSettings"] = nil
+	group["customRemarks"] = Object{
+		"expiredUsers": []string{" Partner expiry ", "Renew now"},
+		"limitedUsers": []string{"Limit reached", "   "},
+	}
+	d := read()
+	if d.Custom == nil || !*d.Custom || !d.Override || !d.Remarks["EXPIRED"] ||
+		!slices.Equal(d.Messages("EXPIRED"), []string{" Partner expiry ", "Renew now"}) {
+		t.Fatal("effective remarks lost whitespace, order or inherited switch")
+	}
+	for _, status := range []string{"LIMITED", "DISABLED"} {
+		if ok, known := d.Remarks[status]; !known || ok || len(d.Messages(status)) != 0 {
+			t.Fatalf("%s: incomplete override was inherited or shortened", status)
+		}
+	}
+	// Unavailable settings are distinct from a known, incomplete set.
+	data["/api/subscription-settings"] = nil
+	group["customRemarks"] = nil
+	if d := read(); d.Custom != nil || len(d.Remarks) != 0 {
+		t.Fatal("missing permission reported as empty status text")
 	}
 }

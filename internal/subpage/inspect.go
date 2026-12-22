@@ -185,16 +185,17 @@ func clientContent(body []byte, status string, messages []string) string {
 	} else if b, e := base64.RawStdEncoding.DecodeString(raw); e == nil {
 		raw = string(b)
 	}
+	type endpoint struct {
+		Address string
+		Port    int
+	}
 	var profiles []struct {
 		Remarks   string
 		Outbounds []struct {
+			Protocol string
 			Settings struct {
-				Servers json.RawMessage
-				Address json.RawMessage
-				Vnext   []struct {
-					Address string
-					Port    int
-				}
+				endpoint
+				Servers, Vnext []endpoint
 			}
 		}
 	}
@@ -202,9 +203,9 @@ func clientContent(body []byte, status string, messages []string) string {
 	// A single remaining endpoint matters after expiration. For active
 	// accounts, check the full profile before marking delivery successful.
 	var endpoints, unknown bool
-	observe := func(host string, port int, label string) {
+	observe := func(host string, port int, label string, vless bool) {
 		switch ip, err := netip.ParseAddr(host); {
-		case host == "0.0.0.0" && port == 1:
+		case vless && host == "0.0.0.0" && port == 1:
 			remarks = append(remarks, label)
 		case port < 1 || port > 65535 || host == "" || strings.ContainsAny(host, " \t\r\n/") ||
 			err == nil && ip.Unmap().IsUnspecified():
@@ -220,12 +221,30 @@ func clientContent(body []byte, status string, messages []string) string {
 		for _, profile := range profiles {
 			found := false
 			for _, out := range profile.Outbounds {
-				if len(out.Settings.Servers) > 0 || len(out.Settings.Address) > 0 {
+				// The native Xray JSON generator uses a distinct settings
+				// shape per protocol. DNS and local routes are not nodes.
+				s := out.Settings
+				var hosts []endpoint
+				var mixed, vless bool
+				switch out.Protocol {
+				case "vless", "": // Older templates only expose vnext.
+					hosts, vless = s.Vnext, true
+					mixed = s.Servers != nil || s.Address != ""
+				case "trojan", "shadowsocks":
+					hosts = s.Servers
+					mixed = s.Vnext != nil || s.Address != ""
+				case "hysteria":
+					hosts = []endpoint{s.endpoint}
+					mixed = s.Vnext != nil || s.Servers != nil
+				case "blackhole", "freedom", "dns", "loopback":
+					continue
+				}
+				if len(hosts) == 0 || mixed {
 					unknown = true
 				}
-				for _, host := range out.Settings.Vnext {
+				for _, host := range hosts {
 					found = true
-					observe(host.Address, host.Port, profile.Remarks)
+					observe(host.Address, host.Port, profile.Remarks, vless)
 				}
 			}
 			if !found {
@@ -239,7 +258,13 @@ func clientContent(body []byte, status string, messages []string) string {
 				continue
 			}
 			u, e := url.Parse(line)
-			if e != nil || u.Scheme != "vless" || u.User == nil || u.User.Username() == "" {
+			if e != nil || u.User == nil || u.User.Username() == "" {
+				unknown = true
+				continue
+			}
+			switch u.Scheme {
+			case "vless", "ss", "trojan", "hysteria2":
+			default:
 				unknown = true
 				continue
 			}
@@ -248,7 +273,7 @@ func clientContent(body []byte, status string, messages []string) string {
 				unknown = true
 				continue
 			}
-			observe(u.Hostname(), int(port), u.Fragment)
+			observe(u.Hostname(), int(port), u.Fragment, u.Scheme == "vless")
 		}
 	}
 	if endpoints && (status != "ACTIVE" || !unknown && len(remarks) == 0) {

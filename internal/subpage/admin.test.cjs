@@ -469,6 +469,61 @@ function deliveryView(editor) {
   editor.delivery();
   return slot;
 }
+
+for (const outage of ['HTTP 503', 'unconfirmed target', 'lost install response']) {
+  test('subscription role resumes read-only polling after ' + outage, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { editor, state, calls, change } = fixture();
+    const server = {
+      domain: 'sub.example.org', revision: 'v1', origin: 'origin', target: 'target', current: 'origin',
+      installed: false, ready: false, https: false, synced: false, healthy: false, origin_ready: true,
+    };
+    const status = (fields) => reply({ project_id: 'p', connection_id: 'c', manage: true, server: { ...server, ...fields } });
+    editor.agentAllowed = true;
+    editor.pane = 'server';
+    change();
+    state.next = () => status({ installation: 'staged' });
+    await editor.serverStatus();
+    const slot = deliveryView(editor);
+    assert.match(slot.innerHTML, /Install role/);
+    state.next = () => outage === 'lost install response' ? reply({}, 503) : status({ installation: 'running' });
+    await editor.serverStatus('install');
+    assert.deepEqual(calls[1].body, { action: 'install', domain: server.domain, revision: server.revision });
+    if (outage !== 'lost install response') {
+      assert.match(slot.innerHTML, /Installing/);
+      state.next = () => outage === 'HTTP 503' ? reply({}, 503) : status({ problem: 'unavailable' });
+      t.mock.timers.tick(10001);
+      await tick();
+    }
+    assert.match(slot.innerHTML, /Installation status unavailable/);
+    assert.doesNotMatch(slot.innerHTML, /data-server-action="(install|move|update)"/);
+    state.next = () => status({ installed: true, ready: true, healthy: true, https: true, synced: true, pages: 4, days: 12 });
+    t.mock.timers.tick(20001);
+    await tick();
+    assert.match(slot.innerHTML, /Ready to switch/);
+    const count = calls.length;
+    t.mock.timers.tick(60000);
+    await tick();
+    assert.equal(calls.length, count);
+    assert.equal(calls.filter((c) => c.method === 'POST').length, 1);
+    assert.equal(editor.settings.brand, 'Draft');
+  });
+}
+
+test('permission loss during role polling clears state and stops retries', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { editor, calls, state } = fixture();
+  editor.waitForInstall = true;
+  state.next = () => reply({}, 403);
+  editor.pollInstallation(editor.cancel.signal);
+  t.mock.timers.tick(10001);
+  await tick();
+  assert.equal(editor.state, 'denied');
+  assert.equal(editor.waitForInstall, false);
+  t.mock.timers.tick(60000);
+  await tick();
+  assert.equal(calls.length, 1);
+});
 test('check-only inventory shows published partners separately and never enables SSH or DNS actions', async () => {
   const { editor, calls, state } = fixture();
   state.next = () => reply(noManagement());
@@ -710,6 +765,41 @@ test('a configured page alone never verifies link delivery or subscriber status'
     assert.equal(r.state, 'unchecked');
     assert.match(r.text, phrase);
     assert.doesNotMatch(r.text, /ACTIVE|EXPIRED/);
+  }
+});
+
+test('a missing probe shows the effective status settings separately from the unchecked link', async () => {
+  for (const partner of ['', 'one']) {
+    const payload = inspection(partner);
+    const d = payload.inspection;
+    d.probe = 'unset';
+    delete d.status;
+    delete d.direct;
+    delete d.public;
+    const field = partner ? 'PartnerProbes' : 'ProbeUser';
+    for (const lang of ['ru', 'en']) {
+      const r = await summary(payload, lang);
+      assert.equal(r.state, 'unchecked');
+      assert.ok(r.text.includes(field));
+      assert.match(r.text, /limitedUsers/);
+      assert.doesNotMatch(r.text, /expiredUsers|disabledUsers/);
+      assert.match(r.html, lang === 'ru' ? /Срок истёк/ : /Expired/);
+    }
+    d.settings.custom = false;
+    assert.match((await summary(payload)).text, /isShowCustomRemarks/);
+    d.settings.custom = true;
+    delete d.settings.remarks;
+    assert.match((await summary(payload)).text, /API/);
+    d.settings.remarks = { EXPIRED: true, LIMITED: true, DISABLED: true };
+    const ready = await summary(payload);
+    assert.equal(ready.state, 'unchecked');
+    assert.match(ready.text, /three status messages/);
+    if (partner) {
+      d.settings.squad = 'unknown';
+      const uncertain = await summary(payload);
+      assert.match(uncertain.text, /External Squad/);
+      assert.doesNotMatch(uncertain.text, /three status messages/);
+    }
   }
 });
 

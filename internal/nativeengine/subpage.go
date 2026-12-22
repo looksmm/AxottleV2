@@ -324,7 +324,12 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" {
 		audit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer done()
-		a.recordAudit(audit, op, "subscription_server."+in.Action, "remnawave_connection", cid, cfg.Domain, "Сервер выдачи "+cfg.Target, err == nil && (in.Action == "rollback" || report.Ready))
+		event := "subscription_server." + in.Action
+		started := err == nil && in.Action == "install" && report.Installation == "running"
+		if started {
+			event = "subscription_server.install_started"
+		}
+		a.recordAudit(audit, op, event, "remnawave_connection", cid, cfg.Domain, "Сервер выдачи "+cfg.Target, err == nil && (started || in.Action == "rollback" || report.Ready))
 	}
 	if err != nil {
 		status := 502

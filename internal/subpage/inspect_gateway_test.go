@@ -117,13 +117,18 @@ func (f *deliveryFixture) api(w http.ResponseWriter, r *http.Request) {
 		case "/api/subscription-page-configs":
 			body = map[string]any{"configs": []remnapage.Page{{ID: testPage, Name: "private-page-name"}}}
 		case "/api/system/metadata":
-			body = map[string]any{"version": "3.4.11"}
+			body = map[string]any{"version": "3.4.5"}
 		case "/api/subscription-settings":
-			body = map[string]any{"isShowCustomRemarks": true, "customRemarks": map[string]string{"expiredUsers": "global-notice"}}
+			body = map[string]any{"isShowCustomRemarks": false, "customRemarks": map[string][]string{
+				"expiredUsers": {"global-expired"}, "limitedUsers": {"global-limited"}, "disabledUsers": {"global-disabled"},
+			}}
 		case "/api/external-squads":
 			body = map[string]any{"externalSquads": []map[string]any{{
 				"uuid": testSquad, "subpageConfigUuid": testPage,
-				"customRemarks": map[string]string{"expiredUsers": "notice-EXPIRED", "limitedUsers": "notice-LIMITED", "disabledUsers": "notice-DISABLED"},
+				"subscriptionSettings": map[string]bool{"isShowCustomRemarks": true},
+				"customRemarks": map[string][]string{
+					"expiredUsers": {"notice-EXPIRED"}, "limitedUsers": {"notice-LIMITED"}, "disabledUsers": {"notice-DISABLED"},
+				},
 			}}}
 		case "/api/users/by-username/" + testProbe:
 			body = user
@@ -272,7 +277,7 @@ func assertPrivateInspection(t *testing.T, d Inspection, status string, direct, 
 		"domain": testPartner, "prefix": "", "checked": float64(d.Checked),
 		"gateway": true, "certificate": "2040-01-01T00:00:00Z", "probe": "checked", "status": status,
 		"settings": map[string]any{
-			"version": "3.4.11", "pages": float64(1), "custom": true, "squad": "linked", "override": true,
+			"version": "3.4.5", "pages": float64(1), "custom": true, "squad": "linked", "override": true,
 			"remarks": map[string]any{"EXPIRED": true, "LIMITED": true, "DISABLED": true},
 		},
 		"direct": map[string]any{"browser": direct.Browser, "client": direct.Client},

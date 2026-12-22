@@ -10,6 +10,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAMS = ('axottle', 'axottle-agent', 'axottle-engine')
 MACHINES = {'amd64': 62, 'arm64': 183}
+DELIVERY_KIT = (
+    'bootstrap.py', 'role.py', 'control.py', 'refresh.py', 'snapshot.cjs', 'compose.yml', 'Caddyfile',
+    'axottle-subscription-bootstrap.service', 'axottle-page-refresh.service', 'axottle-page-refresh.timer',
+    'axottle-subscription-check.service', 'axottle-subscription-check.timer',
+    'partner_edge.py', 'partner-edge/compose.override.yaml', 'partner-edge/health.cjs',
+    'partner-edge/partners.caddy',
+)
 
 
 def revision():
@@ -67,8 +74,16 @@ def build(folder, arch, commit, *, version='dev', binaries=None):
             programs = PROGRAMS
             if version != 'dev':
                 programs += ('axottle-watch',)
-                for name in ('docs/regional-notifications.ru.md', 'packaging/watchdog/notification_filters.sql'):
+                for name in ('docs/regional-notifications.ru.md', 'packaging/watchdog/notification_filters.sql',
+                             'docs/subscription-page.md', 'docs/subscription-bootstrap.ru.md',
+                             'docs/subscription-lifecycle.ru.md', 'docs/partner-edge.ru.md',
+                             'internal/releasechannel/release-v1.pub'):
                     sums += add(archive, name, (ROOT / name).read_bytes())
+                for relative in DELIVERY_KIT:
+                    name = 'packaging/subscription-pages/' + relative
+                    sums += add(archive, name, (ROOT / name).read_bytes())
+                sums += add(archive, 'packaging/subscription-pages/horizon.tar.gz',
+                            (binaries / 'horizon.tar.gz').read_bytes())
             for name in programs:
                 data = ((binaries or ROOT / 'bin') / ('linux-' + arch) / name).read_bytes()
                 if data[:6] != b'\x7fELF\x02\x01' or int.from_bytes(data[18:20], 'little') != MACHINES[arch]:

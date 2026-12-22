@@ -29,22 +29,23 @@ type Server struct {
 }
 
 type Report struct {
-	Healthy     bool   `json:"healthy"`
-	Checked     int64  `json:"checked"`
-	Domain      string `json:"domain"`
-	Prefix      string `json:"prefix"`
-	Target      string `json:"target"`
-	Origin      string `json:"origin"`
-	Current     string `json:"current"`
-	Revision    string `json:"revision"`
-	Installed   bool   `json:"installed"`
-	Ready       bool   `json:"ready"`
-	HTTPS       bool   `json:"https"`
-	OriginReady bool   `json:"origin_ready"`
-	Synced      bool   `json:"synced"`
-	Pages       int    `json:"pages"`
-	Days        int    `json:"days"`
-	Problem     string `json:"problem,omitempty"`
+	Healthy      bool   `json:"healthy"`
+	Checked      int64  `json:"checked"`
+	Domain       string `json:"domain"`
+	Prefix       string `json:"prefix"`
+	Target       string `json:"target"`
+	Origin       string `json:"origin"`
+	Current      string `json:"current"`
+	Revision     string `json:"revision"`
+	Installed    bool   `json:"installed"`
+	Ready        bool   `json:"ready"`
+	HTTPS        bool   `json:"https"`
+	OriginReady  bool   `json:"origin_ready"`
+	Synced       bool   `json:"synced"`
+	Pages        int    `json:"pages"`
+	Days         int    `json:"days"`
+	Installation string `json:"installation,omitempty"`
+	Problem      string `json:"problem,omitempty"`
 }
 
 type remoteState struct {
@@ -53,6 +54,7 @@ type remoteState struct {
 	Domain, Target, Origin, Prefix, Current, Problem string
 	Installed, HTTPS, Synced, OriginReady            bool
 	Pages, Days                                      int
+	Installation                                     string
 }
 
 type remoteCall func(context.Context, bool, string) (remoteState, error)
@@ -250,8 +252,20 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 			r.Problem = ErrRemote.Error()
 		} else {
 			r.Installed, r.HTTPS, r.Synced, r.Pages, r.Days = dst.Installed, dst.HTTPS, dst.Synced, dst.Pages, dst.Days
-			r.Ready = r.Installed && r.HTTPS && r.Days >= 1 && r.Synced && r.Pages > 0 && dst.Problem == "" && r.Healthy && r.Checked > 0
+			switch dst.Installation {
+			case "staged", "running", "failed":
+				r.Installation = dst.Installation
+			case "":
+				// Existing target controllers report only service observations.
+			default:
+				return r, ErrRemote
+			}
+			r.Ready = r.Installation == "" && r.Installed && r.HTTPS && r.Days >= 1 && r.Synced && r.Pages > 0 && dst.Problem == "" && r.Healthy && r.Checked > 0
 			switch {
+			case r.Installation == "failed":
+				r.Problem = "Установка не завершена. Проверьте журнал axottle-subscription-bootstrap.service на сервере выдачи."
+			case r.Installation != "":
+				// The panel provides a localized explanation of the current stage.
 			case dst.Problem == "busy":
 				r.Problem = "Выполняется другое действие. Повторите проверку позже."
 			case dst.Problem != "":

@@ -138,3 +138,50 @@ func TestServerDoesNotPublishUnverified(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleInstallAndCutover(t *testing.T) {
+	s := sampleServer()
+	var phase string
+	var moved, installs int
+	call := func(ctx context.Context, origin bool, op string) (remoteState, error) {
+		if origin {
+			if op == "move" {
+				moved++
+				return remoteState{Current: s.Target}, nil
+			}
+			return remoteState{Current: s.Origin, Healthy: true, Checked: 1, OriginReady: true}, nil
+		}
+		if op == "install" {
+			installs++
+			phase = "running"
+		}
+		// Even a full set of stale healthy metrics cannot make an unfinished job ready.
+		return remoteState{Installation: phase, Installed: true, HTTPS: true, Days: 3, Synced: true, Pages: 1}, nil
+	}
+	run := func(action string) (Report, error) {
+		return s.run(t.Context(), action, s.revision(s.Origin), s.Domain, call)
+	}
+	for _, step := range []string{"staged", "running", "failed"} {
+		phase = step
+		if r, err := run("check"); err != nil || r.Ready || r.Installation != step {
+			t.Fatal(step, r, err)
+		}
+		if _, err := run("move"); !errors.Is(err, ErrNotReady) || moved != 0 {
+			t.Fatal("premature cutover", err)
+		}
+	}
+	if r, err := run("install"); err != nil || r.Ready || r.Installation != "running" || installs != 1 {
+		t.Fatal(r, err)
+	}
+	phase = "unknown"
+	if _, err := run("move"); !errors.Is(err, ErrRemote) || moved != 0 {
+		t.Fatal("unknown phase", err)
+	}
+	phase = ""
+	if r, err := run("check"); err != nil || !r.Ready || installs != 1 || moved != 0 {
+		t.Fatal(r, err)
+	}
+	if r, err := run("move"); err != nil || r.Current != s.Target || moved != 1 {
+		t.Fatal(r, err)
+	}
+}

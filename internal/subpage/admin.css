@@ -67,6 +67,13 @@ axottle-subpage [data-delivery] .delivery-info small { color:var(--axo-text-mute
 axottle-subpage [data-delivery] .delivery-info strong { line-height:1.45; font-weight:550; font-variant-numeric:tabular-nums }
 axottle-subpage [data-delivery] .delivery-info .warn { border-color:color-mix(in srgb,var(--axo-status-warn) 34%,var(--axo-border)) }
 axottle-subpage [data-delivery] .delivery-action { justify-content:flex-start; gap:12px }
+axottle-subpage [data-delivery] .server-facts { grid-template-columns:repeat(4,minmax(0,1fr)) }
+@container delivery (max-width:760px) {
+  axottle-subpage [data-delivery] .server-facts { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@container delivery (max-width:365px) {
+  axottle-subpage [data-delivery] .server-facts { grid-template-columns:minmax(0,1fr) }
+}
 axottle-subpage .delivery-report { padding:16px; border:1px solid var(--axo-border); border-radius:var(--axo-radius-lg,18px); background:var(--axo-surface-2) }
 axottle-subpage .delivery-report .delivery-info>div { background:var(--axo-surface,var(--axo-card)) }
 axottle-subpage.axo-panel-editor .delivery-verdict {
