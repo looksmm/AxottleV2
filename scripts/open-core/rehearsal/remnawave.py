@@ -120,21 +120,30 @@ def delivery_vm(root, token, short):
     command += ["qemu-system-x86_64", "-nodefaults", "-display", "none", "-no-reboot",
                 "-accel", "kvm" if cpu == "host" else "tcg", "-cpu", cpu, "-m", "2560", "-smp", "2",
                 "-kernel", "vmlinuz", "-initrd", "initrd",
-                "-append", "root=/dev/vda rw console=ttyS0 net.ifnames=0 quiet panic=1 systemd.show_status=no axottle_lab=1",
+                "-append", "root=/dev/vda rw console=ttyS0 net.ifnames=0 panic=1 systemd.show_status=yes axottle_lab=1",
                 "-drive", "file=guest.img,if=virtio,format=raw",
                 "-drive", "file=fixture.img,if=virtio,format=raw,readonly=on",
+                "-drive", "file=result.img,if=virtio,format=raw",
                 "-netdev", "user,id=lab,restrict=on,guestfwd=tcp:10.0.2.90:443-cmd:/usr/bin/socat - TCP:127.0.0.1:18443",
                 "-device", "virtio-net-pci,netdev=lab,romfile="]
     print("Starting isolated Ubuntu delivery VM", cpu, flush=True)
     for expected in ("installed", "restored-after-cold-boot"):
         log = root / (expected + ".console")
+        result = root / "result.img"
+        result.write_bytes(bytes(65536))
         try:
             subprocess.run(command + ["-serial", "file:" + log.name], cwd=root,
                            stdin=subprocess.DEVNULL, check=True, timeout=360)
         finally:
             # Only short fixed checkpoints may enter the public workflow log.
-            steps = (re.findall(rb"DELIVERY_LAB ([a-z0-9-]{1,48})", log.read_bytes())
-                     if log.is_file() else [])
+            boot = log.read_bytes() if log.is_file() else b""
+            signs = ["Linux version", "initramfs", "vda", "EXT4-fs", "systemd[1]", "Docker",
+                     "Check a clean", "Failed to", "No working init", "Unable to mount",
+                     "Kernel panic", "Out of memory", "reboot:", "Power down"]
+            print("Guest boot", len(boot), [s for s in signs if s.encode() in boot], flush=True)
+            steps = re.findall(rb"DELIVERY_LAB ([a-z0-9-]{1,48})", result.read_bytes() or boot)
+            if not steps:
+                steps = re.findall(rb"DELIVERY_LAB ([a-z0-9-]{1,48})", boot)
             print("Guest checkpoints", [v.decode() for v in steps], flush=True)
         require(steps and steps[-1].decode() == expected, "delivery VM did not confirm " + expected)
     print("Verified HTTPS, browser assets and client profiles after a full cold boot", flush=True)

@@ -14,9 +14,14 @@ UNIT = "axottle-subscription-bootstrap.service"
 CONTAINER = "remnawave-subscription-page"
 BOOT = FIXTURE / "first-boot"
 DOMAIN = "delivery.test"
+STEPS = []
 
 
 def mark(step):
+    STEPS.append("DELIVERY_LAB " + step)
+    with open("/dev/vdc", "r+b", buffering=0) as disk:
+        disk.write("\n".join(STEPS).encode().ljust(65536, bytes(1)))
+        os.fsync(disk.fileno())
     print("DELIVERY_LAB " + step, flush=True)
 
 
@@ -80,7 +85,15 @@ def prepare(data):
     mark("staged")
     require(role("install")["Installation"] == "running")
     mark("installing")
-    run("systemctl", "start", UNIT, timeout=290)
+    try:
+        run("systemctl", "start", UNIT, timeout=290)
+    except subprocess.SubprocessError:
+        journal = run("journalctl", "--no-pager", "-u", UNIT, "-u", "axottle-page-refresh.service")
+        for key in ("docker", "config", "up -d", "pull", "refresh", "systemctl", "Docker command",
+                    "snapshot", "failed", "timeout", "pm2"):
+            if key.encode() in journal:
+                mark("unit-" + key.lower().replace(" ", "-"))
+        raise
     mark("bootstrap-complete")
     run("docker", "cp", "axottle-subscription-caddy-1:/data/caddy/pki/authorities/local/root.crt",
         "/usr/local/share/ca-certificates/guest-caddy.crt")
@@ -118,8 +131,8 @@ def check(short):
 
 def main():
     os.umask(0o077)
-    mark("boot")
     require(Path("/sys/class/dmi/id/product_name").read_text().strip().startswith("Standard PC"))
+    mark("boot")
     run("ip", "link", "set", "eth0", "up")
     run("ip", "address", "replace", "10.0.2.15/24", "dev", "eth0")
     run("systemctl", "is-active", "--quiet", "docker.service")
