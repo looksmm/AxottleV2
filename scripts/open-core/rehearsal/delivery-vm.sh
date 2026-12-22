@@ -4,6 +4,7 @@
 # goes to the loopback proxy of the disposable Remnawave instance.
 set -euo pipefail
 umask 077
+trap 'echo "Guest preparation stopped at line $LINENO" >&2' ERR
 [[ ${GITHUB_ACTIONS:-} = true && ${RUNNER_ENVIRONMENT:-} = github-hosted ]]
 [[ ${GITHUB_REPOSITORY:-} = looksmm/AxottleV2 && ${RUNNER_ARCH:-} = X64 && $EUID -ne 0 ]]
 [[ $PWD = "$GITHUB_WORKSPACE" && $(git rev-parse HEAD) = "$GITHUB_SHA" ]]
@@ -17,10 +18,10 @@ sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::
 sudo apt-get "${sources[@]}" -y -qq --no-install-recommends install mmdebstrap qemu-system-x86 seabios socat
 # Use a private, sparse root disk. No loop devices or host mounts are required.
 packages=ca-certificates,systemd-sysv,udev,iproute2,iptables,python3,linux-image-virtual,initramfs-tools,kmod,docker.io,docker-compose-v2
-mirror=$(awk '/^URIs: /{print $2; exit}' /etc/apt/sources.list.d/ubuntu.sources)
-[[ $mirror = *ubuntu.com/ubuntu* ]]
-sudo mmdebstrap --quiet --variant=minbase --include="$packages" --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
-  --aptopt='Acquire::Retries "3"' noble "$root" \
+mirror=http://azure.archive.ubuntu.com/ubuntu
+echo 'Installing Ubuntu guest packages from the signed Noble archive'
+sudo mmdebstrap --variant=minbase --include="$packages" --keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg \
+  --aptopt='Acquire::Retries "3";' noble "$root" \
   "deb $mirror noble main universe" "deb $mirror noble-updates main universe" \
   "deb $mirror noble-security main universe"
 echo 'Ubuntu 24.04 with Docker Engine, Compose and systemd prepared'
