@@ -188,6 +188,13 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		fail(503, err.Error())
 		return
 	}
+	if cfg != nil && cfg.TargetNodeID != "" && !op.IsBootstrapSuperuser {
+		manage = false
+		if r.Method == "POST" {
+			fail(403, "Управлять ролью сервера выдачи может владелец панели.")
+			return
+		}
+	}
 	canInspect := op.Can("remnawave.manage")
 	canPartners := canInspect && op.Can("subscribers.manage") && op.Can("nodes.operate") && op.Can("settings.manage")
 	if r.URL.Query().Get("view") == "agent" {
@@ -320,7 +327,26 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 130*time.Second)
 	defer cancel()
-	report, err := cfg.Run(ctx, in.Action, in.Revision, in.Domain)
+	var report subpage.Report
+	if cfg.TargetNodeID != "" {
+		if in.Action == "update" {
+			fail(409, "Обновление установленного комплекта через агента пока недоступно.")
+			return
+		}
+		// Enrolling a replacement host reuses the agent ID. A confirmation
+		// obtained before that change must not authorize the new registration.
+		if err := a.db.QueryRowContext(ctx, `SELECT coalesce((SELECT extract(epoch from a.enrolled_at)::text FROM agents a
+   JOIN nodes n ON n.id=a.node_id WHERE n.project_id=$1 AND n.id=$2 AND a.id=$3),'missing')`,
+			pid, cfg.TargetNodeID, cfg.TargetAgentID).Scan(&cfg.TargetEnrollment); err != nil {
+			storageFailure(w)
+			return
+		}
+		report, err = cfg.RunWithAgent(ctx, in.Action, in.Revision, in.Domain, func(ctx context.Context, action string) (subpage.AgentStatus, subpage.TargetState, error) {
+			return a.runRoleTask(ctx, r, op.ID, cfg, action)
+		})
+	} else {
+		report, err = cfg.Run(ctx, in.Action, in.Revision, in.Domain)
+	}
 	if r.Method == "POST" {
 		audit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer done()
@@ -333,7 +359,9 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		status := 502
-		if errors.Is(err, subpage.ErrChanged) || errors.Is(err, subpage.ErrNotReady) {
+		if errors.Is(err, subpage.ErrInventory) {
+			status = http.StatusUnprocessableEntity
+		} else if errors.Is(err, subpage.ErrChanged) || errors.Is(err, subpage.ErrNotReady) {
 			status = 409
 		}
 		fail(status, err.Error())

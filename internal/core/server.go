@@ -585,7 +585,7 @@ func (s *Server) serveRequest(w http.ResponseWriter, r, request *http.Request) {
 		return
 	}
 	if s.apiPlane != nil && strings.HasPrefix(r.URL.Path, "/api/v1/") {
-		if strings.HasSuffix(r.URL.Path, "/tasks/sync") {
+		if strings.HasSuffix(r.URL.Path, "/tasks/sync") || r.URL.Path == "/api/v1/subscription-page/server" {
 			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(3 * time.Minute))
 		}
 		if s.apiPlane.Handle(w, request) {

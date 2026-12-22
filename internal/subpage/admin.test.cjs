@@ -283,7 +283,8 @@ test('read-only pages forbid saving and access loss during conflict verification
 
 test('DNS action binds the exact domain and revision to the confirmed workspace, no automatic POST retries', async () => {
   const { editor, calls, state, confirm } = fixture();
-  const server = { domain: 'example.test', revision: 'server-1', origin: 'origin', target: 'target' };
+  const server = { domain: 'example.test', revision: 'server-1', origin: 'origin', target: 'target',
+    current: 'origin', installed: true, ready: true, origin_ready: true };
   editor.server = { server, manage: true };
   state.next = () => reply({}, 502);
   await editor.serverStatus('move');
@@ -469,6 +470,138 @@ function deliveryView(editor) {
   editor.delivery();
   return slot;
 }
+
+function roleReport(state = 'ready', fields = {}) {
+  return {
+    project_id: 'p', connection_id: 'c', manage: true,
+    server: {
+      domain: 'sub.example.org', revision: 'v1', origin: 'origin', target: 'target', current: 'origin',
+      installed: false, ready: false, https: false, synced: false, healthy: false, origin_ready: true,
+      agent: { name: 'EU-1 <test> & "name"', state }, ...fields,
+    },
+  };
+}
+const installedRole = { installed: true, ready: true, healthy: true, https: true, synced: true, days: 12, pages: 4 };
+
+test('agent installation names the selected node, preserves edits and requires a separate DNS confirmation', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { editor, state, change, calls, confirm } = fixture();
+  change();
+  state.next = () => reply(roleReport('ready', { installation: 'staged' }));
+  await editor.serverStatus();
+  const slot = deliveryView(editor);
+  assert.match(slot.innerHTML, /Node agent · <bdi>EU-1 &lt;test&gt; &amp; &quot;name&quot;<\/bdi>/);
+  assert.match(slot.innerHTML, /subscription-page.md#установка-через-агента/);
+  assert.match(slot.innerHTML, /Ready to install/);
+  assert.doesNotMatch(slot.innerHTML, /<test>|Package staged|data-server-action="(update|move)"/);
+  editor.lang = 'ru';
+  editor.delivery();
+  assert.match(slot.innerHTML, /Агент ноды/);
+  assert.match(slot.innerHTML, /Агент сам подготовит файлы/);
+  state.next = () => reply(roleReport('busy', { installation: 'running' }));
+  await Promise.all([editor.serverStatus('install'), editor.serverStatus('install')]);
+  assert.equal(confirm.length, 1);
+  assert.match(confirm[0][0], /«EU-1 <test> & "name"» \(target\).*DNS не изменится/);
+  assert.deepEqual(calls[1].body, {action:'install', domain:'sub.example.org', revision:'v1'});
+  assert.match(slot.innerHTML, /Идёт установка/);
+  assert.doesNotMatch(slot.innerHTML, /data-server-action="(update|move|install)"/);
+  state.next = () => reply(roleReport('ready', { ...installedRole, revision:'v2' }));
+  t.mock.timers.tick(10001);
+  await tick();
+  assert.match(slot.innerHTML, /Готов к переносу/);
+  assert.doesNotMatch(slot.innerHTML, /data-server-action="(update|install)"/);
+  await editor.serverStatus('update');
+  await editor.serverStatus('install');
+  assert.deepEqual(calls.map(c => c.method), ['GET','POST','GET']);
+  state.next = () => reply(roleReport('ready', { ...installedRole, current:'target' }));
+  await editor.serverStatus('move');
+  assert.deepEqual(confirm[1].slice(2), ['sub.example.org', true]);
+  assert.deepEqual(calls[3].body, {action:'move',domain:'sub.example.org',revision:'v2'});
+  assert.equal(editor.settings.brand, 'Draft');
+  assert.equal(editor.dirty, true);
+});
+
+test('agent problems explain the next step and disable installation and DNS without blocking rollback', async () => {
+  for (const [status, hint] of Object.entries({
+    offline: /axottle-agent/, unsupported: /flow-233/, busy: /текущего задания/,
+    mismatch: /Сверьте ноду/, unavailable: /Core не получил/, prerequisite: /Docker Compose 2\.17\+ и Python 3\.11\+.*80 и 443/,
+  })) {
+    const { editor, state, calls, confirm } = fixture();
+    editor.lang = 'ru';
+    const read = async (fields) => {
+      state.next = () => reply(roleReport(status, fields));
+      await editor.serverStatus();
+    };
+    await read({installation:'staged'});
+    const slot = deliveryView(editor);
+    assert.match(slot.innerHTML, hint);
+    assert.match(slot.innerHTML, /data-server-action="install" disabled/);
+    await editor.serverStatus('install');
+    await read(installedRole);
+    assert.doesNotMatch(slot.innerHTML, /Готов к переносу|data-server-action="update"/);
+    assert.match(slot.innerHTML, /data-server-action="move" disabled/);
+    await editor.serverStatus('move');
+    await read({ current: 'target', origin_ready: false });
+    await editor.serverStatus('rollback');
+    assert.match(slot.innerHTML, /data-server-action="rollback" disabled/);
+    assert.equal(confirm.length, 0);
+    await read({ current:'target', agent:{name:'', state:status} });
+    assert.match(slot.innerHTML, /Имя недоступно/);
+    state.next = () => reply(roleReport('unavailable', {agent:{name:'',state:'unavailable'}}));
+    await editor.serverStatus('rollback');
+    await tick();
+    assert.deepEqual(confirm[0].slice(2), ['sub.example.org', true]);
+    assert.deepEqual(calls.filter(c => c.method === 'POST').map(c => c.body.action), ['rollback']);
+    assert.equal(calls.at(-1).method, 'GET');
+  }
+});
+
+test('agent mode requires a valid binding, deploy permission and fresh confirmation', async () => {
+  const { editor, state, calls, confirm } = fixture();
+  for (const agent of [null, {}, { name:'a', state:'constructor' }, { name:' ', state:'ready' }, { name:1, state:'offline' }]) {
+    state.next = () => reply(roleReport('ready', { agent, installation:'staged' }));
+    await editor.serverStatus();
+    assert.equal(editor.server, null);
+    await editor.serverStatus('install');
+  }
+  const report = roleReport('ready', {installation:'failed'});
+  state.next = () => reply({ ...report, manage:false });
+  await editor.serverStatus();
+  const slot = deliveryView(editor);
+  assert.doesNotMatch(slot.innerHTML, /data-server-action="install"/);
+  assert.match(slot.innerHTML, /require owner access/);
+  await editor.serverStatus('install');
+  assert.equal(confirm.length, 0);
+  state.next = () => reply(report);
+  await editor.serverStatus();
+  assert.match(slot.innerHTML, /Check the agent log/);
+  state.answer = () => { editor.accept({ ...page(), deploy:false }); return true; };
+  await editor.serverStatus('install');
+  assert.equal(confirm.length, 1);
+  assert.ok(calls.every(c => c.method === 'GET'));
+});
+
+test('agent role resumes after a lost response and temporary offline status using only reads', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const { editor, state, calls } = fixture();
+  state.next = () => reply(roleReport('ready', {installation:'staged'}));
+  await editor.serverStatus();
+  const slot = deliveryView(editor);
+  state.next = () => reply({}, 503);
+  await editor.serverStatus('install');
+  assert.match(slot.innerHTML, /Installation status unavailable/);
+  state.next = () => reply(roleReport('offline', {problem:'offline'}));
+  t.mock.timers.tick(20001);
+  await tick();
+  assert.match(slot.innerHTML, /Offline/);
+  await editor.serverStatus('install');
+  state.next = () => reply(roleReport('ready', installedRole));
+  t.mock.timers.tick(10001);
+  await tick();
+  assert.match(slot.innerHTML, /Ready to switch/);
+  assert.equal(editor.waitForInstall, false);
+  assert.deepEqual(calls.map(c => c.method), ['GET','POST','GET','GET']);
+});
 
 for (const outage of ['HTTP 503', 'unconfirmed target', 'lost install response']) {
   test('subscription role resumes read-only polling after ' + outage, async (t) => {
@@ -846,4 +979,19 @@ test('agent ignores a late response from a closed connection and never applies a
   await first;
   assert.equal(editor.agent,null);
   assert.equal(calls.length,1);
+});
+
+test('invalid private settings stop installation without polling a nonexistent job', async (t) => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const { editor, state, calls } = fixture();
+  state.next = () => reply(roleReport('ready', {installation:'staged'}));
+  await editor.serverStatus();
+  const slot = deliveryView(editor);
+  state.next = () => reply({}, 422);
+  await editor.serverStatus('install');
+  assert.match(slot.innerHTML, /Installation did not start.*private Subscription Page file/);
+  assert.equal(editor.waitForInstall, false);
+  t.mock.timers.tick(25000);
+  await tick();
+  assert.deepEqual(calls.map(c => c.method), ['GET','POST']);
 });

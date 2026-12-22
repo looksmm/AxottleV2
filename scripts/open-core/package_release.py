@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location('package_dev', Path(__file__).with
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 ROOT = bundle.ROOT
-SEQUENCE = 11
+SEQUENCE = 12
 
 
 def main():
@@ -31,6 +31,10 @@ def main():
         with (stage / 'horizon.tar.gz').open('xb') as horizon:
             subprocess.run(['go', 'run', '-mod=readonly', './cmd/axottle-subscription-page'],
                            cwd=ROOT, stdout=horizon, check=True)
+        agent = importlib.util.spec_from_file_location('package_agent', Path(__file__).with_name('package_agent.py'))
+        pairing = importlib.util.module_from_spec(agent)
+        agent.loader.exec_module(pairing)
+        pairing.verify_delivery_kit((stage / 'horizon.tar.gz').read_bytes())
         for arch in bundle.MACHINES:
             target = stage / ('linux-' + arch)
             target.mkdir()

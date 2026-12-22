@@ -21,6 +21,11 @@ import (
 // The inventory and restricted SSH key are provisioned by the host administrator.
 // No HTTP parameter can supply an address, credential, shell command or image.
 type Server struct {
+	// TargetEnrollment is loaded by Core, never from the inventory or HTTP.
+	TargetEnrollment                                                                    string `json:"-"`
+	TargetNodeID                                                                        string `json:",omitempty"`
+	TargetAgentID                                                                       string `json:",omitempty"`
+	PageTokenFile                                                                       string `json:",omitempty"`
 	Project, Connection, Domain, Prefix, Target, Origin, TargetKey, OriginKey, Identity string
 	CheckOnly                                                                           bool   `json:",omitempty"`
 	ProbeUser                                                                           string `json:",omitempty"`
@@ -28,27 +33,35 @@ type Server struct {
 	PartnerProbes *map[string]string `json:",omitempty"`
 }
 
-type Report struct {
-	Healthy      bool   `json:"healthy"`
-	Checked      int64  `json:"checked"`
-	Domain       string `json:"domain"`
-	Prefix       string `json:"prefix"`
-	Target       string `json:"target"`
-	Origin       string `json:"origin"`
-	Current      string `json:"current"`
-	Revision     string `json:"revision"`
-	Installed    bool   `json:"installed"`
-	Ready        bool   `json:"ready"`
-	HTTPS        bool   `json:"https"`
-	OriginReady  bool   `json:"origin_ready"`
-	Synced       bool   `json:"synced"`
-	Pages        int    `json:"pages"`
-	Days         int    `json:"days"`
-	Installation string `json:"installation,omitempty"`
-	Problem      string `json:"problem,omitempty"`
+type AgentStatus struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
 }
 
-type remoteState struct {
+type Report struct {
+	Agent        *AgentStatus `json:"agent,omitempty"`
+	Healthy      bool         `json:"healthy"`
+	Checked      int64        `json:"checked"`
+	Domain       string       `json:"domain"`
+	Prefix       string       `json:"prefix"`
+	Target       string       `json:"target"`
+	Origin       string       `json:"origin"`
+	Current      string       `json:"current"`
+	Revision     string       `json:"revision"`
+	Installed    bool         `json:"installed"`
+	Ready        bool         `json:"ready"`
+	HTTPS        bool         `json:"https"`
+	OriginReady  bool         `json:"origin_ready"`
+	Synced       bool         `json:"synced"`
+	Pages        int          `json:"pages"`
+	Days         int          `json:"days"`
+	Installation string       `json:"installation,omitempty"`
+	Problem      string       `json:"problem,omitempty"`
+}
+
+type remoteState = TargetState
+
+type TargetState struct {
 	Healthy                                          bool
 	Checked                                          int64
 	Domain, Target, Origin, Prefix, Current, Problem string
@@ -125,15 +138,21 @@ func (s Server) valid() bool {
 			}
 		}
 	}
+	if s.TargetNodeID != "" || s.TargetAgentID != "" || s.PageTokenFile != "" {
+		if s.CheckOnly || s.TargetKey != "" || s.Prefix == "_axottle_probe_204" || numericTLD.MatchString(s.Domain) ||
+			!inventoryID.MatchString(s.TargetNodeID) || !inventoryID.MatchString(s.TargetAgentID) || !filepath.IsAbs(s.PageTokenFile) || s.PageTokenFile == s.Identity {
+			return false
+		}
+	}
 	if s.CheckOnly {
 		return true
 	}
-	if s.Target == s.Origin || !filepath.IsAbs(s.Identity) || !fingerprint.MatchString(s.TargetKey) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
+	if s.Target == s.Origin || !filepath.IsAbs(s.Identity) || (s.TargetNodeID == "" && !fingerprint.MatchString(s.TargetKey)) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
 		return false
 	}
 	for _, ip := range []string{s.Target, s.Origin} {
 		a, err := netip.ParseAddr(ip)
-		if err != nil || !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() {
+		if err != nil || !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() || s.TargetNodeID != "" && !roleAddress(a) {
 			return false
 		}
 	}
@@ -206,16 +225,22 @@ func (s Server) call(ctx context.Context, origin bool, op string) (remoteState, 
 
 func (s Server) revision(current string) string {
 	raw, _ := json.Marshal(s)
+	if s.TargetNodeID != "" {
+		current += "|" + s.TargetEnrollment
+	}
 	sum := sha256.Sum256(append(raw, current...))
 	return hex.EncodeToString(sum[:])
 }
 
 func (s Server) Run(ctx context.Context, action, rev, domain string) (Report, error) {
+	if s.TargetNodeID != "" {
+		return Report{}, ErrInventory
+	}
 	return s.run(ctx, action, rev, domain, s.call)
 }
 
 func (s Server) run(ctx context.Context, action, rev, domain string, call remoteCall) (Report, error) {
-	if s.CheckOnly {
+	if s.CheckOnly || (s.TargetNodeID != "" && action == "update") {
 		return Report{}, ErrInventory
 	}
 	r := Report{Domain: s.Domain, Target: s.Target, Origin: s.Origin, Prefix: s.Prefix}

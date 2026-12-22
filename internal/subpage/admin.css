@@ -67,6 +67,12 @@ axottle-subpage [data-delivery] .delivery-info small { color:var(--axo-text-mute
 axottle-subpage [data-delivery] .delivery-info strong { line-height:1.45; font-weight:550; font-variant-numeric:tabular-nums }
 axottle-subpage [data-delivery] .delivery-info .warn { border-color:color-mix(in srgb,var(--axo-status-warn) 34%,var(--axo-border)) }
 axottle-subpage [data-delivery] .delivery-action { justify-content:flex-start; gap:12px }
+axottle-subpage .role-agent {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center;
+  padding:14px; border:1px solid var(--axo-border); border-radius:var(--axo-radius-sm,12px); background:var(--axo-surface-2)
+}
+axottle-subpage .role-agent .pill { white-space:normal; overflow-wrap:anywhere }
+axottle-subpage .role-agent p { grid-column:1 / -1; margin:0; line-height:1.5 }
 axottle-subpage [data-delivery] .server-facts { grid-template-columns:repeat(4,minmax(0,1fr)) }
 @container delivery (max-width:760px) {
   axottle-subpage [data-delivery] .server-facts { grid-template-columns:repeat(2,minmax(0,1fr)) }
@@ -96,6 +102,8 @@ axottle-subpage .delivery-partner { display:grid; grid-template-columns:minmax(0
 axottle-subpage .delivery-partner label { display:grid; gap:8px }
 axottle-subpage [data-block=delivery-guide] ol { list-style:decimal; margin:12px 0 0; padding-inline-start:22px; color:var(--axo-text-muted); line-height:1.55 }
 @container delivery (max-width:510px) {
+  axottle-subpage .role-agent { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage .role-agent a { grid-row:3 }
   axottle-subpage .delivery-partner { grid-template-columns:minmax(0,1fr) }
   axottle-subpage [data-delivery] :is(button,a.button) { flex:1 1 100%; padding-inline:10px }
   axottle-subpage [data-delivery] .delivery-info { gap:10px }

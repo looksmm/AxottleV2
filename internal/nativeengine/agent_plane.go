@@ -102,6 +102,9 @@ func (p *AgentPlane) StartMaintenance(ctx context.Context) {
 					SET agent_status = 'offline', updated_at = now()
 					FROM agents a
 					WHERE a.node_id = ncs.node_id AND a.status = 'offline' AND ncs.agent_status = 'online'`)
+				if _, err := p.db.ExecContext(mCtx, cancelExpiredRoles); err != nil && mCtx.Err() == nil {
+					log.Print("native-agent: delivery task cleanup deferred")
+				}
 				if err := settleHealthTasks(mCtx, p.db, ""); err != nil && mCtx.Err() == nil {
 					log.Printf("native-agent: reconcile health actions: %v", err)
 				}
@@ -702,7 +705,7 @@ func (p *AgentPlane) pollReady(ctx context.Context, ident AgentIdentity, first b
 	// No payload or task ID is read on this path.
 	const work = `SELECT EXISTS (SELECT FROM agent_tasks
 		WHERE node_id=$1 AND status IN ('pending','leased')
-		AND (status='pending' OR (lease_expires_at<now() AND kind<>'remnanode.install')
+		AND (status='pending' OR (lease_expires_at<now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install'))
 			OR (kind='remnanode.install' AND agent_id=$2 AND created_by='axottle-install'
 				AND lease_expires_at>now()+interval '45 minutes' AND created_at>now()-interval '1 minute')))`
 	var ready bool
@@ -770,6 +773,9 @@ func (p *AgentPlane) handleTaskPoll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if task != nil {
+			if subscriptionTask(task.Kind) {
+				w.Header().Set("Cache-Control", "private, no-store")
+			}
 			w.Header().Set("X-Axottle-Engine", "native-go")
 			writeJSON(w, http.StatusOK, task)
 			return
@@ -851,7 +857,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			WHERE remnawave_connection_id = $1
 			  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agent_tasks.node_id
 			                       AND (n.status='removed' OR n.management_mode='agentless'))
-			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install'))
+			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install')))
 			ORDER BY created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED`
@@ -861,7 +867,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			SELECT id, kind, payload_json::text, coalesce(node_id,'')
 			FROM agent_tasks
 			WHERE node_id = $1
-			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind <> 'remnanode.install')
+			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install'))
 			       OR (id=$2 AND kind='remnanode.install' AND created_by='axottle-install' AND agent_id=$3
 			           AND status='leased' AND lease_expires_at > now() + interval '45 minutes' AND created_at > now() - interval '1 minute'))
 			ORDER BY (id=$2) DESC, created_at ASC
@@ -930,6 +936,24 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			return nil, tx.Commit()
 		}
 	}
+	if subscriptionTask(kind) {
+		wire, err := rolePayload(ctx, tx, ident, id, kind)
+		if err != nil {
+			return nil, err
+		}
+		if wire == nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status='canceled',lease_expires_at=NULL,
+    finished_at=clock_timestamp(),updated_at=clock_timestamp(),error_message='Назначение сервера выдачи изменилось или истёк срок задания.' WHERE id=$1`, id); err != nil {
+				return nil, err
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, err
+			}
+			p.notifyTaskDone(id)
+			return nil, nil
+		}
+		payloadRaw = string(wire)
+	}
 	var resume bool
 	if kind == "remnanode.install" {
 		if key, ok := p.installKeys.Load(id); ok {
@@ -978,6 +1002,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		    agent_id = $2,
 		    leased_at = now(),
 		    lease_expires_at = now() + CASE
+		        WHEN created_by='axottle-delivery' AND kind IN ('subscription.check','subscription.install') THEN interval '60 seconds'
 		        WHEN created_by='axottle-install' AND kind='remnanode.install' THEN interval '46 minutes'
 		        WHEN created_by='axottle-install' AND kind='ufw.bootstrap' THEN interval '10 minutes'
 		        WHEN created_by='axottle-availability' AND kind='availability.check' THEN interval '35 seconds'
@@ -1091,9 +1116,26 @@ func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, ta
 	if !lockAgentReport(w, ctx, tx, taskNodeID.String, taskNodeID.String == ident.NodeID) {
 		return
 	}
+	if subscriptionTask(kind) {
+		var valid bool
+		status, resJSON, valid, err = roleResult(ctx, tx, ident, taskID, status, body.Result)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		if !valid {
+			writeJSON(w, http.StatusGone, map[string]string{"error": "delivery task is no longer active"})
+			return
+		}
+		finishedAt = time.Now().UTC()
+		errMsg = ""
+		if status == "failed" {
+			errMsg = "Агент не подтвердил состояние сервера выдачи."
+		}
+	}
 	updated, err := tx.ExecContext(ctx, `
-		UPDATE agent_tasks
-		SET status = $2,
+  UPDATE agent_tasks
+  SET status = $2,
 		    agent_id = $3,
 		    result_json = $4::jsonb,
 		    error_message = $5,

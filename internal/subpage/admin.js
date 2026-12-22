@@ -44,6 +44,36 @@ const check = (name, label, on) =>
   `<label class="check"><input name="${name}" type="checkbox" ${on ? 'checked' : ''}>${label}</label>`;
 const object = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const string = (v) => typeof v === 'string';
+const roleAgentStates = {
+  ready: (t) => [t('Готов', 'Ready'), ''],
+  offline: (t) => [
+    t('Нет связи', 'Offline'),
+    t('Проверьте службу axottle-agent на ноде и повторите проверку.', 'Check the axottle-agent service on the node and try again.'),
+  ],
+  unsupported: (t) => [
+    t('Нужно обновление', 'Update required'),
+    t('Обновите агент ноды до flow-233 или новее.', 'Update the node agent to flow-233 or later.'),
+  ],
+  mismatch: (t) => [
+    t('Проверьте привязку', 'Check binding'),
+    t('Сверьте ноду и адрес в настройках Core. Проверьте, нет ли на сервере другого комплекта выдачи.', 'Check the node and address configured on Core. Check for an existing delivery installation.'),
+  ],
+  busy: (t) => [
+    t('Агент занят', 'Agent busy'),
+    t('Дождитесь завершения текущего задания и повторите проверку.', 'Wait for the current task to finish and check again.'),
+  ],
+  unavailable: (t) => [
+    t('Нет данных', 'Unavailable'),
+    t('Core не получил состояние агента. Проверьте привязку ноды и повторите проверку.', 'Core could not read agent status. Check the node binding and try again.'),
+  ],
+  prerequisite: (t) => [
+    t('Нужны зависимости', 'Missing dependencies'),
+    t('Проверьте Docker Engine, Docker Compose 2.17+ и Python 3.11+. Перед первой установкой освободите порты 80 и 443.',
+      'Check Docker Engine, Docker Compose 2.17+ and Python 3.11+. Free ports 80 and 443 before the first installation.'),
+  ],
+};
+const agentSetupGuide = (t) => `<a class="button" data-icon="open" target="_blank" rel="noopener noreferrer"
+  href="https://github.com/looksmm/AxottleV2/blob/main/docs/subscription-page.md#установка-через-агента">${t('Как привязать ноду', 'How to bind a node')}</a>`;
 const textMap = (v) => object(v) && Object.values(v).every(string);
 const rows = (items, key) =>
   Array.isArray(items) &&
@@ -1103,6 +1133,39 @@ class Editor extends HTMLElement {
       (!this.data || this.data.deploy === true)
     );
   }
+  serverActions() {
+    const s = this.server?.server;
+    if (!s || !this.canManageServer()) return {};
+    const actions = {};
+    const active = s.current === s.target;
+    const agentReady = !s.agent || s.agent.state === 'ready';
+    // Rollback runs on the origin even if the target agent is unreachable.
+    if (active && (s.agent || s.installation !== 'running')) actions.rollback = s.origin_ready;
+    if (s.installation === 'running') return actions;
+    if (s.agent) {
+      if (!active && (!s.installed || s.installation))
+        actions.install = agentReady && ['staged', 'failed'].includes(s.installation);
+    } else if (s.installed) actions.update = true;
+    else if (!active) actions.install = true;
+    if (!active && !s.installation && (!s.agent || s.installed))
+      actions.move = agentReady && s.ready && s.origin_ready;
+    return actions;
+  }
+  roleAgent({ name, state }) {
+    const t = this.t;
+    const [label, problem] = roleAgentStates[state](t);
+    const ready = state === 'ready';
+    const hint = problem || (!this.canManageServer()
+      ? t('Только просмотр. Для установки роли и переноса DNS нужны права владельца.',
+          'Read only. Installing the role and switching DNS require owner access.')
+      : '');
+    return `<div class="role-agent" data-role-agent="${state}">
+      <div class="sub-heading"><strong>${t('Агент ноды', 'Node agent')} · <bdi>${esc(name || t('Имя недоступно', 'Name unavailable'))}</bdi></strong>
+        <span class="pill ${ready ? 'ok' : 'warn'}" role="status">${label}</span></div>
+      ${agentSetupGuide(t)}
+      ${hint ? `<p>${hint}</p>` : ''}
+    </div>`;
+  }
   metric(label, value, tone = '') {
     return `<div class="${tone}"><small>${esc(label)}</small><strong>${esc(value)}</strong></div>`;
   }
@@ -1408,6 +1471,7 @@ class Editor extends HTMLElement {
     slot.insertAdjacentHTML(
       'beforeend',
       `
+      ${s.server?.agent ? '' : `<div class="row delivery-action">${agentSetupGuide(t)}</div>`}
       ${s.can_inspect === true ? `<div class="row delivery-action">${button('main')}<p>${t('Только чтение. Ссылки и DNS останутся прежними.', 'Read only. Links and DNS stay unchanged.')}</p></div>${this.report('main')}${guide}` : s.can_inspect === false ? `<p>${t('Для проверки выдачи нужны права управления Remnawave.', 'Checking delivery requires permission to manage Remnawave.')}</p>` : ''}
       ${
         s.can_inspect === true && (Array.isArray(s.partners) || s.partners_unavailable)
@@ -1509,6 +1573,9 @@ class Editor extends HTMLElement {
         this.waitForInstall
           ? t('Статус установки временно недоступен. Повторим проверку без повторного запуска.',
               'Installation status unavailable. We will check again without restarting the task.')
+          : this.serverError === 'inventory'
+          ? t('Установка не запущена. Проверьте закрытый файл Subscription Page и адрес Remnawave на Core.',
+              'Installation did not start. Check the private Subscription Page file and Remnawave URL on Core.')
           : this.serverError === 'changed'
           ? t('Состояние изменилось или сервер не готов.', 'The state changed or the server is not ready.')
           : this.serverError === 'pending'
@@ -1533,23 +1600,35 @@ class Editor extends HTMLElement {
     } else {
       const s = server;
       const active = s.current === s.target;
-      const installing = s.installation === 'running';
+      const agentBlocked = s.agent && s.agent.state !== 'ready';
       const stage = {
-        staged: t('Комплект подготовлен', 'Package staged'),
+        staged: !s.agent
+          ? t('Комплект подготовлен', 'Package staged')
+          : agentBlocked
+            ? t('Установка приостановлена', 'Installation paused')
+            : t('Можно установить роль', 'Ready to install'),
         running: t('Идёт установка', 'Installing'),
         failed: t('Ошибка установки', 'Installation failed'),
       }[s.installation];
       const note = {
-        staged: t('На сервере подготовлены файлы и настройки. Установка запустит Subscription Page, Caddy и обновление страниц. DNS останется прежним.',
-          'Files and settings are staged. Installation starts Subscription Page, Caddy and page sync. DNS will stay unchanged.'),
+        staged: s.agent
+          ? t('Агент сам подготовит файлы и запустит Subscription Page, Caddy и синхронизацию страниц на выбранной ноде. Перенос DNS подтверждается отдельно.',
+              'The agent will prepare the files and start Subscription Page, Caddy and page sync on the selected node. Switching DNS requires a separate confirmation.')
+          : t('На сервере подготовлены файлы и настройки. Установка запустит Subscription Page, Caddy и обновление страниц. DNS останется прежним.',
+              'Files and settings are staged. Installation starts Subscription Page, Caddy and page sync. DNS will stay unchanged.'),
         running: t('Можно закрыть вкладку. Установка продолжится на сервере. После неё проверьте HTTPS и синхронизацию страниц.',
           'You can close this tab. The server will continue installation. Check HTTPS and page sync when it finishes.'),
-        failed: t('Проверьте журнал axottle-subscription-bootstrap.service на сервере выдачи перед повтором.',
-          'Check the axottle-subscription-bootstrap.service log on the delivery server before retrying.'),
+        failed: s.agent
+          ? t('Проверьте журнал агента на ноде и устраните причину ошибки перед повтором.',
+              'Check the agent log on the node and fix the error before retrying.')
+          : t('Проверьте журнал axottle-subscription-bootstrap.service на сервере выдачи перед повтором.',
+              'Check the axottle-subscription-bootstrap.service log on the delivery server before retrying.'),
       }[s.installation];
-      const button = (action, label, disabled = false) =>
-        `<button type="button" data-server-action="${action}" ${disabled ? 'disabled' : ''}>${label}</button>`;
-      const status = stage || (!s.ready
+      const actions = this.serverActions();
+      const button = (action, label) => Object.hasOwn(actions, action)
+        ? `<button type="button" data-server-action="${action}" ${actions[action] ? '' : 'disabled'}>${label}</button>`
+        : '';
+      const status = stage || (!s.ready || agentBlocked
         ? t('Требуется проверка', 'Check required')
         : active
           ? t('Выдача активна', 'Delivery active')
@@ -1558,20 +1637,15 @@ class Editor extends HTMLElement {
             : t('Перенос приостановлен', 'Switch paused'));
       const metric = this.metric;
       const checked = Number.isFinite(s.checked) && s.checked > 0 ? new Date(s.checked * 1000) : null;
-      const problem = !stage && s.problem ? t(s.problem, 'Check the delivery service, certificate and sync.') : '';
-      slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span class="pill ${s.ready && (active || s.origin_ready) ? 'ok' : 'warn'}">${status}</span></div>
-        <div class="actions">${check}${
-          this.canManageServer() && !installing
-            ? (s.installed
-                ? button('update', t('Обновить службу', 'Update service'))
-                : !active
-                  ? button('install', stage ? t('Установить роль', 'Install role') : t('Установить', 'Install'))
-                  : '') +
-              (active
-                ? button('rollback', t('Вернуть выдачу', 'Restore delivery'), !s.origin_ready)
-                : stage ? '' : button('move', t('Перенести', 'Switch server'), !s.ready || !s.origin_ready))
-            : ''
-        }</div></div>
+      const problem = !stage && !agentBlocked && s.problem ? t(s.problem, 'Check the delivery service, certificate and sync.') : '';
+      slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span class="pill ${!agentBlocked && s.ready && (active || s.origin_ready) ? 'ok' : 'warn'}">${status}</span></div>
+        <div class="actions">${check}
+          ${button('update', t('Обновить службу', 'Update service'))}
+          ${button('install', stage || s.agent ? t('Установить роль', 'Install role') : t('Установить', 'Install'))}
+          ${button('rollback', t('Вернуть выдачу', 'Restore delivery'))}
+          ${button('move', t('Перенести', 'Switch server'))}
+        </div></div>
+        ${s.agent ? this.roleAgent(s.agent) : ''}
         ${note ? `<div class="delivery-verdict" data-installation="${s.installation}" data-delivery-state="${s.installation === 'failed' ? 'mismatch' : 'unchecked'}" role="${s.installation === 'failed' ? 'alert' : 'status'}"><strong>${t('Роль «Сервер подписок»', 'Subscription server role')}</strong><p>${note}</p></div>` : ''}
         <div class="delivery-info server-facts">
           ${metric(t('Домен подписок', 'Subscription domain'), s.domain)}
@@ -1630,11 +1704,14 @@ class Editor extends HTMLElement {
     if (!this.active(signal) || this.checking || this.busy || this.inspecting) return;
     const previous = this.server?.server;
     if (action) {
-      if (!previous || !this.canManageServer() || previous.installation === 'running') return;
+      if (this.serverActions()[action] !== true) return;
       const dns = action === 'move' || action === 'rollback';
       const prompts = {
         install: [
-          previous.installation ? t(
+          previous.agent ? t(
+            'Агент ноды «' + previous.agent.name + '» (' + previous.target + ') подготовит файлы и установит роль «Сервер подписок». DNS не изменится. Продолжить?',
+            'The agent on node “' + previous.agent.name + '” (' + previous.target + ') will prepare the files and install the subscription server role. DNS will stay unchanged. Continue?',
+          ) : previous.installation ? t(
             'Установить роль «Сервер подписок» на ' + previous.target + '? DNS не изменится.',
             'Install the subscription server role on ' + previous.target + '? DNS will stay unchanged.',
           ) : t(
@@ -1671,7 +1748,7 @@ class Editor extends HTMLElement {
         this.busy ||
         this.inspecting ||
         previous !== this.server?.server ||
-        !this.canManageServer()
+        this.serverActions()[action] !== true
       )
         return;
       this.lock('server');
@@ -1692,7 +1769,7 @@ class Editor extends HTMLElement {
           headers: { 'X-Axottle-Project': project, 'Content-Type': 'application/json' },
           body: action ? JSON.stringify({ action, domain: previous.domain, revision: previous.revision }) : undefined,
         },
-        action ? 140000 : 50000,
+        140000,
       );
       if (!this.active(signal)) return;
       const s = response?.server;
@@ -1715,6 +1792,9 @@ class Editor extends HTMLElement {
             !['target', 'origin', 'current', 'domain', 'revision'].every((k) => string(s[k]) && s[k]) ||
             ![s.target, s.origin].includes(s.current) ||
             s.target === s.origin ||
+            (s.agent !== undefined && (!object(s.agent) || !string(s.agent.name) ||
+              !string(s.agent.state) || !Object.hasOwn(roleAgentStates, s.agent.state) ||
+              (s.agent.state === 'ready' && !s.agent.name.trim()))) ||
             (s.installation !== undefined && (!['staged', 'running', 'failed'].includes(s.installation) || s.ready)) ||
             !['installed', 'ready', 'https', 'synced', 'healthy', 'origin_ready'].every(
               (k) => typeof s[k] === 'boolean',
@@ -1726,13 +1806,15 @@ class Editor extends HTMLElement {
             (action === 'rollback' && s.current !== previous.origin)))
       )
         throw Error();
-      if (this.waitForInstall && !action && s && !s.installation && !s.installed && s.problem &&
-          (!previous || (previous.domain === s.domain && previous.target === s.target))) {
+      const awaitingStatus = this.waitForInstall && !action && s && !s.installation && !s.installed &&
+        (!previous || (previous.domain === s.domain && previous.target === s.target));
+      if (awaitingStatus && !s.agent && s.problem) {
         this.server = null;
         this.serverError = 'pending';
         return;
       }
-      this.waitForInstall = s?.installation === 'running';
+      this.waitForInstall = s?.installation === 'running' ||
+        !!(awaitingStatus && s.agent && ['busy', 'offline', 'unavailable'].includes(s.agent.state));
       this.server = response;
       this.moved = action === 'move';
     } catch (e) {
@@ -1740,7 +1822,7 @@ class Editor extends HTMLElement {
       if (rejected(e)) return this.denied();
       if (e.status >= 400 && e.status < 500 && e.status !== 429) this.waitForInstall = false;
       this.server = null;
-      this.serverError = e.status === 409 ? 'changed' : action ? 'pending' : 'unavailable';
+      this.serverError = e.status === 422 && action === 'install' ? 'inventory' : e.status === 409 ? 'changed' : action ? 'pending' : 'unavailable';
     } finally {
       if (this.active(signal)) {
         this.checking = false;

@@ -185,3 +185,55 @@ func TestRoleInstallAndCutover(t *testing.T) {
 		t.Fatal(r, err)
 	}
 }
+
+func TestDeliveryPayloadBinding(t *testing.T) {
+	s := sampleServer()
+	s.Origin = "11.22.33.44"
+	s.Target = "11.22.33.45"
+	s.TargetKey = ""
+	s.TargetNodeID = "n"
+	s.TargetAgentID = "a"
+	s.PageTokenFile = filepath.Join(t.TempDir(), "page")
+	base := "https://panel.example.org/api/"
+	if !s.valid() {
+		t.Fatal("agent config rejected")
+	}
+	if _, err := s.Run(t.Context(), "check", "", ""); !errors.Is(err, ErrInventory) {
+		t.Fatal("SSH fallback")
+	}
+	check, err := s.DeliveryPayload(false, "")
+	if err != nil || strings.Contains(string(check), "Token") || strings.Contains(string(check), "PanelURL") {
+		t.Fatal("checks must not use private settings")
+	}
+	if _, err := s.DeliveryPayload(true, base); !errors.Is(err, ErrInventory) {
+		t.Fatal("missing credential accepted")
+	}
+	if err := os.WriteFile(s.PageTokenFile, []byte(`{"PanelURL":"https://panel.example.org","Token":"fixture-page"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeliveryPayload(true, base); err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{"https://other.example.org", "https://panel.example.org:443", "https://panel.example.org/path", "http://panel.example.org"} {
+		if _, err := s.DeliveryPayload(true, url); !errors.Is(err, ErrInventory) {
+			t.Fatal("accepted changed endpoint")
+		}
+	}
+	before := s.revision(s.Origin)
+	s.TargetEnrollment = "next"
+	if s.revision(s.Origin) == before {
+		t.Fatal("registration changed without invalidating confirmation")
+	}
+	for _, edit := range []func(*Server){
+		func(c *Server) { c.TargetAgentID = "" }, func(c *Server) { c.TargetKey = sampleServer().TargetKey },
+		func(c *Server) { c.PageTokenFile = "relative" }, func(c *Server) { c.CheckOnly = true },
+		func(c *Server) { c.Target = "192.0.2.1" }, func(c *Server) { c.Prefix = "_axottle_probe_204" },
+		func(c *Server) { c.Domain = "example.123" },
+	} {
+		c := s
+		edit(&c)
+		if c.valid() {
+			t.Fatal("invalid agent inventory")
+		}
+	}
+}

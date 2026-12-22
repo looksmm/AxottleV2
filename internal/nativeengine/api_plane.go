@@ -790,7 +790,7 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, 403, map[string]string{"error": "use security readiness"})
 		return
 	}
-	if kind == "availability.check" || kind == repairKind {
+	if kind == "availability.check" || kind == repairKind || subscriptionTask(kind) {
 		writeJSON(w, 403, map[string]string{"error": "scheduler-only task"})
 		return
 	}

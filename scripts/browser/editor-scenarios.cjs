@@ -95,7 +95,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   };
   await page.route(base + server + '**view=agent', deliveryAgent);
   const paths = {routes: 'geo-assets', geo: 'geo-assets', subscription: 'subscription-page', status: 'statuspage'};
-  const screens = ['status', 'subscription', 'delivery-agent', 'delivery-role', 'routes', 'geo', 'delivery'];
+  const screens = ['status', 'subscription', 'delivery-agent', 'delivery-role', 'delivery-role-agent', 'routes', 'geo', 'delivery'];
   const roleEndpoint = base + server + '?connection_id=rw';
   const target = {domain:'sub.example.org', target:'192.0.2.2', origin:'192.0.2.1', current:'192.0.2.1',
     revision:'installation-v1', prefix:'sub', installed:false, ready:false, https:false, synced:false,
@@ -157,8 +157,20 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
         assert.equal(await locate('axottle-subpage input[name=brand]').isVisible(), false);
       }
       if (key === 'delivery-role') {
+        delete target.agent;
+        target.installation = 'staged';
         await click('[data-pane-button=server]');
         await show('[data-installation=staged]');
+      }
+      if (key === 'delivery-role-agent') {
+        delete target.installation;
+        target.agent = {name:'EU-1 <Партнёр> & ' + 'x'.repeat(48), state:'prerequisite'};
+        await click('[data-server-action=""]');
+        await show('[data-role-agent=prerequisite]');
+        assert.equal(await locate('[data-role-agent] bdi').textContent(), target.agent.name);
+        assert.match(await locate('[data-role-agent]').textContent(), /Docker Compose и Python 3.11/);
+        assert.equal(await locate('[data-server-action=install]').isDisabled(), true);
+        assert.equal(await locate('[data-server-action=move],[data-server-action=update]').count(), 0);
       }
       if (key === 'routes') await show('[data-routing-tab=manual]');
       if (key === 'geo') await click('[data-routing-tab=geo]');
@@ -295,7 +307,9 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await show('[data-routing=denied]');
   assert.equal(await domains.count(),0);
 
-  // A concurrent edit must not cause a second automatic write to Remnawave.
+  // Keep the original SSH installation path and switch to agent delivery without losing the draft.
+  delete target.agent;
+  target.installation = 'staged';
   await go('subscription');
   const brand = locate('axottle-subpage input[name=brand]');
   const updated = 'Север — новый проект';
@@ -317,8 +331,36 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await show('[data-installation=failed]');
   assert.equal(installs, 1);
   assert.equal(await locate('[data-server-action=move]').count(),0);
+  target.agent = {name:'SUB-1 <Партнёр>', state:'ready'};
+  target.installation = 'staged';
+  await click('[data-server-action=""]');
+  await show('[data-role-agent=ready]');
+  assert.equal(await locate('[data-server-action=install]').isEnabled(), true);
+  await layout('subscription-agent-ready');
+  await capture('subscription-agent-ready');
+  await click('[data-server-action=install]');
+  await prompt.waitFor();
+  assert.match(await prompt.textContent(), /SUB-1 <Партнёр>.*192\.0\.2\.2.*DNS не изменится/);
+  await confirm('Запустить');
+  await show('[data-installation=running]');
+  assert.equal(await locate('[data-server-action=install],[data-server-action=move]').count(),0);
+  delete target.installation;
+  Object.assign(target,{installed:true, ready:true, healthy:true, https:true, days:15, synced:true, pages:1});
+  await click('[data-server-action=""]');
+  await show('[data-server-action=move]');
+  assert.equal(await locate('[data-server-action=move]').isEnabled(), true);
+  assert.equal(await locate('[data-server-action=update]').count(),0);
+  target.current = target.target;
+  target.agent.state = 'offline';
+  target.ready = false;
+  await click('[data-server-action=""]');
+  await show('[data-role-agent=offline]');
+  assert.equal(await locate('[data-server-action=rollback]').isEnabled(), true);
+  assert.equal(installs, 2);
   await page.unroute(roleEndpoint, roleRequest);
   await click('[data-pane-button=edit]');
+  assert.equal(await brand.inputValue(),updated);
+  // A concurrent edit must not cause a second automatic write to Remnawave.
   await stay(brand, updated);
   await click('axottle-subpage [data-preview]');
   const frame = locate('axottle-subpage dialog[open] iframe');
