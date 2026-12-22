@@ -138,6 +138,7 @@ func New(cfg Config) (*Server, error) {
 				flowtools.SyncCertStatusForTask(ctx, s.database, taskID)
 			}
 		})
+		s.agentPlane.Secrets = cfg.Secrets
 		s.agentPlane.RegisterNative = s.agentPolicies.RegisterNative
 		mCtx, mCancel := context.WithCancel(context.Background())
 		s.maintenanceCancel = mCancel

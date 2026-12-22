@@ -192,6 +192,19 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	if tx.QueryRowContext(ctx, `SELECT revision,bot_id FROM franchise_services WHERE project_id=$1 AND id=$2 AND deletion IS NULL FOR NO KEY UPDATE`, pid, v.ID).Scan(&current, &bound) != nil || current != in.Revision {
 		return v, ErrConflict
 	}
+	// Binding alone does not increment the revision. Recheck both
+	// claims after locking the draft, before making another gateway request.
+	if action == "bind" && in.SkipBound {
+		var claimed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_claims h JOIN franchise_claims x ON h.service=x.service
+   WHERE h.service=$1 AND h.resource=$2 AND x.resource=$3)`, v.ID, "host:"+c.Domain, "external:"+c.External).Scan(&claimed); err != nil {
+			return v, ErrUnavailable
+		}
+		if claimed {
+			v.Bound = true
+			return v, nil
+		}
+	}
 	if (action == "publish" || action == "bind") && v.Published == 0 {
 		var different bool
 		if tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_claims WHERE service=$1 AND resource LIKE 'external:%' AND resource<>$2)`, v.ID, "external:"+c.External).Scan(&different) != nil {

@@ -22,9 +22,10 @@ const deliveryTTL = 11 * time.Minute
 // All addresses come from the local inventory or the saved franchise.
 // No URL, SSH command, key or subscriber can be supplied by a caller.
 type deliveryWorker struct {
-	mu      sync.Mutex
-	samples map[string]deliverySample
-	wake    chan struct{}
+	partnerDNS func([]franchise.Record) franchise.DNSInfo
+	mu         sync.Mutex
+	samples    map[string]deliverySample
+	wake       chan struct{}
 }
 
 type deliverySample struct {
@@ -35,20 +36,24 @@ type deliverySample struct {
 }
 
 type deliveryTarget struct {
-	Kind     string          `json:"kind"`
-	ID       string          `json:"id"`
-	Domain   string          `json:"domain"`
-	Version  string          `json:"version"`
-	Auto     bool            `json:"auto,omitempty"`
-	Managed  bool            `json:"managed,omitempty"`
-	IP       string          `json:"ip,omitempty"`
-	TXT      string          `json:"txt,omitempty"`
-	Bound    bool            `json:"bound,omitempty"`
-	Sample   *deliverySample `json:"sample,omitempty"`
-	key      string
-	domain   franchise.DeliveryDomain
-	revision int64
-	base     string
+	CanSchedule    bool            `json:"can_schedule,omitempty"`
+	Scheduled      bool            `json:"scheduled,omitempty"`
+	Preparing      bool            `json:"preparing,omitempty"`
+	ScheduleFailed bool            `json:"schedule_failed,omitempty"`
+	Kind           string          `json:"kind"`
+	ID             string          `json:"id"`
+	Domain         string          `json:"domain"`
+	Version        string          `json:"version"`
+	Auto           bool            `json:"auto,omitempty"`
+	Managed        bool            `json:"managed,omitempty"`
+	IP             string          `json:"ip,omitempty"`
+	TXT            string          `json:"txt,omitempty"`
+	Bound          bool            `json:"bound,omitempty"`
+	Sample         *deliverySample `json:"sample,omitempty"`
+	key            string
+	domain         franchise.DeliveryDomain
+	revision       int64
+	base           string
 }
 
 func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]deliveryTarget, error) {
@@ -67,7 +72,7 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 	if err != nil {
 		return nil, err
 	}
-	edge := franchise.PartnerDNS(records)
+	edge := a.deliveryDNS(records)
 	rows := []deliveryTarget{{Kind: "main", Domain: cfg.Domain}}
 	for _, d := range live {
 		rows = append(rows, deliveryTarget{Kind: "published", ID: d.ID, Domain: d.Domain, Managed: d.Page != "" && !cfg.CheckOnly, domain: d})
@@ -79,16 +84,33 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 		rows = append(rows, deliveryTarget{Kind: "draft", ID: r.ID, Domain: r.Draft.Domain, revision: r.Revision, IP: edge.IP, TXT: edge.TXT[r.ID], Bound: r.Bound, Managed: !cfg.CheckOnly && edge.TXT[r.ID] != ""})
 	}
 	// Include private fields explicitly. DeliveryDomain hides UUIDs from JSON.
-	scope := remnapage.Hash([]any{pid, cid, base, cfg.Domain, cfg.Prefix, cfg.CheckOnly})
+
 	inventory := remnapage.Hash(cfg)
 	for i := range rows {
 		t := &rows[i]
-		d := t.domain
+		t.CanSchedule = t.Kind == "draft" && t.Managed && !t.Bound && t.IP != ""
 		t.base = base
-		t.Version = remnapage.Hash([]any{scope, t.Kind, t.ID, t.Domain, t.revision, d.Squad, d.Page, d.Partner, d.Published, t.IP, t.TXT})
+		t.Version = deliveryTargetVersion(cfg, *t)
 		t.key = remnapage.Hash([]string{t.Version, inventory})
 	}
 	return rows, nil
+}
+
+func (a *APIPlane) deliveryDNS(records []franchise.Record) franchise.DNSInfo {
+	if a.delivery.partnerDNS != nil {
+		return a.delivery.partnerDNS(records)
+	}
+	return franchise.PartnerDNS(records)
+}
+
+func deliveryTargetVersion(cfg subpage.Server, t deliveryTarget) string {
+	scope := remnapage.Hash([]any{cfg.Project, cfg.Connection, t.base, cfg.Domain, cfg.Prefix, cfg.CheckOnly})
+	d := t.domain
+	version := remnapage.Hash([]any{scope, t.Kind, t.ID, t.Domain, t.revision, d.Squad, d.Page, d.Partner, d.Published, t.IP, t.TXT})
+	if t.Kind == "draft" {
+		return remnapage.Hash([]string{version, deliveryInventory(&cfg)})
+	}
+	return version
 }
 
 func (w *deliveryWorker) attach(rows []deliveryTarget, now time.Time) {
@@ -173,6 +195,9 @@ func (a *APIPlane) checkDelivery(ctx context.Context, cfg subpage.Server) {
 func (a *APIPlane) deliveryProbe(ctx context.Context, cfg subpage.Server, t deliveryTarget) deliverySample {
 	if t.Kind == "draft" {
 		ok := t.TXT != "" && franchise.PartnerDNSReady(ctx, t.ID, t.Domain)
+		if ok && t.CanSchedule {
+			a.prepareWhenReady(ctx, cfg, t)
+		}
 		return deliverySample{Checked: time.Now().Unix(), DNS: ok}
 	}
 	pid, cid := cfg.Project, cfg.Connection
@@ -257,7 +282,7 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&change) != nil || dec.Decode(new(any)) != io.EOF || change.ID == "" || len(change.Version) != 64 ||
-			(change.Action != "enable" && change.Action != "disable" && change.Action != "prepare") {
+			(change.Action != "enable" && change.Action != "disable" && change.Action != "prepare" && change.Action != "schedule" && change.Action != "cancel") {
 			fail(400, "Проверьте действие и версию домена.")
 			return
 		}
@@ -274,33 +299,40 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 	if r.Method == "GET" {
 		keys := []string{}
 		for _, t := range targets {
-			if t.Managed && t.Kind == "published" {
+			if t.Managed && (t.Kind == "published" || t.CanSchedule) {
 				keys = append(keys, policyKey(pid, cid, t.ID))
 			}
 		}
 		if len(keys) > 0 {
 			data, _ := json.Marshal(keys)
-			rows, err := a.db.QueryContext(ctx, `SELECT key,value_json->>'version' FROM system_settings WHERE key IN (SELECT jsonb_array_elements_text($1::jsonb))`, data)
+			rows, err := a.db.QueryContext(ctx, `SELECT key,value_json->>'version',`+preparationStateSQL+` FROM system_settings WHERE key IN (SELECT jsonb_array_elements_text($1::jsonb))`, data)
 			if err != nil {
 				storageFailure(w)
 				return
 			}
 			defer rows.Close()
-			versions := map[string]string{}
+			versions, states := map[string]string{}, map[string]string{}
 			for rows.Next() {
-				var key, version string
-				if rows.Scan(&key, &version) != nil {
+				var key, version, state string
+				if rows.Scan(&key, &version, &state) != nil {
 					storageFailure(w)
 					return
 				}
-				versions[key] = version
+				versions[key], states[key] = version, state
 			}
 			if rows.Err() != nil {
 				storageFailure(w)
 				return
 			}
 			for i, t := range targets {
-				targets[i].Auto = t.Managed && t.Kind == "published" && versions[policyKey(pid, cid, t.ID)] == t.Version
+				key := policyKey(pid, cid, t.ID)
+				if versions[key] != t.Version {
+					continue
+				}
+				targets[i].Auto = t.Managed && t.Kind == "published"
+				targets[i].Scheduled = t.CanSchedule && states[key] == "waiting"
+				targets[i].Preparing = t.CanSchedule && states[key] == "started"
+				targets[i].ScheduleFailed = t.CanSchedule && states[key] == "failed"
 			}
 		}
 		a.delivery.attach(targets, time.Now())
@@ -314,7 +346,8 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 			break
 		}
 	}
-	if target.ID == "" || (change.Action == "prepare") != (target.Kind == "draft") {
+	schedule := change.Action == "schedule" || change.Action == "cancel"
+	if target.ID == "" || (change.Action == "prepare" || schedule) != (target.Kind == "draft") || schedule && !target.CanSchedule {
 		fail(409, "Подключение или домен изменились. Обновите список.")
 		return
 	}
@@ -335,14 +368,33 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 		fail(403, "Доступ к управлению изменился.")
 		return
 	}
-	if change.Action == "prepare" {
+	if schedule {
+		err := changePreparation(ctx, tx, cfg, target, change.Action, current)
+		if errors.Is(err, subpage.ErrChanged) {
+			fail(409, "Состояние черновика изменилось. Обновите список.")
+			return
+		}
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+	} else if change.Action == "prepare" {
+		state, err := preparationState(ctx, tx, key, target.Version)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		if state == "waiting" || state == "started" {
+			fail(409, "Автоматическая подготовка уже назначена.")
+			return
+		}
 		if !franchise.PartnerDNSReady(ctx, target.ID, target.Domain) {
 			fail(409, "Проверьте A и TXT партнёра. Дождитесь обновления DNS.")
 			return
 		}
 		child, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		err = a.prepareDelivery(child, tx, cfg, target, op.ID)
+		err = a.prepareDelivery(child, tx, cfg, &target, op.ID)
 		a.recordAudit(ctx, op, "delivery.prepare", "franchise", target.ID, target.Domain, "Подготовка домена партнёра", err == nil)
 		if err != nil {
 			fail(409, "Домен ещё не готов. Обновите состояние и проверьте настройки франшизы перед повтором.")
@@ -396,7 +448,7 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 
 // Only a never-published draft is eligible. Change repeats validation under
 // its own optimistic revision check. Neither step publishes or contacts a bot.
-func (a *APIPlane) prepareDelivery(ctx context.Context, tx *sql.Tx, cfg subpage.Server, t deliveryTarget, actor string) error {
+func (a *APIPlane) prepareDelivery(ctx context.Context, tx *sql.Tx, cfg subpage.Server, t *deliveryTarget, actor string) error {
 	s := a.franchises()
 	var blank bool
 	if err := tx.QueryRowContext(ctx, `SELECT coalesce(s.draft->>'External','')='' FROM franchise_services s
@@ -413,7 +465,12 @@ func (a *APIPlane) prepareDelivery(ctx context.Context, tx *sql.Tx, cfg subpage.
 			return err
 		}
 		in.Revision = row.Revision
+		t.revision = row.Revision
 	}
+	if !a.matchesDeliveryDNS(*t) {
+		return subpage.ErrChanged
+	}
+	in.SkipBound = true
 	_, err := s.Change(ctx, cfg.Project, actor, "bind", in)
 	return err
 }

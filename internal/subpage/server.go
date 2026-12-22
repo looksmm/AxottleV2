@@ -19,9 +19,12 @@ import (
 )
 
 // The inventory and restricted SSH key are provisioned by the host administrator.
-// No HTTP parameter can supply an address, credential, shell command or image.
+// Addresses, SSH keys, commands and images cannot be selected over HTTP.
 type Server struct {
-	// TargetEnrollment is loaded by Core, never from the inventory or HTTP.
+	// Fields derived from a binding never come from the inventory or HTTP.
+	BindingRevision                                                                     string `json:"-"`
+	BoundPanelURL                                                                       string `json:"-"`
+	PanelBinding                                                                        bool   `json:",omitempty"`
 	TargetEnrollment                                                                    string `json:"-"`
 	TargetNodeID                                                                        string `json:",omitempty"`
 	TargetAgentID                                                                       string `json:",omitempty"`
@@ -138,21 +141,26 @@ func (s Server) valid() bool {
 			}
 		}
 	}
+	if s.PanelBinding && (s.CheckOnly || s.TargetKey != "" || s.TargetNodeID != "" || s.TargetAgentID != "" || s.PageTokenFile != "") {
+		return false
+	}
 	if s.TargetNodeID != "" || s.TargetAgentID != "" || s.PageTokenFile != "" {
+		file := filepath.IsAbs(s.PageTokenFile) && s.PageTokenFile != s.Identity
+		stored := s.BindingRevision != "" && s.BoundPanelURL != "" && s.PageTokenFile == ""
 		if s.CheckOnly || s.TargetKey != "" || s.Prefix == "_axottle_probe_204" || numericTLD.MatchString(s.Domain) ||
-			!inventoryID.MatchString(s.TargetNodeID) || !inventoryID.MatchString(s.TargetAgentID) || !filepath.IsAbs(s.PageTokenFile) || s.PageTokenFile == s.Identity {
+			!inventoryID.MatchString(s.TargetNodeID) || !inventoryID.MatchString(s.TargetAgentID) || (!file && !stored) {
 			return false
 		}
 	}
 	if s.CheckOnly {
 		return true
 	}
-	if s.Target == s.Origin || !filepath.IsAbs(s.Identity) || (s.TargetNodeID == "" && !fingerprint.MatchString(s.TargetKey)) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
+	if s.Target == s.Origin || !filepath.IsAbs(s.Identity) || (!s.PanelBinding && s.TargetNodeID == "" && !fingerprint.MatchString(s.TargetKey)) || !fingerprint.MatchString(s.OriginKey) || s.TargetKey == s.OriginKey {
 		return false
 	}
 	for _, ip := range []string{s.Target, s.Origin} {
 		a, err := netip.ParseAddr(ip)
-		if err != nil || !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() || s.TargetNodeID != "" && !roleAddress(a) {
+		if err != nil || !a.Is4() || !a.IsGlobalUnicast() || a.IsPrivate() || (s.PanelBinding || s.TargetNodeID != "") && !roleAddress(a) {
 			return false
 		}
 	}
@@ -225,6 +233,9 @@ func (s Server) call(ctx context.Context, origin bool, op string) (remoteState, 
 
 func (s Server) revision(current string) string {
 	raw, _ := json.Marshal(s)
+	if s.BindingRevision != "" {
+		current += "|" + s.BindingRevision
+	}
 	if s.TargetNodeID != "" {
 		current += "|" + s.TargetEnrollment
 	}
@@ -233,7 +244,7 @@ func (s Server) revision(current string) string {
 }
 
 func (s Server) Run(ctx context.Context, action, rev, domain string) (Report, error) {
-	if s.TargetNodeID != "" {
+	if s.TargetNodeID != "" || s.PanelBinding {
 		return Report{}, ErrInventory
 	}
 	return s.run(ctx, action, rev, domain, s.call)

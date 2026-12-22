@@ -74,6 +74,61 @@ const roleAgentStates = {
 };
 const agentSetupGuide = (t) => `<a class="button" data-icon="open" target="_blank" rel="noopener noreferrer"
   href="https://github.com/looksmm/AxottleV2/blob/main/docs/subscription-page.md#установка-через-агента">${t('Как привязать ноду', 'How to bind a node')}</a>`;
+const bindingStates = {
+  ready: roleAgentStates.ready,
+  active: (t) => [
+    t('Выдача активна', 'Delivery active'),
+    t('Этот сервер уже выдаёт подписки. Пока DNS указывает на него, менять привязку нельзя.',
+      'This server is serving subscriptions. Binding changes are blocked while DNS points to it.'),
+  ],
+  unavailable: (t) => [
+    t('Нет подтверждения', 'Unconfirmed'),
+    t('Не удалось подтвердить адрес выдачи. Проверьте исходный сервер и повторите проверку.',
+      'Delivery address unconfirmed. Check the origin and try again.'),
+  ],
+  missing: (t) => [
+    t('Нода не найдена', 'Node not found'),
+    t('Зарегистрируйте в этом проекте ноду с адресом сервера выдачи.',
+      'Register the node with the delivery server address in this project.'),
+  ],
+  mismatch: (t) => [
+    t('Проверьте настройки', 'Check settings'),
+    t('Сверьте IP и регистрацию ноды, подключение Remnawave и его HTTPS-адрес.',
+      'Check the node IP and registration, the Remnawave connection and its HTTPS address.'),
+  ],
+  offline: roleAgentStates.offline,
+  unsupported: roleAgentStates.unsupported,
+  busy: roleAgentStates.busy,
+};
+function validBinding(b, response) {
+  const s = response.server;
+  return object(b) && b.domain === response.delivery.domain &&
+    ['origin', 'target', 'revision'].every((k) => string(b[k]) && b[k]) && b.origin !== b.target &&
+    (!s || (b.domain === s.domain && b.target === s.target && b.origin === s.origin)) &&
+    ['ssh', 'pending', 'agent'].includes(b.mode) && string(b.state) && Object.hasOwn(bindingStates, b.state) &&
+    (b.state === 'unavailable' ? string(b.current) : b.current === (b.state === 'active' ? b.target : b.origin)) &&
+    (b.node === null || (string(b.node?.id) && b.node.id && string(b.node.name) && b.node.name.trim())) &&
+    typeof b.has_token === 'boolean' && string(b.panel_url) &&
+    (!b.panel_url || (https(b.panel_url) && new URL(b.panel_url).origin === b.panel_url)) &&
+    (b.state !== 'ready' || !!(b.node && b.panel_url));
+}
+function bindingAction(b) {
+  if (!b || b.current !== b.origin || ['active', 'busy', 'unavailable'].includes(b.state)) return '';
+  if (b.mode === 'agent') return 'unbind';
+  return b.state === 'ready' && b.node && b.panel_url ? 'bind' : '';
+}
+function recentSample(row) {
+  const now = Math.floor(Date.now() / 1000);
+  const s = row.sample;
+  return s && s.checked <= now + 60 && now - s.checked < 660 ? s : null;
+}
+function draftActions(row) {
+  if (!row.managed || row.bound || row.preparing) return [];
+  if (row.scheduled === true) return ['cancel'];
+  if (!row.ip || !row.txt) return [];
+  return row.can_schedule === true && !row.schedule_failed && !recentSample(row)?.dns
+    ? ['schedule', 'prepare'] : ['prepare'];
+}
 const textMap = (v) => object(v) && Object.values(v).every(string);
 const rows = (items, key) =>
   Array.isArray(items) &&
@@ -385,6 +440,7 @@ class Editor extends HTMLElement {
     this.sync();
   }
   disconnectedCallback() {
+    this.clearBinding();
     clearTimeout(this.installTimer);
     clearTimeout(this.agentTimer);
     this.language?.disconnect();
@@ -442,6 +498,7 @@ class Editor extends HTMLElement {
     return result;
   }
   clear(state) {
+    this.clearBinding();
     clearTimeout(this.installTimer);
     this.waitForInstall = false;
     clearTimeout(this.agentTimer);
@@ -1299,6 +1356,7 @@ class Editor extends HTMLElement {
     </div>`;
   }
   showPane(pane) {
+    if (pane !== 'server' && this.binding) this.closeBinding();
     clearTimeout(this.installTimer);
     this.pane = pane;
     const slot = this.querySelector('[data-subpage]');
@@ -1317,11 +1375,16 @@ class Editor extends HTMLElement {
     if (!this.agentAllowed || this.agentBusy || this.busy || this.confirming || !this.active(signal)) return;
     if (action) {
       if (!row?.managed || !this.agent?.includes(row) ||
-          (row.kind === 'draft' ? action !== 'prepare' : action !== (row.auto ? 'disable' : 'enable'))) return;
+          (row.kind === 'draft' ? !draftActions(row).includes(action)
+            : row.kind !== 'published' || action !== (row.auto ? 'disable' : 'enable'))) return;
       const question = {
         enable: t('Агент сможет вернуть исходную страницу, если привязка группы в Remnawave опустеет. Управляйте этой парой только через Axottle.', 'The agent may restore the original page if the group loses its binding. Manage this pair exclusively through Axottle.'),
         disable: t('Агент продолжит проверять домен без исправления привязки.', 'The agent will keep checking this domain without restoring its binding.'),
         prepare: t('При необходимости агент создаст страницу и группу в Remnawave, закрепит домен и проверит HTTPS. Публикация остаётся за вами.', 'The agent will create a page and squad if needed, reserve the domain and check HTTPS. Publication remains manual.'),
+        schedule: t('После подтверждения записей A и TXT агент один раз попробует подготовить домен. При необходимости он создаст группу и страницу в Remnawave и проверит HTTPS. DNS и публикация останутся без изменений.',
+          'Once A and TXT are confirmed, the agent will attempt domain setup once. It will create a Remnawave squad and page if needed and check HTTPS. DNS and publication will stay unchanged.'),
+        cancel: t('Отменить ожидание DNS? Автоматическая подготовка этого черновика будет отключена.',
+          'Stop waiting for DNS? Automatic setup will be cancelled for this draft.'),
       };
       if (!await this.confirm(row.domain + ' · ' + question[action], t('Подтвердить', 'Confirm'), '', false)) return;
       if (!this.active(signal) || this.agentBusy || this.busy || !this.agent?.includes(row)) return;
@@ -1344,7 +1407,8 @@ class Editor extends HTMLElement {
       if (!scoped(result) || !Array.isArray(result.targets) || result.targets[0]?.kind !== 'main' ||
           result.ttl !== 660 || !result.targets.every((item) =>
             ['main', 'published', 'draft'].includes(item?.kind) && string(item.domain) && string(item.id) &&
-            /^[a-f0-9]{64}$/.test(item.version) && (!item.sample || Number.isSafeInteger(item.sample.checked)))) throw Error();
+            /^[a-f0-9]{64}$/.test(item.version) && (!item.sample || Number.isSafeInteger(item.sample.checked)) &&
+            ['bound','managed','scheduled','preparing','can_schedule','schedule_failed'].every(k => item[k] === undefined || typeof item[k] === 'boolean'))) throw Error();
       this.agent = result.targets;
       this.agentNotice = action;
     } catch (e) {
@@ -1380,8 +1444,7 @@ class Editor extends HTMLElement {
       unavailable: t('Не удалось сверить группу', 'Could not verify squad'),
     };
     const render = (row, index) => {
-      const now = Math.floor(Date.now() / 1000);
-      const sample = row.sample && now >= row.sample.checked - 60 && now - row.sample.checked < 660 ? row.sample : null;
+      const sample = recentSample(row);
       const d = sample?.inspection;
       const draft = row.kind === 'draft';
       const partner = row.kind === 'published';
@@ -1394,8 +1457,34 @@ class Editor extends HTMLElement {
           text = row.bound ? t('Домен закреплён. Публикация доступна во «Франшизах».', 'Reserved. Publish from Franchises.') :
             sample?.dns ? t('Обе записи подтверждены. Агент может подготовить выдачу и проверить HTTPS.', 'Both DNS records confirmed. The agent can prepare delivery and check HTTPS.') :
             t('Передайте партнёру эти две записи. Доступ к его DNS не требуется. Агент проверит их автоматически.', 'Send these two records to your partner. No DNS credentials are required. The agent checks them automatically.');
-          if (row.managed && !row.bound) control = `<button type="button" data-agent-action="prepare" data-index="${index}" ${busy ? 'disabled' : ''}>${t('Подготовить домен', 'Prepare domain')}</button>`;
         } else text = t('Подключите шлюз для партнёрских доменов на сервере выдачи.', 'Configure the partner gateway on your delivery server.');
+        const actions = draftActions(row);
+        let status = '', failed = false;
+        if (!row.bound && row.preparing) {
+          status = t('Подготовка домена выполняется', 'Domain setup in progress');
+          text = t('Повторный запуск недоступен. Обновите состояние, чтобы увидеть результат.',
+            'Setup cannot be started again while running. Refresh the status to see the result.');
+        } else if (!row.bound && row.scheduled) {
+          status = t('Ожидаем DNS', 'Waiting for DNS');
+          text = t('После подтверждения A и TXT агент один раз попробует подготовить домен. Публикация остаётся за вами.',
+            'Once A and TXT are confirmed, the agent will attempt setup once. Publishing is up to you.');
+        } else if (!row.bound && row.schedule_failed) {
+          failed = true;
+          status = t('Ошибка подготовки', 'Setup failed');
+          text = t('Агенту не удалось подготовить домен. Проверьте записи A и TXT и повторите подготовку вручную.',
+            'The agent could not prepare the domain. Check A and TXT and retry setup manually.');
+        }
+        const names = {
+          schedule: t('Подготовить после обновления DNS', 'Prepare after DNS updates'),
+          cancel: t('Отменить ожидание', 'Cancel waiting'),
+          prepare: actions.length > 1 || row.schedule_failed ? t('Проверить и подготовить сейчас', 'Check and prepare now')
+            : t('Подготовить домен', 'Prepare domain'),
+        };
+        if (actions.length || status) control = `<div class="row divider draft-control">
+          ${status ? `<span class="pill warn" role="${failed ? 'alert' : 'status'}">${status}</span>` : ''}
+          ${actions.length ? `<div class="actions">${actions.map(action => `<button type="button" data-agent-action="${action}"
+            data-index="${index}" ${action === 'schedule' ? 'data-variant="primary"' : ''} ${busy ? 'disabled' : ''}>${names[action]}</button>`).join('')}</div>` : ''}
+        </div>`;
       } else {
         const unknown = t('Нет данных', 'No data');
         facts = metric('Remnawave', d?.settings?.version || unknown);
@@ -1424,6 +1513,8 @@ class Editor extends HTMLElement {
       conflict: t('Состояние изменилось или домен не готов. Обновите список и сверьте DNS и настройки франшизы.', 'State changed or domain not ready. Refresh and verify DNS and franchise settings.'),
       error: t('Нет подтверждения от агента. Обновите состояние перед повтором.', 'No confirmation. Refresh before retrying.'),
       prepare: t('Домен подготовлен. Завершите публикацию во «Франшизах».', 'Domain prepared. Publish from Franchises.'),
+      schedule: t('Разовая подготовка запланирована. Агент проверит записи A и TXT.', 'One-time setup scheduled. The agent will check A and TXT.'),
+      cancel: t('Ожидание DNS отменено. Домен можно подготовить вручную.', 'DNS wait cancelled. You can prepare the domain manually.'),
       enable: t('Автовосстановление включено для выбранного домена.', 'Automatic repair enabled for this domain.'),
       disable: t('Агент продолжит проверки без изменений в Remnawave.', 'The agent will continue checks without making changes.'),
     };
@@ -1440,6 +1531,149 @@ class Editor extends HTMLElement {
     for (const button of slot.querySelectorAll('[data-agent-action]')) {
       button.onclick = () => this.loadAgent(button.dataset.agentAction, rows[Number(button.dataset.index)]);
     }
+  }
+  canBind() {
+    const s = this.server;
+    return s?.can_bind === true && !!s.delivery && !s.delivery.check_only &&
+      (!this.data || this.data.deploy === true);
+  }
+  clearBinding() {
+    this.binding?.controller?.abort();
+    const input = this.querySelector('[data-binding-token]');
+    if (input) input.value = '';
+    this.binding = null;
+    this.bindingNotice = '';
+  }
+  closeBinding() {
+    if (this.busy || this.confirming) return;
+    const reload = this.binding?.stale;
+    this.clearBinding();
+    if (reload) void this.serverStatus();
+    else this.delivery();
+  }
+  bindingPanel() {
+    const { t, binding: editor, bindingNotice } = this;
+    const status = bindingNotice === 'bind'
+      ? t('Агент привязан. Установку роли нужно подтвердить отдельно.', 'Agent bound. Installation needs a separate confirmation.')
+      : bindingNotice === 'unbind'
+        ? t('Привязка снята. Комплект и токен сохранены.', 'Binding removed. The kit and token have been kept.')
+        : '';
+    const title = `<h3>${t('Привязка агента', 'Agent binding')}</h3>`;
+    if (!editor) {
+      const { server } = this.server;
+      const active = server && server.current === server.target;
+      const description = active
+        ? t('Пока сервер выдаёт подписки, доступен только просмотр.', 'Read only while this server is serving subscriptions.')
+        : t('Нода определяется по IP сервера выдачи.', 'The delivery server IP identifies the node.');
+      return `<div class="binding" data-binding="closed">
+        <div class="row"><div class="binding-title">${title}<p ${status ? 'role="status"' : ''}>${status || description}</p></div>
+        <button type="button" data-binding-open ${this.inspecting || this.waitForInstall ? 'disabled' : ''}>
+          ${active ? t('Посмотреть', 'View binding') : t('Настроить привязку', 'Configure binding')}
+        </button></div>
+      </div>`;
+    }
+    const { entry, loading, error } = editor;
+    const act = bindingAction(entry);
+    const [label, hint] = entry ? bindingStates[entry.state](t) : [];
+    const problem = {
+      changed: t('Настройки изменились. Обновите привязку и сверьте ноду.', 'Settings changed. Refresh the binding and verify the node.'),
+      invalid: t('Нужен отдельный токен Subscription Page. Проверьте адрес Remnawave.', 'A dedicated Subscription Page token is required. Check the Remnawave URL.'),
+      uncertain: t('Нет подтверждения операции. Сначала проверьте текущую привязку.', 'The change was not confirmed. Check the current binding first.'),
+      unavailable: t('Не удалось получить привязку. Повторите проверку.', 'Could not load the binding. Try again.'),
+    }[error];
+    const mode = entry?.mode === 'agent' ? t('Агент ноды', 'Node agent')
+      : entry?.mode === 'ssh' ? 'SSH' : t('Не выбран', 'Not selected');
+    return `<div class="binding" data-binding="${entry?.state || (loading ? 'loading' : 'error')}">
+      <div class="row"><div class="sub-heading">${title}
+        ${label ? `<span class="pill ${hint ? 'warn' : 'ok'}">${label}</span>` : ''}
+      </div><button type="button" data-binding-close>${t('Закрыть', 'Close')}</button></div>
+      ${loading ? `<p role="status">${t('Сверяем ноду и DNS…', 'Checking the node and DNS…')}</p>` : ''}
+      ${entry ? `<div class="delivery-info server-facts">
+        ${this.metric(t('Управление', 'Control'), mode)}
+        ${this.metric(t('Нода', 'Node'), entry.node?.name || '—')}
+        ${this.metric(t('Сервер выдачи', 'Delivery server'), entry.target)}
+        ${this.metric('Remnawave', entry.panel_url || '—')}
+      </div>${hint ? `<p role="status">${hint}</p>` : ''}
+      ${entry.mode === 'agent' && !entry.has_token ? `<p role="alert">${t(
+        'В хранилище нет токена этой привязки. Чтобы указать новый токен, снимите привязку и создайте её заново.',
+        'This binding has no saved token. To supply a new token, remove the binding and create it again.',
+      )}</p>` : ''}` : ''}
+      ${act === 'bind' ? `<label class="binding-field">
+        ${t('Токен Subscription Page', 'Subscription Page token')}
+        <input type="password" data-binding-token autocomplete="off" spellcheck="false" maxlength="8192" required>
+        <small>${t('Введите отдельный токен страницы подписок. Не используйте токен администратора.',
+          'Use a dedicated subscription page token. Do not enter an administrator token.')}</small></label>`
+        : act === 'unbind' ? `<p>${t('Вернётся исходный способ управления. Файлы роли и сохранённый токен останутся на месте.',
+          'The original control mode will be restored. Role files and the saved token will be retained.')}</p>` : ''}
+      ${problem ? `<div class="notice" role="alert">${problem}</div>` : ''}
+      ${loading ? '' : `<div class="actions">
+        <button type="button" data-binding-open data-icon="refresh">${t('Проверить привязку', 'Check binding')}</button>
+        ${act ? `<button type="button" data-binding-save="${act}" ${act === 'bind' ? 'disabled data-variant="primary"' : ''}>
+          ${act === 'bind' ? t('Привязать агента', 'Bind agent') : t('Отвязать агента', 'Unbind agent')}</button>` : ''}
+      </div>`}
+    </div>`;
+  }
+  async editBinding(save = false) {
+    const { cid, project, t, server, binding } = this;
+    const { signal } = this.cancel;
+    if (!this.active(signal) || this.checking || this.busy || this.confirming ||
+        this.inspecting || this.waitForInstall || binding?.loading || !this.canBind()) return;
+    const url = '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid, view: 'binding' });
+    const headers = { 'X-Axottle-Project': project, 'Content-Type': 'application/json' };
+    const current = () => this.active(signal) && this.cid === cid && this.server === server && this.canBind();
+    if (!save) {
+      const request = { loading: true, stale: binding?.stale, controller: new AbortController() };
+      this.binding = request;
+      this.bindingNotice = '';
+      this.delivery();
+      try {
+        const result = await get(url, { method: 'GET', signal: request.controller.signal, headers }, 45000);
+        if (!current() || this.binding !== request) return;
+        if (result?.project_id !== project || result.connection_id !== cid ||
+            !validBinding(result.binding, server)) throw Error();
+        this.binding = { entry: result.binding, stale: binding?.stale };
+      } catch (e) {
+        if (!current() || this.binding !== request) return;
+        if (rejected(e)) return this.denied();
+        this.binding = e.status === 409 ? { error: 'changed', stale: true }
+          : { error: 'unavailable', stale: binding?.stale };
+      }
+      this.delivery();
+      return;
+    }
+    const b = binding?.entry;
+    const action = bindingAction(b);
+    const bind = action === 'bind';
+    const input = this.querySelector('[data-binding-token]');
+    if (!action || (bind && !input?.value.trim())) return;
+    const question = bind
+      ? t('Привязать ноду «' + b.node.name + '» (' + b.target + ')? Установка и перенос DNS выполняются отдельно.',
+          'Bind node “' + b.node.name + '” (' + b.target + ')? Installation and DNS changes are separate actions.')
+      : t('Вернуть исходное управление сервером ' + b.target + '? Комплект, токен и DNS сохранятся.',
+          'Restore original control of ' + b.target + '? The kit, token and DNS will remain unchanged.');
+    if (!await this.confirm(question, bind ? t('Привязать', 'Bind') : t('Отвязать', 'Unbind'), b.domain, !bind)) return;
+    if (!current() || this.busy || this.binding !== binding ||
+        (bind && (this.querySelector('[data-binding-token]') !== input || !input.value.trim()))) return;
+    const body = JSON.stringify({ action, domain: b.domain, revision: b.revision,
+      ...(bind ? { node_id: b.node.id, token: input.value.trim() } : {}) });
+    if (input) input.value = '';
+    this.lock('server');
+    try {
+      const result = await get(url, { method: 'POST', signal, headers, body }, 60000);
+      if (!current() || this.binding !== binding) return;
+      if (result?.ok !== true) throw Error();
+      this.clearBinding();
+      this.bindingNotice = action;
+    } catch (e) {
+      if (!current() || this.binding !== binding) return;
+      if (rejected(e)) return this.denied();
+      this.binding = e.status === 422 && bind ? { ...binding, error: 'invalid' }
+        : { stale: true, error: e.status === 409 ? 'changed' : 'uncertain' };
+    } finally {
+      if (this.active(signal)) this.lock('');
+    }
+    if (this.binding) this.delivery();
+    else await this.serverStatus();
   }
   deliveryTools(slot) {
     const { t, server: s } = this;
@@ -1471,7 +1705,8 @@ class Editor extends HTMLElement {
     slot.insertAdjacentHTML(
       'beforeend',
       `
-      ${s.server?.agent ? '' : `<div class="row delivery-action">${agentSetupGuide(t)}</div>`}
+      ${this.canBind() ? this.bindingPanel()
+        : s.server?.agent ? '' : `<div class="row delivery-action">${agentSetupGuide(t)}</div>`}
       ${s.can_inspect === true ? `<div class="row delivery-action">${button('main')}<p>${t('Только чтение. Ссылки и DNS останутся прежними.', 'Read only. Links and DNS stay unchanged.')}</p></div>${this.report('main')}${guide}` : s.can_inspect === false ? `<p>${t('Для проверки выдачи нужны права управления Remnawave.', 'Checking delivery requires permission to manage Remnawave.')}</p>` : ''}
       ${
         s.can_inspect === true && (Array.isArray(s.partners) || s.partners_unavailable)
@@ -1481,10 +1716,26 @@ class Editor extends HTMLElement {
           : ''
       }`,
     );
+    const open = slot.querySelector('[data-binding-open]');
+    if (open) open.onclick = () => void this.editBinding();
+    const close = slot.querySelector('[data-binding-close]');
+    if (close) close.onclick = () => this.closeBinding();
+    const save = slot.querySelector('[data-binding-save]');
+    const token = slot.querySelector('[data-binding-token]');
+    if (save) save.onclick = () => void this.editBinding(true);
+    if (save && token) {
+      token.oninput = () => { save.disabled = !token.value.trim(); };
+      token.onkeydown = (event) => {
+        if (event.key === 'Enter' && !event.isComposing && !save.disabled) {
+          event.preventDefault();
+          save.click();
+        }
+      };
+    }
     const picker = slot.querySelector('[name=delivery-partner]');
     if (picker)
       picker.onchange = () => {
-        if (this.inspecting) return;
+        if (this.inspecting || this.binding) return;
         this.partner = picker.value;
         delete this.results.partner;
         this.delivery();
@@ -1492,7 +1743,11 @@ class Editor extends HTMLElement {
       };
     for (const button of slot.querySelectorAll('button[data-delivery-inspect]'))
       button.onclick = () => void this.inspect(button.dataset.deliveryInspect);
-    if (this.inspecting)
+    if (this.binding) {
+      if (picker) picker.disabled = true;
+      slot.querySelectorAll('button[data-delivery-inspect]').forEach((button) => (button.disabled = true));
+    }
+    if (this.inspecting || this.binding)
       slot.querySelectorAll('[data-server-action]').forEach((button) => (button.disabled = true));
   }
   async inspect(kind) {
@@ -1504,6 +1759,7 @@ class Editor extends HTMLElement {
       this.confirming ||
       this.checking ||
       this.inspecting ||
+      this.binding ||
       server?.can_inspect !== true ||
       !['main', 'partner'].includes(kind)
     )
@@ -1590,6 +1846,19 @@ class Editor extends HTMLElement {
       slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span class="pill">${t('Только проверка', 'Check only')}</span></div>${check}</div>
         <div class="delivery-info">${this.metric(t('Домен', 'Domain'), domain)}${this.metric(t('Префикс', 'Prefix'), '/' + prefix)}</div>
         <p>${t('Используется действующая Subscription Page. Установка и смена DNS отключены.', 'Checks use the existing Subscription Page. Installation and DNS changes are disabled.')}</p>`;
+    } else if (!server && this.server.delivery) {
+      const problem = this.server.binding_error === true;
+      slot.innerHTML = `<div class="row"><div class="sub-heading">${title}
+        <span class="pill warn">${problem ? t('Требуется проверка', 'Check required') : t('Нужна привязка', 'Binding required')}</span></div>${check}</div>
+        ${problem ? `<p role="alert">${t(
+          'Не удалось подтвердить настройки сервера. Откройте привязку агента и проверьте ноду и адрес в DNS.',
+          'Could not confirm the server settings. Open agent binding to check the node and DNS address.',
+        )}</p>` : !this.canBind() ? `<p>${t(
+          'Для настройки сервера владелец панели должен привязать агент ноды.',
+          'The panel owner needs to bind the node agent to set up this server.',
+        )}</p>` : ''}
+        <div class="delivery-info">${this.metric(t('Домен подписок', 'Subscription domain'), this.server.delivery.domain)}
+        ${this.metric(t('Префикс', 'Prefix'), '/' + this.server.delivery.prefix)}</div>`;
     } else if (!server) {
       slot.innerHTML = `<div class="row"><div>${title}<p>${t(
         'Домен не задан на Core. Для проверки действующего сервера достаточно домена и префикса в режиме CheckOnly.',
@@ -1701,7 +1970,7 @@ class Editor extends HTMLElement {
   async serverStatus(action = '') {
     const { cid, project, t } = this;
     const { signal } = this.cancel;
-    if (!this.active(signal) || this.checking || this.busy || this.inspecting) return;
+    if (!this.active(signal) || this.checking || this.busy || this.inspecting || this.binding) return;
     const previous = this.server?.server;
     if (action) {
       if (this.serverActions()[action] !== true) return;
@@ -1747,6 +2016,7 @@ class Editor extends HTMLElement {
         this.checking ||
         this.busy ||
         this.inspecting ||
+        this.binding ||
         previous !== this.server?.server ||
         this.serverActions()[action] !== true
       )
@@ -1755,6 +2025,7 @@ class Editor extends HTMLElement {
       if (action === 'install' && previous.installation) this.waitForInstall = true;
     }
     clearTimeout(this.installTimer);
+    if (action) this.bindingNotice = '';
     this.serverError = '';
     if (previous?.installation !== 'running') this.results = {};
     this.checking = true;

@@ -81,7 +81,18 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
     return r.fulfill({json: subscription});
   };
   await page.route(base + sub + '**', subRequest);
+  let scheduled = false;
+  const draftWrites = [];
   const deliveryAgent = r => {
+    if (r.request().method() === 'POST') {
+      const { action, id, version } = r.request().postDataJSON();
+      assert.equal(action,scheduled?'cancel':'schedule');
+      assert.equal(id,'two');
+      assert.equal(version,'c'.repeat(64));
+      draftWrites.push(action);
+      scheduled = action === 'schedule';
+      return r.fulfill({json:{project_id:'p',connection_id:'rw',id,action}});
+    }
     const checked = Math.floor(Date.now()/1000);
     const domain = 'partner.' + 'x'.repeat(48) + '.example.org';
     const inspection = {domain, probe:'unset', gateway:true, settings:{version:'3.4.5',pages:2}};
@@ -90,12 +101,12 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
       {kind:'main', domain:'main.example.org', id:'', version:'a'.repeat(64), sample:{checked,inspection:{...inspection,domain:'main.example.org'}}},
       {kind:'published', domain, id:'one', managed:true, version:'b'.repeat(64), sample},
       {kind:'draft', domain:'second.example.org', id:'two', managed:true, version:'c'.repeat(64),
-        txt:'axottle='+'z'.repeat(32), ip:'192.0.2.3',sample:{checked,dns:false}},
+        txt:'axottle='+'z'.repeat(32), ip:'192.0.2.3',can_schedule:true,scheduled,sample:{checked,dns:false}},
     ]}});
   };
   await page.route(base + server + '**view=agent', deliveryAgent);
   const paths = {routes: 'geo-assets', geo: 'geo-assets', subscription: 'subscription-page', status: 'statuspage'};
-  const screens = ['status', 'subscription', 'delivery-agent', 'delivery-role', 'delivery-role-agent', 'routes', 'geo', 'delivery'];
+  const screens = ['status', 'subscription', 'delivery-agent', 'delivery-role', 'delivery-binding', 'delivery-role-agent', 'routes', 'geo', 'delivery'];
   const roleEndpoint = base + server + '?connection_id=rw';
   const target = {domain:'sub.example.org', target:'192.0.2.2', origin:'192.0.2.1', current:'192.0.2.1',
     revision:'installation-v1', prefix:'sub', installed:false, ready:false, https:false, synced:false,
@@ -107,9 +118,40 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
       installs++;
       target.installation = 'running';
     }
-    return r.fulfill({json:{project_id:'p', connection_id:'rw', manage:true, server:target}});
+    return r.fulfill({json:{project_id:'p', connection_id:'rw', manage:true, server:target,
+      can_bind:true,delivery:{domain:target.domain,prefix:target.prefix,check_only:false}}});
   };
   await page.route(roleEndpoint, roleRequest);
+  const bindingEndpoint = base + server + '**view=binding';
+  const bindingWrites = [];
+  const bindingRequest = r => {
+    assert.equal(r.request().headers()['x-axottle-project'], 'p');
+    assert.equal(new URL(r.request().url()).searchParams.get('connection_id'), 'rw');
+    const node = {id:'node-1', name:'SUB-1 <Партнёр>'};
+    const {domain,origin,current,target:ip} = target;
+    const revision = 'r'.repeat(64);
+    if (r.request().method() === 'POST') {
+      const { action, token, ...scope } = r.request().postDataJSON();
+      assert.equal(current,origin);
+      if (action === 'bind') {
+        assert.deepEqual(scope,{domain,revision,node_id:node.id});
+        assert.ok(token === 'page-test-fixture');
+        target.agent = {name:node.name, state:'ready'};
+      } else {
+        assert.equal(action,'unbind');
+        assert.equal(token,undefined);
+        assert.deepEqual(scope,{domain,revision});
+        delete target.agent;
+      }
+      bindingWrites.push(action);
+      return r.fulfill({json:{ok:true}});
+    }
+    return r.fulfill({json:{project_id:'p',connection_id:'rw',binding:{
+      domain,origin,current,target:ip,revision,node,panel_url:'https://panel.example.org',
+      has_token:!!target.agent,mode:target.agent?'agent':'ssh',state:current===ip?'active':'ready',
+    }}});
+  };
+  await page.route(bindingEndpoint,bindingRequest);
   const go = key => navigate(base + '/new/' + paths[key]);
   const layout = async key => {
     await checkActions(page, key);
@@ -153,6 +195,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
       if (key === 'delivery-agent') {
         await click('[data-pane-button=agent]');
         await show('[data-agent-action=prepare]');
+        await show('[data-agent-action=schedule]');
         await show('[data-agent-action=enable]');
         assert.equal(await locate('axottle-subpage input[name=brand]').isVisible(), false);
       }
@@ -162,7 +205,15 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
         await click('[data-pane-button=server]');
         await show('[data-installation=staged]');
       }
+      if (key === 'delivery-binding') {
+        await click('[data-binding-open]');
+        await show('[data-binding-token]');
+        assert.equal(await locate('[data-binding-save]').isDisabled(), true);
+        assert.equal(await locate('[data-server-action=install]').isDisabled(), true);
+        assert.equal(await locate('[data-binding-token]').getAttribute('type'), 'password');
+      }
       if (key === 'delivery-role-agent') {
+        await click('[data-binding-close]');
         delete target.installation;
         target.agent = {name:'EU-1 <Партнёр> & ' + 'x'.repeat(48), state:'prerequisite'};
         await click('[data-server-action=""]');
@@ -316,6 +367,19 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await brand.fill(updated);
   await click('[data-pane-button=agent]');
   await show('[data-agent-kind=draft]');
+  await click('[data-agent-action=schedule]');
+  await prompt.waitFor();
+  assert.match(await prompt.textContent(),/second\.example\.org.*A и TXT.*один раз.*DNS и публикация/);
+  await confirm('Подтвердить');
+  await show('[data-agent-action=cancel]');
+  assert.equal(await locate('[data-agent-action=prepare],[data-agent-action=schedule]').count(),0);
+  assert.match(await locate('[data-agent-kind=draft]').textContent(),/Ожидаем DNS/);
+  await layout('subscription-draft-scheduled');
+  await capture('subscription-draft-scheduled');
+  await click('[data-agent-action=cancel]');
+  await confirm('Подтвердить');
+  await show('[data-agent-action=schedule]');
+  assert.deepEqual(draftWrites,['schedule','cancel']);
   await click('[data-pane-button=server]');
   await show('[data-installation=staged]');
   await click('[data-server-action=install]');
@@ -331,9 +395,31 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await show('[data-installation=failed]');
   assert.equal(installs, 1);
   assert.equal(await locate('[data-server-action=move]').count(),0);
-  target.agent = {name:'SUB-1 <Партнёр>', state:'ready'};
   target.installation = 'staged';
   await click('[data-server-action=""]');
+  await show('[data-installation=staged]');
+  const bindNode = async () => {
+    await click('[data-binding-open]');
+    await locate('[data-binding-token]').fill('page-test-fixture');
+    await click('[data-binding-save=bind]');
+    await prompt.waitFor();
+    assert.equal(await prompt.getByRole('button',{name:'Привязать',exact:true}).isDisabled(),true);
+    assert.ok(!(await prompt.textContent()).includes('page-test-fixture'));
+    await prompt.locator('input').fill(target.domain);
+    await confirm('Привязать');
+    await show('[data-role-agent=ready]');
+    assert.equal(await locate('[data-binding-token]').count(),0);
+    assert.equal(installs,1);
+  };
+  await bindNode();
+  await click('[data-binding-open]');
+  await click('[data-binding-save=unbind]');
+  await prompt.locator('input').fill(target.domain);
+  await confirm('Отвязать');
+  await show('[data-binding=closed]');
+  assert.equal(await locate('[data-role-agent]').count(),0);
+  await bindNode();
+  assert.deepEqual(bindingWrites,['bind','unbind','bind']);
   await show('[data-role-agent=ready]');
   assert.equal(await locate('[data-server-action=install]').isEnabled(), true);
   await layout('subscription-agent-ready');
@@ -356,7 +442,13 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await click('[data-server-action=""]');
   await show('[data-role-agent=offline]');
   assert.equal(await locate('[data-server-action=rollback]').isEnabled(), true);
+  await click('[data-binding-open]');
+  await show('[data-binding=active]');
+  assert.equal(await locate('[data-binding-save],[data-binding-token]').count(),0);
+  await click('[data-binding-close]');
+  assert.equal(await locate('[data-server-action=rollback]').isEnabled(), true);
   assert.equal(installs, 2);
+  await page.unroute(bindingEndpoint,bindingRequest);
   await page.unroute(roleEndpoint, roleRequest);
   await click('[data-pane-button=edit]');
   assert.equal(await brand.inputValue(),updated);

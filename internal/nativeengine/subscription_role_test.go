@@ -102,6 +102,12 @@ func TestSubscriptionRolePostgres(t *testing.T) {
 	result(id, 200)
 	result(id, 410)
 	checkDB(id, "succeeded")
+	enqueue("install", "busy")
+	retry := enqueue("check", "ready")
+	if poll(200).ID != retry {
+		t.Fatal("missing verification")
+	}
+	exec(`UPDATE agent_tasks SET status='succeeded',result_json='{"Installation":"failed"}',finished_at=clock_timestamp() WHERE status='leased'`)
 	id = enqueue("check", "ready")
 	task = poll(200)
 	if task.ID != id || strings.Contains(string(task.Payload), "Token") || strings.Contains(string(task.Payload), "PanelURL") {
@@ -118,7 +124,7 @@ func TestSubscriptionRolePostgres(t *testing.T) {
 	poll(200)
 	exec("UPDATE agents SET enrolled_at=clock_timestamp()")
 	result(id, 410)
-	exec("UPDATE agent_tasks SET lease_expires_at=now()-interval '1 second' WHERE status='leased'")
+	exec("UPDATE agent_tasks SET lease_expires_at=now()-interval '1 second',leased_at=now()-interval '17 minutes' WHERE status='leased'")
 	cfg.TargetEnrollment = "old"
 	if _, err := api.queueRoleTask(t.Context(), r, "me", &cfg, "stale", "subscription.install"); err != subpage.ErrChanged {
 		t.Fatal("accepted stale confirmation")

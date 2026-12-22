@@ -21,7 +21,7 @@ func roleAddress(ip netip.Addr) bool {
 	return true
 }
 
-func validPageToken(s string) bool {
+func ValidPageToken(s string) bool {
 	if len(s) < 1 || len(s) > 8192 {
 		return false
 	}
@@ -33,25 +33,72 @@ func validPageToken(s string) bool {
 	return true
 }
 
-// DeliveryPayload is built only when the bound registration leases the task.
-// The page credential pins its destination independently of the editable API URL.
+// PanelURL accepts only the base address of the matching Remnawave connection.
+func (s Server) PanelURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSuffix(base, "/"), "/api")
+	domain, ok := strings.CutPrefix(base, "https://")
+	if !ok || !deliveryDomain(domain) || numericTLD.MatchString(domain) || domain == s.Domain {
+		return ""
+	}
+	return base
+}
+
+// BindingOrigin never contacts or changes the prospective target.
+func (s Server) BindingOrigin(ctx context.Context) (string, error) {
+	state, err := s.call(ctx, true, "status")
+	if err != nil || state.Current != s.Target && state.Current != s.Origin {
+		return "", ErrDNS
+	}
+	return state.Current, nil
+}
+
+func (s Server) WithTarget(node, agent, enrollment, version, panel string) (Server, error) {
+	if s.TargetNodeID != "" || s.CheckOnly || version == "" || enrollment == "" || s.PanelURL(panel) != panel || panel == "" {
+		return Server{}, ErrInventory
+	}
+	s.TargetKey = ""
+	s.PanelBinding = false
+	s.TargetNodeID, s.TargetAgentID, s.TargetEnrollment = node, agent, enrollment
+	s.BindingRevision, s.BoundPanelURL = version, panel
+	if !s.valid() {
+		return Server{}, ErrInventory
+	}
+	return s, nil
+}
+
+// The credential is dispatched only with an installation, never a status read.
 func (s Server) DeliveryPayload(install bool, base string) (json.RawMessage, error) {
+	if !install {
+		return s.deliveryPayload("", "")
+	}
+	if s.PageTokenFile == "" {
+		return nil, ErrInventory
+	}
+	raw, err := privateFile(s.PageTokenFile)
+	var page struct{ PanelURL, Token string }
+	if err != nil || json.Unmarshal(raw, &page) != nil || page.PanelURL != s.PanelURL(base) || !ValidPageToken(page.Token) {
+		return nil, ErrInventory
+	}
+	return s.deliveryPayload(page.PanelURL, page.Token)
+}
+
+func (s Server) StoredDeliveryPayload(base, token string) (json.RawMessage, error) {
+	if s.BindingRevision == "" || s.BoundPanelURL == "" || s.BoundPanelURL != s.PanelURL(base) || !ValidPageToken(token) {
+		return nil, ErrInventory
+	}
+	return s.deliveryPayload(s.BoundPanelURL, token)
+}
+
+func (s Server) deliveryPayload(base, token string) (json.RawMessage, error) {
 	if !s.valid() || s.TargetNodeID == "" {
 		return nil, ErrInventory
 	}
 	payload := map[string]string{"Domain": s.Domain, "Origin": s.Origin, "Target": s.Target, "Prefix": s.Prefix, "axottle_expected_agent_id": s.TargetAgentID}
-	if install {
-		raw, err := privateFile(s.PageTokenFile)
-		var page struct{ PanelURL, Token string }
-		base = strings.TrimSuffix(strings.TrimSuffix(base, "/"), "/api")
-		if err != nil || json.Unmarshal(raw, &page) != nil || page.PanelURL != base || !validPageToken(page.Token) {
+	if token != "" {
+		if base == "" || s.PanelURL(base) != base {
 			return nil, ErrInventory
 		}
-		domain, ok := strings.CutPrefix(page.PanelURL, "https://")
-		if !ok || !deliveryDomain(domain) || numericTLD.MatchString(domain) || domain == s.Domain {
-			return nil, ErrInventory
-		}
-		payload["PanelURL"], payload["Token"] = page.PanelURL, page.Token
+		payload["PanelURL"], payload["Token"] = base, token
 	}
 	return json.Marshal(payload)
 }

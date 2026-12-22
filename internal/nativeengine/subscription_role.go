@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
@@ -20,7 +21,7 @@ func subscriptionTask(kind string) bool {
 // The queue carries a one-use binding, never the credential or a user-supplied
 // deployment recipe. Another Core with the same inventory can serve the poll.
 func roleBinding(cfg *subpage.Server, id, kind, registration, session string) string {
-	raw, _ := json.Marshal([]any{cfg, id, kind, registration, session})
+	raw, _ := json.Marshal([]any{cfg, cfg.BindingRevision, id, kind, registration, session})
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
@@ -48,12 +49,23 @@ func lockRoleTarget(ctx context.Context, tx *sql.Tx, cfg *subpage.Server) (roleT
 		return tgt, err
 	case !matched || tgt.Name == "" || tgt.registration == "":
 		tgt.State = "mismatch"
+	case cfg.BoundPanelURL != "" && (cfg.TargetEnrollment != tgt.enrollment || cfg.BoundPanelURL != cfg.PanelURL(tgt.base)):
+		tgt.State = "mismatch"
 	case !online:
 		tgt.State = "offline"
 	case !supported:
 		tgt.State = "unsupported"
 	default:
 		tgt.State = "ready"
+	}
+	if cfg.BoundPanelURL != "" && tgt.State == "ready" {
+		var unique bool
+		if err := tx.QueryRowContext(ctx, `SELECT count(*)=1 FROM nodes WHERE project_id=$1 AND ip=$2 AND status<>'removed'`, cfg.Project, cfg.Target).Scan(&unique); err != nil {
+			return tgt, err
+		}
+		if !unique {
+			tgt.State = "mismatch"
+		}
 	}
 	return tgt, nil
 }
@@ -64,6 +76,23 @@ const expiredRoleTask = `((status='pending' AND created_at<clock_timestamp()-int
 const cancelExpiredRoles = `UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now(),lease_expires_at=NULL
  WHERE created_by='axottle-delivery' AND kind IN ('subscription.install','subscription.check')
  AND status IN ('pending','leased') AND ` + expiredRoleTask
+
+// A successful task acknowledges systemd start, not installation completion.
+// Hold off a second start until a later observation permits a retry or the
+// 15-minute service timeout plus the agent response budget has passed.
+func roleJobsBusy(ctx context.Context, tx *sql.Tx, node, previous string) (bool, error) {
+	var busy bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM agent_tasks t WHERE t.node_id IN ($1,$2)
+ AND kind IN ('subscription.install','subscription.check') AND created_by='axottle-delivery'
+ AND ((status IN ('pending','leased') AND NOT `+expiredRoleTask+`)
+ OR (kind='subscription.install' AND leased_at>clock_timestamp()-interval '16 minutes'
+ AND (status<>'succeeded' OR result_json->>'Installation'='running')
+ AND NOT EXISTS (SELECT FROM agent_tasks c WHERE c.node_id=t.node_id AND c.agent_id=t.agent_id
+ AND c.created_by='axottle-delivery' AND c.kind='subscription.check' AND c.status='succeeded'
+ AND c.created_at>t.finished_at AND c.result_json->>'Installation' IN ('staged','failed')
+ AND coalesce(c.result_json->>'Problem','')=''))))`, node, previous).Scan(&busy)
+	return busy, err
+}
 
 func (a *APIPlane) queueRoleTask(ctx context.Context, r *http.Request, owner string, cfg *subpage.Server, id, kind string) (subpage.AgentStatus, error) {
 	var status subpage.AgentStatus
@@ -80,6 +109,12 @@ func (a *APIPlane) queueRoleTask(ctx context.Context, r *http.Request, owner str
 	if err != nil || tgt.State != "ready" {
 		return tgt.AgentStatus, err
 	}
+	if cfg.BindingRevision != "" {
+		binding, err := readBinding(ctx, tx, cfg)
+		if err != nil || binding.Version != cfg.BindingRevision {
+			return status, subpage.ErrChanged
+		}
+	}
 	if cfg.TargetEnrollment != "" && cfg.TargetEnrollment != tgt.enrollment {
 		return status, subpage.ErrChanged
 	}
@@ -93,7 +128,13 @@ func (a *APIPlane) queueRoleTask(ctx context.Context, r *http.Request, owner str
 		if err := tx.QueryRowContext(ctx, "SELECT id FROM sessions WHERE token_hash=$1 AND admin_id=$2 AND expires_at>clock_timestamp()", fmt.Sprintf("%x", sha256.Sum256([]byte(token))), owner).Scan(&session); err != nil {
 			return status, subpage.ErrChanged
 		}
-		if _, err := cfg.DeliveryPayload(true, tgt.base); err != nil {
+		if busy, err := roleJobsBusy(ctx, tx, cfg.TargetNodeID, cfg.TargetNodeID); err != nil {
+			return status, err
+		} else if busy {
+			tgt.State = "busy"
+			return tgt.AgentStatus, nil
+		}
+		if _, err := roleWire(ctx, tx, a.Secrets, cfg, true, tgt.base); err != nil {
 			return status, subpage.ErrInventory
 		}
 	}
@@ -174,8 +215,11 @@ func (a *APIPlane) runRoleTask(ctx context.Context, r *http.Request, owner strin
 	return agent, state, subpage.ErrRemote
 }
 
-func rolePayload(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind string) (json.RawMessage, error) {
+func rolePayload(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind string, vault *secretstore.Service) (json.RawMessage, error) {
 	cfg, err := subpage.ConfiguredServer()
+	if err == nil {
+		cfg, err = effectiveServer(ctx, tx, cfg)
+	}
 	if err != nil || cfg == nil || ident.Role != "node" || cfg.TargetNodeID != ident.NodeID || cfg.TargetAgentID != ident.ID || ident.credentialHash == "" {
 		return nil, nil
 	}
@@ -220,7 +264,7 @@ func rolePayload(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind 
 	if !allowed {
 		return nil, nil
 	}
-	wire, err := cfg.DeliveryPayload(install, tgt.base)
+	wire, err := roleWire(ctx, tx, vault, cfg, install, tgt.base)
 	if err != nil {
 		return nil, nil
 	}
@@ -239,6 +283,9 @@ func roleResult(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, status
 	}
 	var dst subpage.TargetState
 	cfg, err := subpage.ConfiguredServer()
+	if err == nil {
+		cfg, err = effectiveServer(ctx, tx, cfg)
+	}
 	if status != "succeeded" || len(raw) > 4096 || json.Unmarshal(raw, &dst) != nil || err != nil || cfg == nil || cfg.TargetAgentID != ident.ID || cfg.TargetNodeID != ident.NodeID ||
 		dst.Domain != cfg.Domain || dst.Origin != cfg.Origin || dst.Target != cfg.Target || dst.Prefix != cfg.Prefix || dst.Pages < 0 || dst.Days < -100000 || dst.Days > 100000 {
 		return "failed", "{}", true, nil

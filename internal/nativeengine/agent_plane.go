@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"golang.org/x/crypto/bcrypt"
@@ -47,6 +48,7 @@ type AgentIdentity struct {
 // removing the closed Axottle Engine from the agent heartbeat, telemetry, enrollment,
 // and task-queue hot path.
 type AgentPlane struct {
+	Secrets         *secretstore.Service
 	db              *sql.DB
 	onTaskCompleted TaskCompletedHook
 	RegisterNative  func(project, node, id, prefix, version string) error
@@ -937,7 +939,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		}
 	}
 	if subscriptionTask(kind) {
-		wire, err := rolePayload(ctx, tx, ident, id, kind)
+		wire, err := rolePayload(ctx, tx, ident, id, kind, p.Secrets)
 		if err != nil {
 			return nil, err
 		}

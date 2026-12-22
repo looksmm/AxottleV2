@@ -96,6 +96,7 @@ type Record struct {
 	Fault                              string
 }
 type Change struct {
+	SkipBound          bool `json:"-"` // The delivery worker may race a manual bind.
 	ID, Project, Token string
 	Revision, Restore  int64
 	Draft              Config

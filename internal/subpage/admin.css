@@ -73,6 +73,17 @@ axottle-subpage .role-agent {
 }
 axottle-subpage .role-agent .pill { white-space:normal; overflow-wrap:anywhere }
 axottle-subpage .role-agent p { grid-column:1 / -1; margin:0; line-height:1.5 }
+axottle-subpage [data-delivery] .binding {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:16px; padding:16px; min-width:0;
+  background:var(--axo-surface-2); border:1px solid var(--axo-border); border-radius:var(--axo-radius-sm,12px)
+}
+axottle-subpage .binding .delivery-info>div { background:var(--axo-surface,var(--axo-card)) }
+axottle-subpage .binding-title { display:grid; min-width:0; gap:5px; flex:1 1 270px }
+axottle-subpage .binding :is(.row,.actions) { min-width:0; gap:12px; flex-wrap:wrap }
+axottle-subpage .binding .pill { white-space:normal; overflow-wrap:anywhere }
+axottle-subpage .binding p { margin:0; line-height:1.5 }
+axottle-subpage .binding-field { display:grid; min-width:0; gap:8px; line-height:1.5 }
+axottle-subpage .binding-field small { color:var(--axo-text-muted); font-weight:400 }
 axottle-subpage [data-delivery] .server-facts { grid-template-columns:repeat(4,minmax(0,1fr)) }
 @container delivery (max-width:760px) {
   axottle-subpage [data-delivery] .server-facts { grid-template-columns:repeat(2,minmax(0,1fr)) }
@@ -102,6 +113,7 @@ axottle-subpage .delivery-partner { display:grid; grid-template-columns:minmax(0
 axottle-subpage .delivery-partner label { display:grid; gap:8px }
 axottle-subpage [data-block=delivery-guide] ol { list-style:decimal; margin:12px 0 0; padding-inline-start:22px; color:var(--axo-text-muted); line-height:1.55 }
 @container delivery (max-width:510px) {
+  axottle-subpage [data-delivery] .binding { padding:12px; gap:12px }
   axottle-subpage .role-agent { grid-template-columns:minmax(0,1fr) }
   axottle-subpage .role-agent a { grid-row:3 }
   axottle-subpage .delivery-partner { grid-template-columns:minmax(0,1fr) }
@@ -126,8 +138,13 @@ axottle-subpage .agent-domain small { color:var(--axo-text-muted); font-weight:5
 axottle-subpage .agent-entry .delivery-info strong { overflow-wrap:anywhere; user-select:all }
 axottle-subpage .agent-entry [data-agent-action] { justify-self:start }
 axottle-subpage .agent-entry .divider p { flex:1 1 210px }
+axottle-subpage .draft-control :is(.actions,.pill,button) {
+  min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere
+}
+axottle-subpage .draft-control .actions { display:flex; flex-wrap:wrap; gap:12px }
 @container subpage (max-width: 425px) {
   axottle-subpage .agent-tabs { display:grid; grid-template-columns:minmax(0,1fr) }
   axottle-subpage [data-delivery-agent] :is(button,a.button) { width:100% }
   axottle-subpage .agent-entry .pill { white-space:normal; overflow-wrap:anywhere }
+  axottle-subpage .draft-control .actions { width:100% }
 }

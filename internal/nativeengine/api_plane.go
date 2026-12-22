@@ -25,6 +25,7 @@ import (
 	"github.com/looksmm/AxottleV2-engine/runtime/coredata"
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
 	"github.com/looksmm/AxottleV2/internal/statuspage"
+	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
 const (
@@ -97,8 +98,9 @@ type APIPlane struct {
 	journalOnce sync.Once
 	journalUTF8 bool
 
-	remnawave remnaCache
-	delivery  deliveryWorker
+	remnawave     remnaCache
+	delivery      deliveryWorker
+	bindingOrigin func(context.Context, subpage.Server) (string, error)
 
 	regionMu         sync.Mutex
 	pendingRegions   map[string]*RegionCheckJob

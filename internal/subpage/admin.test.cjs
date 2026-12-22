@@ -995,3 +995,314 @@ test('invalid private settings stop installation without polling a nonexistent j
   await tick();
   assert.deepEqual(calls.map(c => c.method), ['GET','POST']);
 });
+
+const bindingReport = (extra = {}) => ({
+  project_id: 'p', connection_id: 'c', server: null, can_bind: true, manage: false,
+  delivery: {domain:'sub.example.org', prefix:'sub', check_only:false},
+  ...extra,
+});
+const bindingSnapshot = (fields = {}) => ({
+  project_id: 'p', connection_id: 'c',
+  binding: {
+    domain: 'sub.example.org', target: 'target', origin: 'origin', current: 'origin', revision: 'r'.repeat(64),
+    mode: 'pending', state: 'ready', node: {id:'node', name:'SUB-1 <A>'},
+    panel_url: 'https://panel.example.org', has_token: false, ...fields,
+  },
+});
+async function bindingFixture(report = bindingReport()) {
+  const f = fixture();
+  f.state.next = () => reply(report);
+  await f.editor.serverStatus();
+  const slot = deliveryView(f.editor);
+  const input = {value:''};
+  const query = f.editor.querySelector;
+  f.editor.querySelector = s => s === '[data-binding-token]' && slot.innerHTML.includes('data-binding-token') ? input : query(s);
+  f.state.next = () => reply(bindingSnapshot());
+  return {...f, slot, input};
+}
+
+test('standby owner can bind the only matched node without installing, switching DNS or persisting input', async () => {
+  const { editor, state, calls, confirm, change, slot, input } = await bindingFixture();
+  assert.match(slot.innerHTML,/Binding required/);
+  assert.match(slot.innerHTML,/data-binding-open/);
+  assert.doesNotMatch(slot.innerHTML,/No domain configured|data-binding-token/);
+  change();
+  await editor.editBinding();
+  assert.match(slot.innerHTML,/SUB-1 &lt;A&gt;/);
+  assert.match(slot.innerHTML,/type="password" data-binding-token autocomplete="off"/);
+  assert.match(slot.innerHTML,/data-binding-save="bind" disabled/);
+  await editor.editBinding(true);
+  assert.equal(confirm.length,0);
+  input.value = 'page-test-fixture';
+  state.answer = () => false;
+  await editor.editBinding(true);
+  assert.equal(calls.length,2);
+  assert.equal(confirm[0][2],'sub.example.org');
+  assert.match(confirm[0][0],/SUB-1 <A>.*target/);
+  state.answer = () => true;
+  const post = Promise.withResolvers();
+  state.next = c => c.method==='POST' ? post.promise : reply(bindingReport({...roleReport('ready',{installation:'staged'})}));
+  const saving = editor.editBinding(true);
+  await tick();
+  await editor.editBinding(true);
+  assert.equal(input.value,'');
+  assert.equal(editor.busy,'server');
+  post.resolve(reply({ok:true}));
+  await saving;
+  assert.equal(editor.busy,'');
+  assert.deepEqual(calls.map(c=>c.method),['GET','GET','POST','GET']);
+  for (const q of calls.slice(1,3)) {
+    assert.equal(q.headers['X-Axottle-Project'],'p');
+    assert.equal(q.url,'/api/v1/subscription-page/server?connection_id=c&view=binding');
+  }
+  const { token, ...scope } = calls[2].body;
+  assert.ok(token==='page-test-fixture');
+  assert.deepEqual(scope,{action:'bind',domain:'sub.example.org',revision:'r'.repeat(64),node_id:'node'});
+  assert.equal(editor.settings.brand,'Draft');
+  assert.equal(editor.dirty,true);
+  assert.match(slot.innerHTML,/Agent bound/);
+  assert.match(slot.innerHTML,/data-installation="staged"/);
+  assert.ok(!JSON.stringify([editor.settings,editor.server,slot.innerHTML,confirm]).includes(token));
+});
+
+test('the binding editor is owner-only and blocks conflicting server commands while open', async () => {
+  for (const invalid of [{can_bind:false},{can_bind:'true'},{delivery:undefined},
+    {delivery:{domain:'sub.example.org',prefix:'',check_only:true}}]) {
+    const { editor, calls, slot } = await bindingFixture(bindingReport(invalid));
+    await editor.editBinding();
+    assert.equal(calls.length,1);
+    assert.doesNotMatch(slot.innerHTML,/data-binding-open/);
+  }
+  const standby = roleReport('ready',{installation:'staged'});
+  delete standby.server.agent;
+  const {editor, calls, state, slot, input} = await bindingFixture(bindingReport({...standby,can_inspect:true}));
+  const pending = Promise.withResolvers();
+  state.next = () => pending.promise;
+  const req = editor.editBinding();
+  await editor.editBinding();
+  await editor.serverStatus('install');
+  await editor.inspect('main');
+  assert.equal(calls.length,2);
+  pending.resolve(reply(bindingSnapshot({mode:'ssh'})));
+  await req;
+  assert.match(slot.innerHTML,/data-binding-save="bind"/);
+  input.value = 'page-test-fixture';
+  editor.showPane('edit');
+  assert.equal(input.value,'');
+  assert.doesNotMatch(slot.innerHTML,/data-binding-token/);
+});
+
+test('binding permissions reflect live DNS, registration health and mode in both languages', async () => {
+  for (const lang of ['ru','en']) {
+    const {editor,state,slot,calls} = await bindingFixture();
+    editor.lang = lang;
+    for (const mode of ['agent','ssh','pending']) {
+      for (const issue of ['missing','active','unavailable','busy','offline','unsupported','mismatch']) {
+        const current = issue === 'active' ? 'target' : issue === 'unavailable' ? '' : 'origin';
+        state.next = () => reply(bindingSnapshot({mode,current,state:issue,
+          node:null, has_token:mode==='agent', panel_url:issue==='mismatch'?'':'https://panel.example.org'}));
+        await editor.editBinding();
+        assert.match(slot.innerHTML,new RegExp('data-binding="'+issue+'"'));
+        assert.doesNotMatch(slot.innerHTML,/data-binding-token/);
+        const unbind = mode === 'agent' && current === 'origin' && issue !== 'busy';
+        assert.equal(slot.innerHTML.includes('data-binding-save="unbind"'),unbind);
+        if (!unbind) await editor.editBinding(true);
+      }
+    }
+    assert.ok(calls.every(c => c.method==='GET'));
+  }
+});
+
+test('unbind confirms the domain and sends no node or token even when the previous agent is offline', async () => {
+  const {editor,confirm,calls,state,slot} = await bindingFixture();
+  state.next = () => reply(bindingSnapshot({mode:'agent',state:'offline',has_token:true}));
+  await editor.editBinding();
+  assert.match(slot.innerHTML,/original control mode.*saved token/);
+  state.next = c => reply(c.method === 'POST' ? {ok:true} : bindingReport());
+  await editor.editBinding(true);
+  assert.equal(confirm[0][2],'sub.example.org');
+  assert.deepEqual(calls[2].body,{action:'unbind',revision:'r'.repeat(64),domain:'sub.example.org'});
+  assert.equal(editor.binding,null);
+  assert.match(slot.innerHTML,/Binding removed/);
+});
+
+test('stale or malformed binding snapshots cannot authorize a command', async () => {
+  const {editor,calls,state,slot} = await bindingFixture(bindingReport(roleReport()));
+  for (const v of [
+    {...bindingSnapshot(),project_id:'other'}, {...bindingSnapshot(),connection_id:'other'},
+    ...[{domain:'other.org'},{target:'other'},{origin:'other'},{current:'target'},{revision:''},
+      {mode:'file'},{state:'unknown'},{node:null},{panel_url:'http://panel.example.org'},{has_token:'yes'}].map(bindingSnapshot),
+  ]) {
+    state.next = () => reply(v);
+    await editor.editBinding();
+    await editor.editBinding(true);
+    assert.doesNotMatch(slot.innerHTML,/data-binding-save|data-binding-token/);
+  }
+  assert.ok(calls.every(c => c.method==='GET'));
+});
+
+test('errors clear credentials, require new confirmation and never replay a binding change', async () => {
+  for (const [status, message] of [[409,/Settings changed/],[422,/dedicated Subscription Page token/],[502,/not confirmed/],[403,null]]) {
+    const {editor,calls,state,input,slot} = await bindingFixture();
+    await editor.editBinding();
+    input.value = 'page-test-fixture';
+    state.next = () => reply({},status);
+    await editor.editBinding(true);
+    assert.equal(input.value,'');
+    assert.equal(editor.busy,'');
+    if (message) assert.match(slot.innerHTML,message);
+    else assert.equal(editor.state,'denied');
+    if (status !== 422) assert.ok(!editor.binding?.entry);
+    await editor.editBinding(true);
+    assert.equal(calls.filter(c=>c.method==='POST').length,1);
+  }
+});
+
+test('late binding replies, confirmation and project changes do not cross contexts', async () => {
+  const {editor,calls,state,slot,input} = await bindingFixture();
+  const delayed = Promise.withResolvers();
+  state.next = () => delayed.promise;
+  const request = editor.editBinding();
+  editor.closeBinding();
+  assert.equal(calls.at(-1).signal.aborted, true);
+  delayed.resolve(reply(bindingSnapshot()));
+  await request;
+  assert.doesNotMatch(slot.innerHTML,/data-binding-save/);
+  const selection = Promise.withResolvers();
+  state.next = () => reply(bindingSnapshot());
+  state.answer = () => selection.promise;
+  await editor.editBinding();
+  input.value = 'page-test-fixture';
+  const save = editor.editBinding(true);
+  state.workspace = 'q';
+  editor.clear('empty');
+  selection.resolve(true);
+  await save;
+  assert.equal(input.value,'');
+  assert.ok(calls.every(c=>c.method==='GET'));
+  assert.equal(editor.binding,null);
+});
+
+test('a stale binding can be removed only when the origin is confirmed', async () => {
+  const {editor,state,slot} = await bindingFixture(bindingReport({binding_error:true}));
+  assert.match(slot.innerHTML,/Check required/);
+  assert.match(slot.innerHTML,/Open agent binding.*DNS/);
+  assert.doesNotMatch(slot.innerHTML,/Binding required|No domain configured/);
+  state.next = () => reply(bindingSnapshot({mode:'agent',node:null,current:'',state:'unavailable'}));
+  await editor.editBinding();
+  assert.match(slot.innerHTML,/Delivery address unconfirmed/);
+  assert.doesNotMatch(slot.innerHTML,/data-binding-save/);
+  state.next = () => reply(bindingSnapshot({mode:'agent',node:null,state:'mismatch',panel_url:''}));
+  await editor.editBinding();
+  assert.match(slot.innerHTML,/data-binding-save="unbind"/);
+  assert.match(slot.innerHTML,/no saved token/);
+});
+
+test('operators without binding rights see the configured delivery domain and owner guidance', async () => {
+  const {slot} = await bindingFixture(bindingReport({can_bind:false}));
+  assert.match(slot.innerHTML,/sub\.example\.org/);
+  assert.match(slot.innerHTML,/panel owner needs to bind/);
+  assert.doesNotMatch(slot.innerHTML,/No domain configured|data-binding-open|data-binding-token/);
+});
+
+function agentDraft(fields = {}) {
+  const draft = {kind:'draft', id:'draft-1', version:'c'.repeat(64), domain:'sub.partner.example.org',
+    managed:true, can_schedule:true, ip:'192.0.2.3', txt:'verification-record',
+    sample:{checked:Math.floor(Date.now()/1000),dns:false}, ...fields};
+  return {project_id:'p',connection_id:'c',ttl:660,period:300,targets:[
+    {kind:'main',id:'',domain:'main.example.org',version:'a'.repeat(64)},draft,
+  ]};
+}
+function agentFixture() {
+  const f = fixture();
+  f.editor.agentAllowed = true;
+  const slot = {innerHTML:'',querySelector:()=>({}),querySelectorAll:()=>[]};
+  f.editor.querySelector = s => s === '[data-delivery-agent]' ? slot : null;
+  return {...f,slot};
+}
+
+test('partner DNS wait and cancellation apply only after explicit confirmation for the selected draft',async () => {
+  const { editor, state, slot, calls, confirm, change } = agentFixture();
+  const data = agentDraft();
+  const draft = data.targets[1];
+  change();
+  state.next = c => {
+    if (c.method==='GET') return reply(data);
+    draft.scheduled = c.body.action==='schedule';
+    return reply({project_id:'p',connection_id:'c',id:draft.id,action:c.body.action});
+  };
+  await editor.loadAgent();
+  assert.match(slot.innerHTML,/Prepare after DNS updates/);
+  assert.match(slot.innerHTML,/Check and prepare now/);
+  const old = editor.agent[1];
+  state.answer = () => false;
+  await editor.loadAgent('schedule',old);
+  assert.equal(calls.length,1);
+  assert.match(confirm[0][0],/sub\.partner\.example\.org.*A and TXT.*once.*squad and page.*DNS and publication/);
+  state.answer = () => true;
+  await editor.loadAgent('schedule',old);
+  assert.match(slot.innerHTML,/Waiting for DNS/);
+  assert.match(slot.innerHTML,/Cancel waiting/);
+  assert.doesNotMatch(slot.innerHTML,/data-agent-action="(schedule|prepare|enable|disable)"/);
+  const waiting = editor.agent[1];
+  for (const action of ['enable','disable','prepare','schedule']) await editor.loadAgent(action,waiting);
+  await editor.loadAgent('cancel',old);
+  assert.equal(calls.length,3);
+  await editor.loadAgent('cancel',waiting);
+  assert.match(slot.innerHTML,/DNS wait cancelled/);
+  assert.match(slot.innerHTML,/data-agent-action="schedule"/);
+  assert.deepEqual(calls.map(c=>c.method),['GET','POST','GET','POST','GET']);
+  assert.deepEqual(calls.filter(c=>c.body).map(c=>c.body),
+    ['schedule','cancel'].map(action=>({action,id:draft.id,version:draft.version})));
+  assert.ok(calls.every(c=>c.url.endsWith('connection_id=c&view=agent') && c.headers['X-Axottle-Project']==='p'));
+  assert.equal(editor.settings.brand,'Draft');
+  assert.equal(editor.dirty,true);
+});
+
+test('one-time setup distinguishes DNS readiness, waiting, running, failure and ownership',async () => {
+  const now = Math.floor(Date.now()/1000);
+  for (const lang of ['ru','en']) {
+    const { editor, state, slot, calls } = agentFixture();
+    editor.lang = lang;
+    for (const [fields, visible, hint] of [
+      [{sample:{checked:now,dns:true}},['prepare'],/Обе записи подтверждены|Both DNS records confirmed/],
+      [{sample:{checked:now-670,dns:true}},['schedule','prepare']],
+      [{can_schedule:false},['prepare']],
+      [{can_schedule:false,scheduled:true},['cancel'],/Ожидаем DNS|Waiting for DNS/],
+      [{scheduled:true,preparing:true},[],/Подготовка домена выполняется|Domain setup in progress/],
+      [{schedule_failed:true},['prepare'],/повторите подготовку вручную|retry setup manually/],
+      [{bound:true},[],/Домен закреплён|Reserved/],
+      [{managed:false},[]],
+      [{ip:''},[]],
+    ]) {
+      state.next = () => reply(agentDraft(fields));
+      await editor.loadAgent();
+      assert.deepEqual([...slot.innerHTML.matchAll(/data-agent-action="(\w+)"/g)].map(m=>m[1]),visible);
+      if (hint) assert.match(slot.innerHTML,hint);
+      for (const action of ['prepare','schedule','cancel','enable','disable']) {
+        if (!visible.includes(action)) await editor.loadAgent(action,editor.agent[1]);
+      }
+    }
+    assert.ok(calls.every(c=>c.method==='GET'));
+  }
+});
+
+test('a DNS wait does not retry after an ambiguous response or cross a version change',async () => {
+  const { editor, state, calls } = agentFixture();
+  state.next = () => reply(agentDraft());
+  await editor.loadAgent();
+  const row = editor.agent[1];
+  const pending = Promise.withResolvers();
+  state.next = () => pending.promise;
+  const save = editor.loadAgent('schedule',row);
+  await tick();
+  await editor.loadAgent('schedule',row);
+  pending.resolve(reply({},409));
+  await save;
+  assert.equal(editor.agentNotice,'conflict');
+  assert.equal(editor.agent,null);
+  state.next = () => reply(agentDraft({version:'d'.repeat(64)}));
+  await editor.loadAgent();
+  await editor.loadAgent('schedule',row);
+  assert.deepEqual(calls.map(c=>c.method),['GET','POST','GET']);
+});

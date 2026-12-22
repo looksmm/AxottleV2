@@ -188,6 +188,48 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		fail(503, err.Error())
 		return
 	}
+	view, partner := r.URL.Query().Get("view"), r.URL.Query().Get("partner")
+	canBind := op.IsBootstrapSuperuser && manage && cfg != nil && !cfg.CheckOnly && cfg.TargetNodeID == "" && a.Secrets != nil && a.agents != nil
+	if view == "binding" {
+		if !op.IsBootstrapSuperuser || !manage || r.URL.Query().Has("partner") {
+			fail(403, "Привязкой агента управляет владелец панели.")
+			return
+		}
+		a.editDeliveryBinding(w, r, op, cfg)
+		return
+	}
+	bindingError := false
+	// Serialize changes to the DNS controller and the binding across Core
+	// instances. Agent polls use their own transactions and never take this lock.
+	if view == "" && cfg != nil && !cfg.CheckOnly {
+		if r.Method == "POST" {
+			if !serverChange.TryLock() {
+				fail(409, "Уже выполняется изменение сервера выдачи.")
+				return
+			}
+			defer serverChange.Unlock()
+			guard, err := a.db.BeginTx(r.Context(), nil)
+			if err != nil {
+				storageFailure(w)
+				return
+			}
+			defer guard.Rollback()
+			if _, err := lockDelivery(r.Context(), guard, bindingKey(cfg)); err != nil {
+				fail(409, "Уже выполняется изменение сервера выдачи.")
+				return
+			}
+		}
+		effective, err := effectiveServer(r.Context(), a.db, cfg)
+		if err == nil {
+			cfg = effective
+		} else if canBind && r.Method == "GET" && errors.Is(err, subpage.ErrChanged) {
+			// The owner still needs the detached editor to clear a stale binding.
+			bindingError = true
+		} else {
+			fail(409, "Проверьте привязку ноды в настройках Core.")
+			return
+		}
+	}
 	if cfg != nil && cfg.TargetNodeID != "" && !op.IsBootstrapSuperuser {
 		manage = false
 		if r.Method == "POST" {
@@ -213,7 +255,9 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	if cfg != nil {
 		result["delivery"] = map[string]any{"domain": cfg.Domain, "prefix": cfg.Prefix, "check_only": cfg.CheckOnly}
 	}
-	view, partner := r.URL.Query().Get("view"), r.URL.Query().Get("partner")
+	if canBind && view == "" {
+		result["can_bind"] = true
+	}
 	if view != "" && (view != "inspect" || r.Method != "GET") || partner != "" && view != "inspect" {
 		fail(400, "Неверные параметры проверки.")
 		return
@@ -291,6 +335,16 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"project_id": pid, "connection_id": cid, "partner": partner, "inspection": report})
 		return
 	}
+	if cfg != nil && (cfg.PanelBinding || bindingError) {
+		result["binding_error"] = bindingError
+		if r.Method != "GET" {
+			fail(409, "Сначала привяжите агент.")
+			return
+		}
+		result["manage"] = false
+		writeJSON(w, 200, result)
+		return
+	}
 	if cfg == nil || cfg.CheckOnly {
 		if r.Method != "GET" {
 			if cfg != nil {
@@ -317,11 +371,6 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 			fail(400, "Неизвестное действие.")
 			return
 		}
-		if !serverChange.TryLock() {
-			fail(409, "Уже выполняется изменение сервера выдачи.")
-			return
-		}
-		defer serverChange.Unlock()
 	} else {
 		in.Action = "check"
 	}
@@ -335,14 +384,20 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		}
 		// Enrolling a replacement host reuses the agent ID. A confirmation
 		// obtained before that change must not authorize the new registration.
-		if err := a.db.QueryRowContext(ctx, `SELECT coalesce((SELECT extract(epoch from a.enrolled_at)::text FROM agents a
+		if cfg.BoundPanelURL == "" {
+			if err := a.db.QueryRowContext(ctx, `SELECT coalesce((SELECT extract(epoch from a.enrolled_at)::text FROM agents a
    JOIN nodes n ON n.id=a.node_id WHERE n.project_id=$1 AND n.id=$2 AND a.id=$3),'missing')`,
-			pid, cfg.TargetNodeID, cfg.TargetAgentID).Scan(&cfg.TargetEnrollment); err != nil {
-			storageFailure(w)
-			return
+				pid, cfg.TargetNodeID, cfg.TargetAgentID).Scan(&cfg.TargetEnrollment); err != nil {
+				storageFailure(w)
+				return
+			}
 		}
 		report, err = cfg.RunWithAgent(ctx, in.Action, in.Revision, in.Domain, func(ctx context.Context, action string) (subpage.AgentStatus, subpage.TargetState, error) {
-			return a.runRoleTask(ctx, r, op.ID, cfg, action)
+			agent, state, err := a.runRoleTask(ctx, r, op.ID, cfg, action)
+			if err == nil && in.Action == "move" && agent.State == "ready" {
+				err = a.confirmDeliveryMove(ctx, r, op.ID, cfg)
+			}
+			return agent, state, err
 		})
 	} else {
 		report, err = cfg.Run(ctx, in.Action, in.Revision, in.Domain)
@@ -357,8 +412,18 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		}
 		a.recordAudit(audit, op, event, "remnawave_connection", cid, cfg.Domain, "Сервер выдачи "+cfg.Target, err == nil && (started || in.Action == "rollback" || report.Ready))
 	}
+	if canBind && r.Method == "GET" && errors.Is(err, subpage.ErrDNS) {
+		result["manage"] = false
+		result["binding_error"] = true
+		writeJSON(w, 200, result)
+		return
+	}
 	if err != nil {
 		status := 502
+		if report.Agent != nil && report.Agent.State == "busy" {
+			fail(409, "Установка уже выполняется. Проверьте состояние сервера выдачи.")
+			return
+		}
 		if errors.Is(err, subpage.ErrInventory) {
 			status = http.StatusUnprocessableEntity
 		} else if errors.Is(err, subpage.ErrChanged) || errors.Is(err, subpage.ErrNotReady) {
