@@ -2827,7 +2827,7 @@ test('changing the server of an unpublished draft hides old records until its ga
   const draft = editor.pool.domains.find(d => d.kind === 'draft');
   draft.can_move = true;
   await click('domain',draft.domain);
-  assert.match(slot.innerHTML,/Change server/);
+  assert.match(slot.innerHTML,/Change node/);
   await click('transfer',draft.domain);
   assert.match(slot.innerHTML,/SUB-2/);
   assert.doesNotMatch(slot.innerHTML,/SUB-3|SUB-4/);
@@ -2868,4 +2868,117 @@ test('legacy gateway and matching SUB are one server without changing the saved 
   draft.state='gateway';
   draft.txt='';
   assert.equal(editor.agentDomain(),undefined);
+});
+
+const moveLink = 'https://panel.test/new/subscription-page/?pane=agent&connection_id=c&pool_domain=wait.example.org&pool_move=1';
+function draftMovePool() {
+  const pool = poolReport();
+  pool.nodes = pool.nodes.slice(0,1);
+  pool.gateway_ip = '192.0.2.10';
+  Object.assign(pool.domains.find(d=>d.kind==='draft'),{node_id:'gateway',ip:pool.gateway_ip,can_move:true});
+  return pool;
+}
+async function followMoveLink(t, {url=moveLink,pool=draftMovePool(),deploy=true,allowed=true}={}) {
+  const view=poolView();
+  const address = new URL(url);
+  globalThis.location = address;
+  globalThis.history = {replaceState(_, title, url) { address.href = url.href; }};
+  t.after(() => { delete globalThis.location; delete globalThis.history; });
+  const sequence = [
+    {project_id:'p',connections:[{id:'c',name:'Current'}],pool:allowed},
+    {project_id:'p',connection_id:'c',pages:[{uuid:'one',name:'First'}]},
+    {...page(),deploy},pool,
+  ];
+  view.state.next = () => reply(sequence.shift());
+  view.editor.dataset={project:'p'};
+  view.editor.project=undefined;
+  view.editor.sync();
+  await tick();
+  return {...view,address};
+}
+
+test('direct draft move opens the only eligible SUB without a gateway and keeps a safe reload URL', async t=>{
+  const {editor,address,slot,click,calls,state,confirm} = await followMoveLink(t);
+  assert.equal(address.href,moveLink);
+  assert.equal(editor.poolMode,'move');
+  assert.match(slot.innerHTML,/data-pool-form="move"/);
+  assert.match(slot.innerHTML,/value="sub1" selected[^>]*>SUB-1 · 192\.0\.2\.1 · gateway required/);
+  assert.match(slot.innerHTML,/Automatic binding|automatic binding/);
+  assert.ok(calls.every(c => c.method==='GET'));
+  assert.equal(calls.length,4);
+  state.answer=()=>false;
+  await editor.changePool(editor.pool,'move','wait.example.org','sub1');
+  assert.equal(confirm.length,1);
+  assert.equal(calls.length,4);
+  assert.equal(address.href,moveLink);
+  await click('domain','wait.example.org');
+  assert.equal(address.href,moveLink.split('&pool_move')[0]);
+  assert.match(slot.innerHTML,/data-pool-domain="wait.example.org"/);
+  await click('domains');
+  assert.equal(address.href,moveLink.split('&pool_domain')[0]);
+  assert.match(slot.innerHTML,/data-pool-command="transfer" data-value="wait.example.org"/);
+  await click('transfer','wait.example.org');
+  assert.equal(address.href,moveLink);
+  editor.showPane('server');
+  assert.equal(address.searchParams.has('pool_domain'),false);
+  assert.equal(address.searchParams.has('pool_move'),false);
+  assert.ok(calls.every(c => c.method==='GET'));
+});
+
+test('disabled node changes explain permissions, assigned roles and unavailable destinations', async t=>{
+  for (const [mode,reason] of [['permission',/read-only/],['locked',/reservations/],['offline',/no other available/],
+    ['partner',/unpublished drafts/],['missing',/not available on this connection/]]) {
+    const pool=draftMovePool();
+    const d=pool.domains.find(d=>d.kind==='draft');
+    if (mode==='locked') d.can_move=false;
+    if (mode==='offline') pool.nodes[0].online=false;
+    if (mode==='partner') d.kind='partner';
+    if (mode==='missing') pool.domains=pool.domains.filter(row=>row!==d);
+    const {editor,address,slot,calls,click}=await followMoveLink(t,{pool,deploy:mode!=='permission'});
+    assert.doesNotMatch(slot.innerHTML,/data-pool-form="move"/);
+    assert.match(slot.innerHTML,reason);
+    assert.equal(address.searchParams.has('pool_move'),false);
+    if (mode!=='missing') {
+      assert.match(slot.innerHTML,/data-pool-domain="wait.example.org"/);
+      assert.equal(editor.poolMode,'domain');
+      assert.doesNotMatch(slot.innerHTML,/data-pool-command="transfer"/);
+      await click('domains');
+      if (mode!=='partner') assert.match(slot.innerHTML,reason);
+    }
+    assert.ok(calls.every(c=>c.method==='GET'));
+  }
+});
+
+test('incomplete or conflicting move links never select another connection or create a domain', async t=>{
+  for (const url of [moveLink.replace('&connection_id=c',''),moveLink.replace('connection_id=c','connection_id=other'),
+    moveLink+'&connection_id=c',moveLink+'&pool_add=1',moveLink+'&pool_node=sub1',moveLink+'&pool_domain=other.example.org',
+    moveLink.replace('wait.example.org',''),moveLink.replace('wait.example.org','bad%2Fname')]) {
+    const {editor,calls} = await followMoveLink(t,{url});
+    assert.ok(['scope','link'].includes(editor.poolError));
+    assert.equal(calls.length,1);
+    assert.equal(editor.pool,null);
+  }
+  const {editor,calls}=await followMoveLink(t,{allowed:false});
+  assert.equal(editor.poolError,'access');
+  assert.equal(calls.length,1);
+});
+
+test('the registry exposes change node for both free and draft addresses, then refreshes the same card on conflict',async t=>{
+  const {editor,address,slot,click,state,calls} = await followMoveLink(t,{url:moveLink.split('&pool_domain')[0]});
+  editor.lang='ru';
+  await click('domains');
+  for (const domain of ['wait.example.org','next.example.org']) {
+    assert.ok(slot.innerHTML.includes('data-pool-command="transfer" data-value="'+domain+'"'));
+  }
+  assert.equal((slot.innerHTML.match(/Сменить ноду<\/button>/g)||[]).length,2);
+  await click('transfer','wait.example.org');
+  const next = draftMovePool();
+  next.domains.find(d=>d.kind==='draft').can_move=false;
+  state.next=call=>call.method==='POST' ? reply({},409) : reply(next);
+  await editor.changePool(editor.pool,'move','wait.example.org','sub1');
+  assert.equal(calls.filter(c=>c.method==='POST').length,1);
+  assert.equal(address.href,moveLink.split('&pool_move')[0]);
+  assert.match(slot.innerHTML,/Состояние изменилось/);
+  assert.match(slot.innerHTML,/Сменить ноду пока нельзя/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="move"/);
 });

@@ -315,8 +315,17 @@ axottle-subpage [data-sub-pool] button[data-pool-command=reload][aria-label] {
 axottle-subpage :is(.pool-node,.pool-domain) { display:grid; align-items:center; gap:16px }
 axottle-subpage .pool-node { grid-template-columns:1fr 1fr .95fr 258px }
 axottle-subpage .pool-node > .pool-buttons { justify-content:flex-end }
-axottle-subpage .pool-domain { grid-template-columns:1.43fr .8fr 1fr .69fr 102px; gap:12px }
-axottle-subpage .pool-domain > button { justify-self:end }
+axottle-subpage .pool-domain { grid-template-columns:1.43fr .8fr 1fr .69fr 146px; gap:12px }
+axottle-subpage .pool-domain-actions { display:grid; justify-items:end; gap:12px }
+axottle-subpage .pool-move-reason {
+  grid-column:1/-1; background:var(--axo-surface-2); padding:7px 10px; border-radius:8px
+}
+@container subpage (min-width:950px) {
+  axottle-subpage [data-pool-domains]:has([data-pool-command=transfer]) .pool-domain {
+    grid-template-columns:1.43fr .8fr .9fr .78fr 260px
+  }
+  axottle-subpage .pool-domain-actions { display:flex; flex-wrap:wrap; justify-content:flex-end }
+}
 axottle-subpage .pool-sheet:not(.pool-card) > .pool-legend {
   font-size:12px; font-weight:600; color:var(--axo-text-muted); background:var(--axo-surface-2); padding-block:10px
 }
@@ -369,7 +378,7 @@ axottle-subpage .pool-records code {
   axottle-subpage .pool-domain .pool-tag { grid-area:1/2; justify-self:end }
   axottle-subpage .pool-location { grid-area:2/1 }
   axottle-subpage .pool-owner { grid-area:3/1; margin-top:-10px }
-  axottle-subpage .pool-domain > button { grid-area:2/2/4/3 }
+  axottle-subpage .pool-domain .pool-domain-actions { grid-area:2/2/4/3 }
   axottle-subpage .pool-legend,axottle-subpage .pool-location small { display:none }
   axottle-subpage [data-with-pool] .agent-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px }
   axottle-subpage [data-with-pool] .agent-tabs button { font-size:12px; padding-inline:1px; min-height:42px }
@@ -380,9 +389,14 @@ axottle-subpage .pool-records code {
   axottle-subpage .pool-domain .pool-identity svg { display:none }
   axottle-subpage .pool-tag { font-size:11px; padding-inline:7px }
   axottle-subpage .pool-domain :is(strong,b) { font-size:13px }
+  axottle-subpage .pool-domain:has([data-pool-command=transfer]) :is(.pool-owner,.pool-location) { grid-column:1/-1 }
+  axottle-subpage .pool-domain .pool-domain-actions:has([data-pool-command=transfer]) {
+    grid-area:4/1/5/3; display:flex; flex-wrap:wrap; justify-content:space-between
+  }
   axottle-subpage .pool-finish > button { flex:auto }
 }
 @container subpage (max-width:245px) {
   axottle-subpage [data-with-pool] .agent-tabs,axottle-subpage .pool-domain { grid-template-columns:minmax(0,1fr) }
   axottle-subpage .pool-domain > *:is(div,span,button) { grid-area:auto; justify-self:start }
+  axottle-subpage .pool-domain .pool-domain-actions:has([data-pool-command=transfer]) { grid-area:auto }
 }

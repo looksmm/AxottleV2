@@ -128,3 +128,35 @@ func TestPanelEditorAssets(t *testing.T) {
 		t.Fatal(string(got))
 	}
 }
+
+func TestSubscriptionEditorRevision(t *testing.T) {
+	request := func(method, name string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		if !Asset(w, httptest.NewRequest(method, editorPrefix+name, nil)) || w.Code != status {
+			t.Fatalf("%s %s: %d", method, name, w.Code)
+		}
+		return w
+	}
+	manifest := request("GET", "revision", 200)
+	version := manifest.Body.String()
+	if len(version) != 64 || !strings.Contains(manifest.Header().Get("Cache-Control"), "no-store") {
+		t.Fatal("invalid editor revision response")
+	}
+	if request("HEAD", "revision", 200).Body.Len() != 0 {
+		t.Fatal("HEAD returned a body")
+	}
+	request("POST", "revision", 405)
+	js := request("GET", version+".js", 200)
+	if !bytes.Equal(js.Body.Bytes(), editor) || !strings.Contains(js.Body.String(), "Editor.assetVersion = \""+version+"\"") {
+		t.Fatal("registration and current script differ")
+	}
+	request("GET", strings.Repeat("0", 64)+".js", 404)
+	request("POST", version+".js", 405)
+	_, first := versionEditor([]byte("a"), []byte("b"))
+	_, style := versionEditor([]byte("a"), []byte("c"))
+	_, code := versionEditor([]byte("d"), []byte("b"))
+	if first == style || first == code {
+		t.Fatal("stale script path after editor change")
+	}
+}
