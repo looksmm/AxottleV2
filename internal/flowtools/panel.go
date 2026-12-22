@@ -38,17 +38,18 @@ var releaseKeyPath = "/usr/local/lib/axottlev2/release.pub"
 // Never adopt a request queue or a channel journal from a previous installation.
 var distribution string
 
-func manualRelease() bool { return distribution == "archive-v1" }
+func archiveRelease() bool { return distribution == "archive-v1" }
 
 var errInvalidManifest = errors.New("release manifest verification failed")
 var errPendingUpdate = errors.New("a different release is already queued")
 
 type channelState struct {
-	Version string    `json:"version,omitempty"`
-	Latest  int       `json:"latest"`
-	Status  string    `json:"status"`
-	Base    string    `json:"base"`
-	Checked time.Time `json:"-"`
+	Version string          `json:"version,omitempty"`
+	Latest  int             `json:"latest"`
+	Status  string          `json:"status"`
+	Base    string          `json:"base"`
+	Checked time.Time       `json:"-"`
+	Release releaseManifest `json:"-"`
 }
 
 func diskState() (channelState, error) {
@@ -108,13 +109,14 @@ func versionInfo(s channelState) map[string]any {
 	stamped := installed > 0
 	currentVersion := installedLabel()
 	available := stamped && s.Latest > installed && s.Status != "offline"
+	manual := archiveRelease() && (!updaterPresent() || (available && !s.Release.installable()))
 	current := map[string]any{"stamped": stamped, "current_version": currentVersion,
-		"update_available": available, "can_apply": available && s.Status == "available" && !manualRelease()}
+		"update_available": available, "can_apply": available && s.Status == "available" && !manual}
 	info := map[string]any{
 		"build":   map[string]string{"release": "axottle@" + currentVersion, "commit": version.Commit, "dist": runtime.GOOS + "-" + runtime.GOARCH},
 		"current": current,
 	}
-	if manualRelease() {
+	if manual {
 		current["install_mode"] = "manual"
 	}
 	if !stamped {
@@ -122,7 +124,7 @@ func versionInfo(s channelState) map[string]any {
 		return info
 	}
 	if s.Latest == 0 {
-		if !manualRelease() {
+		if !archiveRelease() {
 			current["blocked_reason"] = "Состояние канала обновлений недоступно."
 		}
 		return info
@@ -163,66 +165,62 @@ type releaseManifest struct {
 	Repository, Base string
 	Sequence         int
 	Purpose, Commit  string
+	CoreUpdateFrom   int                     `json:"core_update_from,omitempty"`
+	Linux            map[string]releaseAsset `json:"linux,omitempty"`
 }
 
-func getLatest(ctx context.Context) (int, string, error) {
+func getLatest(ctx context.Context) (releaseManifest, error) {
 	raw, err := fetchSmall(ctx, releaseChannelURL+"/releases/latest/download/fork-manifest.json", 8192)
 	if err != nil {
-		return 0, "", err
+		return releaseManifest{}, err
 	}
 	var m releaseManifest
 	if json.Unmarshal(raw, &m) != nil || m.Repository != Repository || m.Base != version.Compatibility() || m.Sequence < 1 || m.Sequence > 999999 {
-		return 0, "", errInvalidManifest
+		return releaseManifest{}, errInvalidManifest
 	}
 	ref := tag(m.Sequence)
-	if manualRelease() {
+	if archiveRelease() {
 		if !publicVersion(m.Version) || m.Purpose != "AxottleV2-release-v1" ||
 			m.Sequence < installedBuild() || len(m.Commit) != 40 || strings.Trim(m.Commit, "0123456789abcdef") != "" ||
 			(m.Sequence == installedBuild() && (m.Version != installedLabel() || m.Commit != version.CurrentCommit())) ||
 			(m.Sequence > installedBuild() && m.Version == installedLabel()) {
-			return 0, "", errInvalidManifest
+			return releaseManifest{}, errInvalidManifest
 		}
 		ref = "v" + m.Version
 	}
 	sig, err := fetchSmall(ctx, releaseChannelURL+"/releases/download/"+ref+"/fork-manifest.sig", 1024)
 	if err != nil {
-		return 0, "", err
+		return releaseManifest{}, err
 	}
 	pub := []byte(releasechannel.PublicKey)
-	if !manualRelease() {
+	if !archiveRelease() {
 		pub, err = os.ReadFile(releaseKeyPath)
 		if err != nil {
-			return 0, "", err
+			return releaseManifest{}, err
 		}
 	}
+	h := sha256.Sum256(raw)
+	if !validSignature(pub, h[:], sig) || (m.Version != "" && !publicVersion(m.Version)) {
+		return releaseManifest{}, errInvalidManifest
+	}
+	return m, nil
+}
+
+func validSignature(pub, digest, sig []byte) bool {
 	block, _ := pem.Decode(pub)
 	if block == nil {
-		return 0, "", errors.New("invalid release key")
+		return false
 	}
 	key, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return 0, "", err
-	}
 	k, ok := key.(*rsa.PublicKey)
-	if !ok {
-		return 0, "", errors.New("invalid release key")
-	}
-	h := sha256.Sum256(raw)
-	if err = rsa.VerifyPKCS1v15(k, crypto.SHA256, h[:], sig); err != nil {
-		return 0, "", errInvalidManifest
-	}
-	if m.Version != "" && !publicVersion(m.Version) {
-		return 0, "", errInvalidManifest
-	}
-	return m.Sequence, m.Version, nil
+	return err == nil && ok && rsa.VerifyPKCS1v15(k, crypto.SHA256, digest, sig) == nil
 }
 
 var checks struct {
 	sync.Mutex
-	when    time.Time
-	number  int
-	version string
-	err     error
+	when     time.Time
+	manifest releaseManifest
+	err      error
 }
 
 func checkedState(r *http.Request, s channelState, refresh bool) (channelState, error) {
@@ -236,7 +234,7 @@ func checkedState(r *http.Request, s channelState, refresh bool) (channelState, 
 	if refresh && time.Since(checks.when) > 15*time.Second {
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		checks.number, checks.version, checks.err = getLatest(ctx)
+		checks.manifest, checks.err = getLatest(ctx)
 		checks.when = time.Now().UTC()
 	}
 	if checks.when.After(s.Checked) {
@@ -247,8 +245,9 @@ func checkedState(r *http.Request, s channelState, refresh bool) (channelState, 
 			return s, nil
 		}
 		if s.Status != "updating" {
-			s.Latest = checks.number
-			s.Version = checks.version
+			s.Release = checks.manifest
+			s.Latest = checks.manifest.Sequence
+			s.Version = checks.manifest.Version
 			s.Checked = checks.when
 			if s.Latest > installedBuild() {
 				s.Status = "available"
@@ -403,16 +402,7 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 	}
 	var s channelState
 	var err error
-	if manualRelease() {
-		switch r.URL.Path {
-		case "/api/v1/panel/upgrade":
-			response(w, http.StatusConflict, map[string]string{"code": "manual_install", "error": "Установите проверенный архив вручную."})
-			return true
-		case "/api/v1/panel/upgrade/status":
-			response(w, http.StatusOK, map[string]any{"status": "", "phase": "", "can_trigger": false})
-			return true
-		}
-	} else {
+	if !archiveRelease() {
 		s, err = diskState()
 	}
 	if err != nil {
@@ -428,7 +418,11 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 	}
 	if r.URL.Path == "/api/v1/panel/upgrade/status" {
 		s, _ = checkedState(r, s, false)
-		response(w, 200, nativeStatus(s))
+		if archiveRelease() {
+			response(w, 200, archiveStatus(s))
+		} else {
+			response(w, 200, nativeStatus(s))
+		}
 		return true
 	}
 	s, err = checkedState(r, s, r.URL.Path == "/api/v1/panel/check")
@@ -449,6 +443,21 @@ func PanelRoute(w http.ResponseWriter, r *http.Request, read Reader) bool {
 			return true
 		}
 		target := s.label()
+		if archiveRelease() {
+			if v.Target != target || !s.Release.installable() || !updaterPresent() {
+				response(w, 409, map[string]string{"code": "manual_install", "error": "Для установки требуется служба обновлений и совместимый выпуск."})
+				return true
+			}
+			reply, err := callUpdater(requestFor(s.Release))
+			if err != nil {
+				response(w, 503, map[string]string{"error": "Служба обновлений недоступна."})
+			} else if reply.Status != "running" || reply.Target != target {
+				response(w, 409, map[string]string{"error": "Проверьте доступную версию и состояние установки."})
+			} else {
+				response(w, 202, reply)
+			}
+			return true
+		}
 		if err := queueUpdate(s.Latest); errors.Is(err, errPendingUpdate) {
 			response(w, http.StatusConflict, map[string]string{"code": "queue_changed", "error": "Состояние очереди изменилось. Обновите сведения об установке."})
 			return true

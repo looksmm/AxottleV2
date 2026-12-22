@@ -40,6 +40,11 @@ func Update(w http.ResponseWriter, r *http.Request, read Reader) {
 		w.WriteHeader(403)
 		return
 	}
+	// Only the legacy channel can publish numeric flow requests.
+	if archiveRelease() || installedBuild() <= 0 {
+		response(w, 409, map[string]string{"error": "use_panel_updates"})
+		return
+	}
 	state, err := diskState()
 	if err != nil {
 		w.WriteHeader(503)

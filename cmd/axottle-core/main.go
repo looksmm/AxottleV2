@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/looksmm/AxottleV2/internal/franchise"
 	"log"
 	"net"
 	"net/http"
@@ -23,6 +22,8 @@ import (
 	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/internal/core"
 	"github.com/looksmm/AxottleV2/internal/coreui"
+	"github.com/looksmm/AxottleV2/internal/flowtools"
+	"github.com/looksmm/AxottleV2/internal/franchise"
 	"github.com/looksmm/AxottleV2/internal/hostsecurity"
 	"github.com/looksmm/AxottleV2/internal/paneltraffic"
 	"github.com/looksmm/AxottleV2/internal/remnacache"
@@ -53,6 +54,9 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) == 2 && os.Args[1] == "panel-updater" {
+		return flowtools.RunPanelUpdater(ctx)
+	}
 	if len(os.Args) == 2 && os.Args[1] == "guard-sync" {
 		return paneltraffic.SyncGuard(ctx)
 	}

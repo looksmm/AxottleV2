@@ -67,6 +67,20 @@ class InstallerTest(unittest.TestCase):
             if unit.endswith(".service"):
                 self.assertIn("ExecStart=" + setup.BINARY, installed.read_text())
 
+    def test_socket_only_on_stable_archive(self):
+        self.setup.files["BUILD.txt"] = b"AxottleV2-dev-linux-amd64\n"
+        self.setup.install()
+        socket = self.setup.path("/etc/systemd/system/axottlev2-update.socket")
+        self.assertFalse(socket.exists())
+        self.setup.files["BUILD.txt"] = b"AxottleV2-1.22.0-linux-amd64\n"
+        for name in setup.UPDATE_UNITS:
+            self.setup.files[setup.SECURITY + "/" + name] = Path(__file__).with_name(name).read_bytes()
+        self.setup.install()
+        self.assertIn("SocketMode=0600", socket.read_text())
+        self.assertIn(("systemctl", "enable", "--now", "axottlev2-update.socket"), self.calls)
+        worker = self.setup.path("/etc/systemd/system/axottlev2-update@.service")
+        self.assertIn("ExecStart=" + setup.BINARY + " panel-updater", worker.read_text())
+
     def test_external_jail_is_never_changed(self):
         self.external = True
         self.assertEqual(self.setup.install(), "external")

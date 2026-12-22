@@ -1,0 +1,13 @@
+[Unit]
+Description=Local AxottleV2 Core update requests
+
+[Socket]
+ListenStream=/run/axottlev2-update.sock
+SocketUser=axottlev2
+SocketMode=0600
+Accept=yes
+MaxConnections=8
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,26 @@
+[Unit]
+Description=Verify and install a signed AxottleV2 Core release
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/lib/axottlev2/axottle panel-updater
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=axottlev2-update
+StateDirectoryMode=0700
+RuntimeMaxSec=15min
+TimeoutStopSec=150s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/usr/local/lib/axottlev2
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE

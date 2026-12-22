@@ -74,7 +74,9 @@ def build(folder, arch, commit, *, version='dev', binaries=None):
             programs = PROGRAMS
             if version != 'dev':
                 programs += ('axottle-watch',)
-                for name in ('docs/regional-notifications.ru.md', 'packaging/watchdog/notification_filters.sql',
+                for name in ('packaging/security/axottlev2-update.socket',
+                             'packaging/security/axottlev2-update@.service',
+                             'docs/regional-notifications.ru.md', 'packaging/watchdog/notification_filters.sql',
                              'docs/subscription-page.md', 'docs/subscription-bootstrap.ru.md',
                              'docs/subscription-lifecycle.ru.md', 'docs/partner-edge.ru.md',
                              'internal/releasechannel/release-v1.pub'):

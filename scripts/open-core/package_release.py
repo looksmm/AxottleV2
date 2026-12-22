@@ -11,7 +11,10 @@ spec = importlib.util.spec_from_file_location('package_dev', Path(__file__).with
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 ROOT = bundle.ROOT
-SEQUENCE = 26
+SEQUENCE = 27
+# Reviewed minimum sequence for an atomic Core-only update with binary rollback.
+# Raise this for incompatible schema/service changes, or set to 0 for manual releases.
+CORE_UPDATE_FROM = 25
 
 
 def main():
@@ -24,7 +27,7 @@ def main():
     output = ROOT / 'bin/release'
     output.mkdir(parents=True, exist_ok=True)
     metadata = dict(purpose='AxottleV2-release-v1', repository='looksmm/AxottleV2',
-                    version=version, sequence=SEQUENCE, commit=commit, base='v2.0.5', linux={})
+                    version=version, sequence=SEQUENCE, commit=commit, base='v2.0.5', core_update_from=CORE_UPDATE_FROM, linux={})
     with tempfile.TemporaryDirectory(dir=output) as temp:
         stage = Path(temp)
         archives = []

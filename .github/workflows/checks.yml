@@ -76,10 +76,10 @@ jobs:
           for unit in packaging/security/*.service; do
             sed -E "s|^ExecStart=[^ ]+ |ExecStart=$GITHUB_WORKSPACE/axottle |" "$unit" > "$units/$(basename "$unit")"
           done
-          cp packaging/security/*.timer "$units/"
+          cp packaging/security/*.timer packaging/security/*.socket "$units/"
           cp packaging/security/opt-in/axottlev2-fail2ban.service "$units/"
           cp packaging/subscription-pages/axottle-subscription-bootstrap.service "$units/"
-          systemd-analyze verify --man=no "$units/"*.service "$units/"*.timer
+          systemd-analyze verify --man=no "$units/"*.service "$units/"*.timer "$units/"*.socket
       - name: Exercise engine fixtures, migrations and restore retries in disposable databases
         env:
           NODE_PATH: ${{ github.workspace }}/scripts/browser/node_modules

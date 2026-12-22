@@ -19,6 +19,11 @@ CLIENT = "/usr/bin/fail2ban-client"
 JAIL = "axottlev2-sshd"
 UNITS = ("axottlev2.service", "axottle-ssh.service", "axottle-ssh.timer",
          "axottlev2-guard.service", "axottlev2-guard.timer")
+UPDATE_UNITS = ("axottlev2-update.socket", "axottlev2-update@.service")
+
+
+def stable(build):
+    return bool(re.match(rb"^AxottleV2-[0-9]+[.][0-9]+[.][0-9]+-linux-(amd64|arm64)\n", build))
 
 
 def verified(bundle):
@@ -33,6 +38,7 @@ def verified(bundle):
         sums[name] = digest
     needed = ["axottle", "install.sh", "BUILD.txt", SECURITY + "/install_local.py",
               SECURITY + "/axottle-sshd.local"] + [SECURITY + "/" + n for n in UNITS]
+    update_files = [SECURITY + "/" + n for n in UPDATE_UNITS]
     if not set(needed).issubset(sums):
         raise ValueError("Missing security files in the manifest")
     files = {}
@@ -43,8 +49,10 @@ def verified(bundle):
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("Archive checksum mismatch for " + name)
-        if name in needed:
+        if name in needed or name in update_files:
             files[name] = data
+    if stable(files["BUILD.txt"]) and not set(update_files).issubset(files):
+        raise ValueError("Missing Core update service in stable archive")
     return files
 
 
@@ -163,11 +171,15 @@ class Setup:
             if len(fields) != 7 or fields[2] == "0" or fields[5:] != ["/var/lib/axottlev2-core", "/usr/sbin/nologin"]:
                 raise RuntimeError("Unrelated account named axottlev2")
         write_once(self.path(BINARY), self.files["axottle"], 0o755)
-        for unit in UNITS:
+        updates = stable(self.files["BUILD.txt"])
+        for unit in UNITS + (UPDATE_UNITS if updates else ()):
             data = self.files[SECURITY + "/" + unit].replace(b"/usr/local/bin/axottle ", BINARY.encode() + b" ")
             write_once(self.path("/etc/systemd/system/" + unit), data)
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "--now", "axottlev2.service", "axottle-ssh.timer", "axottlev2-guard.timer")
+        if updates:
+            run("systemctl", "enable", "--now", "axottlev2-update.socket")
+            run("systemctl", "is-active", "--quiet", "axottlev2-update.socket")
         status = "unavailable"
         try:
             status = self.install_guard()
