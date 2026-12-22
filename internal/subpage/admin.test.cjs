@@ -2659,6 +2659,7 @@ test('expired domain checks stay neutral, show DNS records and support an explic
     await click('domain',d.domain);
     assert.match(slot.innerHTML,badge);
     assert.doesNotMatch(slot.innerHTML,/Ждёт DNS|Waiting for DNS|No check result yet|Результата проверки пока нет/);
+    assert.match(slot.innerHTML,lang === 'ru' ? /<summary>Сведения о домене<\/summary>/ : /<summary>Domain details<\/summary>/);
     const visible = slot.innerHTML.split('<details')[0];
     assert.match(visible,/_axottle\.wait\.example\.org/);
     assert.match(visible,/proof-1/);

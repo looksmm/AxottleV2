@@ -1143,7 +1143,7 @@ class Editor extends HTMLElement {
         ${this.poolEnabled ? '<div class="stack" data-sub-pool></div>' : ''}
         ${this.agentAllowed ? this.poolEnabled
           ? `<details class="instruction" data-pool-diagnostics ${opened.has('pool-diagnostics') ? 'open' : ''} data-block="pool-diagnostics">
-            <summary>${t('Диагностика', 'Diagnostics')}</summary><div class="stack" data-delivery-agent></div></details>`
+            <summary>${t('Диагностика выдачи', 'Delivery diagnostics')}</summary><div class="stack" data-delivery-agent></div></details>`
           : '<div class="stack" data-delivery-agent></div>' : ''}
         ${!this.poolEnabled && this.subNodes?.length ? `<label class="stack" data-sub-target>${t('Сервер подписок', 'Subscription server')}
           <select data-sub-node><option value="">${t('Основная выдача', 'Main delivery')}</option>
@@ -1947,7 +1947,7 @@ class Editor extends HTMLElement {
       </div>` : ''}
       ${!ready ? `<div class="pool-finish">
         ${setup ? openNode : this.poolButton('domains', t('Проверить позже','Check later'))}${check}</div>` : ''}
-      <details class="pool-extra"><summary>${t('Диагностика','Diagnostics')}</summary>
+      <details class="pool-extra"><summary>${t('Сведения о домене','Domain details')}</summary>
         <div class="stack"><small>${esc([this.poolUse(d),d.name].filter(Boolean).join(' · '))}</small>
           ${Number.isFinite(checked) ? `<time datetime="${esc(d.checked_at)}">${esc(new Date(checked).toLocaleString(t('ru','en')))}</time>` : ''}
           ${ready ? records : ''}<div class="pool-buttons">${!setup ? openNode : ''}${ready ? check : ''}</div>
