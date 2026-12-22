@@ -113,7 +113,10 @@ def delivery_vm(root, token, short):
     if Path("/dev/kvm").exists():
         cpu = "host"
         if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-            command.extend(["sudo", "-n", "-u", str(os.environ["USER"]), "-g", "kvm", "--"])
+            # Hosted runners allow noninteractive sudo to root. Drop back to
+            # the runner UID with only the device group before starting QEMU.
+            command.extend(["sudo", "-n", "setpriv", "--reuid", str(os.getuid()), "--regid", "kvm",
+                            "--clear-groups", "--no-new-privs", "--"])
     command += ["qemu-system-x86_64", "-nodefaults", "-display", "none", "-no-reboot",
                 "-accel", "kvm" if cpu == "host" else "tcg", "-cpu", cpu, "-m", "2560", "-smp", "2",
                 "-kernel", "vmlinuz", "-initrd", "initrd",
