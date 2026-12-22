@@ -2,7 +2,9 @@ package remnapage
 
 import (
 	"context"
+	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -119,21 +121,70 @@ func (c Client) Delivery(ctx context.Context, squad, page string) DeliverySettin
 
 var probeID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
 
-// A service account is named only in the private Core inventory. Never return
-// its short ID, full subscription URL, or credentials in a panel response.
-func (c Client) ProbeAccount(ctx context.Context, name, squad, expectedBase string) (short, status string) {
-	var user struct {
-		Username, ShortUUID, SubscriptionURL, ExternalSquadUUID, Status string
-		HWIDDeviceLimit                                                 *int
+// A probe link is ephemeral. Only the account identity can be pinned in Core.
+type probeRecord struct {
+	ID                                                                         json.RawMessage
+	UUID, Username, ShortUUID, SubscriptionURL, ExternalSquadUUID, Status, Tag string
+	HWIDDeviceLimit                                                            *int
+}
+
+func (c Client) probeRecord(ctx context.Context, name, squad, base string) (probeRecord, error) {
+	var user probeRecord
+	if !probeID.MatchString(name) {
+		return probeRecord{}, ErrInvalid
 	}
-	if !probeID.MatchString(name) || c.resource(ctx, "GET", "/users/by-username/"+name, nil, &user) != nil ||
-		user.Username != name || !probeID.MatchString(user.ShortUUID) || user.ExternalSquadUUID != squad ||
-		user.SubscriptionURL != expectedBase+user.ShortUUID || user.HWIDDeviceLimit == nil || *user.HWIDDeviceLimit != 0 {
-		return "", ""
+	if err := c.resource(ctx, "GET", "/users/by-username/"+name, nil, &user); err != nil {
+		return probeRecord{}, err
+	}
+	if user.Username != name || !probeID.MatchString(user.ShortUUID) || user.ExternalSquadUUID != squad ||
+		user.SubscriptionURL != base+user.ShortUUID || user.HWIDDeviceLimit == nil || *user.HWIDDeviceLimit != 0 {
+		return probeRecord{}, ErrInvalid
 	}
 	switch user.Status {
 	case "ACTIVE", "EXPIRED", "DISABLED", "LIMITED":
-		return user.ShortUUID, user.Status
+		return user, nil
 	}
-	return "", ""
+	return probeRecord{}, ErrInvalid
+}
+
+// ProbeAccount retains the existing host inventory contract.
+func (c Client) ProbeAccount(ctx context.Context, name, squad, base string) (short, status string) {
+	user, _ := c.probeRecord(ctx, name, squad, base)
+	return user.ShortUUID, user.Status
+}
+
+func (r probeRecord) identity() string {
+	if r.Tag != "AXOTTLE_PROBE" {
+		return ""
+	}
+	var id int64
+	identity := ""
+	if json.Unmarshal(r.ID, &id) == nil && id > 0 {
+		identity = "id:" + strconv.FormatInt(id, 10)
+	}
+	if idPattern.MatchString(r.UUID) {
+		identity += "uuid:" + r.UUID
+	}
+	return identity
+}
+
+// IdentifyProbe is for the owner's explicit opt-in. No subscription link is
+// fetched or stored during assignment. Re-check the marker on every later read.
+func (c Client) IdentifyProbe(ctx context.Context, name, squad, base string) (string, error) {
+	user, err := c.probeRecord(ctx, name, squad, base)
+	if err != nil {
+		return "", err
+	}
+	if id := user.identity(); id != "" {
+		return id, nil
+	}
+	return "", ErrInvalid
+}
+
+func (c Client) PinnedProbe(ctx context.Context, name, squad, base, identity string) (short, status string) {
+	user, err := c.probeRecord(ctx, name, squad, base)
+	if err != nil || identity == "" || user.identity() != identity {
+		return "", ""
+	}
+	return user.ShortUUID, user.Status
 }

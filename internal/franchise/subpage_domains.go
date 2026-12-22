@@ -1,6 +1,9 @@
 package franchise
 
-import "context"
+import (
+	"context"
+	"database/sql"
+)
 
 // DeliveryDomain describes a published route, not a pending change to the bot.
 // Only expose the public identifiers to the panel.
@@ -16,14 +19,42 @@ type DeliveryDomain struct {
 // DeliveryDomains uses the same ownership checks as the public site. A host
 // or squad left over from an older publication is not a current binding.
 func (s Service) DeliveryDomains(ctx context.Context, project, connection, service string) ([]DeliveryDomain, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT s.id, s.live->>'Domain', s.live->>'External', COALESCE(f.page,''), s.live @> '{"PartnerDomain":true}', s.published::text
+	return deliveryDomains(ctx, s.DB, project, connection, service, false)
+}
+
+// LockDeliveryDomain serializes a probe assignment with the publication.
+// Provision and publication take a conflicting lock on the service.
+func LockDeliveryDomain(ctx context.Context, tx *sql.Tx, project, connection string, want DeliveryDomain) bool {
+	if want.ID == "" {
+		return false
+	}
+	rows, err := deliveryDomains(ctx, tx, project, connection, want.ID, true)
+	if err != nil || len(rows) != 1 || rows[0] != want {
+		return false
+	}
+	// PostgreSQL cannot lock the nullable side of a LEFT JOIN.
+	var page string
+	err = tx.QueryRowContext(ctx, `SELECT page FROM franchise_setup WHERE service=$1 AND connection=$2 AND squad=$3 FOR SHARE NOWAIT`, want.ID, connection, want.Squad).Scan(&page)
+	return err == nil && page == want.Page || err == sql.ErrNoRows && want.Page == ""
+}
+
+type domainQuery interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func deliveryDomains(ctx context.Context, db domainQuery, project, connection, service string, lock bool) ([]DeliveryDomain, error) {
+	query := `SELECT s.id, s.live->>'Domain', s.live->>'External', COALESCE(f.page,''), s.live @> '{"PartnerDomain":true}', s.published::text
  FROM franchise_services s
  JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||(s.live->>'Domain')
  JOIN franchise_claims x ON x.service=s.id AND x.resource='external:'||(s.live->>'External')
  LEFT JOIN franchise_setup f ON f.service=s.id AND f.connection=$2 AND f.squad=s.live->>'External'
  WHERE s.project_id=$1 AND s.live->>'Connection'=$2 AND s.deletion IS NULL AND s.published IS NOT NULL
  AND ($3='' OR s.id=$3)
- ORDER BY s.live->>'Domain',s.id`, project, connection, service)
+ ORDER BY s.live->>'Domain',s.id`
+	if lock {
+		query += " FOR SHARE OF s,h,x NOWAIT"
+	}
+	rows, err := db.QueryContext(ctx, query, project, connection, service)
 	if err != nil {
 		return nil, err
 	}

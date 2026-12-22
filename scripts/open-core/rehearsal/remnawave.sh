@@ -36,7 +36,7 @@ REDIS_HOST=$cache
 REDIS_PORT=6379
 PANEL_DOMAIN=panel.test
 FRONT_END_DOMAIN=panel.test
-SUB_PUBLIC_DOMAIN=panel.test/api/sub
+SUB_PUBLIC_DOMAIN=panel.test/sub
 METRICS_USER=metrics
 METRICS_PASS=$(openssl rand -hex 40)
 WEBHOOK_ENABLED=false
@@ -89,6 +89,7 @@ http {
     ssl_certificate cert;
     ssl_certificate_key key;
     location = /start { default_type text/html; return 200 "<!doctype html><title>Test</title>"; }
+    location /sub/ { rewrite ^/sub/(.*)$ /api/sub/\$1 last; }
     location /api/ {
       proxy_pass http://$address:3000;
       proxy_set_header Host panel.test;

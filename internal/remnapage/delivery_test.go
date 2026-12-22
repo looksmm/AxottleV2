@@ -134,3 +134,27 @@ func TestEffectiveSubscriptionRemarks(t *testing.T) {
 		t.Fatal("missing permission reported as empty status text")
 	}
 }
+
+func TestPinnedProbe(t *testing.T) {
+	const base = "https://main.example.org/sub/"
+	record := Object{"id": 12, "username": "fixture", "shortUuid": "sample", "subscriptionUrl": base + "sample", "status": "ACTIVE", "hwidDeviceLimit": 0, "externalSquadUuid": "squad", "tag": "AXOTTLE_PROBE"}
+	c := deliveryFixture(t, map[string]any{"/api/users/by-username/fixture": record})
+	id, err := c.IdentifyProbe(t.Context(), "fixture", "squad", base)
+	if err != nil || id == "" {
+		t.Fatal("failed to pin the fixture", err)
+	}
+	for _, status := range []string{"ACTIVE", "EXPIRED", "DISABLED", "LIMITED"} {
+		record["status"] = status
+		if short, got := c.PinnedProbe(t.Context(), "fixture", "squad", base, id); short != "sample" || got != status {
+			t.Fatal("incorrect state", status)
+		}
+	}
+	for k, v := range (Object{"tag": "CUSTOMER", "id": 13, "externalSquadUuid": "other", "hwidDeviceLimit": nil, "subscriptionUrl": base + "different"}) {
+		saved := record[k]
+		record[k] = v
+		if short, _ := c.PinnedProbe(t.Context(), "fixture", "squad", base, id); short != "" {
+			t.Fatal("probe survived a changed", k)
+		}
+		record[k] = saved
+	}
+}

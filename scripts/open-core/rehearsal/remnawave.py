@@ -1,6 +1,10 @@
 """Loopback-only clients for the disposable Remnawave workflow."""
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPSConnection
 from http.cookies import SimpleCookie
+from urllib.parse import unquote, urlsplit
+import base64
 import importlib.util
 import json
 import os
@@ -8,6 +12,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -55,6 +60,117 @@ def create_fixture(root):
     return token
 
 
+def check_profile(body, remarks=None):
+    """Compare every endpoint. A warning alongside a usable host must fail."""
+    profile = base64.b64decode(b"".join(body.split()), validate=True).decode()
+    links = [urlsplit(line) for line in profile.splitlines() if line.strip()]
+    if remarks is None:
+        require(len(links) == 1 and links[0].scheme == "ss" and
+                (links[0].hostname, links[0].port) == ("192.0.2.33", 1234),
+                "expected the isolated subscription host")
+        return
+    require(links and all(link.scheme == "vless" and (link.hostname, link.port) == ("0.0.0.0", 1)
+                          for link in links), "restricted subscription still serves endpoints")
+    require([unquote(link.fragment) for link in links] == remarks, "wrong subscription remarks")
+
+
+def verify_probe(root, headers, connection, username, short):
+    # Core reads this inventory on demand. No SSH key or external server exists.
+    (root / "subscription.json").write_text(json.dumps({
+        "Project": "rw-lab", "Connection": connection, "Domain": "panel.test", "Prefix": "sub",
+        "Origin": "192.0.2.10", "Target": "192.0.2.11", "Identity": str(root / "absent-key"),
+        "OriginKey": "SHA256:" + "o" * 43, "TargetKey": "SHA256:" + "t" * 43,
+    }))
+    path = "/api/v1/subscription-page/server?connection_id=" + connection + "&view="
+
+    def read(source):
+        state, _ = lab.request(path + "agent", headers=headers)
+        serialized = json.dumps(state)
+        require(username not in serialized and short not in serialized,
+                "service account data returned to browser")
+        main, = [t for t in state["targets"] if t["kind"] == "main"]
+        require(main["probe_config"]["source"] == source, "wrong service account source")
+        return {"id": "", "version": main["version"], "revision": main["probe_config"]["revision"]}
+
+    bind = dict(read("none"), action="assign", username=username, dedicated=True)
+    saved, _ = lab.request(path + "probe", bind, headers, timeout=20)
+    require(saved == {"ok": True}, "service account assignment failed")
+    cleared, _ = lab.request(path + "probe", dict(read("panel"), action="clear"), headers)
+    require(cleared == {"ok": True}, "service account removal failed")
+    read("none")
+
+
+def subscription_cycle(root, headers, connection, token):
+    context = ssl.create_default_context(cafile=str(root / "cert"))
+
+    def fetch(path, method="GET", data=None, *, public=False):
+        # Always dial our nginx listener. Never follow URLs supplied by an API.
+        client = HTTPSConnection("127.0.0.1", PORT, timeout=10, context=context)
+        try:
+            request_headers = {"User-Agent": "AxottleLab/1.0", "Cache-Control": "no-cache"}
+            if not public:
+                request_headers.update({"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            client.request(method, path, None if data is None else json.dumps(data), request_headers)
+            response = client.getresponse()
+            label = "subscription" if public else path
+            require(response.status in (200, 201), f"{method} {label} returned {response.status}")
+            body = response.read()
+            return body if public else json.loads(body)["response"]
+        finally:
+            client.close()
+
+    profile = fetch("/api/config-profiles")["configProfiles"][0]
+    inbound = profile["inbounds"][0]["uuid"]
+    squad = fetch("/api/internal-squads", "POST", {"name": "AxottleProbe", "inbounds": [inbound]})
+    fetch("/api/hosts", "POST", {
+        "inbound": {"configProfileUuid": profile["uuid"], "configProfileInboundUuid": inbound},
+        "address": "192.0.2.33", "port": 1234, "remark": "AxottleProbe",
+    })
+    settings = fetch("/api/subscription-settings")
+    require(settings["isShowCustomRemarks"], "expected default custom remarks")
+    username = "axottle_probe"
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=20)
+    user = fetch("/api/users", "POST", {
+        "username": username, "tag": "AXOTTLE_PROBE", "hwidDeviceLimit": 0,
+        "expireAt": deadline.isoformat(), "activeInternalSquads": [squad["uuid"]],
+    })
+    short = user["shortUuid"]
+    require(short and all(c.isascii() and (c.isalnum() or c in "_-") for c in short),
+            "unexpected service account identifier")
+    path = "/sub/" + short
+
+    def account():
+        current = fetch("/api/users/by-username/" + username)
+        require(current["username"] == username and current["tag"] == "AXOTTLE_PROBE" and
+                current["id"] == user["id"] > 0 and current["shortUuid"] == short and
+                current["hwidDeviceLimit"] == 0 and current["externalSquadUuid"] is None and
+                current["subscriptionUrl"] == "https://panel.test" + path, "service account identity changed")
+        return current["status"]
+
+    def check(status, message=None):
+        require(account() == status, "expected subscription state " + status)
+        check_profile(fetch(path, public=True), settings["customRemarks"][message] if message else None)
+
+    check("ACTIVE")
+    # The 3.4.11 scheduler checks expired users every 30 seconds. Wait for
+    # its actual transition, without writing the status or the database.
+    limit = time.monotonic() + 100
+    while account() != "EXPIRED":
+        require(time.monotonic() < limit, "subscription did not expire")
+        time.sleep(3)
+    check("EXPIRED", "expiredUsers")
+    fetch("/api/users", "PATCH", {"username": username, "expireAt": (deadline + timedelta(days=1)).isoformat()})
+    check("ACTIVE")
+    fetch("/api/users", "PATCH", {"username": username, "status": "DISABLED"})
+    check("DISABLED", "disabledUsers")
+    fetch("/api/users", "PATCH", {"username": username, "status": "ACTIVE"})
+    check("ACTIVE")
+    print("Same subscription verified through expiration, renewal, disable and reactivation", flush=True)
+    verify_probe(root, headers, connection, username, short)
+    check("ACTIVE")
+    print("Assigned and detached the service account without changing the subscription", flush=True)
+
+
 def exercise(root, db, live):
     credentials = {"username": "demo_owner", "password": secrets.token_hex(18)}
     setup = (live / "data/bootstrap.token").read_text().strip()
@@ -97,7 +213,8 @@ def exercise(root, db, live):
         current = json.loads(lab.sql(db, query))
         require(current["remnawave_node_id"] == node["remnawave_node_id"] and
                 current["updated_at"] != node["updated_at"], "node record did not refresh")
-    print("Remnawave proxy outage preserved the last good sync. Recovery verified", flush=True)
+        print("Remnawave proxy outage preserved the last good sync. Recovery verified", flush=True)
+        subscription_cycle(root, headers, conn["id"], token)
 
 
 def main(root):
@@ -108,7 +225,8 @@ def main(root):
     live.mkdir()
     binary = live / "axottle"
     shutil.copy2(Path(os.environ["RUNNER_TEMP"]) / "axottle", binary)
-    (live / "core.env").write_text(f"AXOTTLE_HOST={lab.HOST}\nAXOTTLE_PORT={lab.PORT}\nSSL_CERT_FILE={root}/cert\n")
+    (live / "core.env").write_text(f"AXOTTLE_HOST={lab.HOST}\nAXOTTLE_PORT={lab.PORT}\nSSL_CERT_FILE={root}/cert\n"
+                                   f"AXOTTLE_SUBSCRIPTION_SERVER={root}/subscription.json\n")
     cluster = lab.Cluster(root)
     try:
         cluster.start()

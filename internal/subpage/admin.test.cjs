@@ -1306,3 +1306,249 @@ test('a DNS wait does not retry after an ambiguous response or cross a version c
   await editor.loadAgent('schedule',row);
   assert.deepEqual(calls.map(c=>c.method),['GET','POST','GET']);
 });
+
+async function probeFixture(t) {
+  const f = agentFixture();
+  const {editor, document, state} = f;
+  t.after(() => editor.disconnectedCallback());
+  const data = agentDraft();
+  data.targets.push({kind:'published',id:'partner',domain:'partner.example.org',
+    managed:true,version:'b'.repeat(64)});
+  for (const row of data.targets) row.probe_config = {source:'none',revision:'e'.repeat(64)};
+  document.createElement = tag => {
+    assert.equal(tag,'dialog');
+    const fields = {};
+    return {
+      setAttribute() {},
+      querySelector: key => fields[key] ||= {setAttribute() {}},
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+      remove() { this.removed = true; },
+    };
+  };
+  editor.append = () => {};
+  editor.pane = 'agent';
+  const open = (index = 0) => {
+    editor.openProbe(editor.agent[index]);
+    const dialog = editor.probeEditor.dialog;
+    const input = dialog.querySelector('[data-probe-name]');
+    const box = dialog.querySelector('[data-probe-dedicated]');
+    const save = dialog.querySelector('[data-probe-save]');
+    const enter = value => { input.value = value; input.oninput(); };
+    const approve = () => { box.checked = true; box.onchange(); };
+    enter('login_example-2');
+    approve();
+    return {dialog, input, box, save, enter, approve};
+  };
+  state.next = () => reply(data);
+  await editor.loadAgent();
+  return {...f, data, open};
+}
+
+test('probe controls require an explicit capability for a main or published domain', async t => {
+  const {data,slot,editor,calls} = await probeFixture(t);
+  assert.equal((slot.innerHTML.match(/data-probe-action="assign"/g)||[]).length,2);
+  assert.match(slot.innerHTML,/data-agent-action="enable"/);
+  for (const invalid of [null,undefined,{}, {source:'none',revision:'x'.repeat(64)},
+      {source:'none',revision:['b'.repeat(64)]},{source:'other', revision:'a'.repeat(64)}]) {
+    data.targets[0].probe_config = invalid;
+    data.targets[2].probe_config = {source:'file',revision:'b'.repeat(64),username:'not_for_display'};
+    await editor.loadAgent();
+    assert.match(slot.innerHTML,/Configured in a file on Core/);
+    assert.doesNotMatch(slot.innerHTML,/data-probe-action|not_for_display/);
+    for (const row of editor.agent) {
+      editor.openProbe(row);
+      await editor.saveProbe(row);
+    }
+  }
+  assert.ok(calls.every(c=>c.method==='GET'));
+  assert.ok(!editor.probeEditor);
+});
+
+test('probe setup requires a dedicated account confirmation for each exact login before POST',async t=>{
+  for (const index of [0,2]) {
+    const {open, editor, calls, state, data, slot, change} = await probeFixture(t);
+    change();
+    const {dialog,input,box,save,enter,approve} = open(index);
+    assert.match(dialog.innerHTML,/AXOTTLE_PROBE/);
+    assert.match(dialog.innerHTML,/hwidDeviceLimit = 0/);
+    assert.match(dialog.innerHTML,index ? /partner’s External Squad/ : /No external squad/);
+    assert.match(dialog.innerHTML,/data-probe-name autocomplete="off"/);
+    for (const bad of ['', ' probe', 'https://example.org/', 'x'.repeat(65), 'user@example.org']) {
+      enter(bad);
+      approve();
+      assert.equal(save.disabled,true);
+      await save.onclick();
+    }
+    enter('login_example-2');
+    assert.equal(box.checked,false);
+    await save.onclick();
+    assert.equal(calls.length,1);
+    approve();
+    assert.equal(save.disabled,false);
+    const pending = Promise.withResolvers();
+    state.next = c => c.method==='POST' ? pending.promise : reply(data);
+    const before = data.targets[index];
+    const expected = {id:before.id, version:before.version, revision:before.probe_config.revision,
+      action:'assign',username:'login_example-2',dedicated:true};
+    editor.results = {main:{}, partner:{}};
+    const saving = save.onclick();
+    assert.equal(input.value,'');
+    assert.equal(dialog.removed,true);
+    assert.deepEqual(editor.results,{});
+    assert.equal(editor.busy,'server');
+    await save.onclick();
+    assert.equal(calls.length,2);
+    const sent = calls[1];
+    assert.equal(sent.url,'/api/v1/subscription-page/server?connection_id=c&view=probe');
+    assert.equal(sent.headers['X-Axottle-Project'],'p');
+    assert.deepEqual(sent.body,expected);
+    before.probe_config = {source:'panel',revision:'f'.repeat(64)};
+    pending.resolve(reply({ok:true}));
+    await saving;
+    assert.deepEqual(calls.map(c=>c.method),['GET','POST','GET']);
+    assert.ok(calls.at(-1).url.endsWith('view=agent'));
+    assert.equal(editor.busy,'');
+    assert.equal(editor.dirty,true);
+    assert.equal(editor.settings.brand,'Draft');
+    assert.match(slot.innerHTML,/data-probe-action="clear"/);
+    assert.match(slot.innerHTML,/Service subscription assigned/);
+    assert.doesNotMatch(slot.innerHTML,/login_example/);
+  }
+});
+
+test('clearing a panel probe needs a fresh confirmation and preserves the account and repair settings', async t => {
+  const {editor,data,slot,state,confirm,calls} = await probeFixture(t);
+  editor.lang = 'ru';
+  const partner = data.targets[2];
+  const revision = partner.probe_config.revision;
+  partner.auto = true;
+  partner.probe_config.source = 'panel';
+  await editor.loadAgent();
+  assert.match(slot.innerHTML,/Назначена в панели/);
+  assert.match(slot.innerHTML,/Отключить проверку ссылки/);
+  state.answer = () => false;
+  await editor.saveProbe(editor.agent[2]);
+  assert.match(confirm[0][0],/partner\.example\.org.*подписка сохранятся/);
+  assert.ok(calls.every(c=>c.method==='GET'));
+  state.answer = () => true;
+  state.next = c => {
+    if (c.method==='GET') return reply(data);
+    partner.probe_config.source = 'none';
+    partner.probe_config.revision = 'f'.repeat(64);
+    return reply({ok:true});
+  };
+  await editor.saveProbe(editor.agent[2]);
+  assert.deepEqual(calls.at(-2).body,{id:'partner',version:partner.version,revision,action:'clear'});
+  assert.match(slot.innerHTML,/Проверка ссылки отключена/);
+  assert.match(slot.innerHTML,/data-agent-action="disable"/);
+  assert.doesNotMatch(slot.innerHTML,/data-probe-action="clear"/);
+});
+
+test('probe success requires a new matching configuration from the owner view', async t => {
+  const {open,state,data,slot,calls} = await probeFixture(t);
+  state.next = c => reply(c.method==='GET' ? data : {ok:true});
+  await open().save.onclick();
+  assert.match(slot.innerHTML,/settings changed/);
+  assert.doesNotMatch(slot.innerHTML,/Service subscription assigned/);
+  assert.deepEqual(calls.map(c=>c.method),['GET','POST','GET']);
+});
+
+test('polling preserves the exact dialog until its scope, owner rights or configuration change', async t => {
+  for (const reason of ['revision','version','source','domain','id','hidden','scope','denied']) {
+    const {open, editor, data, state, calls} = await probeFixture(t);
+    const {dialog,input,save} = open(2);
+    const pending = Promise.withResolvers();
+    state.next = () => pending.promise;
+    const refresh = editor.loadAgent();
+    assert.equal(save.disabled,true);
+    await save.onclick();
+    data.targets.push(data.targets.splice(1,1)[0]);
+    pending.resolve(reply(data));
+    await refresh;
+    assert.equal(save.disabled,false);
+    assert.equal(editor.probeEditor.dialog,dialog);
+    assert.equal(editor.probeEditor.row,editor.agent[1]);
+    assert.equal(input.value,'login_example-2');
+    const row = data.targets[1];
+    if (reason==='source') row.probe_config.source = 'file';
+    if (reason==='revision') row.probe_config.revision = 'd'.repeat(64);
+    if (reason==='version') row.version = 'd'.repeat(64);
+    if (reason==='domain') row.domain = 'elsewhere.example.org';
+    if (reason==='id') row.id = 'elsewhere';
+    if (reason==='hidden') delete row.probe_config;
+    if (reason==='scope') data.connection_id = 'other';
+    state.next = () => reason==='denied' ? reply({},403) : reply(data);
+    await editor.loadAgent();
+    assert.equal(dialog.removed,true);
+    assert.equal(input.value,'');
+    if (reason==='denied') assert.equal(editor.state,'denied');
+    await save.onclick();
+    assert.ok(calls.every(c=>c.method==='GET'));
+  }
+});
+
+test('probe changes forget input on every failure, forbid automatic replays and handle deleted access', async t => {
+  for (const status of [401,403,409,422,503,200,0]) {
+    const {open,editor,state,slot,calls,data} = await probeFixture(t);
+    const {save,input} = open();
+    state.next = () => status ? reply({error:'login_example-2'},status) : Promise.reject(Error());
+    await save.onclick();
+    assert.equal(input.value,'');
+    assert.doesNotMatch(slot.innerHTML,/login_example-2/);
+    if (status===401 || status===403) {
+      assert.equal(editor.state,'denied');
+      assert.equal(editor.agent,null);
+      assert.equal(editor.agentAllowed,false);
+    } else {
+      assert.match(slot.innerHTML,status===409 ? /settings changed/ : status===422 ? /AXOTTLE_PROBE/ : /Change unconfirmed/);
+      if (status!==422) assert.doesNotMatch(slot.innerHTML,/data-probe-action/);
+    }
+    state.next = () => reply(data);
+    await editor.loadAgent();
+    await save.onclick();
+    assert.equal(calls.filter(c=>c.method==='POST').length,1);
+  }
+});
+
+test('a transient poll failure keeps the login but blocks assignment until a successful re-read', async t => {
+  const {open, editor, data, state, calls} = await probeFixture(t);
+  const {dialog,input,save} = open();
+  for (const fail of [() => reply({},503), () => Promise.reject(Error())]) {
+    state.next = fail;
+    await editor.loadAgent();
+    assert.equal(dialog.querySelector('[data-probe-stale]').hidden,false);
+    assert.equal(input.value,'login_example-2');
+    assert.equal(save.disabled,true);
+    await save.onclick();
+    state.next = () => reply(data);
+    await dialog.querySelector('[data-probe-retry]').onclick();
+    assert.equal(dialog.querySelector('[data-probe-stale]').hidden,true);
+    assert.equal(save.disabled,false);
+  }
+  assert.ok(calls.every(c=>c.method==='GET'));
+});
+
+test('closing the probe or switching workspace prevents late assignments and delayed replies', async t => {
+  const {editor,open,calls,state} = await probeFixture(t);
+  for (const stop of [() => editor.closeProbe(), () => editor.showPane('edit')]) {
+    editor.pane = 'agent';
+    const {save,input} = open();
+    stop();
+    assert.equal(input.value,'');
+    await save.onclick();
+    assert.equal(calls.length,1);
+  }
+  editor.pane = 'agent';
+  const {save} = open();
+  const pending = Promise.withResolvers();
+  state.next = () => pending.promise;
+  const saving = save.onclick();
+  state.workspace = 'q';
+  editor.clear('empty');
+  pending.resolve(reply({ok:true}));
+  await saving;
+  assert.equal(calls.length,2);
+  assert.equal(editor.agent,null);
+  assert.equal(editor.state,'empty');
+});

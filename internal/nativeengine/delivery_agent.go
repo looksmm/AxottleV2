@@ -20,7 +20,7 @@ const deliveryPeriod = 5 * time.Minute
 const deliveryTTL = 11 * time.Minute
 
 // All addresses come from the local inventory or the saved franchise.
-// No URL, SSH command, key or subscriber can be supplied by a caller.
+// A panel probe needs a separate owner assignment for a marked service account.
 type deliveryWorker struct {
 	partnerDNS func([]franchise.Record) franchise.DNSInfo
 	mu         sync.Mutex
@@ -36,6 +36,7 @@ type deliverySample struct {
 }
 
 type deliveryTarget struct {
+	ProbeConfig    *probeConfig    `json:"probe_config,omitempty"`
 	CanSchedule    bool            `json:"can_schedule,omitempty"`
 	Scheduled      bool            `json:"scheduled,omitempty"`
 	Preparing      bool            `json:"preparing,omitempty"`
@@ -58,8 +59,8 @@ type deliveryTarget struct {
 
 func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]deliveryTarget, error) {
 	pid, cid := cfg.Project, cfg.Connection
-	var base string
-	if err := a.db.QueryRowContext(ctx, "SELECT api_url FROM remnawave_connections WHERE project_id=$1 AND id=$2", pid, cid).Scan(&base); err != nil {
+	var base, connectionRevision string
+	if err := a.db.QueryRowContext(ctx, "SELECT api_url,xmin::text FROM remnawave_connections WHERE project_id=$1 AND id=$2", pid, cid).Scan(&base, &connectionRevision); err != nil {
 		return nil, err
 	}
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
@@ -91,7 +92,13 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 		t.CanSchedule = t.Kind == "draft" && t.Managed && !t.Bound && t.IP != ""
 		t.base = base
 		t.Version = deliveryTargetVersion(cfg, *t)
-		t.key = remnapage.Hash([]string{t.Version, inventory})
+	}
+	if err := loadProbeConfigs(ctx, a.db, cfg, rows); err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		t := &rows[i]
+		t.key = remnapage.Hash([]any{t.Version, inventory, t.ProbeConfig, connectionRevision})
 	}
 	return rows, nil
 }
@@ -205,6 +212,10 @@ func (a *APIPlane) deliveryProbe(ctx context.Context, cfg subpage.Server, t deli
 	if err != nil || found != cid || base != t.base {
 		return deliverySample{}
 	}
+	stillCurrent := func() bool { return a.probeCurrent(ctx, pid, cid, revision, cfg, t) }
+	if !stillCurrent() {
+		return deliverySample{}
+	}
 	reading := deliverySample{}
 	d := t.domain
 	var gateway *bool
@@ -215,9 +226,12 @@ func (a *APIPlane) deliveryProbe(ctx context.Context, cfg subpage.Server, t deli
 		ok := d.CheckGateway(ctx)
 		gateway = &ok
 	}
-	report := cfg.Inspect(ctx, remnapage.Client{Base: base, Token: token}, d.Domain, d.Squad, d.Page, gateway, true)
-	var current string
-	if a.db.QueryRowContext(ctx, "SELECT xmin::text FROM remnawave_connections WHERE project_id=$1 AND id=$2", pid, cid).Scan(&current) != nil || current != revision {
+	assigned, err := a.probeAccount(ctx, cfg, t)
+	if err != nil {
+		return deliverySample{}
+	}
+	report := cfg.InspectWithProbe(ctx, remnapage.Client{Base: base, Token: token}, d.Domain, d.Squad, d.Page, gateway, true, assigned, stillCurrent)
+	if !stillCurrent() {
 		return deliverySample{}
 	}
 	reading.Checked, reading.Inspection = report.Checked, &report

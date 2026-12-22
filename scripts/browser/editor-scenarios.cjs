@@ -83,6 +83,26 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await page.route(base + sub + '**', subRequest);
   let scheduled = false;
   const draftWrites = [];
+  const probeWrites = [];
+  const probeConfig = {source:'none',revision:'d'.repeat(64)};
+  const probeEndpoint = base + server + '**view=probe';
+  const probeRequest = r => {
+    const req = r.request();
+    assert.equal(req.method(), 'POST');
+    assert.equal(req.headers()['x-axottle-project'], 'p');
+    assert.equal(req.url(), base + server + '?connection_id=rw&view=probe');
+    const assign = probeConfig.source === 'none';
+    const action = assign ? 'assign' : 'clear';
+    assert.deepEqual(req.postDataJSON(), {
+      id:'one', version:'b'.repeat(64), revision:probeConfig.revision, action,
+      ...(assign ? {username:'fixture_probe',dedicated:true} : {}),
+    });
+    probeWrites.push(action);
+    probeConfig.source = assign ? 'panel' : 'none';
+    probeConfig.revision = (assign ? 'e' : 'f').repeat(64);
+    return r.fulfill({json:{ok:true}});
+  };
+  await page.route(probeEndpoint, probeRequest);
   const deliveryAgent = r => {
     if (r.request().method() === 'POST') {
       const { action, id, version } = r.request().postDataJSON();
@@ -98,8 +118,9 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
     const inspection = {domain, probe:'unset', gateway:true, settings:{version:'3.4.5',pages:2}};
     const sample = {checked, inspection, link:'linked'};
     return r.fulfill({json:{project_id:'p', connection_id:'rw', ttl:660, period:300, targets:[
-      {kind:'main', domain:'main.example.org', id:'', version:'a'.repeat(64), sample:{checked,inspection:{...inspection,domain:'main.example.org'}}},
-      {kind:'published', domain, id:'one', managed:true, version:'b'.repeat(64), sample},
+      {kind:'main', domain:'main.example.org', id:'', version:'a'.repeat(64), sample:{checked,inspection:{...inspection,domain:'main.example.org'}},
+        probe_config:{source:'file',revision:'a'.repeat(64)}},
+      {kind:'published', domain, id:'one', managed:true, version:'b'.repeat(64), sample, probe_config:probeConfig},
       {kind:'draft', domain:'second.example.org', id:'two', managed:true, version:'c'.repeat(64),
         txt:'axottle='+'z'.repeat(32), ip:'192.0.2.3',can_schedule:true,scheduled,sample:{checked,dns:false}},
     ]}});
@@ -367,6 +388,39 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await brand.fill(updated);
   await click('[data-pane-button=agent]');
   await show('[data-agent-kind=draft]');
+  assert.equal(await locate('[data-probe-source=file] button').count(),0);
+  await click('[data-probe-action=assign]');
+  await show('[data-probe-name]');
+  const probeName = locate('[data-probe-name]');
+  const probeSave = locate('[data-probe-save]');
+  assert.match(await prompt.textContent(), /AXOTTLE_PROBE.*hwidDeviceLimit = 0.*External Squad/s);
+  for (const width of [320,1440]) {
+    await page.setViewportSize({width,height:width===320 ? 830 : 960});
+    const label = 'delivery-probe-' + width;
+    await checkActions(page, label, 'dialog.probe-dialog');
+    await capture(label);
+  }
+  await probeName.fill('fixture_probe');
+  assert.ok(await probeSave.isDisabled());
+  await locate('[data-probe-dedicated]').check();
+  assert.ok(await probeSave.isEnabled());
+  // Simulate the periodic refresh while the native dialog is on top.
+  const originalField = await probeName.elementHandle();
+  await locate('axottle-subpage').evaluate(el => el.loadAgent());
+  assert.ok(await originalField.evaluate(el => el.isConnected && document.querySelector('[data-probe-name]') === el));
+  assert.equal(await probeName.inputValue(), 'fixture_probe');
+  assert.ok(await probeSave.isEnabled());
+  await probeSave.click();
+  await show('[data-probe-action=clear]');
+  assert.equal(await probeName.count(), 0);
+  assert.doesNotMatch(await locate('axottle-subpage').innerHTML(), /fixture_probe/);
+  await click('[data-probe-action=clear]');
+  await prompt.waitFor();
+  assert.match(await prompt.textContent(), /Отключить проверку ссылки.*подписка сохранятся/s);
+  await confirm('Отключить проверку');
+  await show('[data-probe-action=assign]');
+  assert.deepEqual(probeWrites, ['assign','clear']);
+  assert.equal(await locate('[data-agent-action=enable]').count(),1);
   await click('[data-agent-action=schedule]');
   await prompt.waitFor();
   assert.match(await prompt.textContent(),/second\.example\.org.*A и TXT.*один раз.*DNS и публикация/);
@@ -540,6 +594,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   assert.equal(await active(), 'p2');
   assert.equal(await statusBrand.count(), 0);
   await page.unroute(base + server + '**view=agent',deliveryAgent);
+  await page.unroute(probeEndpoint,probeRequest);
   await page.unroute(base + sub + '**', subRequest);
   Object.assign(fixtures, original);
 }

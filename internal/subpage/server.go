@@ -32,7 +32,7 @@ type Server struct {
 	Project, Connection, Domain, Prefix, Target, Origin, TargetKey, OriginKey, Identity string
 	CheckOnly                                                                           bool   `json:",omitempty"`
 	ProbeUser                                                                           string `json:",omitempty"`
-	// Keyed by the exact published domain. Never accept a probe account from HTTP.
+	// Host inventory always takes priority over owner-managed probes.
 	PartnerProbes *map[string]string `json:",omitempty"`
 }
 

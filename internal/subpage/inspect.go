@@ -42,37 +42,77 @@ type Responses struct {
 	Client  string `json:"client"`
 }
 
-// Only the administrator's private inventory names probe accounts. A gateway
-// domain must also be claimed and serve the current squad's challenge.
+// ProbeAssignment is read only from the encrypted store. The host inventory
+// has priority and does not require the opt-in tag used by the panel.
+type ProbeAssignment struct {
+	Username string
+	Identity string
+}
+
+func (s Server) InventoryProbe(partner string) string {
+	if partner == "" {
+		return s.ProbeUser
+	}
+	if s.PartnerProbes != nil {
+		return (*s.PartnerProbes)[partner]
+	}
+	return ""
+}
+
+func (s Server) ProbeBase() string {
+	base := "https://" + s.Domain + "/"
+	if s.Prefix != "" {
+		base += s.Prefix + "/"
+	}
+	return base
+}
+
+func ValidProbeName(name string) bool { return probeUser.MatchString(name) }
+
 func (s Server) Inspect(ctx context.Context, c remnapage.Client, partner, squad, page string, gateway *bool, allowProbe bool) Inspection {
+	return s.InspectWithProbe(ctx, c, partner, squad, page, gateway, allowProbe, nil, nil)
+}
+
+// A partner domain must also be claimed and serve the current squad's challenge.
+func (s Server) InspectWithProbe(ctx context.Context, c remnapage.Client, partner, squad, page string, gateway *bool, allowProbe bool, assigned *ProbeAssignment, current func() bool) Inspection {
 	d := Inspection{Domain: s.Domain, Prefix: s.Prefix, Probe: "unset", Gateway: gateway}
-	user := s.ProbeUser
+	user := s.InventoryProbe(partner)
 	if partner != "" {
-		d.Domain, d.Prefix, user = partner, "", ""
-		if s.PartnerProbes != nil {
-			user = (*s.PartnerProbes)[partner]
-		}
+		d.Domain, d.Prefix = partner, ""
+	}
+	if user != "" || s.CheckOnly {
+		assigned = nil
+	}
+	if assigned != nil {
+		user = assigned.Username
 	}
 	if deliveryDomain(d.Domain) {
 		publicResponse(ctx, "https://"+d.Domain+"/", "HEAD", "", &d)
 	}
 	d.Settings = c.Delivery(ctx, squad, page)
+	if current == nil {
+		current = func() bool { return true }
+	}
 	if user != "" && allowProbe {
 		d.Probe = "unverified"
-		if s.valid() && (partner == "" && squad == "" || partner != "" && squad != "" && gateway != nil && *gateway) {
-			base := "https://" + s.Domain + "/"
-			if s.Prefix != "" {
-				base += s.Prefix + "/"
+		if s.valid() && current() && (partner == "" && squad == "" || partner != "" && squad != "" && gateway != nil && *gateway) {
+			base := s.ProbeBase()
+			var short, status string
+			if assigned != nil {
+				short, status = c.PinnedProbe(ctx, user, squad, base, assigned.Identity)
+			} else {
+				short, status = c.ProbeAccount(ctx, user, squad, base)
 			}
-			short, status := c.ProbeAccount(ctx, user, squad, base)
-			if short != "" {
+			if short != "" && current() {
 				d.Status, d.Probe = status, "checked"
 				link := base + short
 				if partner != "" {
 					d.Direct = responses(ctx, link, &d)
 					link = "https://" + partner + "/" + short
 				}
-				d.Public = responses(ctx, link, &d)
+				if partner == "" || current() {
+					d.Public = responses(ctx, link, &d)
+				}
 			}
 		}
 	} else if !allowProbe {

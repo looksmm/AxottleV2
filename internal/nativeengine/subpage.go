@@ -239,13 +239,26 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	}
 	canInspect := op.Can("remnawave.manage")
 	canPartners := canInspect && op.Can("subscribers.manage") && op.Can("nodes.operate") && op.Can("settings.manage")
-	if r.URL.Query().Get("view") == "agent" {
+	if view == "agent" || view == "probe" {
 		if !canPartners || !op.IsBootstrapSuperuser || !manage || r.URL.Query().Has("partner") {
 			fail(403, "Управление агентом доступно владельцу панели.")
 			return
 		}
 		if cfg == nil || a.Secrets == nil || a.FranchisesUnavailable() {
 			fail(503, "Проверьте подключение сервера выдачи и доступность франшиз.")
+			return
+		}
+		if view == "probe" {
+			if r.Method != "POST" {
+				w.Header().Set("Allow", "POST")
+				fail(405, "Неверный метод.")
+				return
+			}
+			if cfg.CheckOnly {
+				fail(403, "Доступен только просмотр.")
+				return
+			}
+			a.editDeliveryProbe(w, r, op, *cfg)
 			return
 		}
 		a.deliveryControl(w, r, op, *cfg)
@@ -309,7 +322,21 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 			ok := selected.CheckGateway(ctx)
 			gateway = &ok
 		}
-		report := cfg.Inspect(ctx, remnapage.Client{Base: base, Token: token}, selected.Domain, selected.Squad, selected.Page, gateway, op.Can("subscribers.manage"))
+		target, err := currentProbe(ctx, a.db, *cfg, base, selected)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		var assigned *subpage.ProbeAssignment
+		if op.Can("subscribers.manage") {
+			assigned, err = a.probeAccount(ctx, *cfg, target)
+			if err != nil {
+				storageFailure(w)
+				return
+			}
+		}
+		stillCurrent := func() bool { return a.probeCurrent(ctx, pid, cid, revision, *cfg, target) }
+		report := cfg.InspectWithProbe(ctx, remnapage.Client{Base: base, Token: token}, selected.Domain, selected.Squad, selected.Page, gateway, op.Can("subscribers.manage"), assigned, stillCurrent)
 		current, ok := a.requireOperator(w, r)
 		if !ok {
 			return
@@ -319,18 +346,9 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 			fail(403, "Доступ к проверке изменился.")
 			return
 		}
-		var currentRevision string
-		if err := a.db.QueryRowContext(r.Context(), "SELECT xmin::text FROM remnawave_connections WHERE project_id=$1 AND id=$2", pid, cid).Scan(&currentRevision); err != nil || currentRevision != revision {
-			fail(409, "Подключение изменилось. Повторите проверку.")
+		if !stillCurrent() {
+			fail(409, "Настройки проверки изменились. Повторите проверку.")
 			return
-		}
-		if partner != "" {
-			// A publish or withdrawal can race the remote checks.
-			domains, err := a.franchises().DeliveryDomains(r.Context(), pid, cid, partner)
-			if err != nil || len(domains) != 1 || domains[0] != selected {
-				fail(409, "Привязка домена изменилась.")
-				return
-			}
 		}
 		writeJSON(w, 200, map[string]any{"project_id": pid, "connection_id": cid, "partner": partner, "inspection": report})
 		return

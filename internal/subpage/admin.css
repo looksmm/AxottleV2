@@ -138,6 +138,31 @@ axottle-subpage .agent-domain small { color:var(--axo-text-muted); font-weight:5
 axottle-subpage .agent-entry .delivery-info strong { overflow-wrap:anywhere; user-select:all }
 axottle-subpage .agent-entry [data-agent-action] { justify-self:start }
 axottle-subpage .agent-entry .divider p { flex:1 1 210px }
+axottle-subpage .probe-controls {
+  padding:14px; gap:12px; background:var(--axo-surface-2); border:1px solid var(--axo-border);
+  border-radius:var(--axo-radius-sm,12px)
+}
+axottle-subpage .probe-controls .stack { flex:1 1 210px; gap:4px }
+axottle-subpage .probe-controls small { color:var(--axo-text-muted) }
+axottle-subpage .probe-controls button { background:var(--axo-surface,var(--axo-card)) }
+axottle-subpage .probe-dialog {
+  margin:auto; padding:clamp(14px,4vw,24px); border:1px solid var(--axo-border);
+  border-radius:var(--axo-radius-lg,18px); width:min(520px,calc(100vw - 24px)); max-height:94dvh;
+  background:var(--axo-surface,var(--axo-card)); color:var(--axo-text); line-height:1.5; overflow:auto;
+}
+axottle-subpage .probe-dialog::backdrop { background:#12141d82 }
+axottle-subpage .probe-dialog > .stack { gap:16px }
+axottle-subpage .probe-dialog dl {
+  display:grid; gap:10px; padding:14px; margin:0;
+  border-radius:var(--axo-radius-sm,12px); background:var(--axo-surface-2)
+}
+axottle-subpage .probe-dialog dl div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px 12px }
+axottle-subpage .probe-dialog dt { color:var(--axo-text-muted) }
+axottle-subpage .probe-dialog dd { margin:0; font-weight:550 }
+axottle-subpage .probe-dialog .check { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:start; gap:12px }
+axottle-subpage .probe-dialog [aria-invalid=true]+small { color:var(--axo-status-crit) }
+axottle-subpage .probe-dialog [data-probe-retry] { margin-top:12px }
+axottle-subpage .probe-dialog .actions { justify-content:flex-end }
 axottle-subpage .draft-control :is(.actions,.pill,button) {
   min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere
 }
@@ -147,4 +172,6 @@ axottle-subpage .draft-control .actions { display:flex; flex-wrap:wrap; gap:12px
   axottle-subpage [data-delivery-agent] :is(button,a.button) { width:100% }
   axottle-subpage .agent-entry .pill { white-space:normal; overflow-wrap:anywhere }
   axottle-subpage .draft-control .actions { width:100% }
+  axottle-subpage .probe-dialog .actions button { flex:1 1 100%; max-width:100% }
+  axottle-subpage .probe-dialog dl div { display:grid }
 }

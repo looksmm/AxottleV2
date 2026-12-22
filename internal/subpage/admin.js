@@ -129,6 +129,14 @@ function draftActions(row) {
   return row.can_schedule === true && !row.schedule_failed && !recentSample(row)?.dns
     ? ['schedule', 'prepare'] : ['prepare'];
 }
+function probeSource(row) {
+  const config = row?.probe_config;
+  if (!object(config) || !['none', 'panel', 'file'].includes(config.source) ||
+      !string(config.revision) || !/^[a-f0-9]{64}$/.test(config.revision)) return '';
+  if (row.kind === 'main' ? row.id !== '' : row.kind !== 'published' || !row.id) return '';
+  return config.source;
+}
+const validProbeName = value => /^[a-zA-Z0-9_-]{1,64}$/.test(value);
 const textMap = (v) => object(v) && Object.values(v).every(string);
 const rows = (items, key) =>
   Array.isArray(items) &&
@@ -327,7 +335,7 @@ function remarkSetup(a, partner, t) {
 
 // A verified account is only the input to the link test. Both clients and,
 // for partners, both delivery paths must independently confirm its state.
-function deliverySummary(d, partner, t) {
+function deliverySummary(d, partner, t, source = '') {
   const active = d.status === 'ACTIVE';
   const a = d.settings;
   const routes = partner ? [d.direct, d.public] : [d.public];
@@ -349,13 +357,18 @@ function deliverySummary(d, partner, t) {
       t('Проверьте привязку домена к франшизе и повторите проверку.', 'Check the partner domain assignment and retry.'));
   if (d.probe === 'unverified')
     return result('unchecked', t('Служебная подписка не подтверждена', 'Service subscription unverified'),
-      t('Сверьте учётную запись без лимита устройств, домен, префикс и сквад.',
-        'Verify the service account has no device limit and check the domain, prefix and squad.'));
-  if (d.probe !== 'checked')
-    return result('unchecked', t('Ссылка не проверялась', 'Link not tested'),
-      remarkSetup(a, partner, t) + ' ' + (partner
-        ? t('На Core добавьте домен и логин служебной подписки в PartnerProbes.', 'Set the domain and service subscription username in PartnerProbes on Core.')
-        : t('На Core укажите логин служебной подписки в ProbeUser.', 'Set the service subscription username in ProbeUser on Core.')));
+      (source === 'panel' ? t('Проверьте метку AXOTTLE_PROBE. ', 'Check the AXOTTLE_PROBE tag. ') : '') +
+        t('Сверьте учётную запись без лимита устройств, домен, префикс и группу.',
+          'Verify the service account has no device limit and check the domain, prefix and squad.'));
+  if (d.probe !== 'checked') {
+    let hint = t('Дождитесь следующей проверки агента.', 'Wait for the next agent check.');
+    if (source === 'none')
+      hint = t('Выберите служебную подписку для проверки ссылки.', 'Select a service subscription to test the link.');
+    if (!source)
+      hint = t('Попросите владельца назначить служебную подписку. Поле в настройках Core — ',
+        'Ask the owner to assign a service subscription. The Core setting is ') + (partner ? 'PartnerProbes' : 'ProbeUser') + '.';
+    return result('unchecked', t('Ссылка не проверялась', 'Link not tested'), remarkSetup(a, partner, t) + ' ' + hint);
+  }
 
   const endpoint = (r) => r.client === 'endpoints';
   const placeholder = (r) => ['remarks', 'placeholder'].includes(r.client);
@@ -440,6 +453,7 @@ class Editor extends HTMLElement {
     this.sync();
   }
   disconnectedCallback() {
+    this.closeProbe();
     this.clearBinding();
     clearTimeout(this.installTimer);
     clearTimeout(this.agentTimer);
@@ -498,6 +512,7 @@ class Editor extends HTMLElement {
     return result;
   }
   clear(state) {
+    this.closeProbe();
     this.clearBinding();
     clearTimeout(this.installTimer);
     this.waitForInstall = false;
@@ -842,6 +857,7 @@ class Editor extends HTMLElement {
     out.querySelector('[data-rebase]')?.addEventListener('click', () => this.merge());
   }
   draw() {
+    this.closeProbe();
     const { state, t, data, settings: d } = this;
     const opened = new Set([...this.querySelectorAll('details[open]')].map((el) => el.dataset.block));
     const message =
@@ -1356,6 +1372,7 @@ class Editor extends HTMLElement {
     </div>`;
   }
   showPane(pane) {
+    if (pane !== 'agent') this.closeProbe();
     if (pane !== 'server' && this.binding) this.closeBinding();
     clearTimeout(this.installTimer);
     this.pane = pane;
@@ -1369,12 +1386,150 @@ class Editor extends HTMLElement {
     if (pane === 'server' && (!this.server || this.waitForInstall) && !this.checking)
       void this.serverStatus();
   }
-  async loadAgent(action = '', row) {
+  probeControls(row, index) {
+    const source = probeSource(row);
+    if (!source) return '';
+    const t = this.t;
+    const label = {
+      none: t('Не назначена', 'Not assigned'),
+      file: t('Настроена в файле на Core', 'Configured in a file on Core'),
+      panel: t('Назначена в панели', 'Assigned in the panel'),
+    }[source];
+    return `<div class="row probe-controls" data-probe-source="${source}">
+      <div class="stack"><strong>${t('Служебная подписка', 'Service subscription')}</strong><small>${label}</small></div>
+      ${source === 'file' ? '' : `<button type="button" data-probe-action="${source === 'panel' ? 'clear' : 'assign'}"
+        data-index="${index}" ${this.agentBusy ? 'disabled' : ''}>
+        ${source === 'panel' ? t('Отключить проверку ссылки', 'Disable link check') : t('Настроить проверку ссылки', 'Set up link check')}
+      </button>`}
+    </div>`;
+  }
+  closeProbe() {
+    const dialog = this.probeEditor?.dialog;
+    if (!dialog) return;
+    this.probeEditor = null;
+    dialog.querySelector('[data-probe-name]').value = '';
+    if (dialog.open) dialog.close();
+    dialog.remove();
+  }
+  canEditProbe(row, source) {
+    return this.pane === 'agent' && this.agentAllowed && !this.busy && !this.agentBusy && !this.confirming &&
+      this.active(this.cancel.signal) && this.agent?.includes(row) && probeSource(row) === source;
+  }
+  openProbe(row) {
+    if (this.probeEditor || !this.canEditProbe(row, 'none')) return;
+    const t = this.t;
+    const dialog = document.createElement('dialog');
+    const title = t('Проверка ссылки', 'Subscription link check');
+    const group = row.kind === 'main'
+      ? t('Без внешней группы', 'No external squad')
+      : t('External Squad этой франшизы', 'This partner’s External Squad');
+    dialog.className = 'probe-dialog';
+    dialog.setAttribute('aria-label', title);
+    dialog.innerHTML = `<div class="stack">
+      <div class="agent-domain"><h2>${title}</h2><small>${esc(row.domain)}</small></div>
+      <p>${t('Выберите отдельный тестовый аккаунт Remnawave. Каждые 5 минут агент проверяет, что по его ссылке видят браузер и приложение.',
+        'Use a dedicated Remnawave test account. Every 5 minutes the agent checks what a browser and an app receive from its link.')}</p>
+      <dl>
+        <div><dt>${t('Метка', 'Tag')}</dt><dd>AXOTTLE_PROBE</dd></div>
+        <div><dt>${t('Лимит устройств', 'Device limit')}</dt><dd>hwidDeviceLimit = 0</dd></div>
+        <div><dt>${t('Группа', 'Squad')}</dt><dd>${group}</dd></div>
+      </dl>
+      <label class="binding-field">${t('Логин в Remnawave', 'Remnawave username')}
+        <input type="text" data-probe-name autocomplete="off" autocapitalize="off" spellcheck="false"
+          pattern="[A-Za-z0-9_\\-]{1,64}" required autofocus>
+        <small data-probe-help>${t('Только логин, без ссылки и пароля.', 'Username only. Leave out links and passwords.')}</small>
+      </label>
+      <label class="check"><input type="checkbox" data-probe-dedicated>
+        ${t('Подтверждаю, что это тестовая подписка без привязки к клиентам.',
+          'I confirm this test subscription is not linked to any customer.')}</label>
+      <div class="notice" data-probe-stale role="alert" hidden>
+        <p>${t('Не удалось сверить настройки. Обновите состояние перед назначением.',
+          'Could not verify settings. Refresh the status before assigning.')}</p>
+        <button type="button" data-probe-retry>${t('Обновить состояние', 'Refresh status')}</button>
+      </div>
+      <div class="actions">
+        <button type="button" data-probe-cancel>${t('Отмена', 'Cancel')}</button>
+        <button type="button" data-probe-save disabled data-variant="primary">${t('Проверить и назначить', 'Verify and assign')}</button>
+      </div>
+    </div>`;
+    const name = dialog.querySelector('[data-probe-name]');
+    const dedicated = dialog.querySelector('[data-probe-dedicated]');
+    const save = dialog.querySelector('[data-probe-save]');
+    const retry = dialog.querySelector('[data-probe-retry]');
+    const editor = this.probeEditor = {row, dialog, connection:this.cid, stale:false, update: () => {
+      retry.disabled = this.agentBusy;
+      dialog.querySelector('[data-probe-stale]').hidden = !editor.stale;
+      save.disabled = this.agentBusy || editor.stale || !validProbeName(name.value) || !dedicated.checked;
+    }};
+    retry.onclick = () => this.loadAgent();
+    name.oninput = () => {
+      dedicated.checked = false;
+      const invalid = !!name.value && !validProbeName(name.value);
+      name.setAttribute('aria-invalid', String(invalid));
+      dialog.querySelector('[data-probe-help]').textContent = invalid
+        ? t('Допустимы от 1 до 64 латинских букв, цифр, дефисов и подчёркиваний.',
+            'Use 1–64 letters A–Z, digits, hyphens or underscores.')
+        : t('Только логин, без ссылки и пароля.', 'Username only. Leave out links and passwords.');
+      editor.update();
+    };
+    dedicated.onchange = editor.update;
+    dialog.onclose = dialog.querySelector('[data-probe-cancel]').onclick = () => {
+      if (this.probeEditor === editor) this.closeProbe();
+    };
+    save.onclick = () => this.saveProbe(editor.row, editor);
+    decoratePanel(dialog);
+    this.append(dialog);
+    dialog.showModal();
+  }
+  async saveProbe(row, editor) {
+    const { cid, project, t } = this;
+    const { signal } = this.cancel;
+    const valid = () => this.canEditProbe(row, editor ? 'none' : 'panel') && cid === this.cid && this.cancel.signal === signal;
+    if (!valid()) return;
+    const body = {id: row.id, version: row.version, revision: row.probe_config.revision, action: editor ? 'assign' : 'clear'};
+    if (editor) {
+      if (editor !== this.probeEditor || editor.row !== row || editor.connection !== cid || editor.stale || !editor.dialog.open) return;
+      const username = editor.dialog.querySelector('[data-probe-name]').value;
+      if (!validProbeName(username) || !editor.dialog.querySelector('[data-probe-dedicated]').checked) return;
+      Object.assign(body, {username, dedicated: true});
+      this.closeProbe();
+    } else {
+      if (this.probeEditor || !await this.confirm(row.domain + ' · ' + t(
+        'Отключить проверку ссылки? Аккаунт Remnawave и сама подписка сохранятся.',
+        'Disable link checks? The Remnawave account and subscription will be kept.'),
+        t('Отключить проверку', 'Disable check'), '', false)) return;
+      if (!valid()) return;
+    }
+    this.lock('server');
+    this.results = {};
+    this.delivery();
+    const url = '/api/v1/subscription-page/server?' + new URLSearchParams({connection_id: cid, view: 'probe'});
+    const headers = {'X-Axottle-Project': project, 'Content-Type': 'application/json'};
+    try {
+      const result = await get(url, {method: 'POST', headers, signal, body: JSON.stringify(body)}, 40000);
+      if (!this.active(signal)) return;
+      if (result?.ok !== true) throw Error();
+    } catch (e) {
+      if (!this.active(signal)) return;
+      if (rejected(e)) return this.denied();
+      if (e.status === 422) this.agentNotice = 'probeInvalid';
+      else {
+        this.agent = null;
+        this.agentNotice = e.status === 409 ? 'probeChanged' : 'probeUnknown';
+      }
+      this.renderAgent();
+      return;
+    } finally {
+      if (this.active(signal)) this.lock('');
+    }
+    await this.loadAgent('', row, body.action);
+  }
+  async loadAgent(action = '', row, notice = '') {
     const { cid, project, t } = this;
     const { signal } = this.cancel;
     if (!this.agentAllowed || this.agentBusy || this.busy || this.confirming || !this.active(signal)) return;
     if (action) {
-      if (!row?.managed || !this.agent?.includes(row) ||
+      if (this.probeEditor || !row?.managed || !this.agent?.includes(row) ||
           (row.kind === 'draft' ? !draftActions(row).includes(action)
             : row.kind !== 'published' || action !== (row.auto ? 'disable' : 'enable'))) return;
       const question = {
@@ -1396,6 +1551,7 @@ class Editor extends HTMLElement {
     this.agentBusy = true;
     this.agentNotice = '';
     this.renderAgent();
+    let received = false;
     try {
       if (action) {
         const updated = await get(url, { method: 'POST', headers, signal,
@@ -1403,6 +1559,7 @@ class Editor extends HTMLElement {
         if (!scoped(updated) || updated.action !== action || updated.id !== row.id) throw Error();
       }
       const result = await get(url, { method: 'GET', headers, signal }, 12000);
+      received = true;
       if (!this.active(signal)) return;
       if (!scoped(result) || !Array.isArray(result.targets) || result.targets[0]?.kind !== 'main' ||
           result.ttl !== 660 || !result.targets.every((item) =>
@@ -1410,10 +1567,30 @@ class Editor extends HTMLElement {
             /^[a-f0-9]{64}$/.test(item.version) && (!item.sample || Number.isSafeInteger(item.sample.checked)) &&
             ['bound','managed','scheduled','preparing','can_schedule','schedule_failed'].every(k => item[k] === undefined || typeof item[k] === 'boolean'))) throw Error();
       this.agent = result.targets;
-      this.agentNotice = action;
+      this.agentNotice = action || notice;
+      if (notice && !this.agent.some(item => item.id === row.id && item.version === row.version &&
+          probeSource(item) === (notice === 'assign' ? 'panel' : 'none') &&
+          item.probe_config.revision !== row.probe_config.revision)) this.agentNotice = 'probeChanged';
+      // The dialog lives outside the polling list. Keep the same input only
+      // while the owner is editing this exact domain and configuration.
+      if (this.probeEditor) {
+        const old = this.probeEditor.row;
+        const current = this.agent.find(item => item.id === old.id && item.kind === old.kind &&
+          item.domain === old.domain && item.version === old.version && probeSource(item) === 'none' &&
+          item.probe_config.revision === old.probe_config.revision);
+        if (current && this.probeEditor.connection === cid) {
+          this.probeEditor.row = current;
+          this.probeEditor.stale = false;
+        } else {
+          this.closeProbe();
+          this.agentNotice = 'probeChanged';
+        }
+      }
     } catch (e) {
       if (!this.active(signal)) return;
       if (rejected(e)) return this.denied();
+      if (this.probeEditor && !received && (!e.status || e.status >= 500)) this.probeEditor.stale = true;
+      else this.closeProbe();
       this.agent = null;
       this.agentNotice = e.status === 409 ? 'conflict' : 'error';
     } finally {
@@ -1431,6 +1608,7 @@ class Editor extends HTMLElement {
     }
   }
   renderAgent() {
+    this.probeEditor?.update();
     const slot = this.querySelector('[data-delivery-agent]');
     if (!slot) return;
     const { t, metric, agentBusy: busy, agentNotice: notice } = this;
@@ -1494,7 +1672,7 @@ class Editor extends HTMLElement {
         const cert = Date.parse(d?.certificate);
         facts += metric(t('Сертификат до', 'Certificate expires'), Number.isFinite(cert) ? new Date(cert).toLocaleDateString(t('ru-RU','en-GB')) : unknown);
         if (d?.settings && (d.probe !== 'checked' || (d.public && (!partner || d.direct)))) {
-          const verdict = deliverySummary(d, partner, t);
+          const verdict = deliverySummary(d, partner, t, probeSource(row));
           text = verdict.title + '. ' + verdict.action;
         }
         if (row.managed) {
@@ -1506,10 +1684,18 @@ class Editor extends HTMLElement {
         <div class="row"><div class="agent-domain"><small>${title}</small><h3>${esc(row.domain)}</h3></div><span class="pill">${esc(when)}</span></div>
         ${facts ? `<div class="delivery-info">${facts}</div>` : ''}
         ${text ? `<p>${esc(text)}</p>` : ''}
+        ${this.probeControls(row, index)}
         ${row.managed && partner ? `<div class="row divider"><p>${row.auto ? t('Автовосстановление включено', 'Automatic repair enabled') : t('Только наблюдение', 'Monitoring only')} · ${t('Только для пустой привязки этой страницы', 'Only for a missing binding to this page')}</p>${control}</div>` : control}
       </section>`;
     };
     const messages = {
+      assign: t('Служебная подписка назначена. Результат появится после проверки агента.', 'Service subscription assigned. Results will appear after the agent checks the link.'),
+      clear: t('Проверка ссылки отключена. Подписка в Remnawave сохранена.', 'Link checks disabled. The Remnawave subscription was kept.'),
+      probeInvalid: t('Служебная подписка не подтверждена. Сверьте логин, метку AXOTTLE_PROBE, лимит устройств 0, группу и домен в Remnawave.',
+        'Service subscription could not be verified. Check the username, AXOTTLE_PROBE tag, device limit of 0, squad and domain in Remnawave.'),
+      probeChanged: t('Настройки проверки изменились. Обновите список и сверьте домен.', 'Link check settings changed. Refresh and verify the domain.'),
+      probeUnknown: t('Изменение не подтверждено. Обновите состояние и проверьте назначение перед повтором.',
+        'Change unconfirmed. Refresh and check the assignment before retrying.'),
       conflict: t('Состояние изменилось или домен не готов. Обновите список и сверьте DNS и настройки франшизы.', 'State changed or domain not ready. Refresh and verify DNS and franchise settings.'),
       error: t('Нет подтверждения от агента. Обновите состояние перед повтором.', 'No confirmation. Refresh before retrying.'),
       prepare: t('Домен подготовлен. Завершите публикацию во «Франшизах».', 'Domain prepared. Publish from Franchises.'),
@@ -1524,12 +1710,16 @@ class Editor extends HTMLElement {
        <p>${t('Агент проверяет выдачу каждые 5 минут. Для нового поддомена сохраните черновик во «Франшизах» и выберите «Домен партнёра».','The agent checks delivery every 5 minutes. To add a subdomain, select Partner domain and save a draft in Franchises.')}</p>
        <div class="actions"><a class="button" href="/new/franchises">${t('Франшизы','Franchises')}</a>
        <a class="button" target="_blank" rel="noopener noreferrer" href="https://github.com/looksmm/AxottleV2/blob/main/docs/partner-edge.ru.md">${t('Подключить шлюз','Set up gateway')}</a></div>
-       ${notice ? `<div role="${rows.length ? 'status':'alert'}" class="notice">${esc(messages[notice])}</div>` : ''}
+       ${notice ? `<div role="${rows.length && !notice.startsWith('probe') ? 'status':'alert'}" class="notice">${esc(messages[notice])}</div>` : ''}
       </section>${rows.map(render).join('')}`;
     decoratePanel(slot);
     slot.querySelector('[data-agent-refresh]').onclick = () => this.loadAgent();
     for (const button of slot.querySelectorAll('[data-agent-action]')) {
       button.onclick = () => this.loadAgent(button.dataset.agentAction, rows[Number(button.dataset.index)]);
+    }
+    for (const button of slot.querySelectorAll('[data-probe-action]')) {
+      const row = rows[Number(button.dataset.index)];
+      button.onclick = () => button.dataset.probeAction === 'assign' ? this.openProbe(row) : this.saveProbe(row);
     }
   }
   canBind() {
@@ -1685,8 +1875,11 @@ class Editor extends HTMLElement {
         <summary>${t('Как проверить действующую выдачу', 'How to check an existing server')}</summary>
         <ol class="stack">
           <li>${t('На Core задайте AXOTTLE_SUBSCRIPTION_SERVER — путь к закрытому файлу JSON с правами 0600.', 'On Core, point AXOTTLE_SUBSCRIPTION_SERVER at a private JSON file with mode 0600.')}</li>
-          <li>${t('Укажите Project, Connection, Domain, Prefix без слешей и CheckOnly со значением true. Ключ SSH не требуется.', 'Set Project, Connection, Domain and Prefix without slashes. Set CheckOnly to true. No SSH key is required.')}</li>
-          <li>${t('Для теста ссылки используйте служебную подписку без лимита устройств. В ProbeUser укажите логин без сквада. Для партнёра задайте в PartnerProbes пару из домена и логина его сквада.', 'To test a link, use a service account with no device limit. Set ProbeUser to a username without a squad. In PartnerProbes map each domain to a service username in its squad.')}</li>
+          <li>${t('Укажите Project, Connection, Domain и Prefix без слешей. В режиме CheckOnly без SSH проверку ссылки настраивают только в файле.', 'Set Project, Connection, Domain and Prefix without slashes. In CheckOnly mode without SSH, configure link checks in the file only.')}</li>
+          <li>${t('Для проверки ссылки нужна служебная подписка без лимита устройств. Владелец может указать в ProbeUser логин без группы, а в PartnerProbes — домен и логин из группы партнёра.', 'To test a link, use a service account with no device limit. The owner can set ProbeUser to a username without a squad and map each domain to a user in its squad in PartnerProbes.')}</li>
+          ${this.agent?.some(row => probeSource(row) === 'none')
+            ? `<li>${t('Чтобы назначить тестовый аккаунт из панели, поставьте ему метку AXOTTLE_PROBE в Remnawave и откройте «Агент и домены».', 'To assign a test account from the panel, add the AXOTTLE_PROBE tag in Remnawave and open Agent and domains.')}</li>`
+            : ''}
         </ol>
       </details>`;
     const partnerSection = partners.length
