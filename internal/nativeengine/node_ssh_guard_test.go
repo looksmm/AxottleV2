@@ -181,6 +181,8 @@ func TestSSHLockPostgres(t *testing.T) {
 	q := readinessChange{ID: "n", Project: "p", SSHPort: 2220, Confirm: "Node", Action: "ssh_lock_plan", Seconds: 300}
 	send(q, 409, "")
 	f.exec(`UPDATE agents SET capabilities_json='{"can_pause_ssh":true}'`)
+	send(q, 409, "")
+	f.exec(`UPDATE agents SET capabilities_json='{"can_pause_new_ssh":true}'`)
 	plan := send(q, 200, "ready")
 	q.Action = "ssh_lock_apply"
 	q.GuardID = plan.ID

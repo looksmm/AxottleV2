@@ -147,7 +147,7 @@ func (a *APIPlane) guardedSSH(w http.ResponseWriter, r *http.Request, op *Operat
 	}
 	capability := "can_guard_ssh"
 	if strings.HasPrefix(q.Action, "ssh_lock_") {
-		capability = "can_pause_ssh"
+		capability = "can_pause_new_ssh"
 	}
 	err = tx.QueryRowContext(ctx, `SELECT id FROM agents WHERE node_id=$1 AND role='node' AND status='online'
  AND capabilities_json->($2::text)='true'::jsonb AND last_heartbeat_at>=enrolled_at
