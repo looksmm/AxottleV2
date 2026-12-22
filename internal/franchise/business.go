@@ -19,6 +19,7 @@ type PersonalDiscount struct {
 	Percent     int
 }
 type Business struct {
+	BrandFont                                        string             `json:",omitempty"`
 	BrandMark                                        string             `json:",omitempty"`
 	ArtVariation                                     int                `json:",omitempty"`
 	Personal                                         []PersonalDiscount `json:",omitempty"`
@@ -42,6 +43,9 @@ func partnerID(value string) int64 {
 func (v Business) valid() error {
 	if (v.Partner != "" || v.Rate != 0) && partnerID(v.Partner) == 0 || v.Rate < 0 || v.Rate > 10000 || v.Hold < 0 || v.Hold > 365 {
 		return errors.New("Укажите числовой Telegram ID партнёра, долю 0–100% и срок ожидания до 365 дней.")
+	}
+	if v.BrandFont != "" && v.BrandFont != "rubik" && v.BrandFont != "unbounded" && v.BrandFont != "lobster" {
+		return errors.New("Выберите шрифт знака из списка.")
 	}
 	if (v.BrandMark != "" && !brandMarkRE.MatchString(v.BrandMark)) || v.ArtVariation < 0 || v.ArtVariation > 9999 {
 		return errors.New("Проверьте знак и номер пейзажа.")

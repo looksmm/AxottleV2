@@ -482,6 +482,51 @@ function readiness(s, external) {
   return { role, https, sync, external, ready };
 }
 
+const poolHost = domain => string(domain) && domain.length <= 253 &&
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i.test(domain);
+function validPool(data, project, cid) {
+  return data?.project_id === project && data.connection_id === cid &&
+    string(data.revision) && /^[a-f0-9]{64}$/i.test(data.revision) && string(data.gateway_ip) &&
+    (data.requested_primary === undefined || data.requested_primary === '' || poolHost(data.requested_primary)) &&
+    Array.isArray(data.nodes) && data.nodes.every(n => string(n?.id) && /^[a-z0-9_-]+$/i.test(n.id) &&
+      string(n.name) && n.name && string(n.ip) && string(n.domain) &&
+      ['online','ready','configured'].every(k => typeof n[k] === 'boolean')) &&
+    new Set(data.nodes.map(n => n.id)).size === data.nodes.length &&
+    Array.isArray(data.domains) && data.domains.every(d => poolHost(d?.domain) && string(d.node_id) && string(d.ip) &&
+      ['main','partner','free','alias','draft'].includes(d.kind) &&
+      ['ready','dns','https','offline','gateway','unknown'].includes(d.state) &&
+      ['name','txt','checked_at'].every(k => d[k] === undefined || string(d[k])) &&
+      ['can_primary','can_partner','can_move'].every(k => d[k] === undefined || typeof d[k] === 'boolean')) &&
+    new Set(data.domains.map(d => d.domain.toLowerCase())).size === data.domains.length &&
+    data.domains.filter(d => d.kind === 'main').length <= 1;
+}
+const canAddDomain = n => n.online && n.ready;
+const freeDomain = d => d?.kind === 'free' && d.state === 'ready';
+const primaryDomain = d => freeDomain(d) && d.can_primary === true;
+const canMoveDomain = d => d?.kind === 'free' && d.can_move === true;
+function poolTargets(pool, t, move) {
+  const targets = pool.nodes.filter(n => move ? n.online && n.ready && n.id !== move.node_id : canAddDomain(n));
+  if (move?.node_id !== 'gateway' && pool.gateway_ip && !pool.nodes.some(n => n.ip === pool.gateway_ip || n.id === 'gateway'))
+    targets.push({id:'gateway', name:t('Шлюз франшиз','Franchise gateway'), ip:pool.gateway_ip});
+  return targets;
+}
+function poolBadge(d, t) {
+  const title = {
+    ready:d.can_partner || d.kind === 'draft' ? t('DNS подтверждён','DNS verified') :
+      d.kind === 'main' || d.kind === 'partner' || d.can_primary ? t('DNS и HTTPS','DNS and HTTPS') : t('Проверен','Verified'),
+    dns:t('Ждёт DNS','Waiting for DNS'), https:t('Ждёт HTTPS','Waiting for HTTPS'),
+    offline:t('Нет связи','Offline'), gateway:t('Нужен шлюз','Gateway required'), unknown:t('Нет данных','Unknown'),
+  }[d.state];
+  return `<span class="pill ${d.state === 'ready' ? 'ok' : 'warn'}" data-pool-state="${d.state}">${title}</span>`;
+}
+function poolIdentity(label, hint, server = false) {
+  const shape = server
+    ? '<rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h1m-1 10h1"/>'
+    : '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><ellipse cx="12" cy="12" rx="4" ry="9"/>';
+  return `<div class="pool-identity"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">${shape}</svg>
+    <div><strong>${esc(label)}</strong>${hint ? `<small>${esc(hint)}</small>` : ''}</div></div>`;
+}
+
 class Editor extends HTMLElement {
   static get observedAttributes() {
     return ['lang', 'data-project'];
@@ -528,8 +573,9 @@ class Editor extends HTMLElement {
     this.platform = undefined;
     this.translation = undefined;
     const params = new URLSearchParams(globalThis.location?.search || '');
-    const handoff = params.get('pane') === 'server';
-    void this.load(handoff ? params.get('connection_id') || '' : '', '', handoff, handoff ? params.get('node_id') || '' : '');
+    const pane = ['server','agent','edit'].includes(params.get('pane')) ? params.get('pane') : '';
+    void this.load(pane ? params.get('connection_id') || '' : '', '', pane === 'server',
+      pane === 'server' ? params.get('node_id') || '' : '', pane, pane === 'agent' ? params.get('pool_node') || '' : '');
   }
   active(signal) {
     return (
@@ -565,6 +611,7 @@ class Editor extends HTMLElement {
     return result;
   }
   clear(state) {
+    this.abortPoolRead();
     clearTimeout(this.readinessTimer);
     this.monitor = null;
     this.closeAdopt();
@@ -580,6 +627,10 @@ class Editor extends HTMLElement {
     this.pane = 'edit';
     this.subNodes = [];
     this.setupNode = '';
+    this.poolEnabled = this.poolBusy = false;
+    this.pool = null;
+    this.poolNode = this.poolTarget = this.poolDomain = this.poolPrimary = '';
+    this.poolMode = this.poolError = this.poolNotice = this.poolDraft = '';
     this.cancel?.abort();
     this.cancel = new AbortController();
     this.state = state;
@@ -596,7 +647,7 @@ class Editor extends HTMLElement {
     this.clear('denied');
     this.draw();
   }
-  async load(connection, page, serverPane = false, node = '') {
+  async load(connection, page, serverPane = false, node = '', requestedPane = '', target = '') {
     this.clear(this.project ? 'loading' : 'empty');
     const { signal } = this.cancel;
     this.draw();
@@ -609,7 +660,20 @@ class Editor extends HTMLElement {
       this.cid = this.connections.find((c) => c.id === connection)?.id || this.connections[0].id;
       this.subNodes = Array.isArray(first.sub_nodes)
         ? first.sub_nodes.filter(n => n?.connection_id === this.cid && string(n.id) && n.id && string(n.name)) : [];
-      if (serverPane) {
+      this.agentAllowed = first.agent_connection_id === this.cid;
+      this.poolEnabled = first.pool === true;
+      if (this.poolEnabled) {
+        this.pane = requestedPane || 'server';
+        this.poolNode = node;
+        this.poolTarget = target;
+        if (target) this.poolMode = 'add';
+        if (connection && this.cid !== connection) {
+          this.state = 'error';
+          this.poolError = 'scope';
+          this.draw();
+          return;
+        }
+      } else if (serverPane) {
         this.pane = 'server';
         if (connection && this.cid !== connection || node && !this.subNodes.some(n => n.id === node)) {
           this.state = 'error';
@@ -619,7 +683,6 @@ class Editor extends HTMLElement {
         }
         this.setupNode = node;
       }
-      this.agentAllowed = first.agent_connection_id === this.cid;
       const list = await this.request(this.cid, '', false, signal);
       if (!this.active(signal)) return;
       this.pages = list.pages;
@@ -633,19 +696,24 @@ class Editor extends HTMLElement {
       if (!this.active(signal)) return;
       this.accept(data);
       this.draw();
-      if (!this.agentAllowed || this.pane === 'server') void this.serverStatus();
+      this.loadDelivery();
     } catch (e) {
       if (!this.active(signal)) return;
       if (rejected(e)) return this.denied();
       this.state = 'error';
       this.draw();
-      if (this.cid && (!this.agentAllowed || this.pane === 'server')) void this.serverStatus();
+      this.loadDelivery();
     }
   }
   empty() {
     this.state = 'empty';
     this.draw();
-    if (this.cid && (!this.agentAllowed || this.pane === 'server')) void this.serverStatus();
+    this.loadDelivery();
+  }
+  loadDelivery() {
+    if (!this.cid) return;
+    if (this.poolEnabled) void this.loadPool();
+    else if (!this.agentAllowed || this.pane === 'server') void this.serverStatus();
   }
   accept(data) {
     this.state = 'ready';
@@ -685,7 +753,10 @@ class Editor extends HTMLElement {
   }
   async switchTo(connection, page) {
     const { signal } = this.cancel;
-    if ((await this.leave()) && this.active(signal)) void this.load(connection, page, this.pane === 'server', connection === this.cid ? this.setupNode : '');
+    if (!(await this.leave()) || !this.active(signal)) return;
+    const node = this.poolEnabled ? this.poolNode : this.setupNode;
+    void this.load(connection, page, this.pane === 'server',
+      connection === this.cid && this.pane === 'server' ? node : '', this.pane);
   }
   lock(operation) {
     this.busy = operation;
@@ -948,12 +1019,12 @@ class Editor extends HTMLElement {
                 ? t('Добавьте подключение в разделе Remnawave.', 'Add a connection in Remnawave.')
                 : t('В этом подключении нет страниц подписок.', 'This connection has no subscription pages.');
     this.innerHTML = `<style>${panelStyle}</style><div role="status" data-progress></div>
-      <div class="stack" data-subpage="${state}" data-pane="${this.pane}">
+      <div class="stack" data-subpage="${state}" data-pane="${this.pane}" ${this.poolEnabled ? 'data-with-pool' : ''}>
         ${this.closest('[data-editor-page]') ? '' : `<h1 class="legacy-name">${t('Выдача подписок', 'Subscription delivery')}</h1>`}
         ${this.cid ? `<div class="agent-tabs" role="group" aria-label="${t('Выдача подписок', 'Subscription delivery')}">
+          <button type="button" data-pane-button="server">${t('Серверы выдачи','Delivery servers')}</button>
+          ${this.agentAllowed || this.poolEnabled ? `<button type="button" data-pane-button="agent">${t('Агенты и домены','Agents and domains')}</button>` : ''}
           <button type="button" data-pane-button="edit">${t('Редактор страницы','Page editor')}</button>
-          ${this.agentAllowed ? `<button type="button" data-pane-button="agent">${t('Агент и домены','Agent and domains')}</button>` : ''}
-          <button type="button" data-pane-button="server">${t('Сервер выдачи','Delivery server')}</button>
         </div>` : ''}
         <section class="stack toolbar">
           <div class="row"><div class="sub-heading">
@@ -965,7 +1036,7 @@ class Editor extends HTMLElement {
             ${data ? `<button type="button" data-preview data-icon="open" ${this.previewing ? 'disabled' : ''}>${t('Предпросмотр', 'Preview')}</button>` : ''}
             ${
               data?.deploy === true
-                ? `<button type="button" data-save data-icon="save" data-variant="primary" ${!this.dirty || this.problem ? 'disabled' : ''}>${t('Сохранить', 'Save')}</button>
+                ? `<button type="button" data-save data-icon="save" data-variant="primary" ${!this.dirty || this.problem ? 'disabled' : ''}>${this.poolEnabled ? t('Сохранить страницу','Save page') : t('Сохранить', 'Save')}</button>
              <button type="button" data-reset ${this.dirty || this.problem ? '' : 'hidden'}>${t('Сбросить', 'Discard')}</button>`
                 : ''
             }
@@ -994,8 +1065,12 @@ class Editor extends HTMLElement {
         </section>
         <div class="stack" data-feedback hidden></div>
         <div data-alert hidden></div>
-        ${this.agentAllowed ? '<div class="stack" data-delivery-agent></div>' : ''}
-        ${this.subNodes?.length ? `<label class="stack" data-sub-target>${t('Сервер подписок', 'Subscription server')}
+        ${this.poolEnabled ? '<div class="stack" data-sub-pool></div>' : ''}
+        ${this.agentAllowed ? this.poolEnabled
+          ? `<details class="instruction" data-pool-diagnostics ${opened.has('pool-diagnostics') ? 'open' : ''} data-block="pool-diagnostics">
+            <summary>${t('Диагностика', 'Diagnostics')}</summary><div class="stack" data-delivery-agent></div></details>`
+          : '<div class="stack" data-delivery-agent></div>' : ''}
+        ${!this.poolEnabled && this.subNodes?.length ? `<label class="stack" data-sub-target>${t('Сервер подписок', 'Subscription server')}
           <select data-sub-node><option value="">${t('Основная выдача', 'Main delivery')}</option>
           ${this.subNodes.map(n => `<option value="${esc(n.id)}" ${n.id === this.setupNode ? 'selected' : ''}>${esc(n.name)}</option>`).join('')}</select>
         </label>` : ''}
@@ -1005,7 +1080,8 @@ class Editor extends HTMLElement {
     decoratePanel(this);
     this.lock(this.busy);
     this.feedback();
-    this.querySelector('[data-refresh]').onclick = () => this.switchTo(this.cid, this.pid);
+    this.querySelector('[data-refresh]').onclick = () => this.poolEnabled && this.pane !== 'edit'
+      ? this.loadPool() : this.switchTo(this.cid, this.pid);
     this.querySelector('[data-save]')?.addEventListener('click', () => this.save());
     this.querySelector('[data-reset]')?.addEventListener('click', () => this.reset());
     this.querySelector('[data-preview]')?.addEventListener('click', () => this.preview());
@@ -1020,8 +1096,18 @@ class Editor extends HTMLElement {
     }
     for (const button of this.querySelectorAll('[data-pane-button]')) {
       button.setAttribute('aria-pressed', String(button.dataset.paneButton === this.pane));
-      button.onclick = () => this.showPane(button.dataset.paneButton);
+      button.onclick = () => {
+        const pane = button.dataset.paneButton;
+        if (this.poolEnabled && this.pane === pane && pane !== 'edit') this.poolGo(pane);
+        else this.showPane(pane);
+      };
     }
+    this.renderPool();
+    const diagnostics = this.querySelector('[data-pool-diagnostics]');
+    if (diagnostics) diagnostics.ontoggle = () => {
+      if (!diagnostics.open) clearTimeout(this.agentTimer);
+      if (diagnostics.open && this.pane === 'agent' && !this.agentBusy) void this.loadAgent();
+    };
     this.delivery();
     const subNode = this.querySelector('[data-sub-node]');
     if (subNode) subNode.onchange = async () => {
@@ -1553,7 +1639,428 @@ class Editor extends HTMLElement {
       </details>
     </div>`;
   }
+  poolButton(action, title, value = '', variant = '', disabled = false) {
+    const icon = action === 'add' ? 'plus' : action === 'reload' ? 'refresh' : '';
+    return `<button type="button" data-pool-command="${action}" data-value="${esc(value)}"
+      ${icon ? `data-icon="${icon}"` : ''} ${variant ? `data-variant="${variant}"` : ''} ${disabled ? 'disabled' : ''}>${title}</button>`;
+  }
+  poolHeader(title, subtitle, actions = '') {
+    return `<div class="pool-head"><div><h2>${esc(title)}</h2>${subtitle ? `<small>${esc(subtitle)}</small>` : ''}</div>
+      ${actions ? `<div class="pool-buttons">${actions}</div>` : ''}</div>`;
+  }
+  poolNodeList() {
+    const { t, pool: { nodes, domains }, poolNode } = this;
+    const add = n => canAddDomain(n) && this.data?.deploy !== false
+      ? this.poolButton('add', t('Добавить домен','Add domain'), n.id, 'subtle') : '';
+    const assigned = new Map(nodes.map(n => [n.id, []]));
+    for (const d of domains) assigned.get(d.node_id)?.push(d);
+    const status = n => `<div><strong class="${n.online ? 'pool-good' : ''}">${n.online
+      ? t('Агент на связи','Agent online') : t('Агент не на связи','Agent offline')}</strong>
+      <small>${!n.ready || !n.online ? t('Нужна проверка','Check required') : !n.domain
+        ? t('Нужен первый домен','First domain required') : t('Поддерживает SUB','Supports SUB')}</small></div>`;
+    if (poolNode) {
+      const n = nodes.find(n => n.id === poolNode);
+      const back = this.poolButton('servers', t('К пулу','Back to pool'));
+      if (!n) return this.poolHeader(poolNode === '@current' ? t('Действующая выдача','Current delivery')
+        : t('Нода недоступна в этом пуле','Node unavailable in this pool'), '', back);
+      const rows = assigned.get(n.id).map(d => `<div class="pool-head">
+        ${poolIdentity(d.domain, this.poolUse(d))}<div class="pool-buttons">${poolBadge(d,t)}
+        ${this.poolButton('domain',t('Открыть','Open'),d.domain)}</div></div>`).join('');
+      return `<section class="pool-sheet" data-pool-detail="${esc(n.id)}">
+        ${this.poolHeader(n.name,n.ip,back)}
+        <div class="pool-head">${status(n)}<a class="button" href="/new/nodes/${encodeURIComponent(n.id)}" target="_blank" rel="noopener noreferrer">${t('Карточка ноды','Open node')}</a></div>
+        ${this.poolHeader(t('Домены','Domains'), rows ? '' : t('Пока нет доменов','No domains yet'), add(n))}${rows}
+        ${!n.domain && !n.configured ? `<p>${t('Добавьте первый домен, чтобы перейти к установке службы выдачи.',
+          'Add the first domain to continue with delivery service setup.')}</p>` : ''}
+      </section>`;
+    }
+    const ready = nodes.filter(n => n.ready && n.online).length;
+    const create = this.data?.deploy === false ? '' : `<a class="button" data-variant="primary" data-icon="plus" data-pool-create
+      href="/new/nodes/?install=subscription&amp;connection_id=${encodeURIComponent(this.cid)}" target="_blank" rel="noopener noreferrer">
+      ${t('Добавить SUB','Add SUB')}</a>`;
+    return `<section class="pool-sheet" data-pool-servers>
+      ${this.poolHeader(t('Пул SUB','SUB pool'), t('Готовы к настройке','Ready for setup') + ' · ' + ready + ' / ' + nodes.length,
+        this.poolButton('reload',t('Обновить','Refresh')) + create)}
+      ${nodes.map(n => `<div class="pool-node" data-pool-node="${esc(n.id)}">
+        ${poolIdentity(n.name,n.ip,true)}${status(n)}
+        <div><strong>${t('Домены','Domains')} · ${assigned.get(n.id).length}</strong>
+        <small>${esc(n.domain || t('Без домена','No domain'))}</small></div>
+        <div class="pool-buttons">${add(n)}${this.poolButton('node', t('Открыть','Open'), n.id)}</div></div>`).join('')}
+      ${!nodes.length ? `<p>${t('В этом подключении пока нет серверов подписок. Добавьте SUB или откройте действующую выдачу.',
+        'There are no subscription servers on this connection yet. Add a SUB or open current delivery.')}</p>` : ''}
+      ${!nodes.some(n => n.configured) ? `<div class="pool-head">${this.poolButton('node',
+        t('Открыть действующую выдачу','Open current delivery'), '@current')}</div>` : ''}
+      </section><div class="notice">${t('Для каждого домена выберите сервер выдачи. Добавление ноды само по себе не меняет DNS и ссылки.',
+        'Choose a delivery server for each domain. Adding a node leaves DNS and links unchanged.')}</div>`;
+  }
+  poolUse(d) {
+    return { main:this.t('Основной домен','Primary domain'), partner:this.t('Франшиза','Franchise'),
+      alias:this.t('Прежние ссылки','Existing links'), draft:this.t('Черновик','Draft'),
+      free:d.state === 'ready' ? this.t('Свободен','Free') : this.t('Не назначен','Unassigned') }[d.kind];
+  }
+  poolDomainList() {
+    const { t, pool: { nodes, domains } } = this;
+    const byId = new Map(nodes.map(n => [n.id,n]));
+    const title = t('Всего ','Total ') + domains.length + t(' · Свободно ',' · Free ') + domains.filter(freeDomain).length;
+    const add = this.data?.deploy === false ? '' : this.poolButton('add', t('Добавить домен','Add domain'), '', 'primary');
+    return `<section class="pool-sheet" data-pool-domains>
+      ${this.poolHeader(t('Домены','Domains'), title, this.poolButton('reload',t('Обновить','Refresh')) + add)}
+      ${domains.length ? `<div class="pool-domain pool-legend" aria-hidden="true">
+        <span>${t('Домен','Domain')}</span><span>${t('Нода','Node')}</span><span>${t('Назначение','Assignment')}</span><span>${t('Проверка','Check')}</span></div>` : ''}
+      ${domains.map(d => {
+        const node = byId.get(d.node_id);
+        const assign = freeDomain(d) && (d.can_primary || d.can_partner);
+        const label = d.state !== 'ready' ? t('Проверить','Check') : assign ? t('Выбрать','Select') : t('Открыть','Open');
+        return `<div class="pool-domain" data-pool-host="${esc(d.domain)}">
+          ${poolIdentity(d.domain,'')}<div><strong>${esc(node?.name || (d.node_id === 'gateway' ? t('Шлюз франшиз','Franchise gateway') : '—'))}</strong><small>${esc(d.ip || node?.ip)}</small></div>
+          <div>${d.name ? `<strong>${esc(d.name)}</strong>` : ''}<small>${this.poolUse(d)}</small></div>
+          ${poolBadge(d,t)}${this.poolButton('domain',label,d.domain,assign ? 'subtle' : '')}</div>`;
+      }).join('')}
+      ${!domains.length ? `<p>${t('Подключите домен для страницы подписок или франшизы.','Connect a domain for the subscription page or a franchise.')}</p>` : ''}
+    </section>`;
+  }
+  poolDomainForm(move) {
+    const { t, pool, poolTarget } = this;
+    const d = move && pool.domains.find(d => d.domain === this.poolDomain);
+    const eligible = poolTargets(pool,t,d);
+    const servers = eligible.filter(n => n.id !== 'gateway');
+    const gateway = eligible.length !== servers.length;
+    const selected = poolTarget ? eligible.find(n => n.id === poolTarget) : servers.length === 1 ? servers[0] : null;
+    const back = this.poolButton('domains',t('К доменам','All domains'));
+    if (!eligible.length || poolTarget && !selected) return `<section class="pool-sheet">${this.poolHeader(
+      t('Нужна доступная нода','An available node is required'), t('Проверьте состояние агента в пуле.',
+        'Check the agent status in the pool.'),back)}<div class="pool-head">${this.poolButton('servers',t('К пулу','Back to pool'))}</div></section>`;
+    return `<section class="pool-sheet" data-pool-form="${move ? 'move':'add'}">
+      ${this.poolHeader(move ? t('Перенос домена','Transfer domain') : t('Добавить домен','Add domain'), d?.domain, back)}
+      <div class="pool-fields">${move ? poolIdentity(d.domain,this.poolUse(d)) : `<label class="binding-field">${t('Домен','Domain')}
+          <input type="text" data-pool-hostname value="${esc(this.poolDraft)}" maxlength="253" placeholder="sub.example.org" autocomplete="off" spellcheck="false">
+          <small data-pool-hint>${t('Без https:// и пути','Without https:// or a path')}</small></label>`}
+        ${eligible.length === 1 && selected ? poolIdentity(selected.name,selected.ip,true) : select('pool-node',
+          gateway ? t('Сервер или шлюз','Server or gateway') : move ? t('Новая нода','New node') : t('Нода из пула','Node from pool'),
+          [['',t('Выберите сервер','Choose a server')], ...eligible.map(n => [n.id,n.name+' · '+n.ip])],selected?.id || '')}
+      </div>
+      ${gateway ? `<p>${t('Для домена франшизы выберите шлюз франшиз. После проверки DNS сертификат HTTPS будет выпущен при привязке.',
+        'For a franchise domain, select the franchise gateway. After DNS verification, the HTTPS certificate is issued when binding.')}</p>` : ''}
+      <p>${move ? t('Подготовим выдачу на выбранной ноде. Запись A меняет владелец домена.',
+        'Delivery will be prepared on this node. The domain owner updates the A record.')
+        : t('Владелец домена добавляет записи A и TXT. Назначение странице или франшизе выполняется отдельно.',
+          'The domain owner adds the A and TXT records. Assign the domain to a page or franchise separately.')}</p>
+      <div class="pool-buttons">${this.poolButton(move ? 'move' : 'create', move ? t('Подготовить перенос','Prepare transfer')
+        : t('Показать записи DNS','Show DNS records'), selected?.id || '', 'primary', !move || !selected)}</div>
+    </section>`;
+  }
+  poolDomainDetails(d) {
+    const { t, pool } = this;
+    const node = pool.nodes.find(n => n.id === d.node_id);
+    const writable = this.data?.deploy !== false;
+    const transferable = canMoveDomain(d) && poolTargets(pool,t,d).length > 0;
+    const back = this.poolButton('domains',t('К доменам','All domains'));
+    const record = (key,host,value) => `<div><b>${key}</b><span>${esc(host)}</span><code>${esc(value)}</code></div>`;
+    const checked = d.checked_at && Date.parse(d.checked_at);
+    const link = '/new/franchises/?' + new URLSearchParams({delivery_domain:d.domain,connection_id:this.cid});
+    const message = {
+      gateway: t('Шлюз партнёров работает на другом сервере. Подготовьте шлюз на выбранной ноде перед назначением.',
+        'The partner gateway runs on another server. Prepare the gateway on this node before assignment.'),
+      dns: t('Владелец зоны добавляет записи в DNS. После обновления записей запустите проверку.',
+        'The zone owner adds the DNS records. Run the check once they have propagated.'),
+      https: t('Сертификат HTTPS пока не подтверждён. Проверьте настройку службы на ноде.',
+        'HTTPS is not verified yet. Check the service setup on the node.'),
+      offline: t('Проверьте связь с агентом выбранной ноды.', 'Check the connection to the node agent.'),
+      unknown: t('Результата проверки пока нет.', 'No check result yet.'),
+    }[d.state];
+    return `<section class="pool-sheet" data-pool-domain="${esc(d.domain)}">
+      ${this.poolHeader(d.domain, [d.node_id === 'gateway' ? t('Шлюз франшиз','Franchise gateway') : node?.name,d.ip || node?.ip].filter(Boolean).join(' · '), back)}
+      <div class="pool-head"><div class="pool-buttons">${poolBadge(d,t)}<strong>${this.poolUse(d)}</strong>
+        ${Number.isFinite(checked) ? `<time datetime="${esc(d.checked_at)}">${esc(new Date(checked).toLocaleString(t('ru','en')))}</time>` : ''}</div>
+        ${node ? this.poolButton('node',node.domain === d.domain && !node.configured
+          ? t('Настроить выдачу','Set up delivery') : t('Открыть ноду','Open node'), node.id) : ''}
+      </div>
+      ${message ? `<p>${message}</p>` : ''}
+      ${d.ip || d.txt ? `<div class="pool-records">${d.ip ? record('A',d.domain,d.ip) : ''}
+        ${d.txt ? record('TXT','_axottle.'+d.domain,d.txt) : ''}</div>` : ''}
+      ${d.kind === 'alias' ? `<p>${t('Адрес сохранён для ранее выданных ссылок. Назначить его другому владельцу нельзя.',
+        'This address is reserved for previously issued links. It cannot be reassigned.')}</p>` : ''}
+      ${freeDomain(d) && d.can_partner ? `<p>${t('Выберите этот домен в редакторе франшизы. Сертификат HTTPS будет выпущен при привязке.',
+        'Select this domain in the franchise editor. The HTTPS certificate will be issued when binding.')}</p>` : ''}
+      <div class="pool-buttons">
+        ${d.kind === 'main' || writable && primaryDomain(d) ? this.poolButton('editor', d.kind === 'main'
+          ? t('В редактор','Open editor') : t('Выбрать в редакторе','Select in editor'),d.domain,'primary') : ''}
+        ${d.kind === 'partner' || writable && freeDomain(d) && d.can_partner
+          ? `<a class="button" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${t('Во франшизы','Franchises')}</a>` : ''}
+        ${writable && transferable ? this.poolButton('transfer',t('Сменить ноду','Change node'),d.domain) : ''}
+        ${writable ? this.poolButton('check',d.state === 'dns' ? t('Проверить DNS','Check DNS') : t('Проверить','Check'),d.domain) : ''}
+      </div>
+    </section>`;
+  }
+  poolEditor() {
+    const { t, pool: { nodes, domains } } = this;
+    const active = domains.find(d => d.kind === 'main');
+    const pending = this.pool.requested_primary;
+    const choices = domains.filter(d => primaryDomain(d) && d.domain !== pending);
+    const candidate = choices.find(d => d.domain === this.poolPrimary);
+    const selected = candidate || active;
+    const node = selected && nodes.find(n => n.id === selected.node_id);
+    const title = t('Основной домен выдачи','Primary delivery domain');
+    const label = active?.domain || t('Домен не назначен','No domain assigned');
+    const options = [[active?.domain || '',label], ...choices.map(d => [d.domain,d.domain])];
+    return `<section class="pool-sheet" data-pool-editor>
+      ${this.poolHeader(t('Основная страница','Main page'), t('Сейчас','Current') + ' · ' + label,
+        this.data?.deploy !== false ? this.poolButton('add',t('Добавить домен','Add domain')) : '')}
+      <div class="pool-fields">${select('pool-primary',title,options,selected?.domain || '', !choices.length || this.data?.deploy === false)}
+        ${poolIdentity(selected?.domain || label,[node?.name, node?.ip].filter(Boolean).join(' · '))}</div>
+      <p>${t('Адрес новых ссылок задаёт Remnawave. Подготовка смены не меняет работающую выдачу.',
+        'Remnawave sets the address for new links. Preparing a change leaves current delivery unchanged.')}</p>
+      ${pending ? `<p role="status" data-pool-requested>${t('Подготовлена смена на ','Change prepared for ')}<strong>${esc(pending)}</strong>.
+        ${t('Настройте SUB_PUBLIC_DOMAIN в Remnawave и подключите адрес к контроллеру. Текущие ссылки не изменены.',
+          'Set SUB_PUBLIC_DOMAIN in Remnawave and connect the address to the controller. Existing links are unchanged.')}</p>` : ''}
+      ${candidate && this.data?.deploy !== false ? `<div class="pool-buttons"><strong>${esc(label)} → ${esc(candidate.domain)}</strong>
+        ${this.poolButton('primary',t('Подготовить смену','Prepare change'),candidate.domain,'primary')}</div>` : ''}
+    </section>`;
+  }
+  renderPool() {
+    if (!this.poolEnabled) return;
+    const slot = this.querySelector('[data-sub-pool]');
+    if (!slot) return;
+    const { t, pool, pane, poolMode: mode } = this;
+    const detail = this.querySelector('[data-delivery]');
+    if (detail) {
+      detail.hidden = !this.poolServer() || !!this.poolError || this.poolBusy;
+      if (!this.poolServer()) detail.innerHTML = '';
+    }
+    const messages = {
+      offline:t('Не удалось загрузить пул. Повторите проверку.', 'Could not load the pool. Try again.'),
+      scope:t('Подключение недоступно в этом проекте.', 'This connection is unavailable in this project.'),
+      changed:t('Состояние изменилось. Список обновлён. Сверьте настройки перед повтором.',
+        'The state changed. Review the refreshed settings before retrying.'),
+      invalid:t('Проверьте домен и выбранную ноду.', 'Check the domain and selected node.'),
+      unknown:t('Результат не подтверждён. Обновите список перед повтором.',
+        'Result unconfirmed. Refresh the list before trying again.'),
+      add:t('Домен добавлен.','Domain added.'), move:t('Перенос подготовлен. Проверьте запись A.','Transfer prepared. Check the A record.'),
+      check:t('Состояние домена обновлено.','Domain status updated.'),
+    };
+    if (this.poolBusy || !pool || this.poolError) {
+      slot.innerHTML = this.poolError ? `<div class="notice" role="alert">${messages[this.poolError]}</div>
+        ${this.poolError === 'scope' ? '' : this.poolButton('reload',t('Обновить список','Refresh list'))}`
+        : `<div class="notice" role="status">${this.busy ? t('Выполняем операцию…','Applying changes…') : t('Загружаем пул SUB…','Loading SUB pool…')}</div>`;
+    } else {
+      const row = pool.domains.find(d => d.domain === this.poolDomain);
+      const view = pane === 'server' ? this.poolNodeList()
+        : pane === 'edit' ? this.poolEditor()
+        : mode === 'add' || mode === 'move' && canMoveDomain(row) ? this.poolDomainForm(mode === 'move')
+        : row ? this.poolDomainDetails(row) : this.poolDomainList();
+      slot.innerHTML = (this.poolNotice ? `<div class="notice" role="status">${messages[this.poolNotice]}</div>` : '') + view;
+    }
+    decoratePanel(slot);
+    const primary = slot.querySelector('[name=pool-primary]');
+    if (primary) primary.onchange = () => {
+      this.poolPrimary = primary.value;
+      this.renderPool();
+      slot.querySelector('[name=pool-primary]')?.focus();
+    };
+    const name = slot.querySelector('[data-pool-hostname]');
+    const picker = slot.querySelector('[name=pool-node]');
+    const submit = slot.querySelector('[data-pool-command=create],[data-pool-command=move]');
+    const domain = () => name?.value.trim().toLowerCase().replace(/\.$/,'') || '';
+    const target = () => picker ? picker.value : submit?.dataset.value;
+    if (submit) {
+      const update = () => {
+        submit.disabled = !target();
+        if (!name) return;
+        this.poolDraft = name.value;
+        const duplicate = pool.domains.some(d => d.domain.toLowerCase() === domain());
+        const valid = poolHost(domain()) && !duplicate;
+        submit.disabled ||= !valid;
+        name.setAttribute('aria-invalid', String(!!name.value && !valid));
+        slot.querySelector('[data-pool-hint]').textContent = duplicate ? t('Этот домен уже в реестре.','This domain is already listed.')
+          : t('Без https:// и пути','Without https:// or a path');
+      };
+      if (picker) picker.onchange = () => {
+        this.poolTarget = picker.value;
+        update();
+      };
+      if (name) name.oninput = update;
+      update();
+    }
+    slot.onclick = event => {
+      const button = event.target.closest('button[data-pool-command]');
+      if (!button || button.disabled || !slot.contains(button) || this.pool !== pool) return;
+      const { poolCommand: action, value } = button.dataset;
+      switch (action) {
+        case 'reload': return this.loadPool();
+        case 'servers': return this.poolGo('server');
+        case 'node': return this.poolGo('server','',value);
+        case 'domains': return this.poolGo('agent');
+        case 'domain': return this.poolGo('agent','domain',value);
+        case 'editor': return this.poolGo('edit','',value);
+        case 'add': return this.poolGo('agent','add',value);
+        case 'transfer': return this.poolGo('agent','move',value);
+        case 'create': return this.changePool(pool,'add',domain(),target());
+        case 'move': return this.changePool(pool,'move',this.poolDomain,target());
+        case 'check':
+        case 'primary':
+          return this.changePool(pool,action,value,pool.domains.find(d => d.domain === value)?.node_id);
+      }
+    };
+  }
+  poolLocation() {
+    if (!this.poolEnabled || !globalThis.location || !globalThis.history) return;
+    const url = new URL(location.href);
+    url.searchParams.set('pane', this.pane);
+    url.searchParams.set('connection_id', this.cid);
+    url.searchParams.delete('pool_node');
+    url.searchParams.delete('node_id');
+    if (this.pane === 'server' && this.poolNode && this.poolNode !== '@current') url.searchParams.set('node_id', this.poolNode);
+    if (this.pane === 'agent' && this.poolMode === 'add' && this.poolTarget) url.searchParams.set('pool_node', this.poolTarget);
+    history.replaceState(history.state, '', url);
+  }
+  poolServer() {
+    if (!this.poolEnabled) return true;
+    const n = this.pool?.nodes.find(item => item.id === this.poolNode);
+    return !!this.pool && (this.poolNode === '@current' || !!n && (!!n.domain || n.configured));
+  }
+  abortPoolRead() {
+    if (!this.poolRead) return;
+    this.poolRead.abort();
+    this.poolRead = null;
+    this.server = this.monitor = null;
+    this.checking = false;
+  }
+  resetPoolServer() {
+    this.abortPoolRead();
+    this.closeAdopt();
+    this.clearBinding();
+    clearTimeout(this.installTimer);
+    clearTimeout(this.readinessTimer);
+    this.server = this.monitor = null;
+    this.setupNode = this.serverError = this.partner = '';
+    this.waitForInstall = this.waitForAdoption = this.moved = false;
+    this.results = {};
+  }
+  poolGo(pane, mode = '', value = '') {
+    if (!this.poolEnabled || !this.active(this.cancel.signal) || this.poolBusy || this.busy ||
+        this.confirming || this.checking && !this.poolRead || this.inspecting || this.binding?.loading) return;
+    this.poolNotice = '';
+    if (pane === 'server') {
+      this.resetPoolServer();
+      this.poolNode = value;
+      const node = this.pool?.nodes.find(n => n.id === value);
+      if (node && !node.configured) this.setupNode = node.id;
+    }
+    this.poolMode = mode;
+    this.poolDraft = '';
+    this.poolDomain = ['domain','move'].includes(mode) ? value : '';
+    this.poolTarget = mode === 'add' ? value : '';
+    this.poolPrimary = pane === 'edit' ? value : '';
+    this.showPane(pane);
+  }
+  async changePool(source, action, domain, nodeId) {
+    const { t, pane, cid } = this;
+    const { signal } = this.cancel;
+    const current = () => this.active(signal) && this.poolEnabled && this.pool === source && !!source &&
+      this.pane === pane && this.cid === cid && !this.poolBusy && !this.busy && !this.confirming &&
+      !this.poolError && this.data?.deploy !== false && !this.checking && !this.inspecting;
+    if (!current()) return;
+    const row = source.domains.find(d => d.domain === domain);
+    const node = poolTargets(source,t,action === 'move' && row).find(n => n.id === nodeId);
+    let question, confirm;
+    if (action === 'add') {
+      if (pane !== 'agent' || this.poolMode !== 'add' || row || !poolHost(domain) || !node) return;
+    } else if (action === 'check') {
+      if (pane !== 'agent' || !row || row.node_id !== nodeId || this.poolDomain !== domain) return;
+    } else if (action === 'primary') {
+      if (pane !== 'edit' || !primaryDomain(row) || row.node_id !== nodeId || this.poolPrimary !== domain ||
+          domain === source.requested_primary) return;
+      const old = source.domains.find(d => d.kind === 'main')?.domain;
+      question = t('Подготовить смену основного адреса?', 'Prepare a change of primary address?') +
+        ' ' + (old ? old + ' → ' : '') + domain + t('. Текущие ссылки останутся без изменений. Настройте SUB_PUBLIC_DOMAIN в Remnawave отдельно.',
+          '. Current links will stay unchanged. Set SUB_PUBLIC_DOMAIN separately in Remnawave.');
+      confirm = t('Подготовить смену', 'Prepare change');
+    } else if (action === 'move') {
+      if (pane !== 'agent' || this.poolMode !== 'move' || this.poolDomain !== domain || !canMoveDomain(row) ||
+          !node || nodeId === row.node_id) return;
+      question = t('Подготовить перенос', 'Prepare transfer of') + ' ' + domain + ' → ' + node.name + '? ' +
+        t('DNS останется без изменений.', 'DNS will stay unchanged.');
+      confirm = t('Подготовить перенос', 'Prepare transfer');
+    } else return;
+    if (question && (!await this.confirm(question, confirm, '', true) || !current())) return;
+    await this.loadPool({ action, domain, node_id: nodeId, revision: source.revision });
+  }
+  async loadPool(command) {
+    const { cid, project, pool: previous } = this;
+    const { signal } = this.cancel;
+    const current = () => this.active(signal) && this.cid === cid && this.poolEnabled;
+    if (!current() || !cid || this.poolBusy || this.busy || this.checking || this.inspecting ||
+        this.confirming || this.binding || this.adoptEditor || this.poolError === 'scope') return;
+    const url = '/api/v1/subscription-page/server?' + new URLSearchParams({ view: 'pool', connection_id: cid });
+    const headers = { 'X-Axottle-Project': project, 'Content-Type': 'application/json' };
+    this.poolBusy = true;
+    this.poolError = this.poolNotice = '';
+    if (command) this.lock('server');
+    this.renderPool();
+    let conflict = false;
+    try {
+      if (command) {
+        try {
+          const result = await get(url, { method:'POST', headers, signal, body:JSON.stringify(command) }, 140000, [200]);
+          if (result?.ok !== true) throw Error();
+        } catch (e) {
+          if (e.status !== 409) throw e;
+          conflict = true;
+        }
+        if (!current()) return;
+      }
+      const result = await get(url, {method:'GET', headers, signal}, 40000);
+      if (!current()) return;
+      if (!validPool(result, project, cid)) throw Error();
+      const node = result.nodes.find(n => n.id === this.poolNode);
+      const old = previous?.nodes.find(n => n.id === this.poolNode);
+      if (node?.configured !== old?.configured || node?.domain !== old?.domain || node?.ip !== old?.ip) this.resetPoolServer();
+      this.pool = result;
+      this.setupNode = node && !node.configured ? node.id : '';
+      if (command && !conflict) {
+        const row = result.domains.find(d => d.domain === command.domain);
+        this.poolNotice = command.action;
+        if (command.action === 'primary') {
+          this.poolNotice = result.requested_primary === command.domain ? '' : 'unknown';
+          this.poolPrimary = '';
+        } else {
+          this.poolMode = row ? 'domain' : '';
+          this.poolDomain = row?.domain || '';
+          this.poolTarget = '';
+          this.poolDraft = '';
+          if (!row) this.poolNotice = 'unknown';
+        }
+      }
+      if (conflict) {
+        this.poolPrimary = this.poolDomain = this.poolMode = this.poolTarget = '';
+        this.poolNotice = 'changed';
+      }
+      this.poolLocation();
+    } catch (e) {
+      if (!current()) return;
+      if (rejected(e)) return this.denied();
+      if (!previous && !command && [404,405,501].includes(e.status)) {
+        this.poolEnabled = this.poolBusy = false;
+        if (this.poolNode && !this.subNodes.some(n => n.id === this.poolNode)) this.serverError = 'node';
+        else this.setupNode = this.poolNode;
+        if (this.pane === 'agent' && !this.agentAllowed) this.pane = 'server';
+        this.draw();
+        this.loadDelivery();
+        if (this.pane === 'agent') void this.loadAgent();
+        return;
+      }
+      this.poolError = command ? (e.status === 422 || e.status === 400 ? 'invalid' : 'unknown') : 'offline';
+    } finally {
+      if (current()) {
+        this.poolBusy = false;
+        if (command) this.lock('');
+        this.renderPool();
+      }
+    }
+    if (current() && this.pane === 'server' && !this.poolError && this.poolServer() && !this.server) void this.serverStatus();
+  }
   showPane(pane) {
+    if (pane !== 'server') this.abortPoolRead();
     if (pane !== 'server') this.closeAdopt();
     if (pane !== 'agent') this.closeProbe();
     if (pane !== 'server' && this.binding) this.closeBinding();
@@ -1565,7 +2072,12 @@ class Editor extends HTMLElement {
     for (const button of slot.querySelectorAll('[data-pane-button]')) {
       button.setAttribute('aria-pressed', String(button.dataset.paneButton === pane));
     }
-    if (pane === 'agent') void this.loadAgent();
+    if (this.poolEnabled) {
+      this.renderPool();
+      this.poolLocation();
+    }
+    if (pane === 'agent' && this.agentAllowed && (!this.poolEnabled || this.querySelector('[data-pool-diagnostics]')?.open))
+      void this.loadAgent();
     if (pane === 'server' && this.serverError !== 'node' && (!this.server || this.waitForInstall || this.waitForAdoption) && !this.checking)
       void this.serverStatus();
   }
@@ -1782,7 +2294,8 @@ class Editor extends HTMLElement {
         if (action) this.lock('');
         this.renderAgent();
         clearTimeout(this.agentTimer);
-        if (this.isConnected && this.pane === 'agent') {
+        if (this.isConnected && this.pane === 'agent' &&
+            (!this.poolEnabled || this.querySelector('[data-pool-diagnostics]')?.open)) {
           this.agentTimer = setTimeout(() => {
             if (this.active(signal) && this.pane === 'agent') void this.loadAgent();
           }, 60000);
@@ -2478,6 +2991,10 @@ class Editor extends HTMLElement {
   delivery() {
     const slot = this.querySelector('[data-delivery]');
     if (!slot) return;
+    if (this.poolEnabled && !this.poolServer()) {
+      slot.innerHTML = '';
+      return;
+    }
     const t = this.t;
     const title = `<h2>${this.setupNode ? t('Сервер подписок · SUB', 'Subscription server · SUB') : t('Основная выдача', 'Main delivery')}</h2>`;
     const check = `<button type="button" data-server-action="" data-icon="refresh">${this.server?.delivery?.check_only ? t('Перечитать параметры', 'Reload settings') : t('Проверить', 'Check')}</button>`;
@@ -2650,6 +3167,7 @@ class Editor extends HTMLElement {
     }, this.serverError ? 20000 : 10000);
   }
   async serverStatus(action = '') {
+    if (this.poolEnabled && (!this.poolServer() || this.poolBusy || this.poolError)) return;
     const { cid, project, t } = this;
     const { signal } = this.cancel;
     if (!this.active(signal) || this.checking || this.busy || this.inspecting || this.binding ||
@@ -2715,22 +3233,32 @@ class Editor extends HTMLElement {
     this.moved = false;
     this.delivery();
     const started = clock();
+    // A slow SSH report for a single node must not block returning to the
+    // pool or overwrite a second node. Never cancel a confirmed write here.
+    const read = this.poolEnabled && !action ? new AbortController() : null;
+    const abort = () => read.abort();
+    if (read) {
+      this.poolRead = read;
+      signal.addEventListener('abort', abort, {once:true});
+    }
     try {
       const response = await get(
         '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid, ...(this.setupNode ? {node_id:this.setupNode} : {}) }),
         {
           method: action ? 'POST' : 'GET',
-          signal,
+          signal: read?.signal || signal,
           headers: { 'X-Axottle-Project': project, 'Content-Type': 'application/json' },
           body: action ? JSON.stringify({ action, domain: previous.domain, revision: previous.revision }) : undefined,
         },
         140000,
       );
-      if (!this.active(signal)) return;
+      if (!this.active(signal) || read?.signal.aborted) return;
       const s = response?.server;
+      const selected = this.pool?.nodes.find(n => n.id === this.poolNode);
       if (
         response?.project_id !== project ||
         response.connection_id !== cid ||
+        (s && selected && (s.target !== selected.ip || s.domain !== selected.domain)) ||
         (response.setup_node !== undefined && (!this.setupNode || response.setup_node !== this.setupNode)) ||
         (response.delivery !== undefined &&
           (!string(response.delivery?.domain) ||
@@ -2776,13 +3304,17 @@ class Editor extends HTMLElement {
       this.waitForAdoption = this.adoption()?.state === 'running';
       this.moved = action === 'move';
     } catch (e) {
-      if (!this.active(signal)) return;
+      if (!this.active(signal) || read?.signal.aborted) return;
       if (rejected(e)) return this.denied();
       if (e.status >= 400 && e.status < 500 && e.status !== 429) this.waitForInstall = this.waitForAdoption = false;
       this.server = null;
       this.serverError = e.status === 422 && action === 'install' ? 'inventory' : e.status === 409 ? 'changed' : action ? 'pending' : 'unavailable';
     } finally {
-      if (this.active(signal)) {
+      if (read) {
+        signal.removeEventListener('abort', abort);
+        if (this.poolRead === read) this.poolRead = null;
+      }
+      if (this.active(signal) && !read?.signal.aborted) {
         this.checking = false;
         if (action) this.lock('');
         if (action === 'rollback' && this.server) void this.serverStatus();

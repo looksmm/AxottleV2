@@ -3,6 +3,7 @@ package franchise
 import (
 	"context"
 	"crypto/hmac"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/looksmm/AxottleV2/internal/subpool"
 )
 
 const edgePath = "/franchise-store/domains"
@@ -41,15 +44,87 @@ type DNSInfo struct {
 	TXT map[string]string
 }
 
-func PartnerDNS(items []Record) DNSInfo {
+type partnerHost struct {
+	project, connection, service, domain string
+}
+
+func (h partnerHost) matches(cfg edgeSettings, e subpool.Entry) bool {
+	return e.Domain == h.domain && e.Project == h.project && e.Connection == h.connection && e.IP == cfg.IP
+}
+
+// A history restore may also select a new address. Editing the rest of a
+// saved draft must not depend on the age of its initial DNS check.
+func selectsDomain(previous, next Config) bool {
+	return next.Domain != "" && (next.Domain != previous.Domain || next.Connection != previous.Connection ||
+		next.PartnerDomain != previous.PartnerDomain)
+}
+
+// The pool and franchise drafts use the same per-host lock, including
+// hosts that have not yet been added to the pool. Assignment is exclusive
+// across projects, even before a franchise is published.
+func selectPoolDomain(ctx context.Context, tx *sql.Tx, project, id string, c Config) error {
+	entry, err := subpool.Read(ctx, tx, c.Domain, true)
+	if err != nil {
+		return ErrConflict
+	}
+	if entry.Domain == "" {
+		return nil
+	}
+	cfg, err := coreEdge()
+	host := partnerHost{project, c.Connection, id, c.Domain}
+	if err != nil || !c.PartnerDomain || !host.matches(cfg, entry) {
+		return errTaken
+	}
+	if !entry.Ready() {
+		return errors.New("Повторите проверку DNS в разделе «Агенты и домены» и выберите домен снова.")
+	}
+	var occupied bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT FROM franchise_services WHERE id<>$1 AND (draft->>'Domain'=$2 OR live->>'Domain'=$2)
+ UNION ALL SELECT FROM franchise_claims WHERE service<>$1 AND resource='host:'||$2)`, id, c.Domain).Scan(&occupied); err != nil {
+		return ErrUnavailable
+	}
+	if occupied {
+		return errTaken
+	}
+	return nil
+}
+
+// Freshness limits initial selection only. Publication and renewals always
+// verify the current DNS using the same TXT as the original assignment.
+func (h partnerHost) txt(cfg edgeSettings, e subpool.Entry) string {
+	if e.Domain == "" {
+		return cfg.txt(h.service, h.domain)
+	}
+	if !h.matches(cfg, e) {
+		return ""
+	}
+	return e.TXT
+}
+
+func PartnerDNS(ctx context.Context, q domainQuery, items []Record) DNSInfo {
 	cfg, e := coreEdge()
 	if e != nil {
 		return DNSInfo{}
 	}
 	info := DNSInfo{cfg.IP, map[string]string{}}
+	var hosts []string
 	for _, v := range items {
 		if v.Draft.PartnerDomain && domainRE.MatchString(v.Draft.Domain) {
-			info.TXT[v.ID] = cfg.txt(v.ID, v.Draft.Domain)
+			hosts = append(hosts, v.Draft.Domain)
+		}
+	}
+	entries, err := subpool.ReadMany(ctx, q, hosts)
+	if err != nil {
+		return info
+	}
+	for _, v := range items {
+		if !v.Draft.PartnerDomain || !domainRE.MatchString(v.Draft.Domain) {
+			continue
+		}
+		h := partnerHost{v.Project, v.Draft.Connection, v.ID, v.Draft.Domain}
+		if challenge := h.txt(cfg, entries[h.domain]); challenge != "" {
+			info.TXT[v.ID] = challenge
 		}
 	}
 	return info
@@ -66,7 +141,9 @@ type dnsResolver interface {
 	LookupNetIP(context.Context, string, string) ([]netip.Addr, error)
 }
 
-func (c edgeSettings) verify(ctx context.Context, dns dnsResolver, id, host string) error {
+// ValidatePartnerHost shares the domain and managed-zone rules between
+// the pool and the final partner verification.
+func ValidatePartnerHost(host string) error {
 	if !domainRE.MatchString(host) || len(host) > 244 {
 		return errors.New("Проверьте имя домена партнёра.")
 	}
@@ -82,12 +159,23 @@ func (c edgeSettings) verify(ctx context.Context, dns dnsResolver, id, host stri
 			}
 		}
 	}
+	return nil
+}
+
+func (h partnerHost) verify(ctx context.Context, dns dnsResolver, cfg edgeSettings, entry subpool.Entry) error {
+	host, expected := h.domain, h.txt(cfg, entry)
+	if expected == "" {
+		return errDomain
+	}
+	if err := ValidatePartnerHost(host); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	records, e := dns.LookupTXT(ctx, "_axottle."+host+".")
 	valid := false
 	for _, txt := range records {
-		if hmac.Equal([]byte(txt), []byte(c.txt(id, host))) {
+		if hmac.Equal([]byte(txt), []byte(expected)) {
 			valid = true
 		}
 	}
@@ -99,21 +187,31 @@ func (c edgeSettings) verify(ctx context.Context, dns dnsResolver, id, host stri
 		return errors.New("Не удалось получить адрес домена партнёра.")
 	}
 	for _, ip := range ips {
-		if ip.Unmap().String() != c.IP {
+		if ip.Unmap().String() != cfg.IP {
 			return errors.New("Домен указывает на другой сервер. Проверьте записи A и AAAA, отключите проксирование.")
 		}
 	}
 	return nil
 }
 
+func (h partnerHost) verifyCurrent(ctx context.Context, q deliveryQuery, dns dnsResolver) (edgeSettings, error) {
+	cfg, e := coreEdge()
+	if e != nil || !idRE.MatchString(h.service) {
+		return edgeSettings{}, errDomain
+	}
+	entry, e := subpool.Read(ctx, q, h.domain, false)
+	if e != nil {
+		return edgeSettings{}, ErrUnavailable
+	}
+	return cfg, h.verify(ctx, dns, cfg, entry)
+}
+
 // Issue a short-lived authorization before the first HTTPS challenge. Until
 // publication, the edge only answers that challenge for this name.
-func (s Service) approvePartner(ctx context.Context, id string, c Config) (string, error) {
-	cfg, e := coreEdge()
+func (s Service) approvePartner(ctx context.Context, pid, id string, c Config, dns dnsResolver) (string, error) {
+	h := partnerHost{pid, c.Connection, id, c.Domain}
+	cfg, e := h.verifyCurrent(ctx, s.DB, dns)
 	if e != nil {
-		return "", errDomain
-	}
-	if e = cfg.verify(ctx, net.DefaultResolver, id, c.Domain); e != nil {
 		return "", e
 	}
 	res, e := s.DB.ExecContext(ctx, `INSERT INTO franchise_partner_domains(host,service,squad,expires)
@@ -169,29 +267,39 @@ func (s Service) edgeList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(data)
 }
-func (s Service) renewPartners(ctx context.Context) {
+func (s Service) renewPartners(ctx context.Context, dns dnsResolver) {
 	cfg, e := coreEdge()
 	if e != nil {
 		return
 	}
-	rows, e := s.DB.QueryContext(ctx, `SELECT d.host,d.service,d.squad`+leasedDomain+currentDomain+` AND d.expires<now()+interval '45 minutes' ORDER BY d.expires`)
+	rows, e := s.DB.QueryContext(ctx, `SELECT d.host,d.service,d.squad,s.project_id,coalesce(s.live->>'Connection','')`+leasedDomain+currentDomain+` AND d.expires<now()+interval '45 minutes' ORDER BY d.expires`)
 	if e != nil {
 		return
 	}
-	var hosts [][3]string
+	type lease struct {
+		partnerHost
+		squad string
+	}
+	var leases []lease
+	var hosts []string
 	for rows.Next() {
-		var v [3]string
-		if rows.Scan(&v[0], &v[1], &v[2]) == nil {
-			hosts = append(hosts, v)
+		var v lease
+		if rows.Scan(&v.domain, &v.service, &v.squad, &v.project, &v.connection) == nil {
+			leases = append(leases, v)
+			hosts = append(hosts, v.domain)
 		}
 	}
 	rows.Close()
-	for _, v := range hosts {
+	entries, err := subpool.ReadMany(ctx, s.DB, hosts)
+	if err != nil {
+		return
+	}
+	for _, v := range leases {
 		if ctx.Err() != nil {
 			return
 		}
-		if cfg.verify(ctx, net.DefaultResolver, v[1], v[0]) == nil {
-			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_partner_domains SET expires=now()+interval '60 minutes' WHERE host=$1 AND service=$2 AND squad=$3`, v[0], v[1], v[2])
+		if v.verify(ctx, dns, cfg, entries[v.domain]) == nil {
+			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_partner_domains SET expires=now()+interval '60 minutes' WHERE host=$1 AND service=$2 AND squad=$3`, v.domain, v.service, v.squad)
 		}
 	}
 }
@@ -199,7 +307,7 @@ func (s Service) partnerLoop(ctx context.Context) {
 	t := time.NewTicker(2 * time.Minute)
 	defer t.Stop()
 	for {
-		s.renewPartners(ctx)
+		s.renewPartners(ctx, net.DefaultResolver)
 		select {
 		case <-ctx.Done():
 			return
@@ -316,7 +424,8 @@ func startEdge(ctx context.Context, store string) *edgeRegistry {
 
 // PartnerDNSReady only reads DNS. It cannot grant a certificate, reserve a
 // hostname, modify a zone or make an unpublished service public.
-func PartnerDNSReady(ctx context.Context, id, host string) bool {
-	cfg, err := coreEdge()
-	return err == nil && idRE.MatchString(id) && cfg.verify(ctx, net.DefaultResolver, id, host) == nil
+func PartnerDNSReady(ctx context.Context, q deliveryQuery, project, connection, id, host string) bool {
+	h := partnerHost{project, connection, id, host}
+	_, err := h.verifyCurrent(ctx, q, net.DefaultResolver)
+	return err == nil
 }

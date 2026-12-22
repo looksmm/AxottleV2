@@ -2141,3 +2141,350 @@ test('verification refreshes conflicts without retry and requires a confirmed 20
     assert.doesNotMatch(slot.innerHTML, /data-adopt-verify/);
   }
 });
+
+function poolReport() {
+  const first = { id:'sub1', name:'SUB-1', ip:'192.0.2.1', domain:'main.example.org', online:true, ready:true, configured:true };
+  const host = { domain:first.domain, node_id:first.id, ip:first.ip, kind:'main', state:'ready' };
+  return {
+    project_id:'p', connection_id:'c', revision:'1'.repeat(64), gateway_ip:first.ip,
+    nodes:[first,
+      {...first,id:'sub2',name:'SUB-2',ip:'192.0.2.2',domain:'standby.example.org',configured:false},
+      {...first,id:'sub3',name:'SUB-3',ip:'192.0.2.3',domain:'',configured:false},
+      {...first,id:'sub4',name:'SUB-4',ip:'192.0.2.4',domain:'',ready:false,configured:false,online:false}],
+    domains:[host,
+      {...host,domain:'next.example.org',kind:'free',can_primary:true,can_partner:true,can_move:true},
+      {...host,domain:'partner.example.org',kind:'partner',name:'Partner <Partners>'},
+      {...host,domain:'old.example.org',kind:'alias',can_primary:true,can_partner:true},
+      {...host,domain:'wait.example.org',kind:'draft',state:'dns',txt:'proof-1'},
+      {...host,domain:'gateway.example.org',kind:'free',state:'gateway',can_partner:true}],
+  };
+}
+
+function poolView() {
+  const f = fixture();
+  const slot = { innerHTML:'', querySelector:() => null, contains:() => true };
+  const body = { dataset:{}, querySelectorAll:() => [], setAttribute() {} };
+  const detail = {innerHTML:''};
+  const { editor } = f;
+  editor.querySelector = s => ({'[data-sub-pool]':slot,'[data-subpage]':body,'[data-delivery]':detail})[s] || null;
+  editor.pane = 'server';
+  editor.poolEnabled = true;
+  editor.pool = poolReport();
+  editor.renderPool();
+  const click = (action, value = '') => slot.onclick({target:{closest:() => ({dataset:{poolCommand:action,value}})}});
+  return { ...f, slot, detail, click };
+}
+const poolURL = '/api/v1/subscription-page/server?view=pool&connection_id=c';
+
+test('owners see the pool without contacting the main delivery server first, even without a configured agent', async () => {
+  const { editor, state, calls, slot, detail } = poolView();
+  const sequence = [
+    { project_id:'p', connections:[{id:'c',name:'Main'}], pool:true },
+    { project_id:'p', connection_id:'c', pages:[{uuid:'one',name:'First'}] },
+    page(), poolReport(),
+  ];
+  state.next = () => reply(sequence.shift());
+  await editor.load('', '');
+  await tick();
+  assert.equal(editor.pane, 'server');
+  assert.equal(editor.agentAllowed, false);
+  assert.equal(calls.length, 4);
+  assert.equal(calls[3].url, poolURL);
+  assert.match(slot.innerHTML,/data-pool-servers/);
+  assert.match(slot.innerHTML,/href="\/new\/nodes\/\?install=subscription&amp;connection_id=c"/);
+  assert.match(slot.innerHTML,/data-pool-node="sub3"[\s\S]*First domain required/);
+  assert.equal(detail.hidden,true);
+  await editor.serverStatus();
+  editor.showPane('agent');
+  assert.equal(calls.length,4);
+  assert.match(slot.innerHTML,/data-pool-domains/);
+  assert.match(slot.innerHTML,/Partner &lt;Partners&gt;/);
+});
+
+test('direct SUB handoff selects just the requested node and returning to the pool preserves a page draft', async () => {
+  const { editor, state, calls, slot, detail, click, change } = poolView();
+  change();
+  state.next = () => reply({...roleReport('ready',{current:'',target:'192.0.2.2',domain:'standby.example.org',
+    origin_ready:false,installation:'staged'}), setup_node:'sub2'});
+  await click('node','sub2');
+  await tick();
+  assert.match(slot.innerHTML,/data-pool-detail="sub2"/);
+  assert.equal(detail.hidden,false);
+  assert.equal(editor.server.server.target,'192.0.2.2');
+  assert.equal(calls.length,1);
+  assert.match(calls[0].url,/connection_id=c&node_id=sub2$/);
+  await click('servers');
+  assert.equal(detail.hidden,true);
+  assert.equal(editor.server,null);
+  await click('node','sub3');
+  assert.equal(calls.length,1);
+  assert.equal(detail.hidden,true);
+  assert.match(slot.innerHTML,/Add the first domain/);
+  await click('servers');
+  await click('node','gone');
+  assert.equal(calls.length,1);
+  assert.match(slot.innerHTML,/unavailable in this pool/);
+  await click('servers');
+  state.next = () => reply(roleReport('ready',{target:'192.0.2.1',domain:'main.example.org'}));
+  await click('node','sub1');
+  await tick();
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].url,'/api/v1/subscription-page/server?connection_id=c');
+  assert.equal(editor.server.server.target,'192.0.2.1');
+  assert.equal(editor.settings.brand, 'Draft');
+  assert.equal(editor.dirty,true);
+});
+
+test('wizard shortcut preselects the exact SUB and never substitutes another node after removal', async () => {
+  for (const id of ['sub3','gone','sub4']) {
+    const { editor, slot, state, calls } = poolView();
+    const sequence = [
+      {project_id:'p',connections:[{id:'c',name:'Main'}],pool:true},
+      {project_id:'p',connection_id:'c',pages:[]}, poolReport(),
+    ];
+    state.next = () => reply(sequence.shift());
+    await editor.load('c','',false,'','agent',id);
+    await tick();
+    assert.equal(editor.pane,'agent');
+    assert.equal(calls.length,3);
+    if (id === 'sub3') {
+      assert.match(slot.innerHTML,/data-pool-hostname/);
+      assert.match(slot.innerHTML,/value="sub3" selected/);
+    } else assert.doesNotMatch(slot.innerHTML,/data-pool-hostname/);
+  }
+});
+
+test('adding a first domain writes once, shows A and TXT and leaves setup to the owner', async () => {
+  const { editor, slot, calls, state, click } = poolView();
+  const added = poolReport();
+  const host = added.nodes[2].domain = 'new.example.org';
+  added.domains.push({domain:host, node_id:'sub3', ip:'192.0.2.3', kind:'draft', state:'dns', txt:'sample-record'});
+  await click('add','sub3');
+  const source = editor.pool;
+  const post = Promise.withResolvers();
+  state.next = call => call.method === 'GET' ? reply(added) : post.promise;
+  for (const invalid of ['https://new.example.org','mail@example.org','sub','main.example.org']) {
+    await editor.changePool(source,'add',invalid,'sub3');
+  }
+  await editor.changePool(source,'add',host,'sub4');
+  assert.equal(calls.length,0);
+  const pending = editor.changePool(source,'add',host,'sub3');
+  await editor.changePool(source,'add',host,'sub3');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,poolURL);
+  assert.equal(calls[0].headers['X-Axottle-Project'],'p');
+  assert.deepEqual(calls[0].body,{action:'add',domain:host,node_id:'sub3',revision:source.revision});
+  post.resolve(reply({ok:true}));
+  await pending;
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].method,'GET');
+  assert.match(slot.innerHTML,/_axottle\.new\.example\.org/);
+  assert.match(slot.innerHTML,/sample-record/);
+  assert.match(slot.innerHTML,/Set up delivery/);
+  assert.equal(editor.busy,'');
+});
+
+test('registry distinguishes pending DNS, a separate gateway, assigned, held and eligible addresses', async () => {
+  const { editor, slot, calls, click, state } = poolView();
+  editor.showPane('agent');
+  await click('domain','gateway.example.org');
+  assert.match(slot.innerHTML,/gateway runs on another server/);
+  assert.doesNotMatch(slot.innerHTML,/delivery_domain|data-pool-command="editor"/);
+  await click('domain','old.example.org');
+  assert.match(slot.innerHTML,/cannot be reassigned/);
+  assert.doesNotMatch(slot.innerHTML,/delivery_domain|data-pool-command="editor"/);
+  await click('domain','next.example.org');
+  assert.match(slot.innerHTML,/href="\/new\/franchises\/\?delivery_domain=next.example.org&amp;connection_id=c"/);
+  await click('domain','wait.example.org');
+  state.next = call => call.method === 'POST' ? reply({ok:true}) : reply(poolReport());
+  await click('check','wait.example.org');
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].body,{action:'check',domain:'wait.example.org',node_id:'sub1',revision:'1'.repeat(64)});
+  assert.equal(calls[1].method,'GET');
+});
+
+test('only an explicitly confirmed domain can be requested and preparation keeps the active address and page draft', async () => {
+  const { editor, change, calls, confirm, state, slot, click } = poolView();
+  change();
+  await click('editor','next.example.org');
+  assert.match(slot.innerHTML,/name="pool-primary"/);
+  assert.match(slot.innerHTML,/main\.example\.org/);
+  assert.match(slot.innerHTML,/next\.example\.org/);
+  assert.doesNotMatch(slot.innerHTML,/(old|partner|wait|gateway)\.example\.org/);
+  assert.equal(calls.length,0);
+  state.answer = () => false;
+  await click('primary','next.example.org');
+  assert.match(confirm[0][0],/main\.example\.org → next\.example\.org/);
+  assert.equal(calls.length,0);
+  const next = poolReport();
+  next.requested_primary = 'next.example.org';
+  state.answer = () => true;
+  state.next = call => call.method === 'POST' ? reply({ok:true}) : reply(next);
+  await click('primary','next.example.org');
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].body,{action:'primary',domain:'next.example.org',node_id:'sub1',revision:'1'.repeat(64)});
+  assert.match(slot.innerHTML,/Current · main\.example\.org/);
+  assert.match(slot.innerHTML,/Change prepared for <strong>next\.example\.org/);
+  assert.match(slot.innerHTML,/SUB_PUBLIC_DOMAIN/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="primary"/);
+  assert.equal(editor.dirty,true);
+  assert.equal(editor.settings.brand,'Draft');
+});
+
+test('preparing a transfer sends only the target node and never changes DNS automatically', async () => {
+  const { editor, calls, state, confirm, slot, click } = poolView();
+  const domain = 'next.example.org';
+  await click('transfer',domain);
+  assert.match(slot.innerHTML,/SUB-2/);
+  assert.doesNotMatch(slot.innerHTML,/SUB-4/);
+  await editor.changePool(editor.pool,'move',domain,'sub1');
+  await editor.changePool(editor.pool,'move',domain,'sub4');
+  assert.equal(calls.length,0);
+  const next = poolReport();
+  Object.assign(next.domains[1], {node_id:'sub2',ip:'192.0.2.2',state:'dns',can_primary:false});
+  state.next = call => call.method === 'POST' ? reply({ok:true}) : reply(next);
+  await editor.changePool(editor.pool,'move',domain,'sub2');
+  assert.match(confirm[0][0],/DNS will stay unchanged/);
+  assert.deepEqual(calls[0].body,{action:'move',domain,node_id:'sub2',revision:'1'.repeat(64)});
+  assert.equal(calls.length,2);
+  assert.match(slot.innerHTML,/Waiting for DNS/);
+  assert.match(slot.innerHTML,/192\.0\.2\.2/);
+});
+
+test('a separate franchise gateway is explicit and never selected in place of a SUB', async () => {
+  const { editor, state, slot, calls, click } = poolView();
+  editor.pool.nodes = editor.pool.nodes.slice(0,1);
+  editor.pool.gateway_ip = '192.0.2.10';
+  await click('add');
+  assert.match(slot.innerHTML,/value="sub1" selected/);
+  assert.match(slot.innerHTML,/value="gateway" *>Franchise gateway · 192\.0\.2\.10/);
+  const domain = 'gateway-new.example.org';
+  const after = structuredClone(editor.pool);
+  after.domains.push({domain,ip:after.gateway_ip,node_id:'gateway',state:'dns',kind:'free',txt:'fixture'});
+  state.next = call => call.method === 'POST' ? reply({ok:true}) : reply(after);
+  await editor.changePool(editor.pool,'add',domain,'gateway');
+  assert.deepEqual(calls[0].body,{action:'add',domain,node_id:'gateway',revision:'1'.repeat(64)});
+  assert.match(slot.innerHTML,/192\.0\.2\.10/);
+  assert.match(slot.innerHTML,/_axottle\.gateway-new\.example\.org/);
+  Object.assign(after.domains.at(-1),{state:'ready',can_partner:true});
+  await click('check',domain);
+  assert.equal(calls[2].body.node_id,'gateway');
+  assert.match(slot.innerHTML,/DNS verified/);
+  assert.doesNotMatch(slot.innerHTML,/DNS and HTTPS/);
+  assert.match(slot.innerHTML,/HTTPS certificate will be issued when binding/);
+  assert.match(slot.innerHTML,/delivery_domain=gateway-new.example.org/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="editor"/);
+  editor.pool.nodes = [];
+  await click('add');
+  assert.doesNotMatch(slot.innerHTML,/value="gateway" selected/);
+  assert.match(slot.innerHTML,/value="" selected/);
+  editor.pool.nodes = poolReport().nodes;
+  editor.pool.gateway_ip = editor.pool.nodes[0].ip;
+  editor.renderPool();
+  assert.doesNotMatch(slot.innerHTML,/value="gateway"/);
+});
+
+test('only a movable free domain can transfer, and a legacy main domain can be checked without an agent', async () => {
+  const { editor, slot, calls, state, click } = poolView();
+  const pool = editor.pool;
+  pool.domains[0].node_id = '';
+  for (const row of pool.domains) {
+    row.can_move = row.kind !== 'free';
+    await click('domain',row.domain);
+    assert.doesNotMatch(slot.innerHTML,/data-pool-command="transfer"/);
+    await click('transfer',row.domain);
+    await editor.changePool(pool,'move',row.domain,'sub2');
+  }
+  assert.equal(calls.length,0);
+  await click('domain','main.example.org');
+  assert.doesNotMatch(slot.innerHTML,/_axottle\./);
+  state.next = call => call.method === 'POST' ? reply({ok:true}) : reply(pool);
+  await click('check','main.example.org');
+  assert.deepEqual(calls[0].body,{action:'check',domain:'main.example.org',node_id:'',revision:pool.revision});
+  assert.equal(calls.length,2);
+});
+
+test('conflicts refresh the pool once without resubmitting a stale intent', async () => {
+  const { editor, slot, calls, state, click } = poolView();
+  const domain = 'next.example.org';
+  const fresh = poolReport();
+  fresh.revision = '2'.repeat(64);
+  fresh.domains[1].kind = 'partner';
+  await click('editor',domain);
+  state.next = call => call.method === 'POST' ? reply({},409) : reply(fresh);
+  await click('primary',domain);
+  await click('primary',domain);
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].method,'GET');
+  assert.match(slot.innerHTML,/state changed/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="primary"/);
+  assert.equal(editor.poolPrimary,'');
+  assert.equal(editor.pool.revision,fresh.revision);
+});
+
+test('no pending confirmation, write or read can cross a project change', async () => {
+  for (const stage of ['confirm','write','read']) {
+    const { editor, calls, state, click } = poolView();
+    const deferred = Promise.withResolvers();
+    await click('editor','next.example.org');
+    state.answer = () => stage === 'confirm' ? deferred.promise : true;
+    state.next = call => call.method === 'POST' && stage === 'read' ? reply({ok:true}) : deferred.promise;
+    const pending = click('primary','next.example.org');
+    await tick();
+    state.workspace='other';
+    editor.clear('loading');
+    deferred.resolve(stage === 'confirm' ? true : reply(stage === 'write' ? {ok:true} : poolReport()));
+    await pending;
+    assert.equal(calls.length,{confirm:0,write:1,read:2}[stage]);
+    assert.equal(editor.pool,null);
+    assert.equal(editor.busy,'');
+    assert.equal(editor.poolPrimary,'');
+  }
+});
+
+test('a missing pool route falls back to the legacy server, denied or malformed data does not', async () => {
+  for (const [result, expected] of [
+    [reply({},404),'legacy'],[reply({},403),'denied'],[reply({},502),'offline'],
+    [reply({...poolReport(),project_id:'q'}),'offline'],
+    [reply({...poolReport(),connection_id:'other'}),'offline'],
+    [reply({...poolReport(),revision:'short'}),'offline'],
+    [reply({...poolReport(),domains:[poolReport().domains[0],poolReport().domains[0]]}),'offline'],
+  ]) {
+    const { editor, calls, state } = poolView();
+    editor.pool = null;
+    state.next = call => call.url === poolURL ? result : reply(adoptionReport());
+    await editor.loadPool();
+    await tick();
+    assert.equal(calls.length, expected === 'legacy' ? 2 : 1);
+    if (expected === 'legacy') {
+      assert.equal(editor.poolEnabled,false);
+      assert.equal(calls[1].url,'/api/v1/subscription-page/server?connection_id=c');
+    } else assert.equal(editor.poolError || editor.state,expected);
+  }
+});
+
+test('back to pool aborts a slow server read and its stale response cannot replace a different SUB', async () => {
+  const { editor, state, calls, click } = poolView();
+  const slow = Promise.withResolvers();
+  state.next = () => slow.promise;
+  await click('node','sub1');
+  assert.equal(editor.checking,true);
+  await click('servers');
+  assert.equal(calls[0].signal.aborted,true);
+  assert.equal(editor.checking,false);
+  const standby = {...roleReport('ready',{current:'',domain:'standby.example.org',target:'192.0.2.2',
+    origin_ready:false,installation:'staged'}),setup_node:'sub2'};
+  state.next = () => reply(standby);
+  await click('node','sub2');
+  await tick();
+  slow.resolve(reply(roleReport('ready',{domain:'main.example.org',target:'192.0.2.1'})));
+  await tick();
+  assert.equal(editor.server.setup_node,'sub2');
+  assert.equal(editor.serverError,'');
+  await click('servers');
+  state.next = () => reply(roleReport('ready',{domain:'main.example.org',target:'192.0.2.1'}));
+  await click('node','sub2');
+  await tick();
+  assert.equal(editor.server,null);
+  assert.equal(editor.serverError,'unavailable');
+});

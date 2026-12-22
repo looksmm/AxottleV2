@@ -63,7 +63,7 @@ func (s Service) bindDomain(ctx context.Context, pid, id string, c Config) error
 	var proof string
 	if c.PartnerDomain {
 		var e error
-		proof, e = s.approvePartner(ctx, id, c)
+		proof, e = s.approvePartner(ctx, pid, id, c, net.DefaultResolver)
 		if e != nil {
 			return e
 		}

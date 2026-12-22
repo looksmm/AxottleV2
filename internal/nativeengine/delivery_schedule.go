@@ -22,12 +22,14 @@ func preparationState(ctx context.Context, tx *sql.Tx, key, version string) (str
 	return state, err
 }
 
-func (a *APIPlane) matchesDeliveryDNS(t deliveryTarget) bool {
+func (a *APIPlane) matchesDeliveryDNS(ctx context.Context, tx *sql.Tx, cfg subpage.Server, t deliveryTarget) bool {
 	var record franchise.Record
 	record.ID = t.ID
+	record.Project = cfg.Project
+	record.Draft.Connection = cfg.Connection
 	record.Draft.PartnerDomain = true
 	record.Draft.Domain = t.Domain
-	edge := a.deliveryDNS([]franchise.Record{record})
+	edge := a.deliveryDNS(ctx, tx, []franchise.Record{record})
 	return t.IP != "" && t.TXT != "" && edge.IP == t.IP && edge.TXT[t.ID] == t.TXT
 }
 
@@ -94,7 +96,7 @@ func (a *APIPlane) claimPreparation(ctx context.Context, cfg subpage.Server, t d
 	if err != nil {
 		return "", err
 	}
-	if !a.matchesDeliveryDNS(t) {
+	if !a.matchesDeliveryDNS(ctx, tx, cfg, t) {
 		return "", subpage.ErrChanged
 	}
 	if err := lockPreparationDraft(ctx, tx, cfg, t); err != nil {
@@ -141,7 +143,7 @@ func (a *APIPlane) prepareWhenReady(ctx context.Context, cfg subpage.Server, t d
 	}
 	current, err := subpage.LoadServer(cfg.Project, cfg.Connection)
 	next, status := "failed", "error"
-	if err == nil && current != nil && !current.CheckOnly && deliveryInventory(current) == deliveryInventory(&cfg) && a.matchesDeliveryDNS(t) {
+	if err == nil && current != nil && !current.CheckOnly && deliveryInventory(current) == deliveryInventory(&cfg) && a.matchesDeliveryDNS(ctx, tx, cfg, t) {
 		// The domain service rechecks the draft revision, DNS and HTTPS itself.
 		child, cancel := context.WithTimeout(ctx, 45*time.Second)
 		err = a.prepareDelivery(child, tx, cfg, &t, actor)

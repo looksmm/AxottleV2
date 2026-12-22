@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/subpool"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -180,6 +181,7 @@ func TestInstallSSHKeyMismatch(t *testing.T) {
 
 func TestNodeInstallPostgres(t *testing.T) {
 	t.Run("subscription", func(t *testing.T) { checkNodeInstall(t, "subscription") })
+	t.Run("subscription_pool", func(t *testing.T) { checkNodeInstall(t, "subscription_pool") })
 	t.Run("bot_runner", func(t *testing.T) { checkNodeInstall(t, "bot_runner") })
 	t.Run("relay", func(t *testing.T) { checkNodeInstall(t, "relay") })
 	t.Run("immediate", func(t *testing.T) { checkNodeInstall(t, "immediate") })
@@ -188,7 +190,7 @@ func TestNodeInstallPostgres(t *testing.T) {
 }
 func checkNodeInstall(t *testing.T, mode string) {
 	bots := mode == "bot_runner"
-	subscription := mode == "subscription"
+	subscription := mode == "subscription" || mode == "subscription_pool"
 	standby, attach, relay := mode == "standby", mode == "attach", mode == "relay"
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("node_install_recipes node_install_steps node_domains node_current_status remnawave_connections agent_enrollment_tokens admins admin_projects admin_totp sessions") {
@@ -333,6 +335,9 @@ func checkNodeInstall(t *testing.T, mode string) {
 		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_LISTEN", "127.0.0.1:18089")
 		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", "https://panel.example.org/")
 		q.Mode, q.Cert, q.Profile, q.Inbounds, q.NodePort = "subscription", "none", "", nil, 0
+		if mode == "subscription_pool" {
+			q.Domain = ""
+		}
 		call("POST", base+"start", q, 403)
 		exec(`CREATE TABLE franchise_claims (LIKE public.franchise_claims INCLUDING ALL);
  UPDATE admins SET is_bootstrap_superuser=true WHERE id='admin';
@@ -341,6 +346,22 @@ func checkNodeInstall(t *testing.T, mode string) {
 		partner := q
 		partner.Domain = "partner.example.org"
 		call("POST", base+"start", partner, 422)
+		partner.Domain = "gateway.example.org"
+		if _, err := db.Exec(`INSERT INTO system_settings(key,value_json)
+ VALUES($1,'{"domain":"gateway.example.org","project":"p","connection":"c","node":"gateway","ip":"11.22.33.55","txt":"fixture"}')`,
+			subpool.Key(partner.Domain)); err != nil {
+			t.Fatal(err)
+		}
+		call("POST", base+"start", partner, 422)
+		tx, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = partner.checkSubscriptionDomain(t.Context(), tx, true)
+		tx.Rollback()
+		if err != errSubscriptionDomain {
+			t.Fatal("gateway domain was available during registration", err)
+		}
 		// The existing SUB keeps the main domain while a second machine is prepared.
 		inventory := t.TempDir() + "/delivery.json"
 		if err := os.WriteFile(inventory, []byte(`{"Project":"p","Connection":"c","Domain":"ru6.example.org","Target":"11.22.33.44","Origin":"11.22.33.45","Prefix":"sub","Identity":"/fixture","OriginKey":"SHA256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","PanelBinding":true}`), 0600); err != nil {
@@ -349,6 +370,13 @@ func checkNodeInstall(t *testing.T, mode string) {
 		t.Setenv("AXOTTLE_SUBSCRIPTION_SERVER", inventory)
 		exec(`INSERT INTO nodes(id,project_id,name,ip,domain,status,node_type,runtime_mode,management_mode,connection_id)
  VALUES('primary','p','SUB-primary','11.22.33.44','ru6.example.org','active','subscription','subscription_page','axottle_managed','c')`)
+		if q.Domain == "" {
+			for _, ip := range []string{"11.22.33.44", "11.22.33.45"} {
+				reserved := q
+				reserved.IP = ip
+				call("POST", base+"start", reserved, 422)
+			}
+		}
 		// The subscription domain stays on the original machine until the
 		// owner verifies the service and chooses to transfer DNS separately.
 		s.lookup = func(context.Context, string) ([]string, error) {
@@ -630,11 +658,12 @@ func checkNodeInstall(t *testing.T, mode string) {
 	if subscription {
 		var ok bool
 		err := db.QueryRow(`SELECT n.node_type='subscription' AND n.runtime_mode='subscription_page'
- AND n.connection_id='c' AND n.domain='ru6.example.org' AND n.cert_mode='none' AND n.dns_mode='manual'
+ AND n.connection_id='c' AND n.domain=$2 AND n.cert_mode='none' AND n.dns_mode='manual'
  AND n.remnawave_node_id IS NULL AND n.node_port=0 AND n.management_mode='axottle_managed'
  AND NOT EXISTS (SELECT 1 FROM agent_tasks WHERE node_id=n.id)
- AND NOT EXISTS (SELECT 1 FROM node_domains WHERE node_id=n.id AND dns_checked_at IS NOT NULL)
- FROM nodes n WHERE n.id=$1`, node).Scan(&ok)
+ AND NOT EXISTS (SELECT 1 FROM node_domains WHERE node_id=n.id AND ($2='' OR dns_checked_at IS NOT NULL))
+ AND EXISTS (SELECT 1 FROM nodes WHERE id='primary' AND domain='ru6.example.org' AND ip='11.22.33.44')
+ FROM nodes n WHERE n.id=$1`, node, q.Domain).Scan(&ok)
 		if err != nil || !ok || created.Load() != 0 {
 			t.Fatal("subscription role must remain unbound and ready for the delivery wizard", err)
 		}

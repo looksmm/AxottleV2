@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2/internal/subpage"
+	"github.com/looksmm/AxottleV2/internal/subpool"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -20,7 +21,7 @@ var sshSubscription string
 // Only the primary in the same inventory may already use the requested
 // domain. IP, name and CDN conflicts are checked independently by reserve.
 func (j *setupJob) primaryForStandby() (string, error) {
-	if j.q.Mode != "subscription" {
+	if j.q.Mode != "subscription" || j.q.Domain == "" {
 		return "", nil
 	}
 	c, err := subpage.LoadServer(j.project, j.q.Conn)
@@ -33,18 +34,41 @@ func (j *setupJob) primaryForStandby() (string, error) {
 var (
 	subscriptionTLD       = regexp.MustCompile(`\.[a-z]{2,63}$`)
 	errSubscriptionAccess = errors.New("Изменились права владельца или подключение Remnawave. Проверьте проект и войдите повторно.")
+	errSubscriptionDomain = errors.New("Не удалось зарезервировать домен. Проверьте его назначение в разделе «Агенты и домены».")
 )
 
 func (q setupRequest) validSubscription() bool {
-	return subpage.ValidServerIP(q.IP) && subpage.ValidServerDomain(q.Domain) &&
+	// A pool member needs only an agent. Adopting existing delivery still
+	// requires the exact domain recorded by its controller.
+	if q.Domain == "" {
+		if q.adopt != nil {
+			return false
+		}
+	} else if !subpage.ValidServerDomain(q.Domain) || !subscriptionTLD.MatchString(q.Domain) {
+		return false
+	}
+	return subpage.ValidServerIP(q.IP) &&
 		q.Port > 0 && q.Port <= 65535 && q.Port != 80 && q.Port != 443 &&
-		subscriptionTLD.MatchString(q.Domain) && q.DNS == "manual" && q.Cert == "none" &&
+		q.DNS == "manual" && q.Cert == "none" &&
 		q.Node == "" && q.NodePort == 0 && q.Profile == "" && len(q.Inbounds) == 0 &&
 		q.CDN == "" && !q.Primary && !q.Standby
 }
 
 func canSetupSubscription(op *Operator) bool {
 	return op != nil && op.Can("nodes.create") && canSetupDelivery(op)
+}
+
+// Domains on the partner gateway need not appear in nodes.domain. Check
+// before SSH and serialize registration with concurrent pool assignments.
+func (q setupRequest) checkSubscriptionDomain(ctx context.Context, db bindingReader, lock bool) error {
+	if q.Domain == "" || q.adopt != nil {
+		return nil
+	}
+	entry, err := subpool.Read(ctx, db, q.Domain, lock)
+	if err != nil || entry.Domain != "" {
+		return errSubscriptionDomain
+	}
+	return nil
 }
 
 // Recheck the exact requesting session and project connection under the
@@ -65,7 +89,7 @@ func (j *setupJob) lockSubscriptionAccess(ctx context.Context, tx *sql.Tx) error
 	if err != nil || subscriptionPanelURL(server, base) == "" || json.Unmarshal(grants, &owner.Permissions) != nil || !canSetupSubscription(&owner) {
 		return errSubscriptionAccess
 	}
-	return nil
+	return j.q.checkSubscriptionDomain(ctx, tx, true)
 }
 
 func (j *setupJob) prepareSubscription(ctx context.Context) error {

@@ -27,7 +27,7 @@ var cabinetIcons string
 
 var ownerStyles, ownerScript, generatorStyles, generatorFonts = func() (string, string, string, string) {
 	fonts, script := horizon.CabinetAssets()
-	return fonts + cabinetCSS, "(()=>{\n" + script + "\n" + cabinetJS + "\n})();\n", fonts + artCSS, fonts
+	return fonts + cabinetCSS, "(()=>{\n" + script + "\n" + cabinetJS + "\n})();\n", artCSS, fonts + brandFaces
 }()
 
 func cabinetPage(o owner) string {

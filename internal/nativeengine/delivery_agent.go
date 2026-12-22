@@ -74,7 +74,7 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 	if err != nil {
 		return nil, err
 	}
-	edge := a.deliveryDNS(records)
+	edge := a.deliveryDNS(ctx, a.db, records)
 	rows := []deliveryTarget{{Kind: "main", Domain: cfg.Domain}}
 	for _, d := range live {
 		rows = append(rows, deliveryTarget{Kind: "published", ID: d.ID, Domain: d.Domain, Managed: d.Page != "" && !cfg.CheckOnly, domain: d})
@@ -115,11 +115,11 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 	return rows, nil
 }
 
-func (a *APIPlane) deliveryDNS(records []franchise.Record) franchise.DNSInfo {
+func (a *APIPlane) deliveryDNS(ctx context.Context, q probeReader, records []franchise.Record) franchise.DNSInfo {
 	if a.delivery.partnerDNS != nil {
 		return a.delivery.partnerDNS(records)
 	}
-	return franchise.PartnerDNS(records)
+	return franchise.PartnerDNS(ctx, q, records)
 }
 
 func deliveryTargetVersion(cfg subpage.Server, t deliveryTarget) string {
@@ -213,7 +213,7 @@ func (a *APIPlane) checkDelivery(ctx context.Context, cfg subpage.Server) {
 
 func (a *APIPlane) deliveryProbe(ctx context.Context, cfg subpage.Server, t deliveryTarget) deliverySample {
 	if t.Kind == "draft" {
-		ok := t.TXT != "" && franchise.PartnerDNSReady(ctx, t.ID, t.Domain)
+		ok := t.TXT != "" && franchise.PartnerDNSReady(ctx, a.db, cfg.Project, cfg.Connection, t.ID, t.Domain)
 		if ok && t.CanSchedule {
 			a.prepareWhenReady(ctx, cfg, t)
 		}
@@ -414,7 +414,7 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 			fail(409, "Автоматическая подготовка уже назначена.")
 			return
 		}
-		if !franchise.PartnerDNSReady(ctx, target.ID, target.Domain) {
+		if !franchise.PartnerDNSReady(ctx, tx, cfg.Project, cfg.Connection, target.ID, target.Domain) {
 			fail(409, "Проверьте A и TXT партнёра. Дождитесь обновления DNS.")
 			return
 		}
@@ -493,7 +493,7 @@ func (a *APIPlane) prepareDelivery(ctx context.Context, tx *sql.Tx, cfg subpage.
 		in.Revision = row.Revision
 		t.revision = row.Revision
 	}
-	if !a.matchesDeliveryDNS(*t) {
+	if !a.matchesDeliveryDNS(ctx, tx, cfg, *t) {
 		return subpage.ErrChanged
 	}
 	in.SkipBound = true

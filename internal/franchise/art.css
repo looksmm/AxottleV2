@@ -221,6 +221,43 @@ select {
   text-align: center;
   font-weight: 550;
 }
+#fontChoice {
+  container-type: inline-size;
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: #69565a;
+}
+#fonts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#fonts button {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+  padding: 8px 1px;
+  gap: 5px;
+  font-size: 11px;
+}
+#fonts button:disabled {
+  cursor: not-allowed;
+}
+#fonts canvas {
+  width: 32px;
+  height: 32px;
+}
+@media (min-width: 741px) {
+  @container (min-width: 216px) {
+    #fonts {
+      grid-template-columns: repeat(4, minmax(max-content, 1fr));
+    }
+    #fonts button {
+      font-size: clamp(10px, 4.2cqi, 11px);
+    }
+  }
+}
 .ava {
   display: flex;
   gap: 17px;
@@ -296,6 +333,7 @@ select {
   border-radius: 50%;
   background: var(--dot);
 }
+#fonts button[aria-pressed="true"],
 .theme[aria-pressed="true"] {
   border-color: #c53043;
   box-shadow: inset 0 0 0 1px #c53043;

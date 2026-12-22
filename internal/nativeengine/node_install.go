@@ -141,7 +141,11 @@ func (q *setupRequest) normalize() bool {
 	}
 	q.IP = netip.MustParseAddr(q.IP).String()
 	q.Name = strings.TrimSpace(q.Name)
-	q.Domain = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(q.Domain), "."))
+	q.Domain = strings.TrimSpace(q.Domain)
+	if q.Mode == "subscription" && q.Domain == "." {
+		return false
+	}
+	q.Domain = strings.ToLower(strings.TrimSuffix(q.Domain, "."))
 	return q.Domain == "" || len(q.Domain) <= 253 && installHost.MatchString(q.Domain) && !strings.HasSuffix(q.Domain, ".local") && !strings.HasSuffix(q.Domain, ".internal")
 }
 
@@ -318,7 +322,7 @@ func (a *APIPlane) handleInstall(w http.ResponseWriter, r *http.Request, action 
 	}
 	if !q.valid() {
 		if q.Mode == "subscription" {
-			fail(400, "Для сервера подписок нужны публичный IPv4, основной домен и подключение Remnawave. TCP 80 и 443 должны быть свободны.")
+			fail(400, "Проверьте публичный IPv4 и подключение Remnawave. Домен можно оставить пустым. Порты TCP 80 и 443 должны быть свободны.")
 			return
 		}
 		fail(400, "Проверьте имя ноды (3–30 символов), порт, профиль Remnawave и параметры TLS.")
@@ -443,7 +447,7 @@ func (job *setupJob) loginAndReserve(ctx context.Context, access setupSSH, progr
 		if errors.Is(err, errSubscriptionAccess) {
 			return loginFailure(403, err.Error())
 		}
-		if errors.Is(err, errSetupConflict) {
+		if errors.Is(err, errSetupConflict) || errors.Is(err, errSubscriptionDomain) {
 			return loginFailure(409, err.Error())
 		}
 		return loginFailure(500, "Не удалось создать журнал установки. Установка не запускалась.")

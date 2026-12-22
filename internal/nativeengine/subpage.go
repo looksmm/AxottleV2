@@ -70,6 +70,7 @@ func (a *APIPlane) handleSubscriptionPage(w http.ResponseWriter, r *http.Request
 		}
 		out["connections"] = list
 		if canSetupDelivery(op) && a.Secrets != nil && a.agents != nil {
+			out["pool"] = true
 			nodes, err := a.deliveryNodes(ctx, pid)
 			if err != nil {
 				storageFailure(w)
@@ -199,6 +200,14 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view, partner := r.URL.Query().Get("view"), r.URL.Query().Get("partner")
+	if view == "pool" {
+		if !canSetupDelivery(op) || a.Secrets == nil || a.agents == nil || r.URL.Query().Has("node_id") || r.URL.Query().Has("partner") {
+			fail(403, "Управлять пулом может владелец панели.")
+			return
+		}
+		a.deliveryPool(w, r, op, pid, cid, cfg)
+		return
+	}
 	if view == "adopt" || view == "verify" {
 		a.adoptSubscription(w, r, op, cfg)
 		return

@@ -87,7 +87,10 @@ func (j *setupJob) preparePanel(ctx context.Context) error {
 		return nil
 	}
 	if q.Mode == "subscription" {
-		return j.api.validateSubscriptionSetup(ctx, j.project, q.Conn, q.Domain, q.IP)
+		if err := j.api.validateSubscriptionSetup(ctx, j.project, q.Conn, q.Domain, q.IP); err != nil {
+			return err
+		}
+		return q.checkSubscriptionDomain(ctx, j.api.db, false)
 	}
 	if q.Mode == "relay" {
 		var err error

@@ -173,9 +173,60 @@ async function franchiseScenarios(page, fixtures, navigate, base, capture, contr
     }
   }
   await page.setViewportSize({ width: 1440, height: 960 });
+  await checkBrandFonts(page, section, capture);
+  page.once('dialog', (d) => d.accept());
+  await button('Все франшизы').click();
+  await button('Открыть').waitFor();
   await page.evaluate(() => localStorage.setItem('axo-new-mode', 'light'));
   await page.goto(hub);
   await button('Заявки на вывод').waitFor();
+}
+
+async function checkBrandFonts(page, section, capture) {
+  const editor = section.locator('[data-franchise-art]');
+  const initial = editor.getByLabel('Буква', { exact: true });
+  const links = editor.getByRole('button', { name: 'Скачать · Значок', exact: true });
+  const fonts = ['', 'rubik', 'unbounded', 'lobster'];
+  const icons = new Set();
+  for (const letter of ['H', 'Ж']) {
+    await initial.fill(letter);
+    const previews = new Set();
+    for (const font of fonts) {
+      const sample = editor.locator('button[data-mark-font="' + font + '"]');
+      await sample.click();
+      await editor.locator('button[data-mark-font="' + font + '"][aria-pressed=true]').waitFor();
+      const preview = await editor.locator('canvas[data-art=icon]').evaluate(async (canvas) => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return canvas.toDataURL();
+      });
+      previews.add(preview);
+      if (letter !== 'H') continue;
+      const [download] = await Promise.all([page.waitForEvent('download'), links.click()]);
+      assert.equal(download.suggestedFilename(), 'icon.ico');
+      const ico = await require('node:fs/promises').readFile(await download.path());
+      assert.deepEqual([...ico.subarray(0, 6)], [0, 0, 1, 0, 4, 0]);
+      let end = 6 + 4 * 16;
+      for (const [i, size] of [16, 32, 48, 256].entries()) {
+        const entry = 6 + 16 * i;
+        const offset = ico.readUInt32LE(entry + 12);
+        assert.equal(offset, end);
+        assert.equal(ico[entry] || 256, size);
+        assert.equal(ico[entry + 1] || 256, size);
+        assert.equal(ico.readUInt32BE(offset), 0x89504e47);
+        assert.equal(ico.readUInt32BE(offset + 16), size);
+        assert.equal(ico.readUInt32BE(offset + 20), size);
+        end += ico.readUInt32LE(entry + 8);
+        if (size === 256) icons.add(ico.subarray(offset, end).toString('base64'));
+      }
+      assert.equal(end, ico.length);
+    }
+    assert.equal(previews.size, fonts.length, letter + ' must change with the selected typeface');
+  }
+  assert.equal(icons.size, fonts.length, 'ICO exports must use the chosen H outline');
+  await editor.getByRole('group', { name: 'Шрифт значка' }).evaluate((e) =>
+    e.scrollIntoView({ block: 'center' }),
+  );
+  await capture('brand-fonts');
 }
 
 async function checkDiscount(section, capture) {

@@ -49,7 +49,7 @@ func franchiseAsset(w http.ResponseWriter, r *http.Request) bool {
 		body = horizon.Script
 	case "/assets/franchise/fonts.txt":
 		kind = "text/plain"
-		body = horizon.FontLicenses()
+		body = horizon.FontLicenses() + brandLicenses
 	default:
 		return false
 	}

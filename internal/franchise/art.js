@@ -1,4 +1,7 @@
 import {
+  markFonts,
+  isMarkFont,
+  loadMarkFonts,
   scenes,
   themes,
   canvas,
@@ -10,7 +13,7 @@ import {
   zip,
   readLogo,
   asData,
-} from "/assets/franchise/renderer.js";
+} from "/assets/franchise/renderer.js?v=195";
 const $ = (q) => document.querySelector(q);
 const icon = (i) =>
   `<svg class="ic" aria-hidden="true"><use href="#i-${i}"/></svg>`;
@@ -20,6 +23,7 @@ let state = {
   format: "axottle-style-1",
   brand: "Мой сервис",
   letter: "М",
+  font: "",
   theme: "horizon",
   color: "#2568DE",
   variation: 0,
@@ -28,7 +32,7 @@ let state = {
 let custom = null,
   backdrop,
   manual = false,
-  ready = false;
+  available = [];
 const family = () =>
   state.brand.replace(/[^\p{L}\p{N}-]+/gu, "-").slice(0, 40) || "bot";
 const files = { avatar: "avatar.jpeg", icon: "favicon.ico", logo: "logo.png" };
@@ -38,6 +42,21 @@ function say(message) {
   $("#notify").textContent = message;
   clearTimeout(say.t);
   say.t = setTimeout(() => ($("#notify").hidden = true), 3300);
+}
+function renderSamples() {
+  $("#fontChoice").hidden = !!custom;
+  if (custom) return;
+  for (const button of document.querySelectorAll("[data-mark-font]")) {
+    const font = button.dataset.markFont;
+    button.setAttribute("aria-pressed", String(font === state.font));
+    if (!button.disabled)
+      renderAsset(
+        button.querySelector("canvas"),
+        "logo",
+        { ...state, font },
+        backdrop,
+      );
+  }
 }
 function render(newBG) {
   if (newBG || !backdrop)
@@ -55,6 +74,7 @@ function render(newBG) {
   $("#remove").hidden = !custom;
   $("#initial").disabled = !!custom;
   $("#upload").hidden = !!custom;
+  renderSamples();
 }
 function replaceLetter(v) {
   let next = (v
@@ -65,6 +85,7 @@ function replaceLetter(v) {
   $("#initial").value = next;
   for (const k of ["start", "avatar", "icon", "logo"])
     renderAsset(getCanvas(k), k, state, backdrop, custom);
+  renderSamples();
 }
 function getPreview(key) {
   const box = $("#large");
@@ -130,6 +151,7 @@ async function restore(f) {
     typeof a.brand !== "string" ||
     a.brand.length > 48 ||
     typeof a.letter !== "string" ||
+    (a.font !== undefined && !isMarkFont(a.font)) ||
     !/^[\p{L}\p{N}]$/u.test(a.letter) ||
     !Object.hasOwn(themes, a.theme) ||
     typeof a.color !== "string" ||
@@ -140,6 +162,11 @@ async function restore(f) {
     typeof a.logo !== "string"
   )
     throw Error();
+  a.font ??= "";
+  if (!available.includes(a.font)) {
+    say("Шрифт значка не загрузился. Обновите страницу.");
+    return;
+  }
   const next = a.logo ? await readLogo(a.logo) : null;
   state = Object.fromEntries(Object.keys(state).map((k) => [k, a[k]]));
   custom = next;
@@ -150,6 +177,20 @@ async function restore(f) {
   say("Стиль загружен");
 }
 function setup() {
+  for (const { id, family } of markFonts) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.markFont = id;
+    button.disabled = !available.includes(id);
+    const sample = canvas(96, 96);
+    sample.setAttribute("aria-hidden", "true");
+    button.append(sample, id ? family : "Классика");
+    button.onclick = () => {
+      state.font = id;
+      render(false);
+    };
+    $("#fonts").append(button);
+  }
   for (const [k, t] of Object.entries(themes)) {
     let el = document.createElement("button");
     el.className = "theme";
@@ -257,12 +298,14 @@ function setup() {
   });
 }
 async function init() {
+  const [fonts] = await Promise.all([
+    loadMarkFonts(),
+    document.fonts.load("500 15px GS", "H Я"),
+    document.fonts.load("500 15px Onest", "H Я"),
+  ]);
+  available = fonts;
+  if (!available.includes(state.font)) throw Error();
   setup();
-  await Promise.all(
-    ["800 114px Manrope", "500 15px GS", "500 15px Onest"].map((f) =>
-      document.fonts.load(f, "H Я"),
-    ),
-  );
   render(true);
   const thumb = canvas(236, 106);
   for (const [k, t] of Object.entries(themes)) {
@@ -272,7 +315,7 @@ async function init() {
       thumb.toDataURL("image/jpeg", 0.9);
     if (s !== backdrop) s.width = 1;
   }
-  ready = true;
+  $("main").inert = false;
   document.documentElement.dataset.loaded = 1;
 }
 const initial = new URLSearchParams(location.hash.slice(1));
@@ -280,6 +323,7 @@ state.brand = (initial.get("brand") || "Мой сервис").trim().slice(0, 48
 state.letter = (state.brand.toUpperCase().match(/[\p{L}\p{N}]/u) || ["М"])[0];
 if (/^[\p{L}\p{N}]$/u.test(initial.get("letter") || ""))
   state.letter = initial.get("letter");
+if (isMarkFont(initial.get("font"))) state.font = initial.get("font");
 if (/^\d{1,4}$/.test(initial.get("variation") || ""))
   state.variation = Number(initial.get("variation"));
 state.theme = Object.hasOwn(themes, initial.get("theme"))
@@ -290,4 +334,7 @@ state.color = /^#[0-9a-f]{6}$/i.test(initial.get("color"))
   : themes[state.theme].color;
 $("#brand").value = state.brand;
 $("#initial").value = state.letter;
-init();
+init().catch(() => {
+  say("Оформление не загрузилось. Обновите страницу.");
+  clearTimeout(say.t);
+});

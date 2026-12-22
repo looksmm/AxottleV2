@@ -21,33 +21,43 @@ func TestSubscriptionSetup(t *testing.T) {
 	if kind, runtime := q.nodeRole(); kind != "subscription" || runtime != "subscription_page" {
 		t.Fatal(kind, runtime)
 	}
-	job := setupJob{q: q}
-	var steps []string
-	for _, step := range job.steps() {
-		steps = append(steps, step.kind)
-	}
-	if got := strings.Join(steps, ","); got != "subscription.prepare,agent.dependencies,agent.ssh_install,agent.await_heartbeat" || job.deferred() {
-		t.Fatal("unexpected subscription installation steps", got)
+	for _, domain := range []string{q.Domain, "", "  "} {
+		job := setupJob{q: q}
+		job.q.Domain = domain
+		if !job.q.normalize() || !job.q.valid() || job.q.Domain != strings.TrimSpace(domain) {
+			t.Fatalf("unexpected domain for %q: %q", domain, job.q.Domain)
+		}
+		var steps []string
+		for _, step := range job.steps() {
+			steps = append(steps, step.kind)
+		}
+		if got := strings.Join(steps, ","); got != "subscription.prepare,agent.dependencies,agent.ssh_install,agent.await_heartbeat" || job.deferred() {
+			t.Fatal("unexpected subscription installation steps", got)
+		}
 	}
 	for name, modify := range map[string]func(*setupRequest){
-		"no connection": func(q *setupRequest) { q.Conn = "" },
-		"no domain":     func(q *setupRequest) { q.Domain = "" },
-		"path":          func(q *setupRequest) { q.Domain = "sub.example.org/sub" },
-		"numeric TLD":   func(q *setupRequest) { q.Domain = "sub.123" },
-		"IPv6":          func(q *setupRequest) { q.IP = "2001:4860::1" },
-		"nonpublic":     func(q *setupRequest) { q.IP = "192.88.99.22" },
-		"SSH on 80":     func(q *setupRequest) { q.Port = 80 },
-		"SSH on 443":    func(q *setupRequest) { q.Port = 443 },
-		"Remote node":   func(q *setupRequest) { q.Node = "n" },
-		"Primary":       func(q *setupRequest) { q.Primary = true },
-		"Profile":       func(q *setupRequest) { q.Profile = "p" },
-		"Inbounds":      func(q *setupRequest) { q.Inbounds = []string{"a"} },
-		"Worker port":   func(q *setupRequest) { q.NodePort = 8443 },
-		"TLS":           func(q *setupRequest) { q.Cert = "auto_issue" },
-		"Cloudflare":    func(q *setupRequest) { q.DNS = "cloudflare_auto" },
-		"Firewall":      func(q *setupRequest) { q.UFW = true },
-		"Relay":         func(q *setupRequest) { q.RelayTarget = "n" },
-		"CDN":           func(q *setupRequest) { q.CDN = "cdn.example.org" },
+		"no connection":           func(q *setupRequest) { q.Conn = "" },
+		"root":                    func(q *setupRequest) { q.Domain = " . " },
+		"adoption without domain": func(q *setupRequest) { q.Domain, q.adopt = "", &subscriptionAdoption{} },
+		"pool without connection": func(q *setupRequest) { q.Domain, q.Conn = "", "" },
+		"pool TLS":                func(q *setupRequest) { q.Domain, q.Cert = "", "auto_issue" },
+		"pool cloudflare":         func(q *setupRequest) { q.Domain, q.DNS = "", "cloudflare_auto" },
+		"path":                    func(q *setupRequest) { q.Domain = "sub.example.org/sub" },
+		"numeric TLD":             func(q *setupRequest) { q.Domain = "sub.123" },
+		"IPv6":                    func(q *setupRequest) { q.IP = "2001:4860::1" },
+		"nonpublic":               func(q *setupRequest) { q.IP = "192.88.99.22" },
+		"SSH on 80":               func(q *setupRequest) { q.Port = 80 },
+		"SSH on 443":              func(q *setupRequest) { q.Port = 443 },
+		"Remote node":             func(q *setupRequest) { q.Node = "n" },
+		"Primary":                 func(q *setupRequest) { q.Primary = true },
+		"Profile":                 func(q *setupRequest) { q.Profile = "p" },
+		"Inbounds":                func(q *setupRequest) { q.Inbounds = []string{"a"} },
+		"Worker port":             func(q *setupRequest) { q.NodePort = 8443 },
+		"TLS":                     func(q *setupRequest) { q.Cert = "auto_issue" },
+		"Cloudflare":              func(q *setupRequest) { q.DNS = "cloudflare_auto" },
+		"Firewall":                func(q *setupRequest) { q.UFW = true },
+		"Relay":                   func(q *setupRequest) { q.RelayTarget = "n" },
+		"CDN":                     func(q *setupRequest) { q.CDN = "cdn.example.org" },
 	} {
 		invalid := q
 		modify(&invalid)

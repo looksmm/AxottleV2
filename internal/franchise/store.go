@@ -194,6 +194,11 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 	if tx.QueryRowContext(ctx, `SELECT revision,bot_id FROM franchise_services WHERE project_id=$1 AND id=$2 AND deletion IS NULL FOR NO KEY UPDATE`, pid, v.ID).Scan(&current, &bound) != nil || current != in.Revision {
 		return v, ErrConflict
 	}
+	if selectsDomain(v.Draft, c) {
+		if err := selectPoolDomain(ctx, tx, pid, v.ID, c); err != nil {
+			return v, err
+		}
+	}
 	// Binding alone does not increment the revision. Recheck both
 	// claims after locking the draft, before making another gateway request.
 	if action == "bind" && in.SkipBound {

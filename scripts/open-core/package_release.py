@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location('package_dev', Path(__file__).with
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 ROOT = bundle.ROOT
-SEQUENCE = 19
+SEQUENCE = 20
 
 
 def main():

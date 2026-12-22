@@ -97,7 +97,7 @@ func (a *APIPlane) setupDeliveryOverview(w http.ResponseWriter, r *http.Request,
 // Never let a fresh installation replace either live endpoint. The existing
 // controller may explicitly designate an unused standby for this project.
 func (a *APIPlane) validateSubscriptionSetup(ctx context.Context, project, conn, domain, ip string) error {
-	if !subpage.ValidServerIP(ip) || !subpage.ValidServerDomain(domain) {
+	if !subpage.ValidServerIP(ip) || domain != "" && !subpage.ValidServerDomain(domain) {
 		return errors.New("Укажите публичный IPv4 и домен сервера подписок.")
 	}
 	c, err := subpage.ConfiguredServer()
@@ -115,7 +115,7 @@ func (a *APIPlane) validateSubscriptionSetup(ctx context.Context, project, conn,
 	}
 	var base string
 	var claimed bool
-	err = a.db.QueryRowContext(ctx, `SELECT api_url,EXISTS(SELECT FROM franchise_claims WHERE resource='host:'||$3)
+	err = a.db.QueryRowContext(ctx, `SELECT api_url,$3::text<>'' AND EXISTS(SELECT FROM franchise_claims WHERE resource='host:'||$3)
  FROM remnawave_connections WHERE project_id=$1 AND id=$2`, project, conn, domain).Scan(&base, &claimed)
 	if err != nil || subscriptionPanelURL(subpage.Server{Domain: domain}, base) == "" {
 		return errors.New("Проверьте HTTPS-адрес подключения Remnawave и домен выдачи.")

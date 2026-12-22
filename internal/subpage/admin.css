@@ -227,3 +227,88 @@ axottle-subpage [data-subpage]:not([data-pane=server]) [data-sub-target] { displ
 axottle-subpage [data-sub-target] { min-width:0; gap:8px }
 axottle-subpage [data-sub-target] select { width:100%; min-width:0 }
 axottle-subpage .sub-source { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:16px; align-items:start }
+
+/* The pool, domain registry and primary address share the same scoped editor. */
+axottle-subpage [data-subpage]:not([data-pane=agent]) [data-pool-diagnostics],
+axottle-subpage [data-with-pool] [data-delivery][hidden],
+axottle-subpage [data-with-pool]:not([data-pane=edit]) .toolbar:has([name=connection] option:only-child) { display:none !important }
+axottle-subpage [data-with-pool] .agent-tabs {
+  flex-wrap:nowrap; border-bottom:1px solid var(--axo-border); gap:12px; align-items:stretch
+}
+axottle-subpage [data-with-pool] .agent-tabs button {
+  flex:0 1 auto; background:none; border:0; border-radius:0; border-bottom:2px solid transparent;
+  padding:10px 8px; font-size:14px; color:var(--axo-text-muted); box-shadow:none
+}
+axottle-subpage [data-with-pool] .agent-tabs button[aria-pressed=true] {
+  background:var(--axo-accent-soft); color:var(--axo-accent); border-color:currentColor
+}
+axottle-subpage [data-pool-diagnostics] summary { cursor:pointer }
+axottle-subpage [data-pool-diagnostics][open] summary { margin-bottom:16px }
+axottle-subpage [data-sub-pool] { min-width:0 }
+axottle-subpage.axo-panel-editor .pool-sheet { padding:0; display:grid; grid-template-columns:minmax(0,1fr) }
+axottle-subpage .pool-sheet > * { margin:0; padding:18px 20px; min-width:0 }
+axottle-subpage .pool-sheet > * + * { border-top:1px solid var(--axo-border) }
+axottle-subpage [data-sub-pool] :where(div,span,b,strong,a,button,label,code) {
+  min-width:0; max-width:100%; overflow-wrap:anywhere; box-sizing:border-box
+}
+axottle-subpage [data-sub-pool] :is(button,a.button) { white-space:normal; padding-inline:14px }
+axottle-subpage [data-sub-pool] button[data-variant=subtle] {
+  color:var(--axo-accent); background:var(--axo-accent-soft); border-color:transparent
+}
+axottle-subpage [data-sub-pool] button[data-variant=subtle]:hover { border-color:currentColor }
+axottle-subpage .pool-sheet :is(strong,b) { font-size:14px; font-weight:600 }
+axottle-subpage .pool-sheet :is(small,time) { display:block; font-size:13px; line-height:1.55; color:var(--axo-text-muted) }
+axottle-subpage .pool-sheet .pool-good { color:var(--axo-status-ok,var(--axo-accent)) }
+axottle-subpage .pool-sheet .pill { justify-self:start; white-space:normal }
+axottle-subpage :is(.pool-head,.pool-buttons) { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
+axottle-subpage .pool-head { justify-content:space-between }
+axottle-subpage .pool-head > div:first-child:not(.pool-buttons) { flex:1 1 200px }
+axottle-subpage .pool-buttons { justify-content:flex-start }
+axottle-subpage .pool-identity { display:flex; gap:12px; align-items:center }
+axottle-subpage .pool-identity svg {
+  background:var(--axo-accent-soft); color:var(--axo-accent); border-radius:11px;
+  width:36px; height:36px; padding:9px; box-sizing:border-box; flex:none
+}
+axottle-subpage :is(.pool-node,.pool-domain) { display:grid; align-items:center; gap:16px }
+axottle-subpage .pool-node { grid-template-columns:repeat(3,minmax(0,1fr)) 280px }
+axottle-subpage .pool-node > .pool-buttons { justify-content:flex-end }
+axottle-subpage .pool-domain { grid-template-columns:1.6fr 1fr 1fr 1fr 118px }
+axottle-subpage .pool-domain > button { justify-self:end }
+axottle-subpage .pool-legend {
+  font-size:12px; font-weight:600; color:var(--axo-text-muted);
+  background:var(--axo-surface-2); padding-block:10px
+}
+axottle-subpage .pool-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; align-items:start }
+axottle-subpage .pool-fields label { display:grid; gap:8px }
+axottle-subpage .pool-fields [aria-invalid=true]+small { color:var(--axo-status-crit) }
+axottle-subpage .pool-records > div {
+  display:grid; align-items:start; gap:12px; grid-template-columns:42px minmax(0,1fr) minmax(0,1fr);
+  border-radius:var(--axo-radius-sm,12px); padding:12px; background:var(--axo-surface-2)
+}
+axottle-subpage .pool-records > div + div { margin-top:12px }
+axottle-subpage .pool-records code { user-select:all; white-space:normal }
+@container subpage (max-width:870px) {
+  axottle-subpage .pool-node { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  axottle-subpage .pool-node > .pool-buttons { grid-column:1/-1; justify-content:flex-start }
+  axottle-subpage .pool-domain { grid-template-columns:1fr 1fr minmax(0,auto) }
+  axottle-subpage .pool-domain .pool-identity { grid-column:1/3 }
+  axottle-subpage .pool-domain .pill { grid-column:3; grid-row:1; justify-self:end }
+  axottle-subpage .pool-legend { display:none }
+}
+@container subpage (max-width:620px) {
+  axottle-subpage .pool-sheet > * { padding:16px 14px }
+  axottle-subpage .pool-fields,axottle-subpage .pool-records > div,axottle-subpage .pool-node { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage .pool-domain { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  axottle-subpage .pool-domain .pool-identity { grid-column:1/-1 }
+  axottle-subpage .pool-domain .pill { grid-column:1; grid-row:3; justify-self:start }
+  axottle-subpage [data-with-pool] .agent-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) }
+  axottle-subpage [data-with-pool] .agent-tabs button { font-size:12px; padding-inline:1px }
+}
+@container subpage (max-width:320px) {
+  axottle-subpage .pool-domain { grid-template-columns:minmax(0,1fr) }
+  axottle-subpage .pool-domain .pill { grid-row:auto }
+  axottle-subpage .pool-domain > button { justify-self:start }
+}
+@container subpage (max-width:245px) {
+  axottle-subpage [data-with-pool] .agent-tabs { grid-template-columns:minmax(0,1fr) }
+}
