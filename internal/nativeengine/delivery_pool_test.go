@@ -241,8 +241,88 @@ func TestDeliveryPoolPostgres(t *testing.T) {
  payload_json=jsonb_build_object('enrollment',extract(epoch from a.enrolled_at)::text,'setup_node',true)
  FROM agents a WHERE agent_tasks.id='observed' AND a.id='a'`)
 	unknown("expired result")
-	exec("UPDATE agents SET last_heartbeat_at=now()-interval '5 minutes'")
+	t.Run("linked controller", func(t *testing.T) {
+		cfg := &subpage.Server{Project: "p", Connection: "rw", Domain: d.Domain, Target: "11.22.33.44", Origin: "11.22.33.66", TargetKey: "SHA256:" + strings.Repeat("x", 43)}
+		var o poolObservations
+		link := adoptionStatus{State: "linked", Online: true, Node: "n"}
+		report := subpage.Report{Domain: cfg.Domain, Target: cfg.Target, Origin: cfg.Origin, Current: cfg.Target, Pages: 2, Days: 81, Healthy: true, Ready: true, OriginReady: true, Installed: true, HTTPS: true, Synced: true, CheckedUntil: time.Now().Unix() + 300}
+		start := o.beginController()
+		o.confirmController(start, cfg, report, link)
+		test := func(label string, when time.Time, want bool) {
+			t.Helper()
+			tx, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			view, err := api.readPool(t.Context(), tx, "p", "rw", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = view.readServices(t.Context(), tx, cfg); err != nil {
+				t.Fatal(err)
+			}
+			before := view.Revision
+			o.apply(t.Context(), tx, &view, cfg, when)
+			services := view.node("n").Services
+			if before != view.Revision || (services.CheckedAt != nil) != want || (services.Caddy == "running") != want || (services.Subpage == "running") != want {
+				t.Fatal(label, services)
+			}
+		}
+		test("fresh", time.Now(), true)
+		test("expired", o.controller.started.Add(3*time.Minute), false)
+		exec("UPDATE agents SET enrolled_at=now(),last_heartbeat_at=now()")
+		test("replacement", time.Now(), false)
+		start = o.beginController()
+		o.beginController()
+		o.confirmController(start, cfg, report, link)
+		test("late", time.Now(), false)
+		link.State = "incomplete"
+		o.confirmController(o.beginController(), cfg, report, link)
+		test("unlinked", time.Now(), false)
+	})
+
+	exec("UPDATE agents SET enrolled_at=now()-interval '10 minutes', last_heartbeat_at=now()-interval '5 minutes'")
 	if offline := get(); offline.domain(d.Domain).Primary || offline.node("n").Services.Agent != "offline" {
 		t.Fatal("offline target")
+	}
+}
+
+func TestPoolMainObservation(t *testing.T) {
+	cfg := &subpage.Server{Project: "p", Connection: "rw", Domain: "main.example.org", Target: "11.22.33.44"}
+	var o poolObservations
+	calls := 0
+	cert := func(_ context.Context, ip, host string) bool { calls++; return ip == cfg.Target && host == cfg.Domain }
+	resolver := poolFixtureDNS{ips: []netip.Addr{netip.MustParseAddr(cfg.Target)}}
+	o.checkMain(t.Context(), cfg, resolver, cert)
+	o.checkMain(t.Context(), cfg, resolver, cert)
+	if calls != 1 {
+		t.Fatal("duplicate check", calls)
+	}
+	now := time.Now()
+	old, manual := now.Add(-poolCheckTTL), now.Add(time.Second)
+	observe := func(project, kind, state string, checked *time.Time, when time.Time) string {
+		p := poolView{Project: project, Connection: cfg.Connection, Revision: "a", Domains: []poolDomain{{Kind: kind, Domain: cfg.Domain, IP: cfg.Target, State: state, Checked: checked}}}
+		o.apply(t.Context(), nil, &p, cfg, when)
+		if p.Revision != "a" || p.Domains[0].Primary || p.Domains[0].Partner {
+			t.Fatal("display changed assignment", p)
+		}
+		return p.Domains[0].State
+	}
+	if observe("p", "main", "dns", &old, now) != "ready" || observe("p", "draft", "dns", &old, now) != "unknown" ||
+		observe("p", "main", "dns", &manual, manual) != "dns" || observe("p", "main", "offline", nil, now) != "offline" ||
+		observe("other", "main", "unknown", nil, now) != "unknown" || observe("p", "main", "dns", &old, now.Add(poolCheckTTL)) != "unknown" {
+		t.Fatal("incorrect precedence, scope or expiry")
+	}
+	cfg.Target = "11.22.33.45"
+	o.checkMain(t.Context(), cfg, resolver, cert)
+	if calls != 1 || observe("p", "main", "ready", nil, time.Now()) != "dns" {
+		t.Fatal("unconfirmed DNS")
+	}
+	resolver.ips = []netip.Addr{netip.MustParseAddr(cfg.Target)}
+	o.address = addressObservation{}
+	o.checkMain(t.Context(), cfg, resolver, func(context.Context, string, string) bool { return false })
+	if observe("p", "main", "dns", nil, time.Now()) != "https" {
+		t.Fatal("no certificate")
 	}
 }

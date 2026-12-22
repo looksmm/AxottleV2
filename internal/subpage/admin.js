@@ -535,11 +535,15 @@ function poolTag(text, tone, icon, state) {
   return `<span class="pool-tag" data-tone="${tone}" ${state ? `data-pool-state="${state}"` : ''}>
     ${icon ? poolIcon(icon) : '<i aria-hidden="true"></i>'}<span>${esc(text)}</span></span>`;
 }
+// The server decides when a previous check expires. An unknown domain without
+// a check time has no previous result to report.
+const staleDomainCheck = d => d.state === 'unknown' && Number.isFinite(Date.parse(d.checked_at));
 function poolBadge(d, t) {
   const title = {
     ready:freeDomain(d) && d.can_partner || d.kind === 'draft' ? t('DNS подтверждён','DNS verified') : t('Готов','Ready'),
     dns:t('Ждёт DNS','Waiting for DNS'), https:t('Ждёт HTTPS','Waiting for HTTPS'),
-    offline:t('Нет связи','Offline'), gateway:t('Нужен шлюз','Gateway required'), unknown:t('Нет данных','Unknown'),
+    offline:t('Нет связи','Offline'), gateway:t('Нужен шлюз','Gateway required'),
+    unknown:staleDomainCheck(d) ? t('Проверка устарела','Check expired') : t('Нет данных','Unknown'),
   }[d.state];
   const ok = d.state === 'ready';
   return poolTag(title,ok ? 'ok' : d.state === 'unknown' ? 'neutral' : 'wait',ok ? 'ok' : '',d.state);
@@ -1902,7 +1906,9 @@ class Editor extends HTMLElement {
     const ready = d.state === 'ready';
     const setup = node && node.domain === d.domain && !node.configured && !ready;
     const openNode = node ? this.poolButton('node',setup ? t('Настроить выдачу','Set up delivery') : t('Открыть ноду','Open node'),node.id) : '';
-    const check = writable ? this.poolButton('check',dns ? t('Проверить DNS','Check DNS') : t('Проверить','Check'),d.domain,ready ? '' : 'primary') : '';
+    const stale = staleDomainCheck(d);
+    const checkLabel = stale ? t('Повторить проверку','Check again') : dns ? t('Проверить DNS','Check DNS') : t('Проверить','Check');
+    const check = writable ? this.poolButton('check',checkLabel,d.domain,ready ? '' : 'primary') : '';
     const message = {
       gateway: t('Шлюз партнёров работает на другом сервере. Подготовьте шлюз на выбранной ноде перед назначением.',
         'The partner gateway runs on another server. Prepare the gateway on this node before assignment.'),
@@ -1911,7 +1917,8 @@ class Editor extends HTMLElement {
       https: t('Сертификат HTTPS пока не подтверждён. Проверьте настройку службы на ноде.',
         'HTTPS is not verified yet. Check the service setup on the node.'),
       offline: t('Проверьте связь с агентом выбранной ноды.', 'Check the connection to the node agent.'),
-      unknown: t('Результата проверки пока нет.', 'No check result yet.'),
+      unknown: stale ? t('Последняя проверка','Last checked') + ' · ' + new Date(checked).toLocaleString(t('ru','en'))
+        : t('Результата проверки пока нет.', 'No check result yet.'),
     }[d.state];
     const verifiedTLS = ready && (d.kind === 'main' || d.kind === 'partner' || primaryDomain(d));
     const assign = writable && freeDomain(d) && (d.can_primary || d.can_partner);

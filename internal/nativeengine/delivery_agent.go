@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ const deliveryTTL = 11 * time.Minute
 // All addresses come from the local inventory or the saved franchise.
 // A panel probe needs a separate owner assignment for a marked service account.
 type deliveryWorker struct {
+	pool       poolObservations
 	partnerDNS func([]franchise.Record) franchise.DNSInfo
 	mu         sync.Mutex
 	samples    map[string]deliverySample
@@ -154,6 +156,7 @@ func (a *APIPlane) StartDeliveryAgent(ctx context.Context) {
 		for {
 			cfg, err := subpage.ConfiguredServer()
 			if err == nil && cfg != nil && !a.FranchisesUnavailable() {
+				a.delivery.pool.checkMain(ctx, cfg, net.DefaultResolver, poolCertificate)
 				a.checkDelivery(ctx, *cfg)
 			}
 			select {

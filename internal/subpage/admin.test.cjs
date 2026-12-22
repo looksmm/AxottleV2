@@ -2646,3 +2646,47 @@ test('reset after an unavailable write reloads the same page in the editor', asy
   assert.equal(editor.settings.brand, 'Brand');
   assert.equal(editor.dirty,false);
 });
+
+test('expired domain checks stay neutral, show DNS records and support an explicit retry in RU and EN', async () => {
+  for (const [lang, stale, retry] of [['ru','Проверка устарела','Повторить проверку'],['en','Check expired','Check again']]) {
+    const { editor, state, slot, calls, click } = poolView();
+    editor.lang = lang;
+    const d = editor.pool.domains.find(d => d.txt);
+    Object.assign(d, {state:'unknown',checked_at:new Date(Date.now() - 20 * 60000).toISOString()});
+    const badge = new RegExp('data-tone="neutral" data-pool-state="unknown"[^>]*>[^]*?<span>' + stale + '</span>');
+    await click('domains');
+    assert.match(slot.innerHTML,badge);
+    await click('domain',d.domain);
+    assert.match(slot.innerHTML,badge);
+    assert.doesNotMatch(slot.innerHTML,/Ждёт DNS|Waiting for DNS|No check result yet|Результата проверки пока нет/);
+    const visible = slot.innerHTML.split('<details')[0];
+    assert.match(visible,/_axottle\.wait\.example\.org/);
+    assert.match(visible,/proof-1/);
+    assert.match(visible,/192\.0\.2\.1/);
+    assert.match(visible,new RegExp('data-pool-command="check"[^]*?' + retry));
+    assert.equal(calls.length,0);
+    state.next = c => c.method === 'POST' ? reply({ok:true}) : reply(poolReport());
+    await click('check',d.domain);
+    assert.deepEqual(calls.map(c => c.method),['POST','GET']);
+    assert.equal(calls[0].body.action,'check');
+    assert.equal(calls[0].body.domain,d.domain);
+    assert.doesNotMatch(slot.innerHTML,badge);
+    assert.match(slot.innerHTML,/data-pool-state="dns"/);
+  }
+});
+
+test('unknown without a valid check time is distinct from an expired result and respects read-only access', async () => {
+  const { editor, slot, click } = poolView();
+  editor.data.deploy = false;
+  const d = editor.pool.domains.find(d => d.txt);
+  for (const checked_at of [undefined,'','invalid']) {
+    Object.assign(d,{state:'unknown',checked_at});
+    await click('domain',d.domain);
+    assert.match(slot.innerHTML,/No check result yet/);
+    assert.doesNotMatch(slot.innerHTML,/Check expired|data-pool-command="check"/);
+  }
+  d.checked_at = '2025-01-01T04:32:00Z';
+  await click('domain',d.domain);
+  assert.match(slot.innerHTML,/Check expired/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="check"/);
+});

@@ -446,6 +446,10 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 130*time.Second)
 	defer cancel()
 	var report subpage.Report
+	var controllerRead uint64
+	if view == "" && cfg.SetupNode == "" && !r.URL.Query().Has("node_id") {
+		controllerRead = a.delivery.pool.beginController()
+	}
 	if cfg.TargetNodeID != "" {
 		if in.Action == "update" {
 			fail(409, "Обновление установленного комплекта через агента пока недоступно.")
@@ -499,7 +503,9 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	}
 	result["server"] = report
 	if view == "" && r.Method == http.MethodGet && !r.URL.Query().Has("node_id") && canSetupSubscription(op) && canAdoptServer(cfg) && report.Current == cfg.Target {
-		result["adoption"] = a.adoptionView(ctx, cfg, report)
+		link := a.adoptionView(ctx, cfg, report)
+		result["adoption"] = link
+		a.delivery.pool.confirmController(controllerRead, cfg, report, link)
 	}
 	writeJSON(w, 200, result)
 }

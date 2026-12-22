@@ -30,6 +30,7 @@ type poolNode struct {
 	Configured bool          `json:"configured"`
 	Services   *poolServices `json:"services,omitempty"`
 	heartbeat  *time.Time
+	enrolled   *time.Time
 }
 type poolDomain struct {
 	Domain    string     `json:"domain"`
@@ -103,7 +104,7 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 	rows, err := tx.QueryContext(ctx, `SELECT n.id,n.name,n.ip,coalesce(n.domain,''),
  coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '3 minutes' AND a.last_heartbeat_at BETWEEN a.enrolled_at AND now(),false),
  coalesce(a.capabilities_json @> '{"subscription_delivery":true}',false),coalesce(a.id,''),coalesce(a.enrolled_at::text,''),
- CASE WHEN a.last_heartbeat_at BETWEEN a.enrolled_at AND now() THEN a.last_heartbeat_at END
+ CASE WHEN a.last_heartbeat_at BETWEEN a.enrolled_at AND now() THEN a.last_heartbeat_at END,a.enrolled_at
  FROM nodes n LEFT JOIN agents a ON a.node_id=n.id AND a.role='node'
  WHERE n.project_id=$1 AND n.connection_id=$2 AND n.status='active' AND n.node_type='subscription'
  AND n.runtime_mode='subscription_page' AND n.management_mode='axottle_managed' ORDER BY n.name,n.id`, pid, cid)
@@ -116,7 +117,7 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 	for rows.Next() {
 		var n poolNode
 		var agent, enrolled string
-		if err := rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.Online, &n.Ready, &agent, &enrolled, &n.heartbeat); err != nil {
+		if err := rows.Scan(&n.ID, &n.Name, &n.IP, &n.Domain, &n.Online, &n.Ready, &agent, &enrolled, &n.heartbeat, &n.enrolled); err != nil {
 			return p, err
 		}
 		n.Ready = n.Online && n.Ready && subpage.ValidServerIP(n.IP)
@@ -254,7 +255,7 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 		if samePoolEntry(e, d) && !e.CheckedAt.IsZero() {
 			d.Checked = &e.CheckedAt
 			d.State = "dns"
-			if !e.VerifiedAt.IsZero() && time.Since(e.VerifiedAt) < 15*time.Minute {
+			if age := time.Since(e.VerifiedAt); age >= 0 && age < poolCheckTTL && !e.CheckedAt.After(time.Now()) {
 				d.State = "https"
 				if e.HTTPS || (d.Kind == "free" || d.Kind == "draft") && d.IP == p.Gateway {
 					d.State = "ready"
@@ -365,6 +366,9 @@ func (a *APIPlane) deliveryPool(w http.ResponseWriter, r *http.Request, op *Oper
 		// Observations are not configuration. A heartbeat or a new check must
 		// not invalidate a pending domain assignment.
 		err = p.readServices(ctx, read, cfg)
+		if err == nil {
+			a.delivery.pool.apply(ctx, read, &p, cfg, time.Now())
+		}
 	}
 	read.Rollback()
 	if err != nil {
