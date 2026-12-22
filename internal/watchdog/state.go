@@ -15,11 +15,16 @@ type retry struct {
 	Count int
 }
 type State struct {
-	Backoff            map[string]retry    `json:",omitempty"`
-	TelegramRevision   string              `json:",omitempty"`
-	Paths              map[string]*problem `json:",omitempty"`
-	Probes             map[string]*problem `json:",omitempty"`
+	Backoff          map[string]retry    `json:",omitempty"`
+	TelegramRevision string              `json:",omitempty"`
+	Paths            map[string]*problem `json:",omitempty"`
+	// Paths keeps the unfiltered incident for the dashboard. Each source
+	// gets independent Telegram receipts, including after a Watch restart.
+	PathSources        map[string]map[string]*problem `json:",omitempty"`
+	Probes             map[string]*problem            `json:",omitempty"`
 	probeReady         bool
+	probeFilters       bool
+	healthEnabled      bool
 	Abuse              map[string]*problem `json:",omitempty"`
 	abuseReady         bool
 	ReachAt, ServiceAt time.Time
@@ -35,9 +40,11 @@ type State struct {
 type problem struct {
 	Reached map[string]bool `json:",omitempty"`
 	// Each Telegram chat/topic can have a different last successful delivery.
-	Rates       map[string]int `json:",omitempty"`
-	IWTSY       map[string]int `json:",omitempty"`
-	LastHealthy int            `json:",omitempty"`
+	Rates       map[string]int  `json:",omitempty"`
+	IWTSY       map[string]int  `json:",omitempty"`
+	LastHealthy int             `json:",omitempty"`
+	Excluded    map[string]bool `json:",omitempty"`
+	Failures    map[string]bool `json:",omitempty"`
 	Incident
 	Sample, Change, ChangeSample string
 	Confirmed, Delivered         bool

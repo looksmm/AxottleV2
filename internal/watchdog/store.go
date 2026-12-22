@@ -142,6 +142,7 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 	}
 	s.Telegram = policy.Has("telegram") && telegramReady
 	s.Running = policy.Scheduler
+	var pathFilters bool
 	finish := func() (Summary, []notice, error) {
 		if write {
 			tg := "disabled"
@@ -153,7 +154,14 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 					tg = "retry"
 				}
 			}
-			payload, _ := json.Marshal(healthpolicy.Runtime{TelegramRevision: s.TelegramRevision, Scheduler: s.Running, AtReach: s.ReachAt, AtService: s.ServiceAt, Count: summary.Nodes, OK: summary.Live, Failed: summary.Incidents, Pending: summary.Enqueued, Telegram: tg, ProbeTelegram: s.probeReady && s.Running && s.Telegram && s.Retries == 0, AbuseTelegram: s.abuseReady && s.Running && s.Telegram && s.Retries == 0})
+			delivering := s.Running && s.Telegram && s.Retries == 0
+			payload, _ := json.Marshal(struct {
+				healthpolicy.Runtime
+				Filters bool `json:"notification_filters"`
+			}{
+				Runtime: healthpolicy.Runtime{TelegramRevision: s.TelegramRevision, Scheduler: s.Running, AtReach: s.ReachAt, AtService: s.ServiceAt, Count: summary.Nodes, OK: summary.Live, Failed: summary.Incidents, Pending: summary.Enqueued, Telegram: tg, ProbeTelegram: s.probeReady && delivering, AbuseTelegram: s.abuseReady && delivering},
+				Filters: delivering && s.healthEnabled && pathFilters && s.probeFilters,
+			})
 			_, err = tx.ExecContext(ctx, `UPDATE axottle_watch.runtime SET updated_at=now(),value_json=$1 WHERE singleton`, payload)
 			if err != nil {
 				return summary, nil, err
@@ -176,11 +184,15 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 	if err != nil {
 		return summary, nil, err
 	}
-	signals, err := loadAvailability(ctx, tx)
+	signals, pathFilters, err := loadAvailability(ctx, tx)
 	if err != nil {
 		return summary, nil, err
 	}
 	active := map[string]bool{}
+	names := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		names[n.ID] = n.Name
+	}
 	for _, n := range nodes {
 		active[n.ID] = true
 		checks, probes := n.plan(now)
@@ -195,9 +207,7 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 			checks = append(checks, extra...)
 		}
 		snapshot, events := s.observe(now, n, checks, probes)
-		if event := s.path(now, n, signals[n.ID], policy, &snapshot); event != nil {
-			events = append(events, *event)
-		}
+		events = append(events, s.pathNotices(now, n, signals[n.ID], policy, &snapshot, names)...)
 		changes = append(changes, events...)
 		if !n.Paused {
 			summary.Nodes++
@@ -239,6 +249,11 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 	for id := range s.Paths {
 		if !active[id] {
 			delete(s.Paths, id)
+		}
+	}
+	for id := range s.PathSources {
+		if !active[id] {
+			delete(s.PathSources, id)
 		}
 	}
 	for id := range s.Nodes {

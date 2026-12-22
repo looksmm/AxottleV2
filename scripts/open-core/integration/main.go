@@ -147,10 +147,20 @@ func run(ctx context.Context, dsn string, hourly, profile bool) (result error) {
 	if err := migrate(watch); err != nil {
 		return err
 	}
+	// Watch and the API exercise different versions of the optional views.
+	// Their tests run concurrently and must never share the same schema.
+	notifications, err := newDB("axottle_watch_test_")
+	if err != nil {
+		return err
+	}
+	if err := migrate(notifications); err != nil {
+		return err
+	}
 	cmd := exec.CommandContext(ctx, "go", "test", "-mod=readonly", "-count=1", "-timeout=5m",
 		"./...", "github.com/looksmm/AxottleV2-engine/...")
 	cmd.Env = append(os.Environ(),
 		"AXOTTLE_TEST_CLUSTER_URL=", "TEST_WATCH_FIXTURE_URL="+watch,
+		"TEST_NOTIFICATION_WATCH_URL="+notifications,
 		"TEST_DATABASE_URL="+empty, "TEST_SCHEDULE_DATABASE_URL="+empty,
 		"POINTJSON_TEST_DSN="+empty, "TEST_ENGINE_DATABASE_URL="+engine, "TEST_FRANCHISE_DATABASE_URL="+engine,
 		"APPLY_RECEIPT_TEST_DSN="+empty, "TEST_RESTORE_DATABASE_URL="+restore)

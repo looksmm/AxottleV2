@@ -73,6 +73,7 @@ release-binaries:
 	test -n "$(RELEASE_OUT)" && test -n "$(RELEASE_VERSION)" && test -n "$(RELEASE_COMMIT)" && test -n "$(RELEASE_BUILD)"
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) $(EMBEDDED) $(RELEASE_AGENT) -X $(FLOW_PKG).Build=$(RELEASE_BUILD) -X $(FLOW_PKG).distribution=archive-v1" -o "$(RELEASE_OUT)/axottle" ./cmd/axottle-core
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP)" -o "$(RELEASE_OUT)/axottle-agent" $(AGENT)
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP)" -o "$(RELEASE_OUT)/axottle-watch" ./cmd/axottle-watch
 	CGO_ENABLED=0 GOOS=linux GOARCH=$(RELEASE_ARCH) $(GO_BUILD) -ldflags="$(STAMP) -X $(VERSION_PKG).EngineBase=v2.0.5" -o "$(RELEASE_OUT)/axottle-engine" $(ENGINE)/cmd/axottle-engine
 
 STAMP = -s -w -X $(VERSION_PKG).Version=$(RELEASE_VERSION) -X $(VERSION_PKG).Commit=$(RELEASE_COMMIT) \

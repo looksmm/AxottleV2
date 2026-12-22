@@ -29,7 +29,7 @@ def checksum(name, data):
 
 def add(archive, name, data):
     item = tarfile.TarInfo(name)
-    item.mode = 0o755 if name in PROGRAMS or name == 'install.sh' else 0o644
+    item.mode = 0o755 if name in PROGRAMS or name in ('install.sh', 'axottle-watch') else 0o644
     item.size = len(data)
     archive.addfile(item, io.BytesIO(data))
     return checksum(name, data)
@@ -61,7 +61,15 @@ def build(folder, arch, commit, *, version='dev', binaries=None):
                          'packaging/security/axottle-ssh.timer',
                          'packaging/security/axottle-sshd.local'):
                 sums += add(archive, name, (ROOT / name).read_bytes())
-            for name in PROGRAMS:
+            # Keep the fixed development rehearsal layout compatible with
+            # earlier archives. Stable releases include the optional Watch
+            # upgrade and its scoped views under the same signed digest.
+            programs = PROGRAMS
+            if version != 'dev':
+                programs += ('axottle-watch',)
+                for name in ('docs/regional-notifications.ru.md', 'packaging/watchdog/notification_filters.sql'):
+                    sums += add(archive, name, (ROOT / name).read_bytes())
+            for name in programs:
                 data = ((binaries or ROOT / 'bin') / ('linux-' + arch) / name).read_bytes()
                 if data[:6] != b'\x7fELF\x02\x01' or int.from_bytes(data[18:20], 'little') != MACHINES[arch]:
                     raise ValueError(f'Unexpected ELF architecture for {arch}/{name}')

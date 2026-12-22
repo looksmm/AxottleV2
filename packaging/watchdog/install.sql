@@ -106,3 +106,4 @@ COMMIT;
 \ir telegram.sql
 
 \ir availability.sql
+\ir notification_filters.sql

@@ -227,3 +227,29 @@ func TestNodeObservationNoCurrentAgent(t *testing.T) {
 		t.Error("missing registration returned an agent")
 	}
 }
+
+func TestNodeObservationStorageWindow(t *testing.T) {
+	f := newObservationFixture(t)
+	get := func() map[string]any { return f.get("nodes/n/agent/metrics?view=chart&range=1h") }
+	if get()["storage"] != nil {
+		t.Fatal("empty readings produced a disk report")
+	}
+	f.exec(`INSERT INTO node_metrics(node_id,agent_id,ts,disk_total_bytes,disk_used_bytes,extra_json) VALUES
+ ('n','a',now()-interval '11 minutes',10000,5000,'{}'),
+ ('n','a',now()-interval '9 minutes',8000,4000,'{}'),
+ ('n','a',now()-interval '3 minutes',8000,3500,'{}'),
+ ('n','a',now()-interval '10 seconds',8000,0,'{"disk_missing":true}'),
+ ('n','a',now(),8000,10000,'{}')`)
+	report := get()["storage"].(map[string]any)
+	if report["stable"] != true || report["total"] != float64(8000) || report["used"] != float64(3500) || report["first_used"] != float64(4000) {
+		t.Fatal(report)
+	}
+	f.exec(`INSERT INTO node_metrics(node_id,agent_id,ts,disk_total_bytes,disk_used_bytes) VALUES ('n','a',now()-interval '6 minutes',6000,300)`)
+	if get()["storage"].(map[string]any)["stable"] != false {
+		t.Fatal("resize hidden")
+	}
+	f.exec("UPDATE nodes SET management_mode='agentless'")
+	if get()["storage"] != nil {
+		t.Fatal("agentless disk report")
+	}
+}

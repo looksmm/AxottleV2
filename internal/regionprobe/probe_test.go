@@ -161,6 +161,37 @@ func TestIWTSYFirstFreshIncident(t *testing.T) {
 	}
 }
 
+func TestMuteOptionIdentity(t *testing.T) {
+	const one = `data: {"t":"node_result","node":{"id":12,"region":" Север  1 ","operator":"A"},"tone":"ok"}`
+	const two = `data: {"t":"node_result","node":{"id":"b","region":"Север 1","operator":"B"},"tone":"bad"}`
+	const done = `data: {"t":"check_done","ok":1,"total":2,"verdict":"lossy"}`
+	read := func(body string) Reading {
+		return Reading{Result: readEvents(strings.NewReader(body + "\n" + done)), At: 900, Fresh: 900}
+	}
+	r := read(one + "\n" + two)
+	opts := r.muteOptions(IW, 443, 5, 1000)
+	if len(opts) != 4 || opts[1].Region != "Север 1" || opts[2].SiteID != "12" || opts[3].SiteID != "b" {
+		t.Fatal(opts)
+	}
+	for _, row := range []string{"", "data: {", one, strings.Replace(two, `"b"`, `"12"`, 1),
+		strings.Replace(two, `"b"`, `"x/y"`, 1), strings.Replace(two, `"B"`, `"A"`, 1),
+		strings.Replace(two, "bad", "ok", 1), one + "\n" + two} {
+		got := read(one + "\n" + row)
+		if got.Complete || len(got.muteOptions(IW, 443, 5, 1000)) != 1 {
+			t.Errorf("ambiguous sample accepted: %+v", got)
+		}
+	}
+	for _, now := range []int64{889, 1321} {
+		if len(r.muteOptions(IW, 443, 5, now)) != 1 {
+			t.Fatal("expired or future sample offered")
+		}
+	}
+	r.Fresh--
+	if len(r.muteOptions(IW, 443, 5, 1000)) != 1 {
+		t.Fatal("old result offered")
+	}
+}
+
 func TestStorageAndSchedule(t *testing.T) {
 	url := os.Getenv("TEST_ENGINE_DATABASE_URL")
 	if url == "" {
@@ -239,6 +270,25 @@ func TestStorageAndSchedule(t *testing.T) {
 	if strings.Contains(string(raw), mockKey) || strings.Contains(string(raw), hash(mockKey)) || !strings.Contains(string(raw), `"used":1`) || !strings.Contains(string(raw), `"status":"ok"`) {
 		t.Fatal("invalid view")
 	}
+	func() {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if o, err := MuteOptions(ctx, tx, "a", "n"); err != nil || len(o) != 0 {
+			t.Fatal(o, err)
+		}
+		if err := SetNotification(ctx, tx, "a", Lab, true); err != nil {
+			t.Fatal(err)
+		}
+		if o, err := MuteOptions(ctx, tx, "a", "n"); err != nil || len(o) != 2 || o[1].Source != Lab || o[1].Port != 443 || o[1].SiteID != "mts" {
+			t.Fatal(o, err)
+		}
+		if o, err := MuteOptions(ctx, tx, "b", "n"); err != nil || len(o) != 0 {
+			t.Fatal(o, err)
+		}
+	}()
 	due := func() {
 		exec(`UPDATE external_probe_providers SET metadata_json=jsonb_set(jsonb_set(metadata_json,'{readings,n:443,next}','0'),'{blocked_until}','0')`)
 	}

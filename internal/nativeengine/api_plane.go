@@ -221,6 +221,10 @@ func (a *APIPlane) Handle(w http.ResponseWriter, r *http.Request) bool {
 		a.availabilityReport(w, r)
 		return true
 	}
+	if p == "/api/v1/health/notification-mutes" && !a.HasEngine {
+		a.notificationMutes(w, r)
+		return true
+	}
 	if p == "/api/v1/health/external-providers" && !a.HasEngine {
 		a.externalProbes(w, r)
 		return true

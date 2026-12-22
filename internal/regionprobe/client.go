@@ -29,15 +29,18 @@ var (
 )
 
 type Site struct {
-	Name string `json:"name"`
-	OK   bool   `json:"ok"`
+	ID     string `json:"id,omitempty"`
+	Region string `json:"region,omitempty"`
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
 }
 type Result struct {
-	Status string `json:"status"`
-	OK     int    `json:"ok"`
-	Total  int    `json:"total"`
-	Sites  []Site `json:"sites,omitempty"`
-	Retry  int    `json:"-"`
+	Status   string `json:"status"`
+	OK       int    `json:"ok"`
+	Total    int    `json:"total"`
+	Sites    []Site `json:"sites,omitempty"`
+	Complete bool   `json:"complete,omitempty"`
+	Retry    int    `json:"-"`
 }
 type client struct{ transport http.RoundTripper }
 
@@ -171,6 +174,7 @@ func readEvents(r io.Reader) Result {
 	scan := bufio.NewScanner(r)
 	seen := map[string]bool{}
 	var sites []Site
+	complete := true
 	for scan.Scan() {
 		data, ok := strings.CutPrefix(scan.Text(), "data:")
 		if !ok {
@@ -178,16 +182,25 @@ func readEvents(r io.Reader) Result {
 		}
 		var ev event
 		if json.Unmarshal([]byte(data), &ev) != nil {
+			complete = false
 			continue
 		}
 		switch ev.Type {
 		case "node_result":
-			if (ev.Final != nil && !*ev.Final) || len(sites) >= 40 {
+			if ev.Final != nil && !*ev.Final {
 				continue
 			}
-			id := string(ev.Node.ID)
-			if id != "" && seen[id] {
+			if len(sites) >= 40 {
+				complete = false
 				continue
+			}
+			id := pointID(ev.Node.ID)
+			if id != "" && seen[id] {
+				complete = false
+				continue
+			}
+			if id == "" || ev.Tone == "" {
+				complete = false
 			}
 			seen[id] = true
 			place := ev.Node.Region
@@ -197,11 +210,14 @@ func readEvents(r io.Reader) Result {
 			name := strings.Join(strings.Fields(place+" "+ev.Node.Operator), " ")
 			if name != "" {
 				label := []rune(name)
-				sites = append(sites, Site{string(label[:min(72, len(label))]), ev.Tone == "ok"})
+				sites = append(sites, Site{ID: id, Region: regionName(ev.Node.Region), Name: string(label[:min(72, len(label))]), OK: ev.Tone == "ok"})
+			} else {
+				complete = false
 			}
 		case "check_done":
 			result := ev.summary(false)
 			result.Sites = sites
+			result.Complete = complete && result.Identifiable()
 			return result
 		}
 	}
@@ -276,8 +292,10 @@ func (c client) lab(ctx context.Context, key, ip string, port int, reserve func(
 	}
 	result := Result{Status: "ok"}
 	seen := map[string]bool{}
+	complete := true
 	for _, row := range report.Result.Results {
 		if !slices.Contains(ops, row.Operator) || seen[row.Operator] || row.Error != "" {
+			complete = false
 			continue
 		}
 		success := row.TCP
@@ -285,10 +303,11 @@ func (c client) lab(ctx context.Context, key, ip string, port int, reserve func(
 			success = row.OK
 		}
 		if success == nil {
+			complete = false
 			continue
 		}
 		seen[row.Operator] = true
-		result.Sites = append(result.Sites, Site{row.Operator, *success})
+		result.Sites = append(result.Sites, Site{ID: row.Operator, Name: row.Operator, OK: *success})
 		result.Total++
 		if *success {
 			result.OK++
@@ -302,5 +321,6 @@ func (c client) lab(ctx context.Context, key, ip string, port int, reserve func(
 	case result.OK < result.Total:
 		result.Status = "partial"
 	}
+	result.Complete = complete && len(seen) == len(ops) && result.Identifiable()
 	return result
 }

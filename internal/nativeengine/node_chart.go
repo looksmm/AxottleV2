@@ -26,17 +26,29 @@ const validDisk = `CASE WHEN m.disk_total_bytes>0 AND m.disk_used_bytes BETWEEN 
 // Bound the response to one average per minute, without truncating the start
 // of the requested period at high sample rates. Missing minutes remain gaps.
 // The agent counts bytes per second. Convert to decimal Mbit/s only here.
-const chartSQL = `WITH samples AS (
- SELECT date_trunc('minute',m.ts) AS at,
- avg(` + validCPU + `) AS cpu,avg(` + validMemory + `) AS memory,avg(` + validDisk + `) AS disk,
- avg(m.net_rx_bps) FILTER (WHERE m.net_rx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'rx_missing' IS DISTINCT FROM 'true')*8/1000000 AS rx,
- avg(m.net_tx_bps) FILTER (WHERE m.net_tx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'tx_missing' IS DISTINCT FROM 'true')*8/1000000 AS tx
+// Disk growth compares actual first/last measurements, never rounded
+// percentages. A resize within the interval makes the comparison ambiguous.
+const chartSQL = `WITH readings AS (
+ SELECT m.ts, m.disk_total_bytes, m.disk_used_bytes,
+ ` + validCPU + ` AS cpu,` + validMemory + ` AS memory,` + validDisk + ` AS disk,
+ CASE WHEN m.net_rx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'rx_missing' IS DISTINCT FROM 'true' THEN m.net_rx_bps END AS rx,
+ CASE WHEN m.net_tx_bps BETWEEN 0 AND 1e13 AND m.extra_json->>'tx_missing' IS DISTINCT FROM 'true' THEN m.net_tx_bps END AS tx
  FROM node_metrics m JOIN agents a ON a.node_id=m.node_id AND a.role='node'
  JOIN nodes n ON n.id=a.node_id AND n.management_mode IS DISTINCT FROM 'agentless'
  WHERE m.node_id=$1 AND m.ts BETWEEN now()-$2::int*interval '1 hour' AND now() AND ` + currentMetric + `
- GROUP BY 1
+ ), samples AS (
+ SELECT date_trunc('minute',ts) AS at, avg(cpu) AS cpu, avg(memory) AS memory, avg(disk) AS disk,
+ avg(rx)*8/1000000 AS rx, avg(tx)*8/1000000 AS tx FROM readings GROUP BY 1
+ ), storage AS (
+ SELECT min(ts) AS first_at, max(ts) AS at,
+ (array_agg(disk_used_bytes ORDER BY ts))[1] AS first_used,
+ (array_agg(disk_used_bytes ORDER BY ts DESC))[1] AS used,
+ (array_agg(disk_total_bytes ORDER BY ts DESC))[1] AS total,
+ min(disk_total_bytes)=max(disk_total_bytes) AS stable
+ FROM readings WHERE disk IS NOT NULL
  )
  SELECT json_build_object('as_of',now(),'hours',$2::int,
+ 'storage',(SELECT row_to_json(storage) FROM storage WHERE at IS NOT NULL),
  'samples',coalesce(json_agg(samples ORDER BY at),'[]'::json)) FROM samples`
 
 // Called after the normal metrics handler checks project and nodes.view.

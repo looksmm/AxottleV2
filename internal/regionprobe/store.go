@@ -241,6 +241,7 @@ func CurrentIW(ctx context.Context, db reader, pid string) (map[string]Reading, 
 			if t.Node == n.ID && t.Address == n.Address {
 				if v, ok := p.Readings[t.key()]; ok {
 					v.Sites = nil
+					v.Complete = false
 					out[t.Node] = v
 				}
 			}

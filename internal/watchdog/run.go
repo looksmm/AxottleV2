@@ -108,8 +108,17 @@ func (m Monitor) deliver(ctx context.Context, s *State, now time.Time, changes [
 				}
 			} else if change.rate != nil && !change.recovery && p.Reached[id] {
 				v, ok := p.Rates[id]
+				if !ok {
+					// A receipt inherited from the node summary does not have a
+					// comparable per-source percentage. Seed it without notifying.
+					if p.Rates == nil {
+						p.Rates = map[string]int{}
+					}
+					p.Rates[id] = *change.rate
+					continue
+				}
 				d := *change.rate - v
-				if change.delta <= 0 || !ok || (d > -change.delta && d < change.delta) {
+				if change.delta <= 0 || (d > -change.delta && d < change.delta) {
 					continue
 				}
 			} else if !change.recovery && p.Reached[id] {
@@ -264,6 +273,7 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 		}
 		ready = configErr == nil && m.conn.Token != "" && len(m.conn.Recipients) > 0
 	}
+	s.healthEnabled = ready && (!m.Managed || m.conn.Health)
 	if !dry && ready {
 		probe, done := context.WithTimeout(ctx, 2*time.Second)
 		abuse, s.abuseReady = s.abuseNotices(probe, m.DB)
