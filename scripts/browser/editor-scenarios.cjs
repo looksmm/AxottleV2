@@ -168,7 +168,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
         await click('[data-server-action=""]');
         await show('[data-role-agent=prerequisite]');
         assert.equal(await locate('[data-role-agent] bdi').textContent(), target.agent.name);
-        assert.match(await locate('[data-role-agent]').textContent(), /Docker Compose и Python 3.11/);
+        assert.match(await locate('[data-role-agent]').textContent(), /Docker Compose 2\.17\+ и Python 3\.11\+.*80 и 443/);
         assert.equal(await locate('[data-server-action=install]').isDisabled(), true);
         assert.equal(await locate('[data-server-action=move],[data-server-action=update]').count(), 0);
       }
