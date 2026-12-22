@@ -8,6 +8,7 @@ import base64
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -100,6 +101,42 @@ def verify_probe(root, headers, connection, username, short):
     read("none")
 
 
+def delivery_vm(root, token, short):
+    # The guest receives only its disk, the disposable fixture and a TCP
+    # forward to our loopback HTTPS proxy. No route to the public Internet.
+    disk = root / "fixture.img"
+    config = json.dumps({"token": token, "short": short, "cert": (root / "cert").read_text()}).encode()
+    require(len(config) < 65536, "oversized VM fixture")
+    disk.write_bytes(config.ljust(65536, bytes(1)))
+    command = []
+    cpu = "max"
+    if Path("/dev/kvm").exists():
+        cpu = "host"
+        if not os.access("/dev/kvm", os.R_OK | os.W_OK):
+            command.extend(["sudo", "-n", "-u", str(os.environ["USER"]), "-g", "kvm", "--"])
+    command += ["qemu-system-x86_64", "-nodefaults", "-display", "none", "-no-reboot",
+                "-accel", "kvm" if cpu == "host" else "tcg", "-cpu", cpu, "-m", "2560", "-smp", "2",
+                "-kernel", "vmlinuz", "-initrd", "initrd",
+                "-append", "root=/dev/vda rw console=ttyS0 net.ifnames=0 quiet panic=1 systemd.show_status=no axottle_lab=1",
+                "-drive", "file=guest.img,if=virtio,format=raw",
+                "-drive", "file=fixture.img,if=virtio,format=raw,readonly=on",
+                "-netdev", "user,id=lab,restrict=on,guestfwd=tcp:10.0.2.90:443-cmd:/usr/bin/socat - TCP:127.0.0.1:18443",
+                "-device", "virtio-net-pci,netdev=lab,romfile="]
+    print("Starting isolated Ubuntu delivery VM", cpu, flush=True)
+    for expected in ("installed", "restored-after-cold-boot"):
+        log = root / (expected + ".console")
+        try:
+            subprocess.run(command + ["-serial", "file:" + log.name], cwd=root,
+                           stdin=subprocess.DEVNULL, check=True, timeout=360)
+        finally:
+            # Only short fixed checkpoints may enter the public workflow log.
+            steps = (re.findall(rb"DELIVERY_LAB ([a-z0-9-]{1,48})", log.read_bytes())
+                     if log.is_file() else [])
+            print("Guest checkpoints", [v.decode() for v in steps], flush=True)
+        require(steps and steps[-1].decode() == expected, "delivery VM did not confirm " + expected)
+    print("Verified HTTPS, browser assets and client profiles after a full cold boot", flush=True)
+
+
 def subscription_cycle(root, headers, connection, token):
     context = ssl.create_default_context(cafile=str(root / "cert"))
 
@@ -129,10 +166,13 @@ def subscription_cycle(root, headers, connection, token):
     settings = fetch("/api/subscription-settings")
     require(settings["isShowCustomRemarks"], "expected default custom remarks")
     username = "axottle_probe"
-    deadline = datetime.now(timezone.utc) + timedelta(seconds=20)
+    # CreateUser accepts LIMITED. Exercise its real response and quota reset
+    # without generating traffic or writing a usage counter in the database.
+    initial_expiry = datetime.now(timezone.utc) + timedelta(days=1)
     user = fetch("/api/users", "POST", {
         "username": username, "tag": "AXOTTLE_PROBE", "hwidDeviceLimit": 0,
-        "expireAt": deadline.isoformat(), "activeInternalSquads": [squad["uuid"]],
+        "status": "LIMITED", "trafficLimitBytes": 1 << 30,
+        "expireAt": initial_expiry.isoformat(), "activeInternalSquads": [squad["uuid"]],
     })
     short = user["shortUuid"]
     require(short and all(c.isascii() and (c.isalnum() or c in "_-") for c in short),
@@ -151,7 +191,13 @@ def subscription_cycle(root, headers, connection, token):
         require(account() == status, "expected subscription state " + status)
         check_profile(fetch(path, public=True), settings["customRemarks"][message] if message else None)
 
+    check("LIMITED", "limitedUsers")
+    fetch("/api/users", "PATCH", {"username": username, "trafficLimitBytes": 0})
     check("ACTIVE")
+    print("Same subscription verified through LIMITED and quota removal", flush=True)
+
+    deadline = datetime.now(timezone.utc) + timedelta(seconds=20)
+    fetch("/api/users", "PATCH", {"username": username, "expireAt": deadline.isoformat()})
     # The 3.4.11 scheduler checks expired users every 30 seconds. Wait for
     # its actual transition, without writing the status or the database.
     limit = time.monotonic() + 100
@@ -169,6 +215,8 @@ def subscription_cycle(root, headers, connection, token):
     verify_probe(root, headers, connection, username, short)
     check("ACTIVE")
     print("Assigned and detached the service account without changing the subscription", flush=True)
+    delivery_vm(root, token, short)
+    check("ACTIVE")
 
 
 def exercise(root, db, live):

@@ -6,7 +6,6 @@ umask 077
 [[ ${GITHUB_ACTIONS:-} = true && ${RUNNER_ENVIRONMENT:-} = github-hosted ]]
 [[ ${GITHUB_REPOSITORY:-} = looksmm/AxottleV2 && ${RUNNER_ARCH:-} = X64 && $EUID -ne 0 ]]
 [[ $PWD = "$GITHUB_WORKSPACE" && $(git rev-parse HEAD) = "$GITHUB_SHA" ]]
-export PATH=/usr/lib/postgresql/16/bin:$(dirname "$(command -v node)"):/usr/bin:/bin
 lab=$(mktemp -d)
 net=axo-$(openssl rand -hex 8)
 db=$net-db
@@ -18,6 +17,8 @@ cleanup() {
   rm -rf -- "$lab"
 }
 trap cleanup EXIT
+bash scripts/open-core/rehearsal/delivery-vm.sh "$lab"
+export PATH=/usr/lib/postgresql/16/bin:$(dirname "$(command -v node)"):/usr/bin:/bin
 # Remnawave 3.4.11, PostgreSQL 18.4 and Valkey 9 Alpine.
 backend=remnawave/backend@sha256:a5b9f81fe2cfacec1c41bd2bb43fa1a5980228b81aa2e744be4adffa3a00135b
 postgres=postgres@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
@@ -70,7 +71,7 @@ address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{
 [[ $address =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]
 echo 'Remnawave 3.4.11 ready on an internal Docker network'
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=panel.test' \
-  -addext 'subjectAltName=IP:127.0.0.1' -keyout "$lab/key" -out "$lab/cert" 2>/dev/null
+  -addext 'subjectAltName=IP:127.0.0.1,DNS:panel.test' -keyout "$lab/key" -out "$lab/cert" 2>/dev/null
 cat > "$lab/nginx.conf" <<CONFIG
 daemon off;
 master_process off;
