@@ -423,12 +423,8 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "POST" {
 		audit, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer done()
-		event := "subscription_server." + in.Action
-		started := err == nil && in.Action == "install" && report.Installation == "running"
-		if started {
-			event = "subscription_server.install_started"
-		}
-		a.recordAudit(audit, op, event, "remnawave_connection", cid, cfg.Domain, "Сервер выдачи "+cfg.Target, err == nil && (started || in.Action == "rollback" || report.Ready))
+		event, success := deliveryAudit(in.Action, report, err)
+		a.recordAudit(audit, op, event, "remnawave_connection", cid, cfg.Domain, "Сервер выдачи "+cfg.Target, success)
 	}
 	if canBind && r.Method == "GET" && errors.Is(err, subpage.ErrDNS) {
 		result["manage"] = false
@@ -452,4 +448,22 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	}
 	result["server"] = report
 	writeJSON(w, 200, result)
+}
+
+// A DNS change is confirmed by the controller's read-back. If a health sample
+// expires during the change the next check is due, but the switch did succeed.
+func deliveryAudit(action string, report subpage.Report, err error) (string, bool) {
+	event := "subscription_server." + action
+	if err != nil {
+		return event, false
+	}
+	switch action {
+	case "move", "rollback":
+		return event, true
+	case "install":
+		if report.Installation == "running" {
+			return "subscription_server.install_started", true
+		}
+	}
+	return event, report.Ready
 }

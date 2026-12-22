@@ -105,6 +105,10 @@ func (s Server) deliveryPayload(base, token string) (json.RawMessage, error) {
 
 // RunWithAgent keeps the DNS controller on the origin. No target SSH fallback.
 func (s Server) RunWithAgent(ctx context.Context, action, rev, domain string, target func(context.Context, string) (AgentStatus, TargetState, error)) (Report, error) {
+	return s.runWithAgent(ctx, action, rev, domain, s.call, target)
+}
+
+func (s Server) runWithAgent(ctx context.Context, action, rev, domain string, controller remoteCall, target func(context.Context, string) (AgentStatus, TargetState, error)) (Report, error) {
 	if s.TargetNodeID == "" || !s.valid() || target == nil {
 		return Report{}, ErrInventory
 	}
@@ -112,7 +116,7 @@ func (s Server) RunWithAgent(ctx context.Context, action, rev, domain string, ta
 	var targetErr error
 	report, err := s.run(ctx, action, rev, domain, func(ctx context.Context, origin bool, op string) (remoteState, error) {
 		if origin {
-			return s.call(ctx, true, op)
+			return controller(ctx, true, op)
 		}
 		var state TargetState
 		var e error

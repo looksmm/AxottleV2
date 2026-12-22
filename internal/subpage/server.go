@@ -45,6 +45,8 @@ type Report struct {
 	Agent        *AgentStatus `json:"agent,omitempty"`
 	Healthy      bool         `json:"healthy"`
 	Checked      int64        `json:"checked"`
+	CheckedUntil int64        `json:"checked_until"`
+	EvaluatedAt  int64        `json:"evaluated_at"`
 	Domain       string       `json:"domain"`
 	Prefix       string       `json:"prefix"`
 	Target       string       `json:"target"`
@@ -74,6 +76,23 @@ type TargetState struct {
 }
 
 type remoteCall func(context.Context, bool, string) (remoteState, error)
+
+// Match the origin monitor's lifetime in packaging/subscription-pages/control.py.
+const originCheckSeconds = 11 * 60
+
+// Keep the original timestamp for diagnostics. A future timestamp cannot become
+// valid while Core waits for the destination or a DNS confirmation.
+func (r *Report) evaluateOrigin(origin remoteState, received int64) {
+	r.EvaluatedAt = time.Now().Unix()
+	r.Checked = origin.Checked
+	if r.Checked <= 0 || r.Checked > received || r.Checked > r.EvaluatedAt ||
+		received-r.Checked >= originCheckSeconds || r.EvaluatedAt-r.Checked >= originCheckSeconds {
+		r.CheckedUntil, r.Healthy, r.Ready = 0, false, false
+		return
+	}
+	r.CheckedUntil = r.Checked + originCheckSeconds
+	r.Healthy = origin.Healthy
+}
 
 var (
 	ErrInventory = errors.New("Проверьте параметры сервера выдачи на Core.")
@@ -266,7 +285,7 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 	}
 	r.Current = origin.Current
 	r.OriginReady = origin.OriginReady
-	r.Healthy, r.Checked = origin.Healthy, origin.Checked
+	received := time.Now().Unix()
 	r.Revision = s.revision(r.Current)
 	if action != "check" && (rev != r.Revision || domain != s.Domain) {
 		return r, ErrChanged
@@ -281,6 +300,7 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 			op = action
 		}
 		dst, e := call(ctx, false, op)
+		r.evaluateOrigin(origin, received)
 		if e != nil {
 			if op != "check" {
 				return r, ErrRemote
@@ -296,7 +316,7 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 			default:
 				return r, ErrRemote
 			}
-			r.Ready = r.Installation == "" && r.Installed && r.HTTPS && r.Days >= 1 && r.Synced && r.Pages > 0 && dst.Problem == "" && r.Healthy && r.Checked > 0
+			r.Ready = r.Installation == "" && r.Installed && r.HTTPS && r.Days >= 1 && r.Synced && r.Pages > 0 && dst.Problem == "" && r.Healthy
 			switch {
 			case r.Installation == "failed":
 				r.Problem = "Установка не завершена. Проверьте журнал axottle-subscription-bootstrap.service на сервере выдачи."
@@ -312,7 +332,7 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 				r.Problem = "Проверьте HTTPS, срок сертификата и файлы «Горизонта»."
 			case !r.Synced || r.Pages < 1:
 				r.Problem = "Ожидается синхронизация страниц Remnawave."
-			case r.Checked == 0:
+			case r.CheckedUntil == 0:
 				r.Problem = "Нет свежего результата внешней проверки. Проверьте таймер на исходном сервере."
 			case !r.Healthy:
 				r.Problem = "Не прошла внешняя проверка страницы или обновления подписки."
@@ -335,6 +355,16 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 	if err != nil || result.Current != want {
 		return r, ErrDNS
 	}
+	// The controller may include a new observation after verifying DNS.
+	// A repeated timestamp must retain the original receipt time.
+	if result.Checked != 0 {
+		if result.Checked != origin.Checked {
+			received = time.Now().Unix()
+		}
+		origin = result
+	}
+	r.evaluateOrigin(origin, received)
+	r.Ready = r.Ready && r.Healthy
 	r.Current = want
 	r.Revision = s.revision(want)
 	return r, nil

@@ -439,12 +439,48 @@ function deliverySummary(d, partner, t, source = '') {
   return result('ok', t('Ответы соответствуют статусу', 'Responses match the status'), detail, () => true);
 }
 
+// Anchor each external check to the Core clock once. Neither a redraw nor a
+// sleeping tab may renew that observation. Older Cores supply only checked.
+const clock = () => ({ wall: Date.now(), monotonic: performance.now() });
+const validUnixSecond = n => Number.isSafeInteger(n) && n > 0 && n <= 8640000000000;
+function monitorWindow(server, started = clock()) {
+  const { checked, evaluated_at: evaluated, checked_until: until } = server;
+  const legacy = evaluated === undefined && until === undefined;
+  if (!validUnixSecond(checked)) return { server, state: 'missing' };
+  const now = legacy ? Math.floor(Date.now() / 1000) : evaluated;
+  if (!validUnixSecond(now)) return { server, state: 'missing' };
+  if (checked > now) return { server, state: 'future' };
+  const end = legacy ? checked + 660 : until;
+  if (!validUnixSecond(end) || end <= now || end > checked + 660) return { server, state: 'stale' };
+  const duration = legacy ? end * 1000 - started.wall : (end - now) * 1000;
+  return { server, started, duration, state: server.healthy ? 'ok' : 'failed' };
+}
+
+function remaining(check) {
+  if (!check.started) return 0;
+  const elapsed = Math.max(Date.now() - check.started.wall, performance.now() - check.started.monotonic);
+  if (elapsed < check.duration) return Math.ceil(check.duration - elapsed);
+  check.state = 'stale';
+  check.started = null;
+  return 0;
+}
+
+function readiness(s, external) {
+  const role = s.installed && !s.installation && (!s.agent || s.agent.state === 'ready');
+  const https = s.https && Number.isSafeInteger(s.days) && s.days > 0;
+  const sync = s.synced && Number.isSafeInteger(s.pages) && s.pages > 0;
+  const ready = s.ready && !s.problem && role && https && sync && external === 'ok';
+  return { role, https, sync, external, ready };
+}
+
 class Editor extends HTMLElement {
   static get observedAttributes() {
     return ['lang', 'data-project'];
   }
   t = (ru, en) => (/^en\b/i.test(this.lang || document.documentElement.lang || 'ru') ? en : ru);
   connectedCallback() {
+    document.addEventListener('visibilitychange', this.refreshReadiness);
+    window.addEventListener('pageshow', this.refreshReadiness);
     this.classList.add('axo-panel-editor');
     this.language = new MutationObserver(() => {
       if (!this.lang) this.translate();
@@ -453,6 +489,9 @@ class Editor extends HTMLElement {
     this.sync();
   }
   disconnectedCallback() {
+    document.removeEventListener('visibilitychange', this.refreshReadiness);
+    window.removeEventListener('pageshow', this.refreshReadiness);
+    clearTimeout(this.readinessTimer);
     this.closeProbe();
     this.clearBinding();
     clearTimeout(this.installTimer);
@@ -512,6 +551,8 @@ class Editor extends HTMLElement {
     return result;
   }
   clear(state) {
+    clearTimeout(this.readinessTimer);
+    this.monitor = null;
     this.closeProbe();
     this.clearBinding();
     clearTimeout(this.installTimer);
@@ -1206,24 +1247,113 @@ class Editor extends HTMLElement {
       (!this.data || this.data.deploy === true)
     );
   }
-  serverActions() {
+  serverReadiness(s) {
+    if (this.monitor?.server !== s) this.monitor = monitorWindow(s);
+    remaining(this.monitor);
+    return readiness(s, this.monitor.state);
+  }
+  serverActions(view) {
     const s = this.server?.server;
     if (!s || !this.canManageServer()) return {};
     const actions = {};
     const active = s.current === s.target;
     const agentReady = !s.agent || s.agent.state === 'ready';
     // Rollback runs on the origin even if the target agent is unreachable.
-    if (active && (s.agent || s.installation !== 'running')) actions.rollback = s.origin_ready;
+    if (active) actions.rollback = s.origin_ready;
     if (s.installation === 'running') return actions;
     if (s.agent) {
       if (!active && (!s.installed || s.installation))
         actions.install = agentReady && ['staged', 'failed'].includes(s.installation);
     } else if (s.installed) actions.update = true;
     else if (!active) actions.install = true;
-    if (!active && !s.installation && (!s.agent || s.installed))
-      actions.move = agentReady && s.ready && s.origin_ready;
+    if (!active) actions.move = (view || this.serverReadiness(s)).ready && s.origin_ready;
     return actions;
   }
+  serverStatusLabel(s, view) {
+    const t = this.t;
+    if (s.current === s.target)
+      return view.ready ? t('Выдача активна', 'Delivery active')
+        : t('Выдача активна · нужна проверка', 'Delivery active · check required');
+    if (s.installation === 'running') return t('Идёт установка', 'Installing');
+    if (s.installation === 'failed') return t('Ошибка установки', 'Installation failed');
+    if (s.installation === 'staged') {
+      if (!s.agent) return t('Комплект подготовлен', 'Package staged');
+      return s.agent.state === 'ready' ? t('Можно установить роль', 'Ready to install')
+        : t('Установка приостановлена', 'Installation paused');
+    }
+    return view.ready && s.origin_ready ? t('Готов к переносу', 'Ready to switch')
+      : t('Перенос приостановлен', 'Switch paused');
+  }
+  serverChecks(s, { role, https, sync, external }) {
+    const t = this.t;
+    const step = (key, state, title, value, detail = '') => `<li data-check="${key}" data-state="${state}">
+      <span aria-hidden="true">${state === 'ok' ? '✓' : state === 'warn' ? '!' : '·'}</span>
+      <div><small>${title}</small><strong>${value}</strong>${detail}</div></li>`;
+    const blocked = s.agent && s.agent.state !== 'ready';
+    const later = s.installation === 'staged' || s.installation === 'running';
+    const unknown = later ? t('После установки', 'After installation') : t('Нет данных', 'No data');
+    const roleLabel = {
+      staged: t('Ожидает установки', 'Awaiting install'),
+      running: t('Устанавливается', 'Installing'),
+      failed: t('Ошибка установки', 'Installation failed'),
+    }[s.installation] || (blocked ? t('Нет отчёта агента', 'No agent report')
+      : role ? t('Установлена', 'Installed') : t('Не подтверждена', 'Unconfirmed'));
+    const date = validUnixSecond(s.checked) ? new Date(s.checked * 1000) : null;
+    const time = date ? `<time datetime="${date.toISOString()}">${date.toLocaleString(t('ru-RU','en-GB'))}</time>` : '';
+    const checkLabel = {
+      ok: t('Пройдена', 'Passed'),
+      failed: t('Ошибка проверки', 'Check failed'),
+      stale: t('Отчёт устарел', 'Report expired'),
+      future: t('Время в будущем', 'Future timestamp'),
+      missing: later ? unknown : t('Нет отчёта', 'No report'),
+    }[external];
+    const wait = later || !role;
+    const hint = external === 'future' ? t('Сверьте часы исходного сервера и Core.', 'Check the clocks on the origin and Core.')
+      : external === 'stale' || (external === 'missing' && !wait)
+        ? t('Дождитесь следующего отчёта с исходного сервера и нажмите «Проверить».',
+            'Wait for the next report from the origin, then select Check.')
+        : '';
+    return `<h3>${s.current === s.target ? t('Состояние сервера', 'Server status') : t('Готовность к переносу', 'Switch readiness')}</h3>
+      <ul>
+        ${step('role', role ? 'ok' : later ? 'waiting' : 'warn', t('Роль на сервере', 'Server role'), roleLabel)}
+        ${step('https', https ? 'ok' : wait ? 'waiting' : 'warn', t('Сертификат HTTPS', 'HTTPS certificate'),
+          https ? t('Осталось ', 'Valid for ') + s.days + t(' дн.', ' days') : wait ? unknown
+            : s.https && s.days === 0 ? t('Срок менее суток', 'Less than one day') : t('Проверьте HTTPS', 'Check HTTPS'))}
+        ${step('sync', sync ? 'ok' : wait ? 'waiting' : 'warn', t('Синхронизация', 'Page sync'),
+          sync ? t('Страниц · ', 'Pages · ') + s.pages : wait ? unknown
+            : s.synced ? t('Нет страниц Remnawave', 'No Remnawave pages') : t('Нет синхронизации', 'Not synced'))}
+        ${step('external', external === 'ok' ? 'ok' : external === 'missing' && wait ? 'waiting' : 'warn',
+          t('Внешняя проверка', 'External check'), checkLabel, time)}
+        ${step('rollback', s.origin_ready ? 'ok' : 'warn', t('Возврат на исходный сервер', 'Rollback to origin'),
+          s.origin_ready ? t('Доступен', 'Available') : t('Недоступен', 'Unavailable'))}
+      </ul>
+      <p>${hint || t('Внешнюю проверку выполняет исходный сервер по IP сервера выдачи.',
+        'The origin runs the external check directly against the delivery server IP.')}</p>`;
+  }
+  refreshReadiness = () => {
+    clearTimeout(this.readinessTimer);
+    const check = this.monitor;
+    if (!check || check.server !== this.server?.server || !this.active(this.cancel.signal)) return;
+    const ms = remaining(check);
+    if (ms > 0) {
+      this.readinessTimer = setTimeout(this.refreshReadiness, ms);
+      this.readinessTimer.unref?.();
+      return;
+    }
+    // Update only the observation and its dependent control. The editor,
+    // binding form and link inspection may have unsaved user input.
+    const checks = this.querySelector('[data-server-checks]');
+    if (!checks || checks.dataset.monitor === check.state) return;
+    const view = readiness(check.server, check.state);
+    checks.dataset.monitor = check.state;
+    checks.innerHTML = this.serverChecks(check.server, view);
+    const status = this.querySelector('[data-server-status]');
+    status.className = 'pill warn';
+    status.textContent = this.serverStatusLabel(check.server, view);
+    const move = this.querySelector('[data-server-action=move]');
+    if (move && document.activeElement === move) this.querySelector('[data-server-action=""]')?.focus();
+    move?.remove();
+  };
   roleAgent({ name, state }) {
     const t = this.t;
     const [label, problem] = roleAgentStates[state](t);
@@ -1900,7 +2030,7 @@ class Editor extends HTMLElement {
       `
       ${this.canBind() ? this.bindingPanel()
         : s.server?.agent ? '' : `<div class="row delivery-action">${agentSetupGuide(t)}</div>`}
-      ${s.can_inspect === true ? `<div class="row delivery-action">${button('main')}<p>${t('Только чтение. Ссылки и DNS останутся прежними.', 'Read only. Links and DNS stay unchanged.')}</p></div>${this.report('main')}${guide}` : s.can_inspect === false ? `<p>${t('Для проверки выдачи нужны права управления Remnawave.', 'Checking delivery requires permission to manage Remnawave.')}</p>` : ''}
+      ${s.can_inspect === true ? `<div class="row delivery-action">${button('main')}<p>${t('Отдельная проверка ответов по служебной ссылке для браузера и Happ. Ссылки и DNS не изменятся.', 'Check browser and Happ responses for the service link separately. Links and DNS stay unchanged.')}</p></div>${this.report('main')}${guide}` : s.can_inspect === false ? `<p>${t('Для проверки выдачи нужны права управления Remnawave.', 'Checking delivery requires permission to manage Remnawave.')}</p>` : ''}
       ${
         s.can_inspect === true && (Array.isArray(s.partners) || s.partners_unavailable)
           ? `<div class="stack divider" data-delivery-partners>
@@ -2061,17 +2191,8 @@ class Editor extends HTMLElement {
           href="https://github.com/looksmm/AxottleV2/blob/main/docs/subscription-page.md#сервер-выдачи">${t('Как подключить', 'Setup guide')}</a></div>`;
     } else {
       const s = server;
-      const active = s.current === s.target;
       const agentBlocked = s.agent && s.agent.state !== 'ready';
-      const stage = {
-        staged: !s.agent
-          ? t('Комплект подготовлен', 'Package staged')
-          : agentBlocked
-            ? t('Установка приостановлена', 'Installation paused')
-            : t('Можно установить роль', 'Ready to install'),
-        running: t('Идёт установка', 'Installing'),
-        failed: t('Ошибка установки', 'Installation failed'),
-      }[s.installation];
+      const stage = s.installation;
       const note = {
         staged: s.agent
           ? t('Агент сам подготовит файлы и запустит Subscription Page, Caddy и синхронизацию страниц на выбранной ноде. Перенос DNS подтверждается отдельно.',
@@ -2086,21 +2207,15 @@ class Editor extends HTMLElement {
           : t('Проверьте журнал axottle-subscription-bootstrap.service на сервере выдачи перед повтором.',
               'Check the axottle-subscription-bootstrap.service log on the delivery server before retrying.'),
       }[s.installation];
-      const actions = this.serverActions();
-      const button = (action, label) => Object.hasOwn(actions, action)
-        ? `<button type="button" data-server-action="${action}" ${actions[action] ? '' : 'disabled'}>${label}</button>`
+      const view = this.serverReadiness(s);
+      const actions = this.serverActions(view);
+      const button = (action, label) => actions[action] === true
+        ? `<button type="button" data-server-action="${action}">${label}</button>`
         : '';
-      const status = stage || (!s.ready || agentBlocked
-        ? t('Требуется проверка', 'Check required')
-        : active
-          ? t('Выдача активна', 'Delivery active')
-          : s.origin_ready
-            ? t('Готов к переносу', 'Ready to switch')
-            : t('Перенос приостановлен', 'Switch paused'));
+      const status = this.serverStatusLabel(s, view);
       const metric = this.metric;
-      const checked = Number.isFinite(s.checked) && s.checked > 0 ? new Date(s.checked * 1000) : null;
       const problem = !stage && !agentBlocked && s.problem ? t(s.problem, 'Check the delivery service, certificate and sync.') : '';
-      slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span class="pill ${!agentBlocked && s.ready && (active || s.origin_ready) ? 'ok' : 'warn'}">${status}</span></div>
+      slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span data-server-status role="status" class="pill ${view.ready && s.origin_ready ? 'ok' : 'warn'}">${status}</span></div>
         <div class="actions">${check}
           ${button('update', t('Обновить службу', 'Update service'))}
           ${button('install', stage || s.agent ? t('Установить роль', 'Install role') : t('Установить', 'Install'))}
@@ -2114,13 +2229,10 @@ class Editor extends HTMLElement {
           ${metric(t('Префикс', 'Prefix'), '/' + (s.prefix || ''))}
           ${metric(t('Сейчас в DNS', 'Current DNS'), s.current)}
           ${metric(t('Сервер выдачи', 'Delivery server'), s.target)}
-          ${metric(t('Возврат на исходный сервер', 'Rollback to origin'), s.origin_ready ? t('Доступен', 'Available') : t('Недоступен', 'Unavailable'), s.origin_ready ? '' : 'warn')}
-          ${metric('HTTPS', stage ? t('После установки', 'After installation') : s.https ? s.days + t(' дн.', ' days') : t('Не подтверждён', 'Unconfirmed'))}
-          ${metric('Remnawave', stage ? t('После установки', 'After installation') : s.synced ? t('Синхронизировано · ', 'Synced · ') + s.pages : t('Нет синхронизации', 'Not synced'))}
-          ${metric(t('Проверка с исходного сервера', 'Origin check'), checked
-            ? (s.healthy ? t('Доступно', 'Available') : t('Ошибка', 'Failed')) + ' · ' + checked.toLocaleString(t('ru-RU', 'en-GB'))
-            : t('Нет свежих данных', 'No current data'))}
         </div>
+        <section data-server-checks data-monitor="${view.external}">${this.serverChecks(s, view)}</section>
+        ${!s.agent && !this.canManageServer() ? `<p>${t('Только просмотр. Управление сервером доступно владельцу.',
+          'Read only. Server management requires owner access.')}</p>` : ''}
         ${problem ? `<div class="notice" role="alert">${esc(problem)}</div>` : ''}
         ${
           s.origin_ready
@@ -2224,6 +2336,7 @@ class Editor extends HTMLElement {
     this.checking = true;
     this.moved = false;
     this.delivery();
+    const started = clock();
     try {
       const response = await get(
         '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid }),
@@ -2279,6 +2392,7 @@ class Editor extends HTMLElement {
       }
       this.waitForInstall = s?.installation === 'running' ||
         !!(awaitingStatus && s.agent && ['busy', 'offline', 'unavailable'].includes(s.agent.state));
+      this.monitor = s ? monitorWindow(s, started) : null;
       this.server = response;
       this.moved = action === 'move';
     } catch (e) {
@@ -2292,7 +2406,11 @@ class Editor extends HTMLElement {
         this.checking = false;
         if (action) this.lock('');
         if (action === 'rollback' && this.server) void this.serverStatus();
-        else this.delivery();
+        else {
+          if (!this.server) this.monitor = null;
+          this.delivery();
+          this.refreshReadiness();
+        }
         this.pollInstallation(signal);
       }
     }

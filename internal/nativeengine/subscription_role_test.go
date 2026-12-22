@@ -164,3 +164,27 @@ func TestSubscriptionRolePostgres(t *testing.T) {
 		t.Fatalf("staff response %d", rr.Code)
 	}
 }
+
+func TestDeliveryAudit(t *testing.T) {
+	for _, tc := range []struct {
+		action string
+		report subpage.Report
+		err    error
+		event  string
+		ok     bool
+	}{
+		{"move", subpage.Report{Checked: 1}, nil, "move", true},
+		{"move", subpage.Report{Ready: true}, subpage.ErrDNS, "move", false},
+		{"rollback", subpage.Report{}, nil, "rollback", true},
+		{"rollback", subpage.Report{}, subpage.ErrNotReady, "rollback", false},
+		{"install", subpage.Report{Installation: "running"}, nil, "install_started", true},
+		{"install", subpage.Report{Installation: "failed"}, nil, "install", false},
+		{"update", subpage.Report{Ready: false}, nil, "update", false},
+		{"update", subpage.Report{Ready: true}, nil, "update", true},
+	} {
+		event, ok := deliveryAudit(tc.action, tc.report, tc.err)
+		if event != "subscription_server."+tc.event || ok != tc.ok {
+			t.Errorf("%s: got %s, success %t", tc.action, event, ok)
+		}
+	}
+}

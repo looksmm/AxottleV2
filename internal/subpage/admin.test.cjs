@@ -52,16 +52,17 @@ function fixture() {
     return state.next(call);
   };
   const customElements = { get: () => undefined, define: () => {} };
-  const document = { documentElement: { lang: 'ru' } };
+  const document = Object.assign(new EventTarget(), { documentElement: { lang: 'ru' } });
   const runtime = new Function(
     'customElements',
     'HTMLElement',
     'sessionStorage',
     'document',
+    'window',
     'fetch',
     'decoratePanel',
     source + '\nreturn {Editor,validate,validPage,normalized,rebase};',
-  )(customElements, class {}, { getItem: () => state.workspace }, document, request, () => {});
+  )(customElements, class {}, { getItem: () => state.workspace }, document, new EventTarget(), request, () => {});
   const editor = new runtime.Editor();
   Object.assign(editor, {
     project: 'p',
@@ -284,7 +285,7 @@ test('read-only pages forbid saving and access loss during conflict verification
 test('DNS action binds the exact domain and revision to the confirmed workspace, no automatic POST retries', async () => {
   const { editor, calls, state, confirm } = fixture();
   const server = { domain: 'example.test', revision: 'server-1', origin: 'origin', target: 'target',
-    current: 'origin', installed: true, ready: true, origin_ready: true };
+    current: 'origin', ...installedRole, origin_ready: true };
   editor.server = { server, manage: true };
   state.next = () => reply({}, 502);
   await editor.serverStatus('move');
@@ -481,7 +482,145 @@ function roleReport(state = 'ready', fields = {}) {
     },
   };
 }
-const installedRole = { installed: true, ready: true, healthy: true, https: true, synced: true, days: 12, pages: 4 };
+const installedRole = {
+  installed: true, ready: true, healthy: true, https: true, synced: true, days: 12, pages: 4,
+  checked: 1_800_000_000, evaluated_at: 1_800_000_010, checked_until: 1_800_000_660,
+};
+
+test('switch readiness separates service, certificate, sync, external report, rollback and link inspection', async () => {
+  const { editor, state, calls, confirm } = fixture();
+  const slot = deliveryView(editor);
+  for (const [key, fields] of [
+    ['role', { installed: false }],
+    ['https', { days: 0 }],
+    ['https', { https: false }],
+    ['sync', { pages: 0 }],
+    ['sync', { synced: false }],
+    ['external', { healthy: false }],
+    ['rollback', { origin_ready: false }],
+  ]) {
+    state.next = () => reply({ ...roleReport('ready', { ...installedRole, ...fields }), can_inspect: true });
+    await editor.serverStatus();
+    assert.ok(slot.innerHTML.includes(`data-check="${key}" data-state="warn"`), key);
+    assert.match(slot.innerHTML, /Check browser and Happ responses for the service link separately/);
+    assert.match(slot.innerHTML, /data-delivery-inspect="main"/);
+    assert.match(slot.innerHTML, /<time datetime="/);
+    assert.doesNotMatch(slot.innerHTML, /Ready to switch|data-server-action="(move|rollback)"/);
+    await editor.serverStatus('move');
+  }
+  assert.equal(confirm.length, 0);
+  assert.ok(calls.every(call => call.method === 'GET'));
+});
+
+test('missing, future and expired reports cannot offer a switch even with a positive ready flag', async t => {
+  const now = 1_700_000_000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: now * 1000 });
+  const { editor, state, calls, confirm } = fixture();
+  const slot = deliveryView(editor);
+  const legacy = { evaluated_at: undefined, checked_until: undefined };
+  for (const [reason, fields] of [
+    ['missing', { checked: 0 }],
+    ['missing', { checked: null }],
+    ['missing', { checked: 1e15 }],
+    ['missing', { evaluated_at: undefined }],
+    ['stale', { checked_until: 0 }],
+    ['stale', { checked_until: undefined }],
+    ['stale', { checked_until: installedRole.checked + 661 }],
+    ['stale', { evaluated_at: installedRole.checked + 660 }],
+    ['future', { checked: installedRole.evaluated_at + 1 }],
+    ['future', { ...legacy, checked: now + 1 }],
+    ['stale', { ...legacy, checked: now - 660 }],
+  ]) {
+    state.next = () => reply(roleReport('ready', { ...installedRole, ...fields }));
+    await editor.serverStatus();
+    assert.ok(slot.innerHTML.includes(`data-monitor="${reason}"`), JSON.stringify(fields));
+    assert.doesNotMatch(slot.innerHTML, /Ready to switch|data-server-action="move"|Invalid Date/);
+    await editor.serverStatus('move');
+  }
+  assert.equal(confirm.length, 0);
+  assert.ok(calls.every(call => call.method === 'GET'));
+  state.next = () => reply(roleReport('ready', { ...installedRole, ...legacy, checked: now - 659 }));
+  await editor.serverStatus();
+  assert.match(slot.innerHTML, /data-server-action="move"/);
+  t.mock.timers.tick(1000);
+  editor.delivery();
+  assert.match(slot.innerHTML, /Report expired/);
+  assert.doesNotMatch(slot.innerHTML, /data-server-action="move"/);
+});
+
+test('Core time governs expiry across slow reads, redraws and an idle tab without replacing the editor', async t => {
+  // The device is years ahead of Core. Three seconds remain at evaluation.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 2_000_000_000_000 });
+  const { editor, state, calls, document, change } = fixture();
+  change();
+  const slot = deliveryView(editor);
+  state.next = () => {
+    t.mock.timers.tick(900);
+    return reply(roleReport('ready', { ...installedRole, evaluated_at: installedRole.checked_until - 3 }));
+  };
+  await editor.serverStatus();
+  assert.match(slot.innerHTML, /data-server-action="move"/);
+  t.mock.timers.tick(1000);
+  editor.lang = 'ru';
+  editor.delivery();
+  assert.match(slot.innerHTML, /Готов к переносу/);
+  const checks = { dataset: { monitor: 'ok' } };
+  const status = {};
+  const move = { remove() { this.removed = true; } };
+  const reload = { focus() { document.activeElement = this; } };
+  document.activeElement = move;
+  editor.querySelector = selector => ({
+    '[data-server-checks]': checks,
+    '[data-server-status]': status,
+    '[data-server-action=move]': move,
+    '[data-server-action=""]': reload,
+  })[selector] || null;
+  editor.delivery = () => assert.fail('must not replace editor content');
+  // Return to a suspended tab before its throttled timeout fires.
+  t.mock.timers.setTime(2_000_000_003_000);
+  editor.refreshReadiness();
+  assert.equal(checks.dataset.monitor, 'stale');
+  assert.match(checks.innerHTML, /Отчёт устарел/);
+  assert.match(status.textContent, /Перенос приостановлен/);
+  assert.equal(move.removed, true);
+  assert.equal(document.activeElement, reload);
+  assert.equal(editor.settings.brand, 'Draft');
+  assert.equal(editor.dirty, true);
+  assert.equal(calls.length, 1);
+  t.mock.timers.setTime(2_000_000_000_000);
+  await editor.serverStatus('move');
+  assert.equal(calls.length, 1);
+});
+
+test('expiry during DNS confirmation prevents the POST, and a fresh GET can re-enable it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000_000_000 });
+  const { editor, state, confirm, calls } = fixture();
+  const slot = deliveryView(editor);
+  const expiring = { ...installedRole, evaluated_at: installedRole.checked_until - 1 };
+  state.next = () => reply(roleReport('ready', expiring));
+  await editor.serverStatus();
+  state.answer = () => {
+    t.mock.timers.tick(1000);
+    return true;
+  };
+  await editor.serverStatus('move');
+  await editor.serverStatus('move');
+  assert.equal(confirm.length, 1);
+  assert.equal(calls.length, 1);
+  state.next = () => reply(roleReport('ready', installedRole));
+  await editor.serverStatus();
+  assert.match(slot.innerHTML, /data-server-action="move"/);
+  state.next = () => reply(roleReport('ready', {
+    ...installedRole, current: 'target', checked_until: 0, healthy: false, ready: false,
+  }));
+  await editor.serverStatus('move');
+  assert.deepEqual(calls.map(c => c.method), ['GET', 'GET', 'POST']);
+  assert.match(slot.innerHTML, /DNS updated/);
+  assert.match(slot.innerHTML, /Delivery active · check required/);
+  assert.match(slot.innerHTML, /Report expired/);
+  assert.match(slot.innerHTML, /data-server-action="rollback"/);
+  assert.doesNotMatch(slot.innerHTML, /data-server-action="move"/);
+});
 
 test('agent installation names the selected node, preserves edits and requires a separate DNS confirmation', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -535,15 +674,15 @@ test('agent problems explain the next step and disable installation and DNS with
     await read({installation:'staged'});
     const slot = deliveryView(editor);
     assert.match(slot.innerHTML, hint);
-    assert.match(slot.innerHTML, /data-server-action="install" disabled/);
+    assert.doesNotMatch(slot.innerHTML, /data-server-action="install"/);
     await editor.serverStatus('install');
     await read(installedRole);
     assert.doesNotMatch(slot.innerHTML, /Готов к переносу|data-server-action="update"/);
-    assert.match(slot.innerHTML, /data-server-action="move" disabled/);
+    assert.doesNotMatch(slot.innerHTML, /data-server-action="move"/);
     await editor.serverStatus('move');
     await read({ current: 'target', origin_ready: false });
     await editor.serverStatus('rollback');
-    assert.match(slot.innerHTML, /data-server-action="rollback" disabled/);
+    assert.doesNotMatch(slot.innerHTML, /data-server-action="rollback"/);
     assert.equal(confirm.length, 0);
     await read({ current:'target', agent:{name:'', state:status} });
     assert.match(slot.innerHTML, /Имя недоступно/);
@@ -630,7 +769,7 @@ for (const outage of ['HTTP 503', 'unconfirmed target', 'lost install response']
     }
     assert.match(slot.innerHTML, /Installation status unavailable/);
     assert.doesNotMatch(slot.innerHTML, /data-server-action="(install|move|update)"/);
-    state.next = () => status({ installed: true, ready: true, healthy: true, https: true, synced: true, pages: 4, days: 12 });
+    state.next = () => status(installedRole);
     t.mock.timers.tick(20001);
     await tick();
     assert.match(slot.innerHTML, /Ready to switch/);

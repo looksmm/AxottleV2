@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func sampleServer() Server {
@@ -91,7 +93,7 @@ func TestServerActions(t *testing.T) {
 					default:
 						t.Fatal(op)
 					}
-					return remoteState{OriginReady: true, Healthy: !tc.fail, Checked: 1, Current: current}, nil
+					return remoteState{OriginReady: true, Healthy: !tc.fail, Checked: time.Now().Unix(), Current: current}, nil
 				}
 				if tc.offline {
 					if tc.op == "rollback" {
@@ -126,7 +128,7 @@ func TestServerDoesNotPublishUnverified(t *testing.T) {
 	} {
 		call := func(ctx context.Context, origin bool, op string) (remoteState, error) {
 			if op == "status" {
-				return remoteState{OriginReady: true, Current: s.Origin, Healthy: true, Checked: 1}, nil
+				return remoteState{OriginReady: true, Current: s.Origin, Healthy: true, Checked: time.Now().Unix()}, nil
 			}
 			if op != "check" {
 				t.Fatal("changed DNS")
@@ -149,7 +151,7 @@ func TestRoleInstallAndCutover(t *testing.T) {
 				moved++
 				return remoteState{Current: s.Target}, nil
 			}
-			return remoteState{Current: s.Origin, Healthy: true, Checked: 1, OriginReady: true}, nil
+			return remoteState{Current: s.Origin, Healthy: true, Checked: time.Now().Unix(), OriginReady: true}, nil
 		}
 		if op == "install" {
 			installs++
@@ -234,6 +236,121 @@ func TestDeliveryPayloadBinding(t *testing.T) {
 		edit(&c)
 		if c.valid() {
 			t.Fatal("invalid agent inventory")
+		}
+	}
+}
+
+// Both transports must recheck the same observation after the target replies.
+// synctest advances wall time without making the tests sleep in real time.
+func TestServerOriginCheckLifetime(t *testing.T) {
+	for _, transport := range []string{"ssh", "agent"} {
+		for _, tc := range []struct {
+			name, action                  string
+			age, waitTarget, waitDNS      int64
+			probeFailed, offline, missing bool
+			changedAfterSwitch            bool
+			fresh, ready, write           bool
+		}{
+			{name: "current", action: "check", fresh: true, ready: true},
+			{name: "last valid second", action: "move", age: 659, fresh: true, ready: true, write: true},
+			{name: "expired", action: "move", age: 660},
+			{name: "old success", action: "check", age: 900},
+			{name: "missing", action: "move", missing: true},
+			{name: "future", action: "move", age: -1},
+			{name: "future on arrival", action: "move", age: -1, waitTarget: 2},
+			{name: "expired during check", action: "move", age: 659, waitTarget: 1},
+			{name: "expired during status read", action: "check", age: 650, waitTarget: 20},
+			{name: "still valid after wait", action: "move", age: 649, waitTarget: 10, fresh: true, ready: true, write: true},
+			{name: "expired after switch", action: "move", age: 658, waitDNS: 3, write: true},
+			{name: "new failed probe after switch", action: "move", age: 30, waitDNS: 2, fresh: true, changedAfterSwitch: true, write: true},
+			{name: "recent failure", action: "move", age: 30, probeFailed: true, fresh: true},
+			{name: "offline", action: "check", age: 658, waitTarget: 5, offline: true},
+			{name: "rollback with stale report", action: "rollback", age: 700, offline: true, write: true},
+		} {
+			t.Run(transport+"/"+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s := sampleServer()
+					if transport == "agent" {
+						s.TargetKey, s.Origin, s.Target = "", "11.22.33.44", "11.22.33.45"
+						s.TargetNodeID, s.TargetAgentID, s.PageTokenFile = "n", "a", "/fixture/page"
+					}
+					start := time.Now().Unix()
+					checked := start - tc.age
+					if tc.missing {
+						checked = 0
+					}
+					current := s.Origin
+					if tc.action == "rollback" {
+						current = s.Target
+					}
+					writes, targets := 0, 0
+					target := func(ctx context.Context, op string) (AgentStatus, TargetState, error) {
+						targets++
+						if tc.action == "rollback" || op != "check" {
+							t.Fatal("unexpected target operation", op)
+						}
+						time.Sleep(time.Duration(tc.waitTarget) * time.Second)
+						if tc.offline {
+							return AgentStatus{State: "unavailable"}, TargetState{}, ErrRemote
+						}
+						return AgentStatus{State: "ready"}, TargetState{
+							Domain: s.Domain, Target: s.Target, Origin: s.Origin, Prefix: s.Prefix,
+							Installed: true, HTTPS: true, Days: 3, Synced: true, Pages: 1,
+						}, nil
+					}
+					controller := func(ctx context.Context, origin bool, op string) (remoteState, error) {
+						if !origin {
+							if transport == "agent" {
+								t.Fatal("agent mode contacted target via SSH")
+							}
+							_, state, err := target(ctx, op)
+							return state, err
+						}
+						if op != "status" {
+							if !tc.write || op != tc.action {
+								t.Fatal("unexpected DNS write", op)
+							}
+							writes++
+							current = s.Target
+							if op == "rollback" {
+								current = s.Origin
+							}
+							time.Sleep(time.Duration(tc.waitDNS) * time.Second)
+							if tc.changedAfterSwitch {
+								return remoteState{OriginReady: true, Checked: time.Now().Unix(), Current: current}, nil
+							}
+						}
+						return remoteState{OriginReady: true, Healthy: !tc.probeFailed, Checked: checked, Current: current}, nil
+					}
+					var report Report
+					var err, wantErr error
+					if tc.action == "move" && !tc.write {
+						wantErr = ErrNotReady
+					}
+					if transport == "agent" {
+						report, err = s.runWithAgent(t.Context(), tc.action, s.revision(current), s.Domain, controller, target)
+					} else {
+						report, err = s.run(t.Context(), tc.action, s.revision(current), s.Domain, controller)
+					}
+					if !errors.Is(err, wantErr) || writes > 1 || (writes == 1) != tc.write || report.Current != current || report.Ready != tc.ready {
+						t.Fatalf("unexpected result: writes=%d, error=%v, report=%+v", writes, err, report)
+					}
+					if (tc.action == "rollback" && targets != 0) || (tc.action != "rollback" && targets != 1) {
+						t.Fatalf("checked target %d times", targets)
+					}
+					wantHealthy := tc.fresh && !tc.probeFailed && !tc.changedAfterSwitch
+					if tc.changedAfterSwitch {
+						checked = start + tc.waitDNS
+					}
+					wantUntil := int64(0)
+					if tc.fresh {
+						wantUntil = checked + 660
+					}
+					if report.Checked != checked || report.CheckedUntil != wantUntil || report.EvaluatedAt != start+tc.waitDNS+tc.waitTarget || report.Healthy != wantHealthy {
+						t.Fatalf("unexpected report timestamps or health: %+v", report)
+					}
+				})
+			})
 		}
 	}
 }
