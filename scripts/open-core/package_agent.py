@@ -8,7 +8,21 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "github.com/looksmm/AxottleV2-sdk/version"
-SEQUENCE = 232
+SEQUENCE = 233
+
+
+def verify_delivery_kit(horizon):
+    directory = subprocess.check_output(
+        ["go", "list", "-mod=readonly", "-f", "{{.Dir}}", "github.com/looksmm/AxottleV2-agent/cmd/axottle-agent"],
+        cwd=ROOT, env=dict(os.environ, GOWORK="off"), text=True)
+    kit = Path(directory.strip()) / "deliverykit"
+    source = ROOT / "packaging/subscription-pages"
+    for name in ("bootstrap.py", "role.py", "refresh.py", "control.py", "Caddyfile", "compose.yml",
+                 "snapshot.cjs", "axottle-page-refresh.service", "axottle-page-refresh.timer",
+                 "axottle-subscription-bootstrap.service", "horizon.tar.gz"):
+        expected = horizon if name == "horizon.tar.gz" else (source / name).read_bytes()
+        if (kit / name).read_bytes() != expected:
+            raise SystemExit("Agent and Core disagree on deliverykit/" + name)
 
 
 def main():
@@ -24,6 +38,8 @@ def main():
 
     clean()
     env = dict(os.environ, GOWORK="off", CGO_ENABLED="0")
+    verify_delivery_kit(subprocess.check_output(
+        ["go", "run", "-mod=readonly", "./cmd/axottle-subscription-page"], env=env))
     label = "looksmm-" + revision[:12]
     metadata = {"version": label}
     for arch in ("amd64", "arm64"):
