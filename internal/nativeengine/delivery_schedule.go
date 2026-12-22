@@ -30,7 +30,7 @@ func (a *APIPlane) matchesDeliveryDNS(ctx context.Context, tx *sql.Tx, cfg subpa
 	record.Draft.PartnerDomain = true
 	record.Draft.Domain = t.Domain
 	edge := a.deliveryDNS(ctx, tx, []franchise.Record{record})
-	return t.IP != "" && t.TXT != "" && edge.IP == t.IP && edge.TXT[t.ID] == t.TXT
+	return t.IP != "" && t.TXT != "" && edge.Target(t.ID) == t.IP && edge.TXT[t.ID] == t.TXT
 }
 
 // Approval applies only to this unpublished draft, DNS proof and connection.

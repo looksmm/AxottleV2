@@ -60,13 +60,13 @@ axottle-subpage .preview.mobile iframe { max-width:390px }
   axottle-subpage .app-list li>div { justify-content:space-between }
 }
 
-axottle-subpage [data-delivery] { container:delivery / inline-size }
-axottle-subpage [data-delivery] :is(button,a.button,select,label,div,p) { min-width:0; max-width:100%; overflow-wrap:anywhere }
-axottle-subpage [data-delivery] .delivery-info>div { display:grid; gap:5px; align-content:start }
-axottle-subpage [data-delivery] .delivery-info small { color:var(--axo-text-muted); line-height:1.45 }
-axottle-subpage [data-delivery] .delivery-info strong { line-height:1.45; font-weight:550; font-variant-numeric:tabular-nums }
-axottle-subpage [data-delivery] .delivery-info .warn { border-color:color-mix(in srgb,var(--axo-status-warn) 34%,var(--axo-border)) }
-axottle-subpage [data-delivery] .delivery-action { justify-content:flex-start; gap:12px }
+axottle-subpage :is([data-delivery],[data-pool-tests]) { container:delivery / inline-size }
+axottle-subpage :is([data-delivery],[data-pool-tests]) :is(button,a.button,select,label,div,p) { min-width:0; max-width:100%; overflow-wrap:anywhere }
+axottle-subpage :is([data-delivery],[data-pool-tests]) .delivery-info>div { display:grid; gap:5px; align-content:start }
+axottle-subpage :is([data-delivery],[data-pool-tests]) .delivery-info small { color:var(--axo-text-muted); line-height:1.45 }
+axottle-subpage :is([data-delivery],[data-pool-tests]) .delivery-info strong { line-height:1.45; font-weight:550; font-variant-numeric:tabular-nums }
+axottle-subpage :is([data-delivery],[data-pool-tests]) .delivery-info .warn { border-color:color-mix(in srgb,var(--axo-status-warn) 34%,var(--axo-border)) }
+axottle-subpage :is([data-delivery],[data-pool-tests]) .delivery-action { justify-content:flex-start; gap:12px }
 axottle-subpage .role-agent {
   display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center;
   padding:14px; border:1px solid var(--axo-border); border-radius:var(--axo-radius-sm,12px); background:var(--axo-surface-2)
@@ -153,8 +153,8 @@ axottle-subpage [data-block=delivery-guide] ol { list-style:decimal; margin:12px
   axottle-subpage .role-agent { grid-template-columns:minmax(0,1fr) }
   axottle-subpage .role-agent a { grid-row:3 }
   axottle-subpage .delivery-partner { grid-template-columns:minmax(0,1fr) }
-  axottle-subpage [data-delivery] :is(button,a.button) { flex:1 1 100%; padding-inline:10px }
-  axottle-subpage [data-delivery] .delivery-info { gap:10px }
+  axottle-subpage :is([data-delivery],[data-pool-tests]) :is(button,a.button) { flex:1 1 100%; padding-inline:10px }
+  axottle-subpage :is([data-delivery],[data-pool-tests]) .delivery-info { gap:10px }
   axottle-subpage .delivery-report { padding:10px }
 }
 
@@ -229,9 +229,9 @@ axottle-subpage [data-sub-target] select { width:100%; min-width:0 }
 axottle-subpage .sub-source { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:16px; align-items:start }
 
 /* Pool, service status and domain registry */
-axottle-subpage [data-subpage]:not([data-pane=agent]) [data-pool-diagnostics],
-axottle-subpage [data-subpage]:not([data-pane=server]) [data-pool-settings],
-axottle-subpage [data-with-pool] :is([data-delivery],[data-pool-settings])[hidden],
+axottle-subpage [data-subpage]:not([data-pane=agent]) [data-domain-agent],
+axottle-subpage [data-subpage]:not([data-pane=server]) :is([data-pool-settings],[data-pool-links]),
+axottle-subpage [data-with-pool] :is([data-delivery],[data-pool-settings],[data-pool-links],[data-domain-agent])[hidden],
 axottle-subpage [data-with-pool]:not([data-pane=edit]) .toolbar:has([name=connection] option:only-child) { display:none !important }
 axottle-subpage .pool-icon { flex:none; width:17px; height:17px; vertical-align:middle }
 axottle-subpage [data-with-pool] .agent-tabs {
@@ -249,10 +249,14 @@ axottle-subpage [data-with-pool] .agent-tabs button[aria-pressed=true] {
 axottle-subpage [data-with-pool] .agent-tabs button[aria-pressed=false]:enabled:hover {
   background:none; color:var(--axo-text); border-color:transparent
 }
-axottle-subpage :is([data-pool-diagnostics],[data-pool-settings],.pool-extra) > summary {
+axottle-subpage :is([data-domain-agent],[data-pool-settings],[data-pool-links],.pool-extra) > summary {
   cursor:pointer; font-size:13px; font-weight:550; color:var(--axo-text-muted)
 }
-axottle-subpage :is([data-pool-diagnostics],[data-pool-settings],.pool-extra)[open] > summary { margin-bottom:16px }
+axottle-subpage :is([data-domain-agent],[data-pool-settings],[data-pool-links],.pool-extra)[open] > summary { margin-bottom:16px }
+axottle-subpage [data-domain-agent] [data-delivery-agent] > .row small {
+  color:var(--axo-text-muted); flex:1 1 190px; font-size:13px
+}
+axottle-subpage [data-pool-domain] small time { display:inline; font-variant-numeric:tabular-nums }
 axottle-subpage [data-sub-pool] { min-width:0 }
 axottle-subpage [data-sub-pool] [data-pool-verified] {
   color:var(--axo-text); background:var(--axo-accent-soft); border-left:3px solid var(--axo-accent); border-radius:8px

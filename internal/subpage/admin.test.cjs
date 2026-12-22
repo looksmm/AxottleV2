@@ -2384,12 +2384,12 @@ test('a separate franchise gateway is explicit and never selected in place of a 
   assert.doesNotMatch(slot.innerHTML,/value="gateway"/);
 });
 
-test('only a movable free domain can transfer, and a legacy main domain can be checked without an agent', async () => {
+test('only movable free names and unbound drafts can transfer, and a legacy main domain can be checked without an agent', async () => {
   const { editor, slot, calls, state, click } = poolView();
   const pool = editor.pool;
   pool.domains[0].node_id = '';
   for (const row of pool.domains) {
-    row.can_move = row.kind !== 'free';
+    row.can_move = !['free','draft'].includes(row.kind);
     await click('domain',row.domain);
     assert.doesNotMatch(slot.innerHTML,/data-pool-command="transfer"/);
     await click('transfer',row.domain);
@@ -2659,7 +2659,8 @@ test('expired domain checks stay neutral, show DNS records and support an explic
     await click('domain',d.domain);
     assert.match(slot.innerHTML,badge);
     assert.doesNotMatch(slot.innerHTML,/Ждёт DNS|Waiting for DNS|No check result yet|Результата проверки пока нет/);
-    assert.match(slot.innerHTML,lang === 'ru' ? /<summary>Сведения о домене<\/summary>/ : /<summary>Domain details<\/summary>/);
+    assert.match(slot.innerHTML,lang === 'ru' ? /Последняя проверка · <time/ : /Last checked · <time/);
+    assert.doesNotMatch(slot.innerHTML,/<details|data-pool-command="node"/);
     const visible = slot.innerHTML.split('<details')[0];
     assert.match(visible,/_axottle\.wait\.example\.org/);
     assert.match(visible,/proof-1/);
@@ -2690,4 +2691,181 @@ test('unknown without a valid check time is distinct from an expired result and 
   await click('domain',d.domain);
   assert.match(slot.innerHTML,/Check expired/);
   assert.doesNotMatch(slot.innerHTML,/data-pool-command="check"/);
+});
+
+function scopedAgentView(t) {
+  const view = poolView();
+  const {editor,state} = view;
+  editor.agentAllowed = true;
+  const summary = {textContent:''};
+  const agent = {innerHTML:'',querySelector:()=>({}),querySelectorAll:()=>[]};
+  const panel = {open:false,hidden:true,dataset:{},querySelector:s => s === 'summary' ? summary : agent};
+  const find = editor.querySelector;
+  editor.querySelector = s => s === '[data-domain-agent]' ? panel : s === '[data-delivery-agent]' ? agent : find(s);
+  const result = agentDraft({domain:'wait.example.org',txt:'proof-1',ip:'192.0.2.1'});
+  result.targets.push({kind:'published',id:'franchise',domain:'partner.example.org',managed:true,auto:true,
+    version:'d'.repeat(64),probe_config:{source:'none',revision:'a'.repeat(64)}});
+  state.next = () => reply(result);
+  const expand = async () => {
+    panel.open = true;
+    await editor.loadAgent();
+  };
+  t.after(() => clearTimeout(editor.agentTimer));
+  return {...view,summary,panel,agent,result,expand};
+}
+
+test('the registry, alias and free address do not offer unrelated delivery agent checks',async t=>{
+  const {editor,slot,panel,agent,click,calls} = scopedAgentView(t);
+  await click('domains');
+  assert.equal(panel.hidden,true);
+  for (const host of ['old.example.org','next.example.org','gateway.example.org']) {
+    await click('domain',host);
+    assert.equal(panel.hidden,true);
+    assert.equal(agent.innerHTML,'');
+    assert.equal((slot.innerHTML.match(/data-pool-command="domains"/g)||[]).length,1);
+    assert.equal((slot.innerHTML.match(/data-pool-command="check"/g)||[]).length,1);
+    assert.doesNotMatch(slot.innerHTML,/data-pool-command="node"|Check later/);
+    await editor.loadAgent();
+  }
+  assert.equal(calls.length,0);
+});
+
+test('each domain exposes only its own role, controls and version, and leaving stops polling',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {editor,slot,panel,agent,click,calls,expand,summary} = scopedAgentView(t);
+  await click('domain','partner.example.org');
+  assert.equal(panel.hidden,false);
+  assert.equal(panel.open,false);
+  assert.equal(calls.length,0);
+  assert.match(slot.innerHTML,/Check DNS and HTTPS/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="node"|href="\/new\/franchises/);
+  await expand();
+  assert.match(summary.textContent,/Link check and repair/);
+  assert.match(agent.innerHTML,/data-agent-kind="published"/);
+  assert.match(agent.innerHTML,/data-probe-action="assign"/);
+  assert.match(agent.innerHTML,/data-agent-action="disable"/);
+  assert.doesNotMatch(agent.innerHTML,/main\.example|wait\.example|data-agent-kind="main"|data-agent-kind="draft"|<a /);
+  const previous = editor.agent[0];
+  await click('domains');
+  assert.equal(panel.hidden,true);
+  assert.equal(panel.open,false);
+  assert.equal(agent.innerHTML,'');
+  t.mock.timers.tick(61000);
+  assert.equal(calls.length,1);
+  await click('domain','wait.example.org');
+  await expand();
+  assert.match(summary.textContent,/Franchise domain setup/);
+  assert.match(agent.innerHTML,/data-agent-action="schedule"/);
+  assert.doesNotMatch(agent.innerHTML,/data-agent-kind="published"|data-agent-kind="main"|proof-1/);
+  assert.equal((slot.innerHTML.match(/proof-1/g)||[]).length,1);
+  await editor.loadAgent('disable',previous);
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(c => c.method === 'GET'));
+  await click('domain','main.example.org');
+  await expand();
+  assert.match(agent.innerHTML,/data-agent-kind="main"/);
+  assert.doesNotMatch(agent.innerHTML,/data-agent-action|data-agent-kind="published"|data-agent-kind="draft"/);
+});
+
+test('agent reads, actions and refreshes stay on the selected domain and role',async t=>{
+  const {editor,state,agent,result,click,expand,calls} = scopedAgentView(t);
+  const prefix='/api/v1/subscription-page/server?connection_id=c&view=agent&domain=';
+  for (const target of result.targets) {
+    const url = prefix+target.domain+'&kind='+target.kind;
+    state.next = c => {
+      if (c.method === 'POST') {
+        target.auto = false;
+        if (target.kind === 'draft') target.scheduled = true;
+        return reply({project_id:'p',connection_id:'c',id:target.id,action:c.body.action});
+      }
+      return reply({...result,targets:[target]});
+    };
+    await click('domain',target.domain);
+    await expand();
+    assert.equal(calls.at(-1).url,url);
+    assert.equal(editor.agent[0].kind,target.kind);
+    if (target.kind === 'main') continue;
+    const action = target.kind === 'published' ? 'disable' : 'schedule';
+    await editor.loadAgent(action,editor.agent[0]);
+    assert.deepEqual(calls.slice(-2).map(c=>[c.url,c.method]),[[url,'POST'],[url,'GET']]);
+    assert.deepEqual(calls.at(-2).body,{action,id:target.id,version:target.version});
+    assert.equal(editor.agentNotice,action);
+    assert.match(agent.innerHTML,target.kind === 'published' ? /data-agent-action="enable"/ : /data-agent-action="cancel"/);
+  }
+  state.next = () => reply({...result,targets:[]});
+  await expand();
+  assert.deepEqual(editor.agent,[]);
+  assert.match(agent.innerHTML,/No agent report for this domain/);
+});
+
+test('a late agent report cannot reveal another domain or authorize a mismatched role',async t=>{
+  const {editor,state,panel,agent,result,click,expand,calls} = scopedAgentView(t);
+  const pending = Promise.withResolvers();
+  await click('domain','main.example.org');
+  state.next = () => pending.promise;
+  const read = expand();
+  await click('domains');
+  await click('domain','partner.example.org');
+  assert.equal(panel.open,false);
+  assert.equal(calls[0].signal.aborted,true);
+  state.next = () => reply({...result,targets:[result.targets[2]]});
+  await expand();
+  assert.match(agent.innerHTML,/data-agent-kind="published"/);
+  pending.resolve(reply({...result,targets:[result.targets[0]]}));
+  await read;
+  assert.match(agent.innerHTML,/data-agent-kind="published"/);
+  result.targets[2].kind = 'draft';
+  await expand();
+  assert.equal(editor.agent.length,0);
+  assert.doesNotMatch(agent.innerHTML,/data-agent-kind|data-probe-action|data-agent-action/);
+  await click('domains');
+  assert.equal(agent.innerHTML,'');
+});
+
+test('changing the server of an unpublished draft hides old records until its gateway is configured', async () => {
+  const {editor, state, slot, click, calls, confirm} = poolView();
+  const draft = editor.pool.domains.find(d => d.kind === 'draft');
+  draft.can_move = true;
+  await click('domain',draft.domain);
+  assert.match(slot.innerHTML,/Change server/);
+  await click('transfer',draft.domain);
+  assert.match(slot.innerHTML,/SUB-2/);
+  assert.doesNotMatch(slot.innerHTML,/SUB-3|SUB-4/);
+  await editor.changePool(editor.pool,'move',draft.domain,'sub3');
+  assert.equal(calls.length,0);
+  const next=poolReport();
+  Object.assign(next.domains.find(d => d.kind==='draft'), {node_id:'sub2',ip:'192.0.2.2',state:'gateway',txt:'',can_move:true});
+  state.next=call=>call.method==='POST' ? reply({ok:true}) : reply(next);
+  await editor.changePool(editor.pool,'move',draft.domain,'sub2');
+  assert.match(confirm[0][0],/Automatic binding.*franchise gateway/);
+  assert.deepEqual(calls[0].body,{action:'move',domain:draft.domain,node_id:'sub2',revision:'1'.repeat(64)});
+  assert.match(slot.innerHTML,/Draft server saved/);
+  assert.match(slot.innerHTML,/SUB-2/);
+  assert.match(slot.innerHTML,/no configured franchise gateway/);
+  assert.doesNotMatch(slot.innerHTML,/pool-records|proof-1|data-pool-command="check"|Check the A record/);
+});
+
+test('same address alias is not a new delivery server for a draft',async()=>{
+  const {editor,slot,click}=poolView();
+  const draft=editor.pool.domains.find(d=>d.kind==='draft');
+  Object.assign(draft,{can_move:true,node_id:'gateway'});
+  editor.pool.nodes=editor.pool.nodes.slice(0,1);
+  await click('domain',draft.domain);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="transfer"/);
+  assert.match(slot.innerHTML,/no other available delivery server/);
+});
+
+test('legacy gateway and matching SUB are one server without changing the saved API identifier',async()=>{
+  const {editor,slot,click}=poolView();
+  const draft=editor.pool.domains.find(d=>d.kind==='draft');
+  draft.node_id='gateway';
+  await click('domains');
+  assert.match(slot.innerHTML,/data-pool-host="wait.example.org"[\s\S]*?SUB-1/);
+  await click('domain',draft.domain);
+  assert.match(slot.innerHTML,/SUB-1/);
+  assert.equal(draft.node_id,'gateway');
+  editor.agentAllowed=true;
+  draft.state='gateway';
+  draft.txt='';
+  assert.equal(editor.agentDomain(),undefined);
 });

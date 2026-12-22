@@ -198,6 +198,13 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		if err := selectPoolDomain(ctx, tx, pid, v.ID, c); err != nil {
 			return v, err
 		}
+	} else if c.PartnerDomain && c.Domain != "" && (action == "bind" || action == "publish") {
+		// Hold the host lock in the outer transaction along with the service
+		// row. The separately committed HTTPS challenge must not reacquire it.
+		h := partnerHost{pid, c.Connection, v.ID, c.Domain}
+		if _, _, err := h.route(ctx, tx, true); err != nil {
+			return v, err
+		}
 	}
 	// Binding alone does not increment the revision. Recheck both
 	// claims after locking the draft, before making another gateway request.

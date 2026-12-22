@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/subpool"
+	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
 )
 
 type edgeFixture struct {

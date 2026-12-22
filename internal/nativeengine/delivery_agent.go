@@ -85,7 +85,7 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 		if r.Deleting || r.Published != 0 || !r.Draft.PartnerDomain || r.Draft.Connection != cid || r.Draft.Domain == "" {
 			continue
 		}
-		rows = append(rows, deliveryTarget{Kind: "draft", ID: r.ID, Domain: r.Draft.Domain, revision: r.Revision, IP: edge.IP, TXT: edge.TXT[r.ID], Bound: r.Bound, Managed: !cfg.CheckOnly && edge.TXT[r.ID] != ""})
+		rows = append(rows, deliveryTarget{Kind: "draft", ID: r.ID, Domain: r.Draft.Domain, revision: r.Revision, IP: edge.Target(r.ID), TXT: edge.TXT[r.ID], Bound: r.Bound, Managed: !cfg.CheckOnly && edge.TXT[r.ID] != ""})
 	}
 	// Include private fields explicitly. DeliveryDomain hides UUIDs from JSON.
 
@@ -96,9 +96,13 @@ func (a *APIPlane) deliveryTargets(ctx context.Context, cfg subpage.Server) ([]d
 			// Compare configured destinations, not DNS reachability or TLS.
 			// Do not expose the private inventory or edge key to the browser.
 			t.EdgePlacement = "unknown"
-			if edge.IP != "" && cfg.Target != "" && !cfg.CheckOnly {
+			gateway := t.IP
+			if t.Kind == "published" {
+				gateway = t.domain.GatewayIP
+			}
+			if gateway != "" && cfg.Target != "" && !cfg.CheckOnly {
 				t.EdgePlacement = "separate"
-				if edge.IP == cfg.Target {
+				if gateway == cfg.Target {
 					t.EdgePlacement = "shared"
 				}
 			}
@@ -127,7 +131,7 @@ func (a *APIPlane) deliveryDNS(ctx context.Context, q probeReader, records []fra
 func deliveryTargetVersion(cfg subpage.Server, t deliveryTarget) string {
 	scope := remnapage.Hash([]any{cfg.Project, cfg.Connection, t.base, cfg.Domain, cfg.Prefix, cfg.CheckOnly})
 	d := t.domain
-	version := remnapage.Hash([]any{scope, t.Kind, t.ID, t.Domain, t.revision, d.Squad, d.Page, d.Partner, d.Published, t.IP, t.TXT})
+	version := remnapage.Hash([]any{scope, t.Kind, t.ID, t.Domain, t.revision, d.Squad, d.Page, d.Partner, d.Published, d.GatewayIP, t.IP, t.TXT})
 	if t.Kind == "draft" {
 		return remnapage.Hash([]string{version, deliveryInventory(&cfg)})
 	}
@@ -302,10 +306,50 @@ func (a *APIPlane) deliveryLink(ctx context.Context, cfg subpage.Server, t deliv
 	return state
 }
 
+// A domain can appear under a different role after publication. Only an
+// unfiltered legacy request may read the entire connection.
+type deliveryAgentScope struct{ domain, kind string }
+
+func readDeliveryAgentScope(r *http.Request) (deliveryAgentScope, bool) {
+	// ParseForm reports malformed escapes instead of silently dropping a
+	// selector. Delivery actions are JSON, so the body remains untouched.
+	if r.ParseForm() != nil {
+		return deliveryAgentScope{}, false
+	}
+	q := r.Form
+	if !q.Has("domain") && !q.Has("kind") {
+		return deliveryAgentScope{}, true
+	}
+	s := deliveryAgentScope{q.Get("domain"), q.Get("kind")}
+	return s, len(q["domain"]) == 1 && len(q["kind"]) == 1 && subpage.ValidServerDomain(s.domain) &&
+		(s.kind == "main" || s.kind == "published" || s.kind == "draft")
+}
+
+func (s deliveryAgentScope) selectTargets(all []deliveryTarget) ([]deliveryTarget, bool) {
+	if s.domain == "" {
+		return all, true
+	}
+	selected := []deliveryTarget{}
+	for _, target := range all {
+		if target.Domain == s.domain && target.Kind == s.kind {
+			if len(selected) != 0 {
+				return nil, false
+			}
+			selected = append(selected, target)
+		}
+	}
+	return selected, true
+}
+
 func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *Operator, cfg subpage.Server) {
 	ctx := r.Context()
 	pid, cid := cfg.Project, cfg.Connection
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
+	scope, valid := readDeliveryAgentScope(r)
+	if !valid {
+		fail(400, "Укажите домен и его роль.")
+		return
+	}
 	var change struct{ Action, ID, Version string }
 	if r.Method == "POST" {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
@@ -323,6 +367,11 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 	targets, err := a.deliveryTargets(ctx, cfg)
 	if err != nil {
 		storageFailure(w)
+		return
+	}
+	targets, unique := scope.selectTargets(targets)
+	if !unique {
+		fail(409, "Назначение домена неоднозначно. Обновите список.")
 		return
 	}
 	if r.Method == "GET" {

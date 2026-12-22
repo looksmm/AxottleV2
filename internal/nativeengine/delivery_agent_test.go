@@ -16,6 +16,37 @@ import (
 	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
+func TestDeliveryAgentScope(t *testing.T) {
+	all := []deliveryTarget{
+		{Kind: "main", Domain: "main.example.org"},
+		{Kind: "published", Domain: "partner.example.org", ID: "live"},
+		{Kind: "draft", Domain: "partner.example.org", ID: "new"},
+	}
+	for _, invalid := range []string{"domain=main.example.org", "kind=draft", "domain=&kind=", "domain=main.example.org&kind=partner",
+		"domain=main.example.org&kind=main&kind=main", "domain=main.example.org&domain=other.example.org&kind=main",
+		"domain=bad%2Fname&kind=main", "domain=%ZZ&kind=%XX"} {
+		r := httptest.NewRequest("GET", "/?view=agent&"+invalid, nil)
+		if _, ok := readDeliveryAgentScope(r); ok {
+			t.Errorf("accepted incomplete or invalid filter %q", invalid)
+		}
+	}
+	for _, want := range all {
+		r := httptest.NewRequest("GET", "/?domain="+want.Domain+"&kind="+want.Kind, nil)
+		scope, ok := readDeliveryAgentScope(r)
+		got, unique := scope.selectTargets(all)
+		if !ok || !unique || len(got) != 1 || got[0].Kind != want.Kind || got[0].ID != want.ID {
+			t.Fatalf("wrong selection for %s", want.Kind)
+		}
+	}
+	scope := deliveryAgentScope{domain: "partner.example.org", kind: "draft"}
+	if selected, unique := scope.selectTargets(all[:2]); !unique || selected == nil || len(selected) != 0 {
+		t.Fatal("an absent role must produce an empty list")
+	}
+	if _, unique := scope.selectTargets(append(all, all[2])); unique {
+		t.Fatal("ambiguous roles must not expose controls")
+	}
+}
+
 func TestDeliveryAgentAPIPostgres(t *testing.T) {
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("projects secrets admins admin_projects admin_totp sessions remnawave_connections") {
@@ -113,12 +144,18 @@ func TestDeliveryAgentAPIPostgres(t *testing.T) {
 		return partner
 	}
 	for ip, want := range map[string]string{"": "unknown", cfg.Target: "shared", "192.0.2.99": "separate"} {
-		api.delivery.partnerDNS = func([]franchise.Record) franchise.DNSInfo { return franchise.DNSInfo{IP: ip} }
+		file := filepath.Join(t.TempDir(), "gateway.json")
+		t.Setenv("AXOTTLE_FRANCHISE_EDGE", file)
+		if ip != "" {
+			if err := os.WriteFile(file, []byte(fmt.Sprintf(`{"IP":"%s","Key":"%s"}`, ip, strings.Repeat("x", 40))), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if got := read().EdgePlacement; got != want {
 			t.Fatalf("placement %q want %q", got, want)
 		}
 	}
-	api.delivery.partnerDNS = nil
+	t.Setenv("AXOTTLE_FRANCHISE_EDGE", filepath.Join(t.TempDir(), "absent.json"))
 	change := func(action, version string) string {
 		return fmt.Sprintf(`{"action":%q,"id":"one","version":%q}`, action, version)
 	}
@@ -149,6 +186,31 @@ func TestDeliveryAgentAPIPostgres(t *testing.T) {
 	}
 	v := initial.Version
 	body := change("enable", v)
+	const published = "rw&domain=partner.example.org&kind=published"
+	const main = "rw&domain=main.example.org&kind=main"
+	readScoped := func(query, want, other string) deliveryTarget {
+		t.Helper()
+		raw := call("owner", "GET", query, "", 200)
+		var data struct{ Targets []deliveryTarget }
+		if strings.Contains(raw, other) || json.Unmarshal([]byte(raw), &data) != nil ||
+			len(data.Targets) != 1 || data.Targets[0].Domain != want {
+			t.Fatal("single-domain view returned the wrong inventory")
+		}
+		return data.Targets[0]
+	}
+	readScoped(main, cfg.Domain, initial.Domain)
+	if row := readScoped(published, initial.Domain, cfg.Domain); row.Version != v || row.Auto {
+		t.Fatal("single-domain view lost the original action version or changed policy")
+	}
+	for _, query := range []string{"rw&domain=partner.example.org&kind=draft", "rw&domain=foreign.example.org&kind=draft"} {
+		raw := call("owner", "GET", query, "", 200)
+		if !strings.Contains(raw, `"targets":[]`) || strings.Contains(raw, initial.Domain) || strings.Contains(raw, cfg.Domain) {
+			t.Fatal("missing or out-of-project address fell back to the full inventory")
+		}
+	}
+	call("operator", "GET", published, "", 403)
+	call("owner", "GET", "rw&domain=partner.example.org", "", 400)
+	call("owner", "POST", main, body, 409)
 	call("operator", "GET", "rw", "", 403)
 	call("operator", "POST", "rw", body, 403)
 	call("owner", "GET", "other", "", 404)
@@ -173,7 +235,10 @@ func TestDeliveryAgentAPIPostgres(t *testing.T) {
 	}
 	audit(0, 0)
 
-	post("enable", v, 200)
+	call("owner", "POST", published, body, 200)
+	if !readScoped(published, initial.Domain, cfg.Domain).Auto {
+		t.Fatal("single-domain refresh did not reflect the action")
+	}
 	post("enable", v, 409)
 	exec("ALTER TABLE audit_log ADD CONSTRAINT block_disable CHECK (action<>'delivery.disable')")
 	post("disable", v, 503)
@@ -203,6 +268,10 @@ func TestDeliveryAgentAPIPostgres(t *testing.T) {
 		}
 	}
 	api.delivery.samples[key] = deliverySample{Checked: now.Unix(), Link: "linked", Inspection: &subpage.Inspection{Checked: now.Unix(), Domain: initial.Domain, Probe: "ok"}}
+	if scoped := readScoped(published, initial.Domain, cfg.Domain); scoped.Sample == nil || scoped.Sample.Link != "linked" {
+		t.Fatal("single-domain view lost the cached measurement")
+	}
+	readScoped(main, cfg.Domain, initial.Domain)
 	exec("UPDATE franchise_services SET revision=revision+1 WHERE id='one'")
 	if p := read(); !p.Auto || p.Version != v || p.Sample == nil || p.Sample.Link != "linked" || p.Sample.Inspection == nil || p.Sample.Inspection.Domain != p.Domain {
 		t.Fatal("draft edit reset consent or hid a fresh measurement of the live publication")
@@ -235,4 +304,23 @@ func TestDeliveryAgentAPIPostgres(t *testing.T) {
 	post("disable", moved.Version, 403)
 	post("prepare", only.Version, 403)
 	audit(4, 1)
+
+	cfg.CheckOnly = false
+	save()
+	exec(`INSERT INTO franchise_services(id,project_id,revision,draft)
+ VALUES ('new','p',2,'{"Connection":"rw","Domain":"pending.example.org","PartnerDomain":true}')`)
+	api.delivery.partnerDNS = func([]franchise.Record) franchise.DNSInfo {
+		return franchise.DNSInfo{IP: "11.22.33.55", TXT: map[string]string{"new": "test-proof"}}
+	}
+	const draft = "rw&domain=pending.example.org&kind=draft"
+	pending := readScoped(draft, "pending.example.org", initial.Domain)
+	if !pending.CanSchedule || pending.Scheduled || pending.TXT != "test-proof" {
+		t.Fatal("filtered draft is missing its schedule control or DNS proof")
+	}
+	schedule := fmt.Sprintf(`{"action":"schedule","id":"new","version":%q}`, pending.Version)
+	call("owner", "POST", published, schedule, 409)
+	call("owner", "POST", draft, schedule, 200)
+	if !readScoped(draft, pending.Domain, cfg.Domain).Scheduled {
+		t.Fatal("filtered draft did not reflect the new schedule")
+	}
 }

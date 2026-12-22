@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2/internal/subpool"
+	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
 )
 
 const edgePath = "/franchise-store/domains"
@@ -23,12 +23,18 @@ const askPath = "/internal/franchise-tls"
 
 type edgeSettings struct{ IP, Key string }
 
-func edgeConfig(path string) (edgeSettings, error) {
+const coreEdgeFile = "/etc/axottle/franchise-edge.json"
+
+func edgePathFor(path string) string {
 	if f := os.Getenv("AXOTTLE_FRANCHISE_EDGE"); f != "" {
-		path = f
+		return f
 	}
+	return path
+}
+
+func edgeConfig(path string) (edgeSettings, error) {
 	var cfg edgeSettings
-	text, e := readSecret(path)
+	text, e := readSecret(edgePathFor(path))
 	if e != nil || json.Unmarshal([]byte(text), &cfg) != nil || len(cfg.Key) < 32 {
 		return edgeSettings{}, errDomain
 	}
@@ -37,11 +43,19 @@ func edgeConfig(path string) (edgeSettings, error) {
 	}
 	return cfg, nil
 }
-func coreEdge() (edgeSettings, error) { return edgeConfig("/etc/axottle/franchise-edge.json") }
+func coreEdge() (edgeSettings, error) { return edgeConfig(coreEdgeFile) }
 
 type DNSInfo struct {
-	IP  string
-	TXT map[string]string
+	IP      string
+	TXT     map[string]string
+	Targets map[string]string
+}
+
+func (d DNSInfo) Target(id string) string {
+	if ip, ok := d.Targets[id]; ok {
+		return ip
+	}
+	return d.IP
 }
 
 type partnerHost struct {
@@ -70,9 +84,8 @@ func selectPoolDomain(ctx context.Context, tx *sql.Tx, project, id string, c Con
 	if entry.Domain == "" {
 		return nil
 	}
-	cfg, err := coreEdge()
 	host := partnerHost{project, c.Connection, id, c.Domain}
-	if err != nil || !c.PartnerDomain || !host.matches(cfg, entry) {
+	if _, ok := coreRoutes().resolve(host, entry); !ok || !c.PartnerDomain {
 		return errTaken
 	}
 	if !entry.Ready() {
@@ -103,15 +116,15 @@ func (h partnerHost) txt(cfg edgeSettings, e subpool.Entry) string {
 }
 
 func PartnerDNS(ctx context.Context, q domainQuery, items []Record) DNSInfo {
-	cfg, e := coreEdge()
-	if e != nil {
-		return DNSInfo{}
-	}
-	info := DNSInfo{cfg.IP, map[string]string{}}
+	routes := coreRoutes()
+	info := DNSInfo{IP: routes.primary.IP, TXT: map[string]string{}, Targets: map[string]string{}}
 	var hosts []string
 	for _, v := range items {
-		if v.Draft.PartnerDomain && domainRE.MatchString(v.Draft.Domain) {
-			hosts = append(hosts, v.Draft.Domain)
+		if v.Draft.PartnerDomain {
+			info.Targets[v.ID] = ""
+			if domainRE.MatchString(v.Draft.Domain) {
+				hosts = append(hosts, v.Draft.Domain)
+			}
 		}
 	}
 	entries, err := subpool.ReadMany(ctx, q, hosts)
@@ -123,8 +136,10 @@ func PartnerDNS(ctx context.Context, q domainQuery, items []Record) DNSInfo {
 			continue
 		}
 		h := partnerHost{v.Project, v.Draft.Connection, v.ID, v.Draft.Domain}
-		if challenge := h.txt(cfg, entries[h.domain]); challenge != "" {
-			info.TXT[v.ID] = challenge
+		entry := entries[h.domain]
+		if cfg, ok := routes.resolve(h, entry); ok {
+			info.Targets[v.ID] = cfg.IP
+			info.TXT[v.ID] = h.txt(cfg, entry)
 		}
 	}
 	return info
@@ -194,25 +209,39 @@ func (h partnerHost) verify(ctx context.Context, dns dnsResolver, cfg edgeSettin
 	return nil
 }
 
-func (h partnerHost) verifyCurrent(ctx context.Context, q deliveryQuery, dns dnsResolver) (edgeSettings, error) {
-	cfg, e := coreEdge()
-	if e != nil || !idRE.MatchString(h.service) {
-		return edgeSettings{}, errDomain
+func (h partnerHost) route(ctx context.Context, q deliveryQuery, lock bool) (edgeSettings, subpool.Entry, error) {
+	entry, err := subpool.Read(ctx, q, h.domain, lock)
+	if err != nil {
+		return edgeSettings{}, subpool.Entry{}, ErrUnavailable
 	}
-	entry, e := subpool.Read(ctx, q, h.domain, false)
-	if e != nil {
-		return edgeSettings{}, ErrUnavailable
+	cfg, ok := coreRoutes().resolve(h, entry)
+	if !ok || !idRE.MatchString(h.service) {
+		return edgeSettings{}, subpool.Entry{}, errDomain
 	}
-	return cfg, h.verify(ctx, dns, cfg, entry)
+	return cfg, entry, nil
+}
+
+func (h partnerHost) verifyCurrent(ctx context.Context, q deliveryQuery, dns dnsResolver) (edgeSettings, subpool.Entry, error) {
+	cfg, entry, err := h.route(ctx, q, false)
+	if err != nil {
+		return edgeSettings{}, subpool.Entry{}, err
+	}
+	return cfg, entry, h.verify(ctx, dns, cfg, entry)
 }
 
 // Issue a short-lived authorization before the first HTTPS challenge. Until
 // publication, the edge only answers that challenge for this name.
 func (s Service) approvePartner(ctx context.Context, pid, id string, c Config, dns dnsResolver) (string, error) {
 	h := partnerHost{pid, c.Connection, id, c.Domain}
-	cfg, e := h.verifyCurrent(ctx, s.DB, dns)
+	cfg, entry, e := h.verifyCurrent(ctx, s.DB, dns)
 	if e != nil {
 		return "", e
+	}
+	// Service.Change holds the host lock. Recheck after DNS, then make the
+	// grant observable to the gateway before that outer transaction commits.
+	current, latest, e := h.route(ctx, s.DB, false)
+	if e != nil || cfg != current || latest.Node != entry.Node || latest.TXT != entry.TXT {
+		return "", ErrConflict
 	}
 	res, e := s.DB.ExecContext(ctx, `INSERT INTO franchise_partner_domains(host,service,squad,expires)
  SELECT $1,$2,$3,now()+interval '10 minutes' WHERE NOT EXISTS (SELECT FROM franchise_claims WHERE resource='host:'||$1 AND service<>$2)
@@ -237,13 +266,24 @@ const currentDomain = `(s.live->>'Domain'=d.host AND s.live->>'External'=d.squad
 const leasedDomain = ` FROM franchise_partner_domains d JOIN franchise_services s ON s.id=d.service WHERE s.deletion IS NULL AND `
 
 func (s Service) edgeList(w http.ResponseWriter, r *http.Request) {
-	cfg, e := coreEdge()
+	routes := coreRoutes()
+	cfg, authorized := routes.authenticate(r.Header.Get("X-Axottle-Edge"))
 	w.Header().Set("Cache-Control", "private, no-store")
-	if e != nil || s.DB == nil || r.Method != "GET" || !hmac.Equal([]byte(r.Header.Get("X-Axottle-Edge")), []byte(cfg.Key)) {
+	if !authorized || s.DB == nil || r.Method != "GET" {
 		http.NotFound(w, r)
 		return
 	}
-	rows, e := s.DB.QueryContext(r.Context(), `SELECT d.host,d.service,d.squad,extract(epoch from d.expires)::bigint,coalesce(`+currentDomain+`,false)`+leasedDomain+`d.expires>now()`)
+	// Match the lease to its published connection or the actual draft receiving
+	// a challenge. Read the assignment from the same database snapshot.
+	rows, e := s.DB.QueryContext(r.Context(), `SELECT d.host,d.service,d.squad,extract(epoch from d.expires)::bigint,
+ coalesce(`+currentDomain+`,false),s.project_id,
+ coalesce((CASE WHEN `+currentDomain+` THEN s.live ELSE s.draft END)->>'Connection',''),x.value_json
+ FROM franchise_partner_domains d JOIN franchise_services s ON s.id=d.service
+ LEFT JOIN system_settings x ON x.key=$1||d.host
+ WHERE s.deletion IS NULL AND d.expires>now() AND (`+currentDomain+`
+ OR (s.draft->>'Domain'=d.host AND s.draft->>'External'=d.squad
+ AND (x.key IS NULL OR s.draft @> '{"PartnerDomain":true}')))
+ AND ((x.key IS NULL AND $2) OR x.value_json->>'ip'=$3)`, subpool.Prefix, cfg == routes.primary, cfg.IP)
 	if e != nil {
 		w.WriteHeader(503)
 		return
@@ -252,13 +292,18 @@ func (s Service) edgeList(w http.ResponseWriter, r *http.Request) {
 	data := map[string]edgeGrant{}
 	for rows.Next() {
 		var v edgeGrant
-		var host, id string
-		if rows.Scan(&host, &id, &v.External, &v.Expires, &v.Live) != nil {
+		var h partnerHost
+		var raw []byte
+		if rows.Scan(&h.domain, &h.service, &v.External, &v.Expires, &v.Live, &h.project, &h.connection, &raw) != nil {
 			w.WriteHeader(503)
 			return
 		}
-		v.Proof = cfg.proof(id, host, v.External)
-		data[host] = v
+		dest, ok := routes.resolveRecord(h, raw)
+		if !ok || dest != cfg {
+			continue
+		}
+		v.Proof = cfg.proof(h.service, h.domain, v.External)
+		data[h.domain] = v
 	}
 	if rows.Err() != nil {
 		w.WriteHeader(503)
@@ -268,8 +313,8 @@ func (s Service) edgeList(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(data)
 }
 func (s Service) renewPartners(ctx context.Context, dns dnsResolver) {
-	cfg, e := coreEdge()
-	if e != nil {
+	routes := coreRoutes()
+	if routes.empty() {
 		return
 	}
 	rows, e := s.DB.QueryContext(ctx, `SELECT d.host,d.service,d.squad,s.project_id,coalesce(s.live->>'Connection','')`+leasedDomain+currentDomain+` AND d.expires<now()+interval '45 minutes' ORDER BY d.expires`)
@@ -298,8 +343,18 @@ func (s Service) renewPartners(ctx context.Context, dns dnsResolver) {
 		if ctx.Err() != nil {
 			return
 		}
-		if v.verify(ctx, dns, cfg, entries[v.domain]) == nil {
-			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_partner_domains SET expires=now()+interval '60 minutes' WHERE host=$1 AND service=$2 AND squad=$3`, v.domain, v.service, v.squad)
+		entry := entries[v.domain]
+		if cfg, ok := routes.resolve(v.partnerHost, entry); ok && v.verify(ctx, dns, cfg, entry) == nil {
+			// Publication may have changed while DNS was in flight. Never revive
+			// an expired lease for a host since reassigned to another gateway.
+			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_partner_domains d SET expires=now()+interval '60 minutes'
+ FROM franchise_services s LEFT JOIN system_settings x ON x.key=$6
+ WHERE d.host=$1 AND d.service=$2 AND d.squad=$3 AND s.id=d.service AND s.deletion IS NULL
+ AND s.project_id=$4 AND s.live->>'Connection'=$5 AND `+currentDomain+`
+ AND (($7='' AND x.key IS NULL) OR (x.value_json->>'node'=$7 AND x.value_json->>'ip'=$8
+ AND x.value_json->>'txt'=$9 AND x.value_json->>'domain'=$1
+ AND x.value_json->>'project'=$4 AND x.value_json->>'connection'=$5))`,
+				v.domain, v.service, v.squad, v.project, v.connection, subpool.Key(v.domain), entry.Node, entry.IP, entry.TXT)
 		}
 	}
 }
@@ -426,6 +481,6 @@ func startEdge(ctx context.Context, store string) *edgeRegistry {
 // hostname, modify a zone or make an unpublished service public.
 func PartnerDNSReady(ctx context.Context, q deliveryQuery, project, connection, id, host string) bool {
 	h := partnerHost{project, connection, id, host}
-	_, err := h.verifyCurrent(ctx, q, net.DefaultResolver)
+	_, _, err := h.verifyCurrent(ctx, q, net.DefaultResolver)
 	return err == nil
 }

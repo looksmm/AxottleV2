@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
 	"github.com/looksmm/AxottleV2/internal/franchise"
 	"github.com/looksmm/AxottleV2/internal/subpage"
-	"github.com/looksmm/AxottleV2/internal/subpool"
 )
 
 type poolFixtureDNS struct {
@@ -101,6 +102,7 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 	for _, table := range strings.Fields("admins admin_projects admin_totp sessions remnawave_connections secrets franchise_services franchise_claims node_domains") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
+	exec(`CREATE TABLE franchise_partner_domains(host text PRIMARY KEY,service text,squad text,expires timestamptz NOT NULL)`)
 	exec(fmt.Sprintf(`INSERT INTO admins(id,username,permissions,is_bootstrap_superuser) VALUES ('me','owner','["*"]',true),('b','staff','["*"]',false);
  INSERT INTO sessions(id,admin_id,token_hash,expires_at) VALUES('s1','me','%x',now()+interval '1 hour'),('s2','b','%x',now()+interval '1 hour');
  INSERT INTO admin_projects(admin_id,project_id) VALUES('me','p'),('b','p');
@@ -165,6 +167,91 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 	if !p.domain(req.Domain).Partner || p.domain(req.Domain).Primary {
 		t.Fatal("partner assignment", p)
 	}
+	t.Run("partner draft can move without touching active subscription role", func(t *testing.T) {
+		const host = "draft.example.org"
+		dir := t.TempDir()
+		save := func(name, value string) {
+			t.Helper()
+			if err := os.WriteFile(dir+"/"+name, []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		save("edge.json", fmt.Sprintf(`{"IP":"11.22.33.55","Key":"%s"}`, strings.Repeat("a", 48)))
+		t.Setenv("AXOTTLE_FRANCHISE_EDGE", dir+"/edge.json")
+		t.Setenv("AXOTTLE_FRANCHISE_EDGES", dir+"/additional.json")
+		t.Setenv("AXOTTLE_FRANCHISE_ZONES", "")
+		hook := api.delivery.partnerDNS
+		api.delivery.partnerDNS = nil
+		defer func() { api.delivery.partnerDNS = hook }()
+		exec(`UPDATE nodes SET domain='main.example.org' WHERE id='n';
+   INSERT INTO franchise_services(id,project_id,revision,draft) VALUES('shop','p',3,'{"Name":"Shop","Connection":"rw","Domain":"draft.example.org","PartnerDomain":true}')`)
+		key := policyKey("p", "rw", "shop")
+		exec(fmt.Sprintf(`INSERT INTO system_settings(key,value_json) VALUES('%s','{"version":"old","state":"waiting"}')`, key))
+		initial := get()
+		before := initial.domain(host)
+		if !before.Move || before.TXT == "" || before.Node != "gateway" {
+			t.Fatal(before)
+		}
+		cmd := poolRequest{"move", "n", host, initial.Revision}
+		request("staff", &cmd, 403)
+		exec("UPDATE franchise_services SET revision=revision+1 WHERE id='shop'")
+		request("owner", &cmd, 409)
+		cmd.Revision = get().Revision
+		lock, err := db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Rollback()
+		if _, err = lock.Exec("SELECT id FROM franchise_services WHERE id='shop' FOR NO KEY UPDATE"); err != nil {
+			t.Fatal(err)
+		}
+		request("owner", &cmd, 409)
+		lock.Rollback()
+		request("owner", &cmd, 200)
+		request("owner", &cmd, 409)
+		p := get()
+		d := p.domain(host)
+		if d.Kind != "draft" || d.Node != "n" || d.IP != "11.22.33.44" || d.TXT != "" || d.State != "gateway" || !d.Move || p.node("n").Domain != "main.example.org" {
+			t.Fatal(d)
+		}
+		request("owner", &poolRequest{"check", "n", host, p.Revision}, 409)
+		var state string
+		if err = db.QueryRow("SELECT value_json->>'state' FROM system_settings WHERE key=$1", key).Scan(&state); err != nil || state != "canceled" {
+			t.Fatal(state, err)
+		}
+		save("additional.json", fmt.Sprintf(`[{"Project":"p","Connection":"rw","Node":"n","IP":"11.22.33.44","Key":"%s"}]`, strings.Repeat("b", 48)))
+		p = get()
+		d = p.domain(host)
+		if d.State != "dns" || d.TXT == "" || d.TXT == before.TXT || d.Checked != nil || !p.node("n").PartnerGateway {
+			t.Fatal(d)
+		}
+		draft := franchise.Record{ID: "shop", Project: "p", Draft: franchise.Config{Domain: host, Connection: "rw", PartnerDomain: true}}
+		info := franchise.PartnerDNS(t.Context(), db, []franchise.Record{draft})
+		if info.Target("shop") != d.IP || info.TXT["shop"] != d.TXT {
+			t.Fatal("draft and gateway disagree")
+		}
+		check(d, false)
+		if get().domain(host).State != "ready" {
+			t.Fatal("DNS did not verify")
+		}
+		exec("INSERT INTO franchise_partner_domains VALUES('draft.example.org','shop','squad',now()+interval '10 minutes')")
+		if get().domain(host).Move {
+			t.Fatal("temporary TLS grant ignored")
+		}
+		request("owner", &poolRequest{"move", "gateway", host, get().Revision}, 409)
+		exec("DELETE FROM franchise_partner_domains; INSERT INTO franchise_claims VALUES ('host:draft.example.org','shop')")
+		request("owner", &poolRequest{"move", "gateway", host, get().Revision}, 409)
+		exec("DELETE FROM franchise_claims WHERE service='shop'; UPDATE franchise_services SET live=draft,published=revision WHERE id='shop'")
+		request("owner", &poolRequest{"move", "gateway", host, get().Revision}, 409)
+		exec("UPDATE franchise_services SET live=NULL,published=NULL WHERE id='shop'")
+		request("owner", &poolRequest{"move", "gateway", host, get().Revision}, 200)
+		back := get().domain(host)
+		if back.Node != "gateway" || back.TXT == d.TXT || back.Checked != nil || back.IP != before.IP {
+			t.Fatal(back)
+		}
+		exec("DELETE FROM franchise_services WHERE id='shop'; DELETE FROM system_settings WHERE key='delivery.domain.v1.draft.example.org'; UPDATE nodes SET domain='' WHERE id='n'")
+	})
+	p = get()
 	exec(`INSERT INTO franchise_services(id,project_id,revision,draft) VALUES('f','p',1,'{"Name":"Partner","Connection":"rw","Domain":"partner.example.org","PartnerDomain":true}')`)
 	p = get()
 	if d := p.domain(req.Domain); d.Kind != "draft" || d.Partner || d.State != "ready" || d.TXT == "" {

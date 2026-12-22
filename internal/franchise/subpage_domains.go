@@ -3,17 +3,21 @@ package franchise
 import (
 	"context"
 	"database/sql"
+
+	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
 )
 
 // DeliveryDomain describes a published route, not a pending change to the bot.
 // Only expose the public identifiers to the panel.
 type DeliveryDomain struct {
-	ID        string `json:"id"`
-	Domain    string `json:"domain"`
-	Squad     string `json:"-"`
-	Page      string `json:"-"`
-	Partner   bool   `json:"-"`
-	Published string `json:"-"`
+	ID                                             string `json:"id"`
+	Domain                                         string `json:"domain"`
+	Squad                                          string `json:"-"`
+	Page                                           string `json:"-"`
+	Partner                                        bool   `json:"-"`
+	Published                                      string `json:"-"`
+	GatewayIP                                      string `json:"-"`
+	gatewayProject, gatewayConnection, gatewayNode string
 }
 
 // DeliveryDomains uses the same ownership checks as the public site. A host
@@ -60,6 +64,7 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 	}
 	defer rows.Close()
 	items := []DeliveryDomain{}
+	var hosts []string
 	for rows.Next() {
 		var d DeliveryDomain
 		if err := rows.Scan(&d.ID, &d.Domain, &d.Squad, &d.Page, &d.Partner, &d.Published); err != nil {
@@ -69,8 +74,37 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 			return nil, ErrUnavailable
 		}
 		items = append(items, d)
+		if d.Partner {
+			hosts = append(hosts, d.Domain)
+		}
 	}
-	return items, rows.Err()
+	if err = rows.Err(); err != nil || len(hosts) == 0 {
+		return items, err
+	}
+	routes := coreRoutes()
+	if routes.empty() {
+		return items, nil
+	}
+	entries, err := subpool.ReadMany(ctx, db, hosts)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		d := &items[i]
+		if !d.Partner {
+			continue
+		}
+		entry := entries[d.Domain]
+		cfg, ok := routes.resolve(partnerHost{project, connection, d.ID, d.Domain}, entry)
+		if !ok {
+			continue
+		}
+		d.GatewayIP = cfg.IP
+		if cfg.IP != routes.primary.IP {
+			d.gatewayProject, d.gatewayConnection, d.gatewayNode = project, connection, entry.Node
+		}
+	}
+	return items, nil
 }
 
 // CheckGateway performs only the public routing challenge. It must not issue
@@ -78,8 +112,12 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 func (d DeliveryDomain) CheckGateway(ctx context.Context) bool {
 	var proof string
 	if d.Partner {
-		cfg, err := coreEdge()
-		if err != nil {
+		routes := coreRoutes()
+		cfg := routes.primary
+		if d.gatewayNode != "" {
+			cfg, _ = routes.additional(d.gatewayProject, d.gatewayConnection, d.gatewayNode, d.GatewayIP)
+		}
+		if d.GatewayIP == "" || d.GatewayIP != cfg.IP {
 			return false
 		}
 		proof = cfg.proof(d.ID, d.Domain, d.Squad)

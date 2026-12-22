@@ -28,7 +28,7 @@ func (n *poolNode) serviceStatus(gateway string) *poolServices {
 		}
 	}
 	// DNS placement alone says nothing about the gateway process.
-	if gateway != "" && subpage.ValidServerIP(n.IP) && gateway != n.IP {
+	if !n.PartnerGateway && gateway != "" && subpage.ValidServerIP(n.IP) && gateway != n.IP {
 		s.Gateway = "separate"
 	}
 	return s
