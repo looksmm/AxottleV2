@@ -2174,6 +2174,8 @@ class Editor extends HTMLElement {
     const record = (key,host,value) => `<div><b>${key}</b><span>${esc(host)}</span><code>${esc(value)}</code></div>`;
     const step = !verified
       ? t('Сначала добавьте новую TXT-запись. Сохраните старые записи TXT и A до подтверждения.', 'Add the new TXT record first. Keep the existing TXT and A records until verified.')
+      : d.state === 'https' ? t('При последней проверке TXT и адрес ноды совпали. До подтверждения HTTPS новая нода отвечает только на проверочные запросы.',
+          'The last check matched TXT and the node address. Until HTTPS is verified, the new node only answers verification requests.')
       : t('Замените A на адрес новой ноды. Уберите другие A и AAAA. Сразу после обновления DNS подтвердите перенос. До подтверждения на новой ноде доступна только проверка HTTPS.',
         'Replace the A record with the new IP and remove other A and AAAA records. Confirm as soon as DNS updates. Only HTTPS verification is available on the new node until then.');
     return `<section class="pool-sheet pool-card" data-pool-domain="${esc(d.domain)}">
@@ -2402,7 +2404,17 @@ class Editor extends HTMLElement {
       if (row?.transferring) {
         messages.verify_txt = row.challenge_until ? t('TXT подтверждён.','TXT verified.') : t('TXT пока не найден. Проверьте имя и значение записи.','TXT not found yet. Check the name and value.');
         messages.move = t('Нода выбрана. Действующая выдача сохранена.', 'Node selected. Existing delivery is unchanged.');
-        messages.activate = t('Перенос не завершён. Проверьте DNS, сертификат и доступность шлюза. Повторите проверку или верните прежнюю A-запись.', 'Transfer incomplete. Check DNS, certificate and gateway. Retry or restore the original A record.');
+        if (!row.challenge_until || row.challenge_until * 1000 <= Date.now()) {
+          messages.activate = t('Время проверки истекло. Подтвердите текущую TXT-запись ещё раз.', 'Verification expired. Check the existing TXT record again.');
+        } else if (row.state === 'https') {
+          messages.activate = t('DNS подтверждён. Шлюз пока не подтвердил домен и сквад по HTTPS. Повторите проверку после выпуска сертификата. Если ошибка останется, проверьте журнал Caddy и связь шлюза с Core.',
+            'DNS verified. The gateway has not yet confirmed the domain and squad over HTTPS. Retry after certificate issuance. If the error persists, check the Caddy log and gateway connectivity to Core.');
+        } else if (row.state === 'offline') {
+          messages.activate = t('Нода выдачи недоступна. Проверьте связь с агентом и повторите проверку.', 'The delivery node is offline. Check the agent connection and retry.');
+        } else {
+          messages.activate = t('Core пока не подтвердил DNS. Проверьте TXT и адрес ноды в A. Уберите лишние A и AAAA. После обновления DNS повторите проверку.',
+            'Core could not verify DNS. Check TXT and the A record for the node. Remove extra A and AAAA records. Retry after DNS propagation.');
+        }
       } else {
         messages.activate = t('Шлюз подтвердил домен и сквад. Проверьте ранее выданную ссылку.', 'The gateway confirmed the domain and squad. Check an existing link.');
         messages.cancel_transfer = t('Перенос отменён. DNS у провайдера не изменился.', 'Transfer cancelled. Provider DNS is unchanged.');

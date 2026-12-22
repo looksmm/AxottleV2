@@ -1,12 +1,15 @@
 package franchise
 
 import (
+	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,9 +40,7 @@ func TestGatewayPartnerOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.edge = &edgeRegistry{store: g.store, key: cfg.Key}
-	old := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = old })
-	http.DefaultTransport = roundtrip(func(r *http.Request) (*http.Response, error) {
+	g.edge.transport = roundtrip(func(r *http.Request) (*http.Response, error) {
 		if r.URL.String() != "https://core.example.org/franchise-store/domains" || r.Method != "GET" ||
 			r.Header.Get("X-Axottle-Edge") != key || r.Header.Get("Authorization") != "" {
 			t.Fatal("wrong registry or credential")
@@ -91,15 +92,13 @@ func TestGatewayEdgeHealth(t *testing.T) {
 }
 
 func TestGatewayEdgeRefreshValidation(t *testing.T) {
-	old := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = old })
 	body := ""
-	http.DefaultTransport = roundtrip(func(*http.Request) (*http.Response, error) {
+	transport := roundtrip(func(*http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		io.WriteString(w, body)
 		return w.Result(), nil
 	})
-	g := &edgeRegistry{store: "https://core.example.org", key: strings.Repeat("x", 64)}
+	g := &edgeRegistry{store: "https://core.example.org", key: strings.Repeat("x", 64), transport: transport}
 	refresh := func(value string) {
 		body = value
 		g.attempt = time.Time{} // allow the next fixture without a one-second wait
@@ -153,12 +152,10 @@ func TestGatewayEdgeRefreshValidation(t *testing.T) {
 }
 
 func TestGatewayEdgeRefreshOverlap(t *testing.T) {
-	old := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = old })
 	g := &edgeRegistry{store: "https://core.example.org", key: strings.Repeat("x", 64)}
 	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	first := true
-	http.DefaultTransport = roundtrip(func(*http.Request) (*http.Response, error) {
+	g.transport = roundtrip(func(*http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		if first {
 			first = false
@@ -187,5 +184,63 @@ func TestGatewayEdgeRefreshOverlap(t *testing.T) {
 	<-done
 	if at.IsZero() || !g.at.Equal(at) || g.table == nil || len(g.table) != 0 {
 		t.Fatal("a delayed response restored a revoked domain")
+	}
+}
+
+func TestGatewayRegistryRecoversAfterStalledConnection(t *testing.T) {
+	var count atomic.Int32
+	var connections atomic.Int32
+	stalled := make(chan struct{})
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != edgePath || r.Header.Get("X-Axottle-Edge") != "fixture" {
+			t.Error("wrong registry request")
+			w.WriteHeader(403)
+			return
+		}
+		switch count.Add(1) {
+		case 1:
+			w.Write(Encode(map[string]edgeGrant{"partner.example.org": {External: external, Proof: strings.Repeat("a", 64), Expires: time.Now().Add(time.Hour).Unix(), Live: true}}))
+		case 2:
+			close(stalled)
+			<-r.Context().Done()
+		default:
+			io.WriteString(w, "{}")
+		}
+	}))
+	srv.EnableHTTP2 = true
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	srv.StartTLS()
+	defer srv.Close()
+	tr := edgeTransport()
+	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	g := &edgeRegistry{store: srv.URL, key: "fixture", transport: tr}
+	g.refresh(t.Context())
+	if !g.table["partner.example.org"].Live {
+		t.Fatal("initial registry missing")
+	}
+	at := g.at
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	g.attempt = time.Time{}
+	go func() { defer close(done); g.refresh(ctx) }()
+	select {
+	case <-stalled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second request not received")
+	}
+	cancel()
+	<-done
+	if !g.at.Equal(at) || !g.table["partner.example.org"].Live {
+		t.Fatal("canceled refresh changed registry")
+	}
+	g.attempt = time.Time{}
+	g.refresh(t.Context())
+	if !g.at.After(at) || len(g.table) != 0 || connections.Load() != 3 {
+		t.Fatalf("expected a fresh connection per poll and removal of revoked grant, connections=%d", connections.Load())
 	}
 }

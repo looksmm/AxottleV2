@@ -424,9 +424,24 @@ func (s Service) partnerLoop(ctx context.Context) {
 // On misses coalesce refreshes so arbitrary ClientHellos cannot fan out to Core.
 type edgeRegistry struct {
 	store, key  string
+	transport   http.RoundTripper
 	mu          sync.RWMutex
 	table       map[string]edgeGrant
 	at, attempt time.Time
+}
+
+// An idle HTTP/2 session can stop delivering frames while TCP still
+// considers it connected. Give every registry poll its own TLS connection,
+// isolated from store traffic. A canceled poll cannot poison the next one.
+func edgeTransport() *http.Transport {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	return &http.Transport{
+		Proxy:                  http.ProxyFromEnvironment,
+		Protocols:              protocols,
+		DisableKeepAlives:      true,
+		MaxResponseHeaderBytes: 32 << 10,
+	}
 }
 
 func (g *edgeRegistry) refresh(ctx context.Context) {
@@ -438,14 +453,15 @@ func (g *edgeRegistry) refresh(ctx context.Context) {
 	started := time.Now()
 	g.attempt = started
 	g.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	req, e := http.NewRequestWithContext(ctx, "GET", g.store+edgePath, nil)
 	if e != nil {
 		return
 	}
 	req.Header.Set("X-Axottle-Edge", g.key)
-	res, e := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	client := http.Client{Transport: g.transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, e := client.Do(req)
 	if e != nil {
 		return
 	}
@@ -510,7 +526,7 @@ func startEdge(ctx context.Context, store string) *edgeRegistry {
 	if e != nil || store == "" {
 		return nil
 	}
-	g := &edgeRegistry{store: store, key: cfg.Key}
+	g := &edgeRegistry{store: store, key: cfg.Key, transport: edgeTransport()}
 	go func() {
 		t := time.NewTicker(10 * time.Second)
 		defer t.Stop()
