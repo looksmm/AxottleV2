@@ -12,7 +12,7 @@
   --blue: #2267de;
   --hot: #0f56c4;
   --line: #e1e9f1;
-  --bg: #f1f6fc;
+  --bg: var(--scene-bg, #f1f6fc);
   color: var(--ink);
   background: var(--bg);
   font-variant-numeric: tabular-nums;
@@ -56,7 +56,7 @@ button:disabled {
 }
 button:focus-visible,
 select:focus-visible {
-  outline: 3px solid #6aa2f7;
+  outline: 3px solid var(--blue);
   outline-offset: 2px;
 }
 button:focus:not(:focus-visible) {
@@ -203,7 +203,7 @@ main {
   right: 0;
   overflow: hidden;
   z-index: -1;
-  background: linear-gradient(#c0dffe, #fff);
+  background: linear-gradient(var(--scene-sky, #c0dffe), var(--bg));
 }
 .panorama:after {
   content: "";
@@ -212,8 +212,8 @@ main {
   background: linear-gradient(
     180deg,
     #ffffff17 28%,
-    #f1f6fc10 57%,
-    #f1f6fc 100%
+    transparent 57%,
+    var(--bg) 100%
   );
 }
 #sky {
@@ -403,11 +403,8 @@ header strong svg {
   color: #fff;
   background: var(--blue);
 }
-.primary:hover {
-  background: #1057c9;
-}
 .soft {
-  color: #165ccd;
+  color: var(--hot);
   background: var(--ice);
   font-size: 15px;
   min-height: 43px;
@@ -415,7 +412,7 @@ header strong svg {
 .soft:hover,
 .url:hover,
 .qr:hover {
-  background: #e5efff;
+  background: color-mix(in srgb, var(--blue) 13%, white);
 }
 .link {
   color: var(--hot);
@@ -424,7 +421,7 @@ header strong svg {
   gap: 5px;
 }
 .link:hover {
-  color: #083673;
+  color: var(--ink);
 }
 .dev {
   border-top: 1px solid var(--line);
@@ -480,7 +477,7 @@ header strong svg {
 }
 .pick button.chosen {
   box-shadow: inset 0 0 0 0.4px var(--blue);
-  background: #eff5ff;
+  background: var(--ice);
   border-color: var(--blue);
 }
 .pick button.chosen b,
@@ -1086,9 +1083,6 @@ header img {
 }
 .pick button:nth-child(7):not(:last-child) {
   grid-column: auto;
-}
-.soft {
-  color: var(--hot);
 }
 input,
 select {

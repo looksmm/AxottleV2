@@ -11,6 +11,7 @@ if (data) {
         Logo: s.get('logo'),
         Title: s.get('title'),
         Theme: s.get('theme'),
+        ArtVariation: s.get('variation'),
         Accent: s.get('accent'),
         Status: 'ACTIVE',
         Expiry: new Date(Date.now() + 30 * 86400000).toISOString(),
@@ -22,6 +23,8 @@ if (data) {
         LimitBytes: 100,
       });
     }
+    document.body.dataset.theme = v.Theme || 'horizon';
+    document.body.dataset.variation = v.ArtVariation || 0;
     tint(v.Theme, v.Accent);
     const headline = v.Title || 'Моя подписка';
     document.querySelector('.cloudHero h1').textContent = headline;

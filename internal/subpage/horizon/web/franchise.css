@@ -1,3 +1,15 @@
+#sky {
+  filter: none;
+}
+:root {
+  --bg: var(--scene-bg, #f2f7fc);
+}
+.scenery {
+  background: linear-gradient(var(--scene-sky, #e8f4ff), var(--scene-bg, #f2f7fc));
+}
+.scenery:after {
+  background: linear-gradient(transparent 62%, var(--scene-bg, #f2f7fc) 93%);
+}
 .cloudHero h1,
 .person h2,
 .brand,

@@ -2,9 +2,11 @@ package franchise
 
 import (
 	_ "embed"
-	"github.com/looksmm/AxottleV2/internal/subpage/horizon"
 	"html"
+	"strconv"
 	"strings"
+
+	"github.com/looksmm/AxottleV2/internal/subpage/horizon"
 )
 
 //go:embed art.js
@@ -33,13 +35,6 @@ var ownerStyles, ownerScript, generatorStyles, generatorFonts = func() (string, 
 func cabinetPage(o owner) string {
 	c := o.Live
 	b := c.Business
-	color := b.Accent
-	if color == "" {
-		color = map[string]string{"orbit": "#6750c6", "forma": "#ad461d", "north": "#087569"}[b.Theme]
-	}
-	if !colorRE.MatchString(color) {
-		color = "#2267de"
-	}
 	title := b.PageTitle
 	if title == "" {
 		title = "Моя подписка"
@@ -56,5 +51,5 @@ func cabinetPage(o owner) string {
 	if href := iconHref(c.Favicon, c.Logo); href != "" {
 		favicon = html.EscapeString(href)
 	}
-	return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><link rel="icon" href="` + favicon + `"><link rel="stylesheet" href="/assets/franchise/cabinet.css?v=190"><title>` + html.EscapeString(c.Name+" · "+title) + `</title><script defer src="/assets/franchise/cabinet.js?v=196"></script></head><body style="--blue:` + color + `" data-access="` + html.EscapeString(o.Access) + `" data-title="` + html.EscapeString(title) + `" data-bot="` + html.EscapeString(o.Username) + `" data-support="` + html.EscapeString(c.Support) + `">` + cabinetIcons + `<main><div class="panorama"><canvas id="sky"></canvas></div><div class="wrap"><header><strong>` + logo + `<span>` + html.EscapeString(c.Name) + `</span></strong><div id="actions"></div></header><div id="view" aria-live="polite"><div class="hero"><h1>` + html.EscapeString(title) + `</h1><p>Загружаем кабинет…</p></div></div></div></main><dialog id="pop"></dialog><div class="notice" role="status" hidden></div></body></html>`
+	return `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><link rel="icon" href="` + favicon + `"><link rel="stylesheet" href="/assets/franchise/cabinet.css?v=197"><title>` + html.EscapeString(c.Name+" · "+title) + `</title>` + horizon.LandscapeTag + `<script defer src="/assets/franchise/cabinet.js?v=197"></script></head><body data-theme="` + html.EscapeString(b.Theme) + `" data-variation="` + strconv.Itoa(b.ArtVariation) + `" data-accent="` + html.EscapeString(b.Accent) + `" data-access="` + html.EscapeString(o.Access) + `" data-title="` + html.EscapeString(title) + `" data-bot="` + html.EscapeString(o.Username) + `" data-support="` + html.EscapeString(c.Support) + `">` + cabinetIcons + `<main><div class="panorama"><canvas id="sky"></canvas></div><div class="wrap"><header><strong>` + logo + `<span>` + html.EscapeString(c.Name) + `</span></strong><div id="actions"></div></header><div id="view" aria-live="polite"><div class="hero"><h1>` + html.EscapeString(title) + `</h1><p>Загружаем кабинет…</p></div></div></div></main><dialog id="pop"></dialog><div class="notice" role="status" hidden></div></body></html>`
 }

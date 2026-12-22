@@ -67,3 +67,45 @@ func TestFranchiseGatewayBrowser(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+// Compare the actual canvases with the editor renderer. A custom icon colour
+// must not select the background, even on the guest view of the cabinet.
+func TestFranchiseThemeBrowser(t *testing.T) {
+	if os.Getenv("AXOTTLE_NATIVE_FRANCHISES") != "1" {
+		t.Skip("set AXOTTLE_NATIVE_FRANCHISES=1 and install Playwright")
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if Asset(w, r) {
+			return
+		}
+		theme := r.URL.Query().Get("theme")
+		const accent = "#ff0000"
+		switch r.URL.Path {
+		case "/cabinet":
+			cabinetHeaders(w)
+			c := Config{Name: "Demo", Business: Business{Theme: theme, Accent: accent, ArtVariation: 6}}
+			w.Write([]byte(cabinetPage(owner{order: order{Live: c}, Access: "sample"})))
+		case "/":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"Guest":true,"Opened":"main","Orders":[],"Options":{},"Site":{},"Keys":[{"Slot":"main","Status":"ACTIVE","Until":"2035-01-01","Devices":3,"URL":"https://demo.example/sample"}]}`))
+		case "/sample":
+			v := site{Name: "Demo", Theme: theme, Accent: accent, ArtVariation: 6}
+			g := gate{store: "https://store.example", themes: &themeCache{values: map[string]cachedTheme{"demo.example|" + external: {v: v, until: time.Now().Add(time.Hour)}}}}
+			g.branded(w, r, "demo.example", external, account{ShortUUID: "sample", Status: "ACTIVE"})
+		case "/shop":
+			siteHeaders(w)
+			if err := shopTemplate.Execute(w, shopView{site: site{Name: "Demo", Theme: theme, Accent: accent, ArtVariation: 6}, State: "entry"}); err != nil {
+				t.Error(err)
+			}
+		case "/preview":
+			w.Header().Set("Content-Type", "text/html")
+			w.Write([]byte(`<iframe sandbox="allow-scripts" src="/axottle-assets/franchise-preview.html#theme=orbit&accent=%23ff0000&variation=6"></iframe>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	if out, err := exec.CommandContext(t.Context(), "node", "theme_browser.cjs", server.URL).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+}

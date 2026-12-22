@@ -3,9 +3,9 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow,noarchive"><title>{{.Name}} · Оплата подписки</title>
 {{if .Favicon}}<link rel="icon" href="{{.Favicon}}">{{end}}
-<link rel="stylesheet" href="/assets/franchise/horizon.css"><script defer src="/assets/franchise/horizon.js"></script>
+@@ASSETS@@
 </head>
-<body data-theme="{{.Theme}}" data-accent="{{.Accent}}">
+<body data-theme="{{.Theme}}" data-variation="{{.ArtVariation}}" data-accent="{{.Accent}}">
 <div class="scenery"><canvas id="sky" aria-hidden="true"></canvas></div>
 <div class="wrap"><header><div class="brand">{{if .Logo}}<img class="logo" src="{{.Logo}}" alt="">{{end}}<span>{{.Name}}</span></div><div class="tools"><a class="help bell pay-help" href="{{.Support}}" rel="noreferrer">Поддержка</a></div></header>
 <main class="pay cloudCard">

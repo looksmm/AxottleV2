@@ -41,6 +41,9 @@ func franchiseAsset(w http.ResponseWriter, r *http.Request) bool {
 	case "/assets/franchise/cabinet.js":
 		kind = "text/javascript"
 		body = ownerScript
+	case "/assets/franchise/landscape.js":
+		kind = "text/javascript"
+		body = horizon.Landscape
 	case "/assets/franchise/horizon.css":
 		kind = "text/css"
 		body = horizon.Styles

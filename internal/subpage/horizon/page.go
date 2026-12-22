@@ -19,7 +19,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 
-//go:embed web/*.css web/*.html web/colors.js web/account.js web/franchise.js web/start.js web/public.js web/preview.js web/widgets.bundle.js web/notices.txt
+//go:embed web/*.css web/*.html web/colors.js web/account.js web/franchise.js web/landscape.js web/start.js web/public.js web/preview.js web/widgets.bundle.js web/notices.txt
 var files embed.FS
 
 func read(name string) string {

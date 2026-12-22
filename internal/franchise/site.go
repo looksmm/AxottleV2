@@ -20,11 +20,12 @@ import (
 
 //go:embed checkout.html
 var shopHTML string
-var shopTemplate = template.Must(template.New("payment").Parse(shopHTML))
+var shopTemplate = template.Must(template.New("payment").Parse(strings.Replace(shopHTML, "@@ASSETS@@", horizon.FranchiseTags, 1)))
 
 // Public presentation data only. Do not send live Config, Telegram IDs,
 // credentials or a subscriber's URL between the two services.
 type site struct {
+	ArtVariation                                       int
 	Favicon                                            string
 	Name, Logo, Support, Theme, Accent, Bot, PageTitle string
 	Cabinet, OffersRenewal, Promos                     bool
@@ -65,6 +66,7 @@ func (s Service) site(ctx context.Context, host, squad string, themeOnly bool) (
 	v.Favicon = iconHref(c.Favicon, c.Logo)
 	v.Support = c.Support
 	v.Theme = c.Business.Theme
+	v.ArtVariation = c.Business.ArtVariation
 	v.Accent = c.Business.Accent
 	v.PageTitle = c.Business.PageTitle
 	v.Promos = c.Business.Promo != "" || c.Business.partnerPromos()
@@ -372,7 +374,7 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 		return true
 	}
 	siteHeaders(w)
-	sub := horizon.Subscriber{Brand: v.Name, Logo: v.Logo, Support: v.Support, Title: v.PageTitle, Accent: v.Accent, Theme: v.Theme, Bot: v.Bot, Status: strings.ToUpper(a.Status), Expiry: a.ExpireAt.UTC().Format(time.RFC3339), Limit: "без лимита", LimitBytes: a.TrafficLimitBytes, Devices: a.HWIDDeviceLimit}
+	sub := horizon.Subscriber{Brand: v.Name, Logo: v.Logo, Support: v.Support, Title: v.PageTitle, Accent: v.Accent, Theme: v.Theme, ArtVariation: v.ArtVariation, Bot: v.Bot, Status: strings.ToUpper(a.Status), Expiry: a.ExpireAt.UTC().Format(time.RFC3339), Limit: "без лимита", LimitBytes: a.TrafficLimitBytes, Devices: a.HWIDDeviceLimit}
 	sub.Favicon = v.Favicon
 	if a.TrafficLimitBytes > 0 {
 		sub.Limit = fmt.Sprintf("%.1f ГБ", float64(a.TrafficLimitBytes)/(1<<30))

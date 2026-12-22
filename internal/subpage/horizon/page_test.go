@@ -18,15 +18,15 @@ func TestSandboxedFranchisePreview(t *testing.T) {
 	page, policy := FranchisePreview()
 	_, afterData, ok := strings.Cut(page, `id="account-data">`)
 	if !ok || !strings.Contains(afterData, `"Preview":true`) ||
-		strings.Contains(page, "/assets/franchise/horizon.") || !strings.Contains(page, "<style>"+Styles+"</style>") {
+		strings.Contains(page, "/assets/franchise/") || !strings.Contains(page, "<style>"+Styles+"</style>") {
 		t.Fatal("preview requires an external asset or lacks the local sample")
 	}
-	_, body, ok := strings.Cut(afterData, "<script>")
-	if !ok || strings.Count(page, "<script>") != 1 {
+	_, body, ok := strings.Cut(afterData, `<script type="module">`)
+	if !ok || strings.Count(page, `<script type="module">`) != 1 {
 		t.Fatal("expected a single boot script following the sample")
 	}
 	script, _, ok := strings.Cut(body, "</script>")
-	if !ok || script != strings.ReplaceAll(Script, "\r\n", "\n") {
+	if !ok || script != strings.ReplaceAll(Script+"\n"+Landscape, "\r\n", "\n") {
 		t.Fatal("inline script truncated")
 	}
 	hash := sha256.Sum256([]byte(script))
@@ -35,7 +35,7 @@ func TestSandboxedFranchisePreview(t *testing.T) {
 		t.Fatal("the preview must authorize only its bundled script")
 	}
 	live := FranchisePage(Subscriber{Brand: "Example"})
-	if !strings.Contains(live, `src="/assets/franchise/horizon.js"`) || !strings.Contains(live, `href="/assets/franchise/horizon.css"`) {
+	if !strings.Contains(live, accountTag+LandscapeTag) || !strings.Contains(live, styleTag) {
 		t.Fatal("public subscriber pages must retain their cacheable assets")
 	}
 }
