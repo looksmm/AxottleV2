@@ -1,7 +1,9 @@
 package nativeengine
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -24,5 +26,33 @@ func TestMigrationCommand(t *testing.T) {
 	s.origin = "https://invalid/path"
 	if s.migrationCommand("node1", "ag_test1", from, to) != "" {
 		t.Fatal("invalid origin")
+	}
+}
+
+func TestMigrationCommandOnPanel(t *testing.T) {
+	s := nodeInstaller{origin: "https://panel.example.test", agentBuild: "230", agentRevision: strings.Repeat("a", 40)}
+	cmd := s.migrationCommand("node1", "ag_test1", "looksmm-391911a7c1b0", "looksmm-aaaaaaaaaaaa")
+	for _, tc := range []struct{ name, service, want string }{
+		{"panel", "true", "сервер панели"},
+		{"empty server", "false", "Сверьте адрес"},
+		{"lost registration", "true", "Не перезапускайте"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.name == "lost registration" {
+				if err := os.Mkdir(filepath.Join(dir, "axottle-agent"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "axottle-agent/source-policy.json"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := strings.NewReplacer("/var/lib/", dir+"/", "/etc/", dir+"/").Replace(cmd)
+			stubs := "id(){ echo 0; }; systemctl(){ " + tc.service + "; }; mktemp(){ exit 77; }; curl(){ exit 78; }; "
+			out, err := exec.Command("sh", "-c", stubs+script).CombinedOutput()
+			if err == nil || !strings.Contains(string(out), tc.want) || strings.Contains(string(out), "Traceback") {
+				t.Fatalf("expected refusal before download, got %v %s", err, out)
+			}
+		})
 	}
 }

@@ -13,6 +13,21 @@ import (
 
 //go:embed install.sh
 var template string
+
+// MigrationPreflight runs in the copied command before curl and in the
+// downloaded installer before it creates any directories on this machine.
+// A panel may also run a node agent, so check the enrollment first.
+const MigrationPreflight = `if [ ! -f /var/lib/axottle-agent/state.json ]; then
+ if [ -e /etc/axottle-agent/source-policy.json ] || [ -L /etc/systemd/system/axottle-agent.service ]; then
+  echo 'Не найдена регистрация агента (state.json). Не перезапускайте службу. Проверьте сервер и резервную копию регистрации.' >&2
+ elif systemctl is-active --quiet axottle.service 2>/dev/null; then
+  echo 'Это сервер панели без локального агента. Откройте консоль выбранной ноды по адресу из её карточки.' >&2
+ else
+  echo 'Здесь нет регистрации агента. Сверьте адрес сервера в карточке выбранной ноды.' >&2
+ fi
+ exit 1
+fi`
+
 var sequence = regexp.MustCompile("^[1-9][0-9]{0,5}$")
 var commit = regexp.MustCompile("^[0-9a-f]{40}$")
 
@@ -35,6 +50,7 @@ func render(build, revision string) string {
 		"@SEQUENCE@", build, "@REVISION@", revision,
 		"@REPOSITORY@", releasechannel.AgentRepository(build, revision),
 		"@PUBLIC_KEY@", strings.TrimSpace(signingKey(build, revision)),
+		"@MIGRATION_PREFLIGHT@", MigrationPreflight,
 	).Replace(template)
 }
 

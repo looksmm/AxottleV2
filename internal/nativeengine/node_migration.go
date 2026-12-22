@@ -24,12 +24,13 @@ func (s *nodeInstaller) migrationCommand(node, agent, from, target string) strin
 	}
 	return fmt.Sprintf(`(
 set -eu
-test "$(id -u)" = 0 || { echo 'Open the root console on this node'; exit 1; }
+test "$(id -u)" = 0 || { echo 'Откройте консоль выбранной ноды от root.' >&2; exit 1; }
+%s
 umask 077
 file=$(mktemp)
 trap 'rm -f -- "$file"' EXIT
 curl -q --proto '=https' -fsS --max-time 60 --max-filesize 131072 '%s/install/axottle-agent.sh' -o "$file"
 echo '%x  '"$file" | sha256sum -c -
 AXE_MIGRATION='%s %s %s %s' bash "$file" --update flow-%s
-)`, s.origin, sha256.Sum256([]byte(script)), node, agent, from, s.origin, s.agentBuild)
+)`, nativeagent.MigrationPreflight, s.origin, sha256.Sum256([]byte(script)), node, agent, from, s.origin, s.agentBuild)
 }

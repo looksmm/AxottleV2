@@ -14,6 +14,9 @@ if [[ -n "$order" ]]; then
  tag_request=${BASH_REMATCH[1]}
 fi
 case "$mode" in install|--update|--rollback) ;; *) exit 2;; esac
+if [[ -n ${AXE_MIGRATION:-} ]]; then
+ @MIGRATION_PREFLIGHT@
+fi
 for cmd in curl python3 openssl sha256sum flock systemctl; do command -v "$cmd" >/dev/null || { echo "Missing dependency: $cmd" >&2; exit 1; }; done
 case $(uname -sm) in 'Linux x86_64') arch=amd64;; 'Linux aarch64') arch=arm64;; *) echo 'Unsupported operating system or architecture' >&2; exit 1;; esac
 base=/opt/axottle-looksmm/native
@@ -25,6 +28,7 @@ repo=https://github.com/@REPOSITORY@/releases
 if [[ -e "$unit" || -L "$unit" ]]; then
  [[ $(readlink "$unit" || :) == "$base/current/axottle-agent.service" ]] || { echo 'Existing Agent service is owned by a different installation.' >&2; exit 1; }
 else
+ [[ -z ${AXE_MIGRATION:-} ]] || { echo 'Не найдена служба axottle-agent на выбранной ноде. Проверьте установку.' >&2; exit 1; }
  systemctl show --property=Version --value >/dev/null
  loaded=$(systemctl show --property=LoadState --value axottle-agent.service) || [[ $loaded == not-found ]]
  [[ $loaded == not-found ]] || { echo 'An existing system service owns axottle-agent.service.' >&2; exit 1; }
@@ -51,15 +55,47 @@ cleanup(){
 trap cleanup EXIT
 exec 8>"$base/install.lock"; flock -n 8 || { echo 'Another Agent installation is running.' >&2; exit 1; }
 if [[ -n ${AXE_MIGRATION:-} ]]; then
- [[ $mode == --update && $order == flow-@SEQUENCE@ && @SEQUENCE@ != 0 && ! -e "$base/pending" ]]
- python3 - "$state/state.json" "$base/current/VERSION" "$cfg/agent.env" <<'CHECK'
-import json,os,sys
+ [[ $mode == --update && $order == flow-@SEQUENCE@ && @SEQUENCE@ != 0 ]] || { echo 'Обновите команду перехода в панели.' >&2; exit 1; }
+ [[ ! -e "$base/pending" ]] || { echo 'Не завершено предыдущее обновление агента. Проверьте состояние службы.' >&2; exit 1; }
+ python3 - "$state/state.json" "$base/current/VERSION" "$cfg/agent.env" "$cfg/source-policy.json" <<'CHECK'
+import json,os,stat,sys
 from pathlib import Path
-node,agent,version,origin=os.environ["AXE_MIGRATION"].split()
-state=json.loads(Path(sys.argv[1]).read_bytes())
-urls=[s[8:].strip().strip('"').strip("'").rstrip("/") for s in Path(sys.argv[3]).read_text().splitlines() if s.startswith("AXE_URL=")]
-if (state.get("node_id"),state.get("agent_id") or state.get("id"),Path(sys.argv[2]).read_text().strip(),urls)!=(node,agent,version,[origin]):
-    raise SystemExit("Node, enrollment, panel or installed version changed. Refresh the update page.")
+def read(path,private=False):
+    try:
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size>16384 or (private and (info.st_uid!=os.geteuid() or info.st_mode & 0o077)):
+            raise ValueError
+        data=path.read_text(encoding="utf-8")
+        if not private:
+            return data
+        doc=json.loads(data)
+        if not isinstance(doc,dict):
+            raise ValueError
+        return doc
+    except (OSError,ValueError,RecursionError):
+        raise SystemExit(f"Проверьте файл {path.name} и права доступа на выбранной ноде. Обновление остановлено.")
+
+fields=os.environ["AXE_MIGRATION"].split()
+if len(fields)!=4:
+    raise SystemExit("Скопируйте команду перехода целиком.")
+node,agent,version,origin=fields
+registration,installed,env,policy=map(Path,sys.argv[1:])
+state=read(registration,True)
+if state.get("node_id")!=node:
+    raise SystemExit("Команда предназначена для другой ноды. Сверьте адрес сервера в карточке.")
+if state.get("agent_id")!=agent or state.get("role") not in (None,"","node") or state.get("remnawave_connection_id"):
+    raise SystemExit("Регистрация агента изменилась. Обновите список нод в панели.")
+token=state.get("auth_token")
+if not isinstance(token,str) or not token.startswith("axa_") or not 32<=len(token)<=256 or any(c.isspace() for c in token):
+    raise SystemExit("Повреждена регистрация агента. Не перезапускайте службу. Проверьте резервную копию регистрации.")
+local=read(policy,True)
+if local.get("agent_id")!=agent or local.get("node_id")!=node:
+    raise SystemExit("Локальная политика агента не соответствует регистрации. Обновление остановлено.")
+urls=[s[8:].strip().strip('"').strip("'").rstrip("/") for s in read(env).splitlines() if s.startswith("AXE_URL=")]
+if urls!=[origin] or state.get("source_panel") not in (None,"",origin):
+    raise SystemExit("Агент привязан к другой панели. Проверьте адрес панели.")
+if read(installed).strip()!=version:
+    raise SystemExit("Версия агента изменилась. Обновите список нод в панели.")
 CHECK
  unset AXE_MIGRATION
 fi
