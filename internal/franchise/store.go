@@ -195,14 +195,14 @@ func (s Service) Change(ctx context.Context, pid, actor, action string, in Chang
 		return v, ErrConflict
 	}
 	if selectsDomain(v.Draft, c) {
-		if err := selectPoolDomain(ctx, tx, pid, v.ID, c); err != nil {
+		if err := selectPoolDomain(ctx, tx, pid, v.ID, c, s.Vault); err != nil {
 			return v, err
 		}
 	} else if c.PartnerDomain && c.Domain != "" && (action == "bind" || action == "publish") {
 		// Hold the host lock in the outer transaction along with the service
 		// row. The separately committed HTTPS challenge must not reacquire it.
 		h := partnerHost{pid, c.Connection, v.ID, c.Domain}
-		if _, _, err := h.route(ctx, tx, true); err != nil {
+		if _, _, err := h.route(ctx, tx, true, s.Vault); err != nil {
 			return v, err
 		}
 	}

@@ -484,25 +484,44 @@ function readiness(s, external) {
 
 const poolHost = domain => string(domain) && domain.length <= 253 &&
   /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/i.test(domain);
+function newDomainError(domain,t,pool,node) {
+  if (!domain) return t('Укажите домен, например sub.example.org.', 'Enter a domain such as sub.example.org.');
+  if (domain.length > 244) return t('Домен должен быть не длиннее 244 символов.', 'Use no more than 244 characters.');
+  if (/[:/?#@]/.test(domain)) return t('Укажите только домен без протокола, порта или пути.', 'Enter only the domain, without a protocol, port or path.');
+  if (!poolHost(domain) || !/\.[a-z]{2,63}$/.test(domain))
+    return t('Проверьте имя и зону домена. Используйте латинские буквы, цифры и дефис, например sub.example.org.',
+      'Check the domain and suffix. Use Latin letters, digits and hyphens, for example sub.example.org.');
+  if ((node?.domain || node?.id === 'gateway') &&
+      pool?.managed_zones?.some(zone => domain === zone || domain.endsWith('.' + zone)))
+    return t('Зоной управляет проект. В разделе «Франшизы → Домен и сайт» выберите франшизу и укажите поддомен в управляемой зоне.',
+      'The project manages this zone. Open Franchises → Website, select a franchise and enter a subdomain in the managed zone.');
+  return '';
+}
+const canRemoveDomain = (pool,d) => d?.kind === 'free' && d.can_remove === true &&
+  !!d.node_id && pool.requested_primary !== d.domain;
 function validPool(data, project, cid) {
   return data?.project_id === project && data.connection_id === cid &&
     string(data.revision) && /^[a-f0-9]{64}$/i.test(data.revision) && string(data.gateway_ip) &&
+    (data.managed_zones === undefined || Array.isArray(data.managed_zones) && data.managed_zones.every(poolHost)) &&
     (data.requested_primary === undefined || data.requested_primary === '' || poolHost(data.requested_primary)) &&
     Array.isArray(data.nodes) && data.nodes.every(n => string(n?.id) && /^[a-z0-9_-]+$/i.test(n.id) &&
       string(n.name) && n.name && string(n.ip) && string(n.domain) &&
       ['online','ready','configured'].every(k => typeof n[k] === 'boolean')) &&
     new Set(data.nodes.map(n => n.id)).size === data.nodes.length &&
     Array.isArray(data.domains) && data.domains.every(d => poolHost(d?.domain) && string(d.node_id) && string(d.ip) &&
-      ['main','partner','free','alias','draft'].includes(d.kind) &&
+      ['main','partner','free','alias','draft','legacy'].includes(d.kind) &&
       ['ready','dns','https','offline','gateway','unknown'].includes(d.state) &&
-      ['name','txt','checked_at'].every(k => d[k] === undefined || string(d[k])) &&
-      ['can_primary','can_partner','can_move'].every(k => d[k] === undefined || typeof d[k] === 'boolean')) &&
+      ['name','txt','checked_at','gateway_action','franchise_id'].every(k => d[k] === undefined || string(d[k])) &&
+      ['can_primary','can_partner','can_move','can_remove'].every(k => d[k] === undefined || typeof d[k] === 'boolean')) &&
     new Set(data.domains.map(d => d.domain.toLowerCase())).size === data.domains.length &&
     data.domains.filter(d => d.kind === 'main').length <= 1;
 }
 const canAddDomain = n => n.online && n.ready;
 const freeDomain = d => d?.kind === 'free' && d.state === 'ready';
 const primaryDomain = d => freeDomain(d) && d.can_primary === true;
+const needsGateway = d => !d?.txt && (d?.kind === 'draft' || d?.kind === 'free' && !!d.gateway_action);
+const canPrepareGateway = (d,n) => needsGateway(d) && ['install','failed'].includes(d.gateway_action) &&
+  n?.id === d.node_id && n.id !== 'gateway' && n.ip === d.ip && canAddDomain(n) && !!n.domain;
 const canMoveDomain = d => (d?.kind === 'free' || d?.kind === 'draft') && d.can_move === true;
 // A legacy gateway reservation retains its API identity and DNS proof when
 // the same server later joins the pool. Only display an unambiguous match.
@@ -559,6 +578,18 @@ function poolTag(text, tone, icon, state) {
 const staleDomainCheck = d => d.state === 'unknown' && Number.isFinite(Date.parse(d.checked_at));
 const agentKind = d => d.kind === 'partner' ? 'published' : d.kind;
 function poolBadge(d, t) {
+  if (d.kind === 'legacy') return poolTag(t('Используется','In use'),'neutral');
+  if (needsGateway(d)) {
+    const label = {
+      running:t('Настраиваем','Setting up'),
+      failed:t('Ошибка настройки','Setup failed'),
+      offline:t('Нет связи','Offline'),
+      update_agent:t('Обновите агент','Update agent'),
+      conflict:t('Проверьте ноду','Check node'),
+      primary_required:t('Нужна выдача','Delivery required'),
+    }[d.gateway_action];
+    return poolTag(label || t('Нужна настройка','Setup needed'),'wait','','gateway');
+  }
   const title = {
     ready:freeDomain(d) && d.can_partner || d.kind === 'draft' ? t('DNS подтверждён','DNS verified') : t('Готов','Ready'),
     dns:t('Ждёт DNS','Waiting for DNS'), https:t('Ждёт HTTPS','Waiting for HTTPS'),
@@ -627,6 +658,7 @@ class Editor extends HTMLElement {
     document.removeEventListener('visibilitychange', this.refreshPoolStatus);
     window.removeEventListener('pageshow', this.refreshPoolStatus);
     clearTimeout(this.poolTimer);
+    this.stopGatewayWatch();
     window.removeEventListener('pagehide', this.closeAdopt);
     clearTimeout(this.readinessTimer);
     this.closeAdopt();
@@ -713,6 +745,7 @@ class Editor extends HTMLElement {
     this.setupNode = '';
     this.poolEnabled = this.poolBusy = false;
     clearTimeout(this.poolTimer);
+    this.stopGatewayWatch();
     this.poolReadAt = this.reportReadAt = null;
     this.openPoolSettings = false;
     this.pool = null;
@@ -1773,6 +1806,7 @@ class Editor extends HTMLElement {
     return `<button type="button" data-pool-command="reload" data-variant="ghost" aria-label="${label}" title="${label}">${poolIcon('refresh')}</button>`;
   }
   refreshPoolStatus = () => {
+    if (document.hidden) this.stopGatewayWatch(true);
     if (this.poolEnabled && !document.hidden && this.active(this.cancel.signal) && this.pool &&
         (this.pane === 'server' || this.pane === 'agent' && this.poolMode === 'domain')) {
       const expanded = this.querySelector('[data-pool-domain] .pool-extra')?.open;
@@ -1781,6 +1815,41 @@ class Editor extends HTMLElement {
       if (expanded && extra) extra.open = true;
     }
   };
+  stopGatewayWatch(pause = false) {
+    const watch = this.gatewayWatch;
+    if (!watch) return;
+    clearTimeout(watch.timer);
+    watch.read?.abort();
+    watch.read = null;
+    if (!pause) this.gatewayWatch = null;
+  }
+  // Only watch the selected draft. A redraw or a return from the background
+  // must not restart the time limit or retry an installation.
+  watchGateway(row) {
+    if (this.pane !== 'agent' || this.poolMode !== 'domain' || !needsGateway(row) ||
+        row.gateway_action !== 'running' || this.poolBusy || this.poolError) {
+      this.stopGatewayWatch();
+      return;
+    }
+    const scope = [this.cid,row.domain,row.node_id,row.ip].join('/');
+    if (this.gatewayWatch?.scope !== scope) {
+      this.stopGatewayWatch();
+      this.gatewayWatch = { scope, started:clock(), duration:180000 };
+    }
+    const watch = this.gatewayWatch;
+    clearTimeout(watch.timer);
+    const left = remaining(watch);
+    if (!left || document.hidden || watch.read) return;
+    watch.timer = setTimeout(() => {
+      if (this.gatewayWatch !== watch || document.hidden || !this.active(this.cancel.signal)) return;
+      if (!remaining(watch)) return this.renderPool();
+      if (this.busy || this.checking || this.confirming || this.inspecting || this.binding || this.adoptEditor)
+        return this.watchGateway(row);
+      watch.read = new AbortController();
+      void this.loadPool(null, watch.read);
+    }, Math.min(5000,left));
+    watch.timer.unref?.();
+  }
   poolNodeStatus(node) {
     const current = this.poolNode === node.id ? this.server || (this.serverError ? {} : null) : null;
     const result = poolEvidence(node,this.pool,this.poolReadAt,current,this.reportReadAt);
@@ -1865,6 +1934,7 @@ class Editor extends HTMLElement {
   }
   poolUse(d) {
     return { main:this.t('Основной домен','Primary domain'), partner:this.t('Франшиза','Franchise'),
+      legacy:this.t('Домен франшизы','Franchise domain'),
       alias:this.t('Прежние ссылки','Existing links'), draft:this.t('Черновик','Draft'),
       free:d.state === 'ready' ? this.t('Свободен','Free') : this.t('Не назначен','Unassigned') }[d.kind];
   }
@@ -1891,6 +1961,38 @@ class Editor extends HTMLElement {
   poolMoveButton(d) {
     return this.poolButton('transfer',this.t('Сменить ноду','Change node'),d.domain,'subtle');
   }
+  poolRemoveButton(d) {
+    return this.data?.deploy !== false && canRemoveDomain(this.pool,d)
+      ? this.poolButton('remove',this.t('Удалить домен','Remove domain'),d.domain,'ghost') : '';
+  }
+  domainOwner(d) {
+    const {t}=this;
+    if (['partner','legacy','draft'].includes(d.kind)) {
+      const owner = d.name ? t('франшизой «','franchise “') + d.name + t('»','”') : t('франшизой','a franchise');
+      return d.kind === 'draft'
+        ? t('Адрес сохранён в черновике франшизы','Saved in a franchise draft') + (d.name ? ' «'+d.name+'»' : '') + '.'
+        : t('Домен уже используется ','Domain already used by ') + owner + '.';
+    }
+    if (d.kind === 'main') return t('Это основной домен выдачи.','This is the primary delivery domain.');
+    if (d.kind === 'alias') return t('Адрес сохранён для ранее выданных ссылок.','Reserved for previously issued links.');
+    if (this.pool.requested_primary === d.domain) return t('Адрес выбран для перехода на основной домен.','Selected as the next primary domain.');
+    return t('Домен уже в списке.','Domain already listed.');
+  }
+  domainProtection(d) {
+    const {t}=this;
+    if (['partner','draft','legacy'].includes(d.kind)) {
+      const link = '/new/franchises/' + (d.franchise_id ? '?franchise='+encodeURIComponent(d.franchise_id)+'&section=domain' : '');
+      return `<div class="pool-owner-info"><small>${esc(this.domainOwner(d))} ${t('Изменить привязку можно в разделе «Домен и сайт».',
+        'Manage this address in the Website section.')}</small>${d.franchise_id || d.kind === 'legacy' ?
+        `<a class="button" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${t('Открыть франшизу','Open franchise')}</a>` : ''}</div>`;
+    }
+    if (d.kind === 'alias') return poolInfo(t('Адрес сохранён для ранее выданных ссылок. Назначить его другому владельцу нельзя.',
+      'This address is reserved for previously issued links. It cannot be reassigned.'));
+    if (d.kind === 'main' || this.pool.requested_primary === d.domain)
+      return `<small>${esc(this.domainOwner(d))} ${t('Сменить адрес можно в редакторе страницы.', 'Change it in the page editor.')}</small>`;
+    return `<small>${t('Удаление недоступно. Проверьте привязку в «Серверах выдачи».',
+      'Removal unavailable. Check the assignment under Delivery servers.')}</small>`;
+  }
   poolDomainList() {
     const { t, pool: { nodes, domains } } = this;
     const byId = new Map(nodes.map(n => [n.id,n]));
@@ -1900,22 +2002,22 @@ class Editor extends HTMLElement {
     return `<section class="pool-sheet" data-pool-domains>
       ${this.poolHeader(t('Домены','Domains'), title, add)}
       ${domains.length ? `<div class="pool-domain pool-legend" aria-hidden="true">
-        <span>${t('Домен','Domain')}</span><span>${t('Нода','Node')}</span><span>${t('Назначение','Assignment')}</span><span>${t('Проверка','Check')}</span></div>` : ''}
+        <span>${t('Домен','Domain')}</span><span>${t('Нода','Node')}</span><span>${t('Назначение','Assignment')}</span><span>${t('Статус','Status')}</span></div>` : ''}
       ${domains.map(d => {
         const node = byId.get(displayedNode(d, gateway));
         const assign = freeDomain(d) && (d.can_primary || d.can_partner);
         const movable = d.kind === 'draft' || d.kind === 'free';
         const reason = movable && this.poolMoveReason(d);
         const owner = d.name || (d.kind === 'main' && this.settings?.brand);
-        const label = d.kind === 'draft' && !d.txt ? t('Открыть','Open') : d.state !== 'ready' ? t('Проверить','Check') : assign ? t('Назначить','Assign') : t('Открыть','Open');
         return `<div class="pool-domain" data-pool-host="${esc(d.domain)}">
           ${poolIdentity(d.domain,'',false,domainTone(d))}
-          <div class="pool-location"><strong>${esc(node?.name || (d.node_id === 'gateway' ? t('Шлюз франшиз','Franchise gateway') : '—'))}</strong><small>${esc(d.ip || node?.ip)}</small></div>
+          <div class="pool-location"><strong>${esc(d.kind === 'legacy' ? t('Вне пула','Outside pool') : node?.name || (d.node_id === 'gateway' ? t('Шлюз франшиз','Franchise gateway') : '—'))}</strong><small>${esc(d.ip || node?.ip)}</small></div>
           <div class="pool-owner">${owner ? `<strong>${esc(owner)}</strong>` : ''}<small>${this.poolUse(d)}</small></div>
           ${poolBadge(d,t)}
           <div class="pool-domain-actions">
-            ${this.poolButton('domain',label,d.domain,assign ? 'subtle' : '')}
+            ${this.poolButton('domain',t('Открыть','Open'),d.domain,assign ? 'subtle' : '')}
             ${movable && !reason ? this.poolMoveButton(d) : ''}
+            ${this.poolRemoveButton(d)}
           </div>
           ${reason ? `<small class="pool-move-reason">${esc(reason)}</small>` : ''}</div>`;
       }).join('')}
@@ -1940,30 +2042,66 @@ class Editor extends HTMLElement {
     const connection = sub?.name && sub.name.toLowerCase() !== 'remnawave' ? 'Remnawave · ' + sub.name : 'Remnawave';
     const draft = d?.kind === 'draft';
     const targetName = n => n.name + ' · ' + n.ip + (draft && !n.partner_gateway && n.ip !== pool.gateway_ip
-      ? t(' · нужен шлюз',' · gateway required') : '');
+      ? t(' · нужна настройка',' · setup needed') : '');
     const hint = draft
-      ? t('Изменится только черновик франшизы. Проверка DNS и разрешение на автопривязку сбросятся. Настройте шлюз франшиз на новой ноде до изменения DNS.',
-          'Only the franchise draft changes. DNS verification and automatic binding consent will reset. Ensure the new node has a franchise gateway before changing DNS.')
+      ? t('Проверка DNS и разрешение на автопривязку сбросятся. После сохранения здесь появятся записи A и TXT для партнёра или кнопка настройки ноды.',
+          'DNS verification and automatic binding consent will reset. After saving, you’ll see A and TXT records for your partner or an option to set up the node.')
       : move ? t('Подготовим новые записи DNS. После обновления записей у владельца домена запустите проверку.',
         'We will prepare new DNS records. Run the check once the domain owner updates the records.')
-      : t('Передайте записи A и TXT владельцу домена. Когда он их добавит, запустите проверку.',
-        'Send the A and TXT records to the domain owner. Run the check after they add the records.');
+      : t('Сначала сохраните домен. В карточке появятся дальнейшие шаги. Проверку DNS можно запустить позже.',
+        'Save the domain to see the next steps. You can check DNS later.');
     return `<section class="pool-sheet pool-card" data-pool-form="${move ? 'move':'add'}">
       ${this.poolHeader(move ? t('Сменить ноду','Change node') : t('Добавить домен','Add domain'),
         move ? d.domain : connection)}
       <div class="pool-fields">${move ? poolIdentity([current,d.ip].filter(Boolean).join(' · '),t('Текущая нода','Current node'),true)
         : `<label class="binding-field">${t('Домен','Domain')}
-          <input type="text" data-pool-hostname value="${esc(this.poolDraft)}" maxlength="253" placeholder="sub.example.org" autocomplete="off" spellcheck="false">
-          <small data-pool-hint>${t('Без https:// и пути','Without https:// or a path')}</small></label>`}
+          <input type="text" data-pool-hostname value="${esc(this.poolDraft)}" placeholder="sub.example.org" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+          <small data-pool-hint aria-live="polite">${t('Без https:// и пути','Without https:// or a path')}</small></label>`}
         ${!move && eligible.length === 1 && selected ? poolIdentity(targetName(selected),
           t('Выбрана автоматически','Selected automatically'),true)
           : select('pool-node',gateway ? t('Сервер или шлюз','Server or gateway') : move ? t('Новая нода','New node') : t('Нода из пула','Node from pool'),
             [['',t('Выберите сервер','Choose a server')], ...eligible.map(n => [n.id,targetName(n)])],selected?.id || '')}
       </div>
-      ${poolInfo(hint + (gateway && !draft ? t(' Для франшизы выберите шлюз франшиз.', ' For a franchise, choose the franchise gateway.') : ''))}
+      ${poolInfo(hint)}
       <div class="pool-finish">${cancel}${this.poolButton(move ? 'move' : 'create', move ? t('Сменить ноду','Change node')
-        : t('Показать записи DNS','Show DNS records'), selected?.id || '', 'primary', !move || !selected)}</div>
+        : t('Добавить домен','Add domain'), selected?.id || '', 'primary', !move || !selected)}</div>
     </section>`;
+  }
+  gatewaySetup(d, node) {
+    const { t } = this;
+    const name = node?.name || d.ip;
+    const action = d.gateway_action;
+    const canStart = this.data?.deploy === true && canPrepareGateway(d,node);
+    const timedOut = action === 'running' && !this.gatewayWatch?.started;
+    let message = {
+      install:t('Агент настроит выдачу для поддоменов на этой ноде. После проверки здесь появятся записи A и TXT для партнёра.',
+        'The agent will set up partner subdomains on this node. After verification, the A and TXT records will appear here.'),
+      failed:t('Агент не подтвердил настройку. Проверьте основную выдачу на ноде и повторите попытку. DNS пока не меняйте.',
+        'The agent could not confirm setup. Check primary delivery on the node and retry. Leave DNS unchanged for now.'),
+      running:timedOut ? t('Автообновление остановлено. Обновите статус, чтобы узнать результат.',
+        'Automatic refresh paused. Refresh the status to see the result.')
+        : t('Агент настраивает поддомены и проверяет основную выдачу. DNS пока не меняйте. Эту вкладку можно закрыть.',
+          'The agent is setting up subdomains and checking primary delivery. Leave DNS unchanged for now. You can close this tab.'),
+      update_agent:t('В разделе «Ноды» обновите агент на ' + name + '. Вернитесь сюда и обновите статус.',
+        'Update the agent on ' + name + ' under Nodes, then return here and refresh the status.'),
+      primary_required:t('Сначала настройте основной домен в разделе «Серверы выдачи» на ' + name + '. Затем обновите статус.',
+        'Set up the primary domain on ' + name + ' under Delivery servers first. Then refresh the status.'),
+      offline:t('Дождитесь подключения агента на ' + name + ' и обновите статус.',
+        'Wait for the agent on ' + name + ' to connect, then refresh the status.'),
+      conflict:t('Назначение домена или настройки ноды изменились. Обновите статус и проверьте выбранную ноду.',
+        'The domain assignment or node settings changed. Refresh the status and check the selected node.'),
+    }[action];
+    if (!message || ['install','failed'].includes(action) && !canStart)
+      message = this.data?.deploy === false
+        ? t('Настройка поддоменов доступна владельцу выдачи.', 'The delivery owner can set up subdomains.')
+        : t('Панель не подтвердила настройку поддоменов. Обновите статус перед изменением DNS.',
+          'Subdomain setup is unconfirmed. Refresh the status before changing DNS.');
+    const button = canStart
+      ? this.poolButton('gateway',action === 'failed' ? t('Повторить настройку','Retry setup')
+        : t('Настроить на ','Set up on ') + name,d.domain,'primary',false,'server')
+      : action !== 'running' || timedOut ? this.poolButton('reload',t('Обновить статус','Refresh status'),'','',false,'refresh') : '';
+    return `<div class="pool-setup" data-pool-setup aria-live="polite">${poolInfo(message)}
+      ${button ? `<div class="pool-finish">${button}</div>` : ''}</div>`;
   }
   poolDomainDetails(d) {
     const { t, pool } = this;
@@ -1972,27 +2110,33 @@ class Editor extends HTMLElement {
     const writable = this.data?.deploy !== false;
     const moveReason = this.poolMoveReason(d);
     const back = this.poolButton('domains',t('К доменам','All domains'),'','ghost',false,'back');
+    if (d.kind === 'legacy') return `<section class="pool-sheet pool-card" data-pool-domain="${esc(d.domain)}">
+      ${this.poolHeader(d.domain,this.poolUse(d),back)}
+      ${this.domainProtection(d)}
+    </section>`;
+    const remove = this.poolRemoveButton(d);
     const title = [displayed === 'gateway' ? t('Шлюз франшиз','Franchise gateway') : node?.name,d.ip].filter(Boolean).join(' · ');
     const record = (key,host,value) => `<div><b>${key}</b><span>${esc(host)}</span><code>${esc(value)}</code></div>`;
-    const waitingGateway = d.kind === 'draft' && !d.txt;
+    const waitingGateway = needsGateway(d);
     const records = !waitingGateway && (d.ip || d.txt) ? `<div class="pool-records">${d.ip ? record('A',d.domain,d.ip) : ''}
       ${d.txt ? record('TXT','_axottle.'+d.domain,d.txt) : ''}</div>` : '';
     const checked = d.checked_at && Date.parse(d.checked_at);
     const link = '/new/franchises/?' + new URLSearchParams({delivery_domain:d.domain,connection_id:this.cid});
     const dns = d.state === 'dns';
-    const ready = d.state === 'ready';
-    const setup = node && node.domain === d.domain && !node.configured && !ready;
+    const ready = !waitingGateway && d.state === 'ready';
+    const setup = !waitingGateway && node && node.domain === d.domain && !node.configured && !ready;
     const openNode = setup && writable ? this.poolButton('node',t('Настроить выдачу','Set up delivery'),node.id) : '';
     const stale = staleDomainCheck(d);
     const tlsCheck = d.kind === 'main' || d.kind === 'partner' || d.kind === 'free' && d.ip !== pool.gateway_ip && !node?.partner_gateway;
     const checkLabel = stale ? t('Повторить проверку','Check again')
       : tlsCheck ? t('Проверить DNS и HTTPS','Check DNS and HTTPS') : t('Проверить DNS','Check DNS');
-    const check = writable && d.ip && (d.kind !== 'draft' || d.txt)
+    const check = writable && d.ip && !waitingGateway
       ? this.poolButton('check',checkLabel,d.domain,ready ? '' : 'primary') : '';
-    const message = {
-      gateway: waitingGateway ? t('Шлюз франшиз на выбранной ноде не настроен. Подключите его до изменения DNS или выберите сервер с готовым шлюзом.',
-        'This server has no configured franchise gateway. Set it up before changing DNS or choose a server with a gateway.')
-        : t('Шлюз партнёров работает на другом сервере. Подготовьте шлюз на выбранной ноде перед назначением.',
+    const message = writable && (d.kind === 'draft' || d.kind === 'free') && d.txt && !ready && (dns || d.state === 'unknown')
+      ? t('Передайте партнёру обе записи A и TXT вместе с именами. Когда он добавит их в DNS, запустите проверку здесь.',
+        'Send both the A and TXT records, including their names, to the partner. Check them here once the partner adds them to DNS.')
+      : {
+      gateway: t('Шлюз партнёров работает на другом сервере. Подготовьте шлюз на выбранной ноде перед назначением.',
         'The partner gateway runs on another server. Prepare the gateway on this node before assignment.'),
       dns: t('Эти записи добавляет владелец домена. Доступ к его DNS-панели не нужен.',
         'The domain owner adds these records. You do not need access to their DNS panel.'),
@@ -2015,10 +2159,8 @@ class Editor extends HTMLElement {
       </div>${moveReason ? '' : this.poolMoveButton(d)}</div>
       ${Number.isFinite(checked) ? `<small>${t('Последняя проверка','Last checked')} · <time datetime="${esc(d.checked_at)}">${esc(new Date(checked).toLocaleString(t('ru','en')))}</time></small>` : ''}
       ${ready && records ? `<details class="pool-extra"><summary>${t('Записи DNS','DNS records')}</summary>${records}</details>` : records}
-      ${message ? poolInfo(message) : ''}
-      ${moveReason && (d.kind === 'draft' || d.kind === 'free') ? poolInfo(moveReason) : ''}
-      ${d.kind === 'alias' ? poolInfo(t('Адрес сохранён для ранее выданных ссылок. Назначить его другому владельцу нельзя.',
-        'This address is reserved for previously issued links. It cannot be reassigned.')) : ''}
+      ${waitingGateway ? this.gatewaySetup(d,node) : message ? poolInfo(message) : ''}
+      ${moveReason && !waitingGateway && (d.kind === 'draft' || d.kind === 'free') ? poolInfo(moveReason) : ''}
       ${assign ? `<h3>${t('Кому назначить этот домен?','Who should use this domain?')}</h3>` : ''}
       ${freeDomain(d) && d.can_partner && !verifiedTLS ? `<small>${t('Выберите этот домен в редакторе франшизы. Сертификат HTTPS будет выпущен при привязке.',
         'Select this domain in the franchise editor. The HTTPS certificate will be issued when binding.')}</small>` : ''}
@@ -2028,7 +2170,8 @@ class Editor extends HTMLElement {
         ${editor ? this.poolButton('editor',t('Основной странице','Main page'),d.domain,'primary') : ''}
         ${franchise ? `<a class="button" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${poolIcon('users')}${t('Франшизе','Franchise')}</a>` : ''}
       </div>` : ''}
-      ${check || openNode ? `<div class="pool-finish">${openNode}${check}</div>` : ''}
+      ${!remove && (writable || d.kind === 'alias') ? this.domainProtection(d) : ''}
+      ${remove || check || openNode ? `<div class="pool-finish">${remove}${openNode}${check}</div>` : ''}
     </section>`;
   }
   // Preserve the actual form controls, their native validation, and the same
@@ -2117,6 +2260,8 @@ class Editor extends HTMLElement {
     this.poolExpires = Infinity;
     this.primaryControls(slot, true);
     const { t, pool, pane, poolMode: mode } = this;
+    const row = pool?.domains.find(d => d.domain === this.poolDomain);
+    this.watchGateway(row);
     const detail = this.querySelector('[data-delivery]');
     if (detail) {
       detail.hidden = !this.poolServer() || !!this.poolError || this.poolBusy;
@@ -2152,6 +2297,10 @@ class Editor extends HTMLElement {
       invalid:t('Проверьте домен и выбранную ноду.', 'Check the domain and selected node.'),
       unknown:t('Результат не подтверждён. Обновите список перед повтором.',
         'Result unconfirmed. Refresh the list before trying again.'),
+      remove:t('Домен удалён из списка. Записи DNS не изменились.', 'Domain removed from the list. DNS records are unchanged.'),
+      duplicate:t('Домен уже в списке. Открыта его карточка.', 'Domain already listed. Showing the existing entry.'),
+      taken:t('Домен не добавлен. Проверьте, свободен ли адрес и доступна ли выбранная нода.',
+        'Domain was not added. Check that the address and selected node are available.'),
       add:t('Домен добавлен.','Domain added.'), move:t('Перенос подготовлен. Проверьте запись A.','Transfer prepared. Check the A record.'),
       check:t('Состояние домена обновлено.','Domain status updated.'),
     };
@@ -2164,7 +2313,6 @@ class Editor extends HTMLElement {
         ${['scope','link'].includes(this.poolError) ? '' : this.poolButton('reload',t('Обновить список','Refresh list'))}`
         : `<div class="notice" role="status">${this.busy ? t('Выполняем операцию…','Applying changes…') : t('Загружаем пул SUB…','Loading SUB pool…')}</div>`;
     } else {
-      const row = pool.domains.find(d => d.domain === this.poolDomain);
       const view = pane === 'server' ? this.poolNodeList()
         : pane === 'edit' ? this.poolEditor()
         : mode === 'add' || mode === 'move' && !this.poolMoveReason(row) ? this.poolDomainForm(mode === 'move')
@@ -2196,23 +2344,39 @@ class Editor extends HTMLElement {
     const submit = slot.querySelector('[data-pool-command=create],[data-pool-command=move]');
     const domain = () => name?.value.trim().toLowerCase().replace(/\.$/,'') || '';
     const target = () => picker ? picker.value : submit?.dataset.value;
+    const listed = () => pool.domains.find(d => d.domain.toLowerCase() === domain());
     if (submit) {
+      const targets = name ? poolTargets(pool,t) : [];
       const update = () => {
         submit.disabled = !target();
         if (!name) return;
         this.poolDraft = name.value;
-        const duplicate = pool.domains.some(d => d.domain.toLowerCase() === domain());
-        const valid = poolHost(domain()) && !duplicate;
-        submit.disabled ||= !valid;
-        name.setAttribute('aria-invalid', String(!!name.value && !valid));
-        slot.querySelector('[data-pool-hint]').textContent = duplicate ? t('Этот домен уже в реестре.','This domain is already listed.')
-          : t('Без https:// и пути','Without https:// or a path');
+        const duplicate = listed();
+        const error = newDomainError(domain(),t,pool,targets.find(n => n.id === target()));
+        const form = slot.querySelector('[data-pool-form=add]');
+        form.toggleAttribute('data-duplicate', !!duplicate);
+        form.toggleAttribute('data-invalid', !!name.value && !!error);
+        if (picker) picker.disabled = !!duplicate;
+        submit.disabled = !duplicate && (!!error || !target());
+        submit.textContent = duplicate ? t('Открыть домен','Open domain') : t('Добавить домен','Add domain');
+        name.setAttribute('aria-invalid', String(!!name.value && !!error && !duplicate));
+        slot.querySelector('[data-pool-hint]').textContent = duplicate ? this.domainOwner(duplicate)
+          : error || (!target() ? t('Выберите сервер выдачи.', 'Choose a delivery server.')
+            : t('Без https:// и пути','Without https:// or a path'));
       };
       if (picker) picker.onchange = () => {
         this.poolTarget = picker.value;
         update();
       };
-      if (name) name.oninput = update;
+      if (name) {
+        name.oninput = update;
+        name.onkeydown = event => {
+          if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
+          event.preventDefault();
+          update();
+          if (!submit.disabled) submit.click();
+        };
+      }
       update();
     }
     slot.onclick = event => {
@@ -2228,8 +2392,13 @@ class Editor extends HTMLElement {
         case 'editor': return this.poolGo('edit','',value);
         case 'add': return this.poolGo('agent','add',value);
         case 'transfer': return this.poolGo('agent','move',value);
-        case 'create': return this.changePool(pool,'add',domain(),target());
+        case 'create': {
+          const duplicate = listed();
+          return duplicate ? this.poolGo('agent','domain',duplicate.domain) : this.changePool(pool,'add',domain(),target());
+        }
         case 'move': return this.changePool(pool,'move',this.poolDomain,target());
+        case 'remove':
+        case 'gateway':
         case 'check':
         case 'primary':
           return this.changePool(pool,action,value,pool.domains.find(d => d.domain === value)?.node_id);
@@ -2314,7 +2483,7 @@ class Editor extends HTMLElement {
     if (tabs && tabs.getBoundingClientRect().top < 0) tabs.scrollIntoView({block:'start'});
   }
   async changePool(source, action, domain, nodeId) {
-    const { t, pane, cid } = this;
+    const { t, pane, cid, poolMode, poolDomain } = this;
     const { signal } = this.cancel;
     const current = () => this.active(signal) && this.poolEnabled && this.pool === source && !!source &&
       this.pane === pane && this.cid === cid && !this.poolBusy && !this.busy && !this.confirming &&
@@ -2324,9 +2493,21 @@ class Editor extends HTMLElement {
     const node = poolTargets(source,t,action === 'move' && row).find(n => n.id === nodeId);
     let question, confirm;
     if (action === 'add') {
-      if (pane !== 'agent' || this.poolMode !== 'add' || row || !poolHost(domain) || !node) return;
+      if (pane !== 'agent' || this.poolMode !== 'add' || row || !node || newDomainError(domain,t,source,node)) return;
+    } else if (action === 'remove') {
+      if (pane !== 'agent' || !(poolMode === '' || poolMode === 'domain' && poolDomain === domain) ||
+          !canRemoveDomain(source,row) || row.node_id !== nodeId) return;
+      question = t('Удалить ' + domain + ' из списка доменов выдачи? Записи DNS у провайдера сохранятся.',
+        'Remove ' + domain + ' from the delivery domain list? DNS records at the provider will remain unchanged.');
+      confirm = t('Удалить домен','Remove domain');
     } else if (action === 'check') {
-      if (pane !== 'agent' || !row || row.node_id !== nodeId || this.poolDomain !== domain) return;
+      if (pane !== 'agent' || !row || row.kind === 'legacy' || row.node_id !== nodeId || this.poolDomain !== domain || needsGateway(row)) return;
+    } else if (action === 'gateway') {
+      if (pane !== 'agent' || this.poolMode !== 'domain' || this.poolDomain !== domain ||
+          this.data?.deploy !== true || !canPrepareGateway(row,node)) return;
+      question = t('Подготовить ' + node.name + ' для ' + domain + '? Штатный агент настроит выдачу для поддоменов и проверит основную выдачу. DNS не изменится.',
+        'Prepare ' + node.name + ' for ' + domain + '? The node agent will set up subdomains and check primary delivery. DNS will stay unchanged.');
+      confirm = t('Настроить на ','Set up on ') + node.name;
     } else if (action === 'primary') {
       if (pane !== 'edit' || !primaryDomain(row) || row.node_id !== nodeId || this.poolPrimary !== domain ||
           domain === source.requested_primary) return;
@@ -2342,7 +2523,7 @@ class Editor extends HTMLElement {
         question = t('Сменить ноду черновика','Change draft node for') + ' ' + domain + ' → ' + node.name + '? ' +
           t('Автопривязка будет отменена. Записи DNS останутся прежними.', 'Automatic binding will be cancelled. DNS will stay unchanged.') +
           (!node.partner_gateway && node.ip !== source.gateway_ip
-            ? t(' Для выдачи потребуется настроить шлюз франшиз.', ' Set up the franchise gateway before delivery.') : '');
+            ? t(' После сохранения подготовьте ноду для поддоменов в этой карточке.', 'After saving, set up subdomains on this node here.') : '');
         confirm = t('Сменить ноду','Change node');
       } else {
         question = t('Подготовить перенос', 'Prepare transfer of') + ' ' + domain + ' → ' + node.name + '? ' +
@@ -2351,20 +2532,27 @@ class Editor extends HTMLElement {
       }
     } else return;
     if (question && (!await this.confirm(question, confirm, '', true) || !current())) return;
+    if (action === 'remove' && (this.poolMode !== poolMode || this.poolDomain !== poolDomain ||
+        !canRemoveDomain(source,row) || row.node_id !== nodeId)) return;
+    if (action === 'gateway' && (this.poolDomain !== domain || this.poolMode !== 'domain' ||
+        this.data?.deploy !== true || !canPrepareGateway(row,node))) return;
     await this.loadPool({ action, domain, node_id: nodeId, revision: source.revision });
   }
-  async loadPool(command) {
+  async loadPool(command, background) {
     const { cid, project, pool: previous } = this;
     const { signal } = this.cancel;
-    const current = () => this.active(signal) && this.cid === cid && this.poolEnabled;
+    const current = () => this.active(signal) && this.cid === cid && this.poolEnabled &&
+      (!background || this.gatewayWatch?.read === background);
     if (!current() || !cid || this.poolBusy || this.busy || this.checking || this.inspecting ||
         this.confirming || this.binding || this.adoptEditor || ['scope','link'].includes(this.poolError)) return;
     const url = '/api/v1/subscription-page/server?' + new URLSearchParams({ view: 'pool', connection_id: cid });
     const headers = { 'X-Axottle-Project': project, 'Content-Type': 'application/json' };
-    this.poolBusy = true;
-    this.poolError = this.poolNotice = '';
-    if (command) this.lock('server');
-    this.renderPool();
+    if (!background) {
+      this.poolBusy = true;
+      this.poolError = this.poolNotice = '';
+      if (command) this.lock('server');
+      this.renderPool();
+    }
     let conflict = false;
     try {
       if (command) {
@@ -2378,7 +2566,7 @@ class Editor extends HTMLElement {
         if (!current()) return;
       }
       const readAt = clock();
-      const result = await get(url, {method:'GET', headers, signal}, 40000);
+      const result = await get(url, {method:'GET', headers, signal:background?.signal || signal}, background ? 12000 : 40000);
       if (!current()) return;
       if (!validPool(result, project, cid)) throw Error();
       const node = result.nodes.find(n => n.id === this.poolNode);
@@ -2392,7 +2580,7 @@ class Editor extends HTMLElement {
       this.setupNode = node && !node.configured ? node.id : '';
       if (command && !conflict) {
         const row = result.domains.find(d => d.domain === command.domain);
-        this.poolNotice = command.action;
+        this.poolNotice = command.action === 'gateway' ? '' : command.action;
         if (command.action === 'primary') {
           this.poolNotice = result.requested_primary === command.domain ? '' : 'unknown';
           this.poolPrimary = '';
@@ -2401,13 +2589,20 @@ class Editor extends HTMLElement {
           this.poolDomain = row?.domain || '';
           this.poolTarget = '';
           this.poolDraft = '';
-          if (!row || command.action === 'move' && command.node_id !== row.node_id) this.poolNotice = 'unknown';
+          if (command.action === 'remove' ? !!row : !row || ['move','gateway'].includes(command.action) && command.node_id !== row.node_id)
+            this.poolNotice = 'unknown';
         }
       }
       if (conflict) {
         this.poolPrimary = this.poolDomain = this.poolMode = this.poolTarget = '';
         this.poolNotice = 'changed';
-        if (command.action === 'move') {
+        if (command.action === 'add') {
+          const existing = result.domains.find(d => d.domain === command.domain);
+          this.poolNotice = existing ? 'duplicate' : 'taken';
+          this.poolDomain = existing?.domain || '';
+          this.poolMode = existing ? 'domain' : 'add';
+          this.poolTarget = !existing && poolTargets(result,this.t).some(n => n.id === command.node_id) ? command.node_id : '';
+        } else if (['move','gateway','remove'].includes(command.action)) {
           this.poolDomain = command.domain;
           this.poolMode = 'domain';
         }
@@ -2430,6 +2625,7 @@ class Editor extends HTMLElement {
       this.poolError = command ? (e.status === 422 || e.status === 400 ? 'invalid' : 'unknown') : 'offline';
     } finally {
       if (current()) {
+        if (background) this.gatewayWatch.read = null;
         this.poolBusy = false;
         if (command) this.lock('');
         this.renderPool();

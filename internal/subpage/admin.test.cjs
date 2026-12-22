@@ -2284,6 +2284,191 @@ test('adding a first domain writes once, shows A and TXT and leaves setup to the
   assert.equal(editor.busy,'');
 });
 
+function domainFormView() {
+  const view=poolView();
+  const {slot,click}=view;
+  const fields={
+    '[data-pool-hostname]':{value:'',setAttribute(k,v){this[k]=v}},
+    '[name=pool-node]':{value:''},
+    '[data-pool-command=create],[data-pool-command=move]':{click(){return click('create')}},
+    '[data-pool-hint]':{},
+    '[data-pool-form=add]':{toggleAttribute(k,v){this[k]=v}},
+  };
+  slot.querySelector=s=>slot.innerHTML.includes('data-pool-form="add"') && fields[s] || null;
+  return {...view, name:fields['[data-pool-hostname]'], picker:fields['[name=pool-node]'],
+    hint:fields['[data-pool-hint]'],submit:fields['[data-pool-command=create],[data-pool-command=move]']};
+}
+
+test('adding by button or Enter saves exactly once and only an explicit check performs DNS work',async()=>{
+  for (const submitBy of ['enter','button']) {
+    const {name,picker,hint,submit,calls,slot,state,click}=domainFormView();
+    const host='test1.example.xyz';
+    const after=poolReport();
+    after.domains.push({domain:host,kind:'free',state:'dns',node_id:'sub2',ip:'192.0.2.2',txt:'proof',can_remove:true});
+    state.next=call=>call.method==='POST' ? reply({ok:true}) : reply(after);
+    await click('add');
+    for (const [invalid,msg] of [['https://test.example.org/',/protocol/],['bad_name.test',/letters/],
+      ['a.'+'x'.repeat(240)+'.test',/244/],['example.1a',/suffix/]]) {
+      name.value=invalid;
+      name.oninput();
+      assert.equal(submit.disabled,true);
+      assert.match(hint.textContent,msg);
+    }
+    name.value=' TEST1.EXAMPLE.XYZ. ';
+    name.oninput();
+    assert.equal(submit.disabled,true);
+    assert.match(hint.textContent,/Choose a delivery server/);
+    picker.value='sub2';
+    picker.onchange();
+    assert.equal(submit.textContent,'Add domain');
+    assert.equal(submit.disabled,false);
+    if (submitBy==='enter') {
+      name.onkeydown({key:'Enter',isComposing:true});
+      assert.equal(calls.length,0);
+      name.onkeydown({key:'Enter',preventDefault(){}});
+      await tick();
+    } else await submit.click();
+    assert.deepEqual(calls.map(c=>c.method),['POST','GET']);
+    assert.deepEqual(calls[0].body,{action:'add',domain:host,node_id:'sub2',revision:'1'.repeat(64)});
+    assert.match(slot.innerHTML,/Domain added/);
+    await click('domains');
+    assert.doesNotMatch(slot.innerHTML,/>Check<|>Assign</);
+    await click('domain',host);
+    assert.equal(calls.length,2);
+    await click('check',host);
+    assert.deepEqual(calls.map(c=>c.body?.action||c.method),['add','GET','check','GET']);
+  }
+});
+
+test('managed domains use Franchises on a gateway or secondary address, but allow a first node domain',async()=>{
+  const {editor,name,picker,hint,submit,calls,click}=domainFormView();
+  editor.pool.managed_zones=['example.org'];
+  editor.pool.gateway_ip='192.0.2.9';
+  await click('add');
+  for (const target of ['gateway','sub2']) {
+    picker.value=target;
+    picker.onchange();
+    for (const domain of ['example.org','new.example.org','sub.new.example.org']) {
+      name.value=domain.toUpperCase()+'.';
+      name.oninput();
+      assert.equal(submit.disabled,true);
+      assert.match(hint.textContent,/Franchises → Website.*managed zone/);
+      name.onkeydown({key:'Enter',preventDefault(){}});
+      await editor.changePool(editor.pool,'add',domain,target);
+      assert.equal(calls.length,0);
+    }
+    name.value='new.notexample.org';
+    name.oninput();
+    assert.equal(submit.disabled,false);
+  }
+  name.value='new.example.org';
+  name.oninput();
+  picker.value='sub3';
+  picker.onchange();
+  assert.equal(submit.disabled,false);
+  assert.doesNotMatch(hint.textContent,/Franchises/);
+});
+
+test('a legacy franchise domain opens its owner from duplicate input without adding, checking or deleting',async()=>{
+  const {editor,name,picker,hint,submit,slot,calls,click}=domainFormView();
+  const domain='legacy.example.org';
+  editor.pool.managed_zones=['example.org'];
+  editor.pool.domains.push({kind:'legacy',name:'Partner <P>',franchise_id:'f1',domain,node_id:'',ip:'',state:'unknown'});
+  await click('add');
+  picker.value='sub2';
+  picker.onchange();
+  name.value=domain.toUpperCase();
+  name.oninput();
+  assert.equal(picker.disabled,true);
+  assert.equal(submit.disabled,false);
+  assert.equal(submit.textContent,'Open domain');
+  assert.match(hint.textContent,/Partner <P>/);
+  await submit.click();
+  assert.match(slot.innerHTML,/Franchise domain/);
+  assert.match(slot.innerHTML,/Partner &lt;P&gt;/);
+  assert.match(slot.innerHTML,/href="\/new\/franchises\/\?franchise=f1&amp;section=domain"/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="(check|remove|transfer|gateway)"|pool-records|Unknown/);
+  for (const action of ['check','remove','gateway']) await click(action,domain);
+  assert.equal(calls.length,0);
+});
+
+test('a competing addition opens the existing domain or keeps the input on other conflicts',async()=>{
+  for (const duplicate of [true,false]) {
+    const {editor,name,picker,submit,calls,state,slot,click}=domainFormView();
+    const domain='test1.example.xyz';
+    const next=poolReport();
+    if (duplicate) next.domains.push({domain,kind:'legacy',state:'unknown',name:'Other',node_id:'',ip:''});
+    state.next=call=>call.method==='POST'? reply({},409) : reply(next);
+    await click('add');
+    name.value=domain;
+    picker.value='sub2';
+    name.oninput();
+    await submit.click();
+    assert.equal(calls.length,2);
+    assert.equal(editor.poolMode,duplicate?'domain':'add');
+    assert.match(slot.innerHTML,duplicate?/Showing the existing entry/:/Domain was not added/);
+    if (!duplicate) {
+      assert.equal(editor.poolTarget,'sub2');
+      assert.equal(editor.poolDraft,domain);
+    }
+  }
+});
+
+test('removal from a row or a card requires explicit consent for the exact saved address',async()=>{
+  for (const mode of ['row','card']) {
+    const {editor,slot,click,calls,state,confirm}=poolView();
+    const d=editor.pool.domains[1];
+    d.can_remove=true;
+    const after=poolReport();
+    after.domains.splice(1,1);
+    state.next=call=>call.method==='POST'?reply({ok:true}):reply(after);
+    if (mode==='row') await click('domains');
+    else await click('domain',d.domain);
+    assert.match(slot.innerHTML,/data-pool-command="remove" data-value="next.example.org"/);
+    state.answer=()=>false;
+    await click('remove',d.domain);
+    assert.equal(calls.length,0);
+    assert.match(confirm[0][0],/next\.example\.org.*DNS/);
+    assert.deepEqual(confirm[0].slice(1),['Remove domain','',true]);
+    state.answer=()=>true;
+    await click('remove',d.domain);
+    assert.deepEqual(calls.map(c=>c.method),['POST','GET']);
+    assert.deepEqual(calls[0].body,{action:'remove',domain:d.domain,node_id:'sub1',revision:'1'.repeat(64)});
+    assert.match(slot.innerHTML,/Domain removed from the list/);
+    assert.doesNotMatch(slot.innerHTML,/next\.example\.org/);
+  }
+});
+
+test('active, assigned, old, newly protected and read-only domains cannot be removed',async()=>{
+  for (const kind of ['draft','partner','main','alias','legacy','requested','unknown','readonly','stale']) {
+    const {editor,calls,slot,click,state}=poolView();
+    const d=editor.pool.domains[1];
+    if (kind!=='unknown') d.can_remove=true;
+    if (kind==='requested') editor.pool.requested_primary=d.domain;
+    if (kind==='readonly') editor.data.deploy=false;
+    if (kind==='stale') state.answer=()=>{d.can_remove=false;return true};
+    if (['main','alias','partner','draft','legacy'].includes(kind)) d.kind=kind;
+    await click('domain',d.domain);
+    if (kind!=='stale') assert.doesNotMatch(slot.innerHTML,/data-pool-command="remove"/,kind);
+    await click('remove',d.domain);
+    assert.equal(calls.length,0,kind);
+  }
+});
+
+test('removal is not reported until the refreshed list confirms absence',async()=>{
+  for (const status of [200,409]) {
+    const {editor,click,calls,state,slot}=poolView();
+    const d=editor.pool.domains[1];
+    d.can_remove=true;
+    state.next=call=>call.method==='POST'?reply({ok:true},status):reply(poolReport());
+    await click('domain',d.domain);
+    await click('remove',d.domain);
+    assert.equal(calls.length,2);
+    assert.match(slot.innerHTML,status===200?/Result unconfirmed/:/state changed/);
+    assert.doesNotMatch(slot.innerHTML,/Domain removed/);
+  }
+});
+
 test('registry distinguishes pending DNS, a separate gateway, assigned, held and eligible addresses', async () => {
   const { editor, slot, calls, click, state } = poolView();
   editor.showPane('agent');
@@ -2837,12 +3022,149 @@ test('changing the server of an unpublished draft hides old records until its ga
   Object.assign(next.domains.find(d => d.kind==='draft'), {node_id:'sub2',ip:'192.0.2.2',state:'gateway',txt:'',can_move:true});
   state.next=call=>call.method==='POST' ? reply({ok:true}) : reply(next);
   await editor.changePool(editor.pool,'move',draft.domain,'sub2');
-  assert.match(confirm[0][0],/Automatic binding.*franchise gateway/);
+  assert.match(confirm[0][0],/Automatic binding.*set up subdomains/);
   assert.deepEqual(calls[0].body,{action:'move',domain:draft.domain,node_id:'sub2',revision:'1'.repeat(64)});
   assert.match(slot.innerHTML,/Draft server saved/);
   assert.match(slot.innerHTML,/SUB-2/);
-  assert.match(slot.innerHTML,/no configured franchise gateway/);
-  assert.doesNotMatch(slot.innerHTML,/pool-records|proof-1|data-pool-command="check"|Check the A record/);
+  assert.match(slot.innerHTML,/Subdomain setup is unconfirmed/);
+  assert.doesNotMatch(slot.innerHTML,/pool-records|proof-1|data-pool-command="(check|gateway)"|Check the A record/);
+});
+
+function gatewayFixture(action) {
+  const view = poolView();
+  const pool = view.editor.pool;
+  const draft = pool.domains.find(d=>d.kind==='draft');
+  Object.assign(draft,{node_id:'sub2',ip:'192.0.2.2',state:'gateway',txt:'',can_move:true,gateway_action:action});
+  return {...view,draft,pool};
+}
+
+test('gateway setup is an explicit action on the saved draft, followed by GET-only status reads',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  const {editor,draft,pool,slot,state,calls,click,confirm}=gatewayFixture('install');
+  editor.lang='ru';
+  await click('domain',draft.domain);
+  assert.match(slot.innerHTML,/Настроить на SUB-2/);
+  assert.match(slot.innerHTML,/Сменить ноду/);
+  assert.doesNotMatch(slot.innerHTML,/Нужен шлюз|pool-records|data-pool-command="check"/);
+  state.answer=()=>false;
+  await click('gateway',draft.domain);
+  assert.match(confirm[0][0],/SUB-2.*wait.example.org.*агент.*основную выдачу.*DNS не изменится/);
+  assert.equal(calls.length,0);
+  state.answer=()=>true;
+  const next=structuredClone(pool);
+  const updated=next.domains.find(d=>d.kind==='draft');
+  updated.gateway_action='running';
+  state.next=call=>call.method==='POST' ? reply({ok:true}) : reply(next);
+  await click('gateway',draft.domain);
+  assert.equal(confirm.length,2);
+  assert.deepEqual(calls.map(c=>[c.method,c.url]),[['POST',poolURL],['GET',poolURL]]);
+  assert.deepEqual(calls[0].body,{action:'gateway',domain:draft.domain,node_id:'sub2',revision:pool.revision});
+  assert.match(slot.innerHTML,/Агент настраивает/);
+  assert.doesNotMatch(slot.innerHTML,/undefined|data-pool-command="gateway"|pool-records/);
+  await click('gateway',draft.domain);
+  assert.equal(confirm.length,2);
+  Object.assign(updated,{txt:'new-proof',state:'dns',gateway_action:''});
+  t.mock.timers.tick(5000);
+  await tick();
+  assert.match(slot.innerHTML,/192\.0\.2\.2[\s\S]*new-proof[\s\S]*Передайте партнёру обе записи A и TXT/);
+  assert.match(slot.innerHTML,/data-pool-command="check"/);
+  assert.doesNotMatch(slot.innerHTML,/data-pool-command="gateway"|Агент настраивает/);
+  t.mock.timers.tick(200000);
+  await tick();
+  assert.deepEqual(calls.map(c=>c.method),['POST','GET','GET']);
+});
+
+test('a new unassigned secondary domain can set up subdomains before franchise assignment',async()=>{
+  const {draft,slot,click,state,calls}=gatewayFixture('install');
+  Object.assign(draft,{kind:'free',can_remove:true});
+  await click('domain',draft.domain);
+  assert.match(slot.innerHTML,/Set up on SUB-2/);
+  assert.match(slot.innerHTML,/Remove domain/);
+  assert.doesNotMatch(slot.innerHTML,/pool-records|data-pool-command="check"/);
+  state.next=call=>call.method==='POST'?reply({ok:true}):reply(poolReport());
+  await click('gateway',draft.domain);
+  assert.equal(calls[0].body.action,'gateway');
+});
+
+test('gateway retries need explicit approval and a conflict never starts another job',async()=>{
+  const {editor,draft,pool,slot,state,calls,click,confirm}=gatewayFixture('failed');
+  await click('domain',draft.domain);
+  assert.match(slot.innerHTML,/Retry setup/);
+  state.next=call=>call.method==='POST' ? reply({},409) : reply(pool);
+  await click('gateway',draft.domain);
+  assert.equal(confirm.length,1);
+  assert.deepEqual(calls.map(c=>c.method),['POST','GET']);
+  assert.equal(editor.poolDomain,draft.domain);
+  assert.match(slot.innerHTML,/The state changed/);
+  assert.match(slot.innerHTML,/Retry setup/);
+});
+
+test('do not offer or submit setup for read-only accounts, moved addresses, stale or incompatible nodes',async()=>{
+  for (const [action,reason] of [['offline',/Wait for the agent/],['update_agent',/Update the agent/],
+    ['conflict',/assignment or node settings/],['primary_required',/primary domain/],['unknown',/unconfirmed/]]) {
+    const {draft,slot,click,calls,confirm}=gatewayFixture(action);
+    await click('domain',draft.domain);
+    assert.match(slot.innerHTML,reason);
+    assert.doesNotMatch(slot.innerHTML,/data-pool-command="gateway"/);
+    await click('gateway',draft.domain);
+    assert.equal(calls.length+confirm.length,0);
+  }
+  for (const mode of ['unapproved','readonly','published','missing','other','ip','txt','offline','changed','modal']) {
+    const {editor,draft,pool,slot,click,calls,confirm,state}=gatewayFixture('install');
+    if (mode==='unapproved') delete editor.data.deploy;
+    if (mode==='readonly') editor.data.deploy=false;
+    if (mode==='published') draft.kind='partner';
+    if (mode==='missing') draft.node_id='missing';
+    if (mode==='ip') draft.ip='192.0.2.77';
+    if (mode==='txt') draft.txt='ready-to-check';
+    if (mode==='offline') pool.nodes[1].online=false;
+    if (mode==='changed') state.answer=()=>{editor.pool=structuredClone(pool); return true};
+    if (mode==='modal') delete editor.confirmAction;
+    await click('domain',mode==='other' ? 'next.example.org' : draft.domain);
+    if (!['changed','modal'].includes(mode)) assert.doesNotMatch(slot.innerHTML,/data-pool-command="gateway"/,mode);
+    await click('gateway',draft.domain);
+    assert.equal(calls.length,0,mode);
+    assert.equal(confirm.length,mode==='changed' ? 1 : 0,mode);
+  }
+});
+
+test('gateway polling stops on hidden tabs, preserves navigation and times out without an installation retry',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  const {editor,document,draft,pool,state,calls,slot,click}=gatewayFixture('running');
+  const step=async ms=>{t.mock.timers.tick(ms);await tick()};
+  let release;
+  state.next=()=>new Promise(resolve=>{release=resolve});
+  await click('domain',draft.domain);
+  await step(5000);
+  assert.equal(calls.length,1);
+  assert.match(slot.innerHTML,/setting up subdomains/);
+  await click('domains');
+  assert.ok(calls[0].signal.aborted);
+  release(reply(pool));
+  await step(10000);
+  assert.match(slot.innerHTML,/data-pool-domains/);
+  assert.equal(calls.length,1);
+  await click('domain',draft.domain);
+  state.next=()=>reply(pool);
+  document.hidden=true;
+  editor.refreshPoolStatus();
+  await step(25000);
+  assert.equal(calls.length,1);
+  document.hidden=false;
+  editor.refreshPoolStatus();
+  await step(5000);
+  assert.equal(calls.length,2);
+  await step(150000);
+  assert.match(slot.innerHTML,/Automatic refresh paused/);
+  assert.match(slot.innerHTML,/Refresh status/);
+  assert.equal(calls.length,2);
+  await click('reload');
+  await step(5000);
+  assert.equal(calls.length,4);
+  editor.showPane('edit');
+  await step(200000);
+  assert.equal(calls.length,4);
+  assert.ok(calls.every(c=>c.method==='GET'));
 });
 
 test('same address alias is not a new delivery server for a draft',async()=>{
@@ -2902,7 +3224,7 @@ test('direct draft move opens the only eligible SUB without a gateway and keeps 
   assert.equal(address.href,moveLink);
   assert.equal(editor.poolMode,'move');
   assert.match(slot.innerHTML,/data-pool-form="move"/);
-  assert.match(slot.innerHTML,/value="sub1" selected[^>]*>SUB-1 · 192\.0\.2\.1 · gateway required/);
+  assert.match(slot.innerHTML,/value="sub1" selected[^>]*>SUB-1 · 192\.0\.2\.1 · setup needed/);
   assert.match(slot.innerHTML,/Automatic binding|automatic binding/);
   assert.ok(calls.every(c => c.method==='GET'));
   assert.equal(calls.length,4);

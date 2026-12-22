@@ -24,6 +24,9 @@ type partnerGateway struct {
 type partnerRoutes struct {
 	primary edgeSettings
 	byNode  map[string]partnerGateway
+	pending []string
+	managed map[string]gatewayRegistration
+	invalid bool
 }
 
 func readPartnerGateways(primary edgeSettings) (map[string]partnerGateway, error) {
@@ -90,12 +93,12 @@ func coreRoutes() partnerRoutes {
 		// A site can run exclusively with scoped gateways. A broken default
 		// configuration is not the same as an absent one.
 		if _, statErr := os.Lstat(edgePathFor(coreEdgeFile)); !errors.Is(statErr, os.ErrNotExist) {
-			return partnerRoutes{}
+			return partnerRoutes{invalid: true}
 		}
 	}
 	// Malformed extensions must not remap any host to the default gateway.
-	extra, _ := readPartnerGateways(main)
-	return partnerRoutes{primary: main, byNode: extra}
+	extra, err := readPartnerGateways(main)
+	return partnerRoutes{primary: main, byNode: extra, invalid: err != nil}
 }
 
 func (r partnerRoutes) empty() bool {
@@ -113,8 +116,12 @@ func (r partnerRoutes) additional(project, connection, node, ip string) (edgeSet
 // PartnerGateways reports additional registrations in this connection. The legacy
 // gateway continues to be identified by DNSInfo.IP.
 func PartnerGateways(project, connection string) map[string]string {
+	return coreRoutes().gateways(project, connection)
+}
+
+func (r partnerRoutes) gateways(project, connection string) map[string]string {
 	out := make(map[string]string)
-	for id, v := range coreRoutes().byNode {
+	for id, v := range r.byNode {
 		if v.Project == project && v.Connection == connection {
 			out[id] = v.IP
 		}
@@ -126,7 +133,7 @@ func (r partnerRoutes) resolve(h partnerHost, e subpool.Entry) (edgeSettings, bo
 	if e.Domain == "" {
 		return r.primary, r.primary.IP != ""
 	}
-	if e.Domain != h.domain || e.Project == "" || e.Connection == "" || e.Project != h.project || e.Connection != h.connection || e.Node == "" || e.TXT == "" {
+	if e.Initial || e.Domain != h.domain || e.Project == "" || e.Connection == "" || e.Project != h.project || e.Connection != h.connection || e.Node == "" || e.TXT == "" {
 		return edgeSettings{}, false
 	}
 	if _, extra := r.byNode[e.Node]; extra {

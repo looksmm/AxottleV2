@@ -2,6 +2,7 @@ package nativeengine
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -14,14 +15,16 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func TestSubscriptionRolePostgres(t *testing.T) {
+const agentToken = "test-fixture-subscription-agent"
+
+func subscriptionFixture(t *testing.T) (*sql.DB, func(string), *APIPlane, *AgentPlane, subpage.Server, func(subpage.Server), []byte) {
 	db, exec := abuseTestDB(t)
-	for _, table := range strings.Fields("admins admin_projects admin_totp sessions remnawave_connections") {
+	for _, table := range strings.Fields("admins admin_projects admin_totp sessions remnawave_connections secrets franchise_services franchise_claims node_domains subscription_page_instances decoy_site_deployments flow_blocks") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
 	api := NewAPIPlane(db, NewAgentPlane(db, nil))
 	peer := NewAgentPlane(db, nil)
-	const agentToken = "test-fixture-subscription-agent"
+
 	hash, err := bcrypt.GenerateFromPassword([]byte(agentToken), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)
@@ -37,17 +40,24 @@ func TestSubscriptionRolePostgres(t *testing.T) {
 	path := filepath.Join(dir, "inventory")
 	cfg := subpage.Server{Project: "p", Connection: "rw", TargetNodeID: "n", TargetAgentID: "a", Domain: "sub.example.org", Target: "11.22.33.44", Origin: "11.22.33.45", Prefix: "sub", OriginKey: "SHA256:" + strings.Repeat("a", 43), Identity: "/test/private-key", PageTokenFile: filepath.Join(dir, "page")}
 	t.Setenv("AXOTTLE_SUBSCRIPTION_SERVER", path)
-	save := func() {
+	save := func(cfg subpage.Server) {
 		raw, _ := json.Marshal(cfg)
 		if err := os.WriteFile(path, raw, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	save()
+	save(cfg)
 	const secret = "fixture-page-credential"
 	if err := os.WriteFile(cfg.PageTokenFile, []byte(`{"PanelURL":"https://panel.example.org","Token":"`+secret+`"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
+
+	return db, exec, api, peer, cfg, save, hash
+}
+
+func TestSubscriptionRolePostgres(t *testing.T) {
+	db, exec, api, peer, cfg, save, hash := subscriptionFixture(t)
+	const secret = "fixture-page-credential"
 	r := httptest.NewRequest("POST", "/?connection_id=rw", nil)
 	r.Header.Set("Authorization", "Bearer owner")
 	r.Header.Set("X-Axottle-Project", "p")
@@ -148,7 +158,7 @@ func TestSubscriptionRolePostgres(t *testing.T) {
 	}
 	id = enqueue("install", "ready")
 	cfg.Prefix = "changed"
-	save()
+	save(cfg)
 	poll(204)
 	checkDB(id, "canceled")
 	exec("UPDATE agents SET last_heartbeat_at=now()-interval '10 minutes'")

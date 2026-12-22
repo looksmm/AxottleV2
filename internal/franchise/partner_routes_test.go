@@ -107,6 +107,11 @@ func TestPartnerGatewayScope(t *testing.T) {
 	if !ok || cfg.Key != extra.Key || h.txt(cfg, entry) != entry.TXT {
 		t.Fatal("additional route not selected")
 	}
+	initial := entry
+	initial.Initial = true
+	if _, ok := routes.resolveRecord(h, Encode(initial)); ok {
+		t.Fatal("primary SUB name cannot be a partner route")
+	}
 	if cfg, ok := routes.resolveRecord(h, nil); !ok || cfg != main {
 		t.Fatal("legacy route")
 	}

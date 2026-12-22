@@ -151,7 +151,7 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 				return
 			}
 			if op.IsBootstrapSuperuser {
-				result["edge"] = franchise.PartnerDNS(ctx, a.db, services)
+				result["edge"] = franchise.PartnerDNS(ctx, a.db, services, a.Secrets)
 			}
 			result["now"] = time.Now().UTC()
 			result["defaults"] = franchise.Defaults()

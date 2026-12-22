@@ -370,7 +370,7 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 		}
 		var gateway *bool
 		if partner != "" {
-			ok := selected.CheckGateway(ctx)
+			ok := a.franchises().CheckGateway(ctx, selected)
 			gateway = &ok
 		}
 		target, err := currentProbe(ctx, a.db, *cfg, base, selected)

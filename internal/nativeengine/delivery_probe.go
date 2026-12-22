@@ -213,7 +213,7 @@ func (a *APIPlane) editDeliveryProbe(w http.ResponseWriter, r *http.Request, op 
 		changed()
 		return
 	}
-	if p.ID != "" && !franchise.LockDeliveryDomain(ctx, tx, pid, cid, domain) {
+	if p.ID != "" && !franchise.LockDeliveryDomain(ctx, tx, pid, cid, domain, a.Secrets) {
 		changed()
 		return
 	}

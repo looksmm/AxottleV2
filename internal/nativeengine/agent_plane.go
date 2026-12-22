@@ -707,7 +707,8 @@ func (p *AgentPlane) pollReady(ctx context.Context, ident AgentIdentity, first b
 	// No payload or task ID is read on this path.
 	const work = `SELECT EXISTS (SELECT FROM agent_tasks
 		WHERE node_id=$1 AND status IN ('pending','leased')
-		AND (status='pending' OR (lease_expires_at<now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install'))
+		AND (kind<>'subscription.gateway.check' OR created_at<=now()-interval '5 seconds')
+		AND (status='pending' OR (lease_expires_at<now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install','subscription.gateway.install','subscription.gateway.check'))
 			OR (kind='remnanode.install' AND agent_id=$2 AND created_by='axottle-install'
 				AND lease_expires_at>now()+interval '45 minutes' AND created_at>now()-interval '1 minute')))`
 	var ready bool
@@ -877,7 +878,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			WHERE remnawave_connection_id = $1
 			  AND NOT EXISTS (SELECT FROM nodes n WHERE n.id=agent_tasks.node_id
 			                       AND (n.status='removed' OR n.management_mode='agentless'))
-			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install')))
+			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install','subscription.gateway.install','subscription.gateway.check')))
 			ORDER BY created_at ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED`
@@ -887,7 +888,8 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 			SELECT id, kind, payload_json::text, coalesce(node_id,'')
 			FROM agent_tasks
 			WHERE node_id = $1
-			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install'))
+              AND (kind<>'subscription.gateway.check' OR created_at<=now()-interval '5 seconds')
+			  AND (status = 'pending' OR (status = 'leased' AND lease_expires_at < now() AND kind NOT IN ('remnanode.install','subscription.check','subscription.install','subscription.gateway.install','subscription.gateway.check'))
 			       OR (id=$2 AND kind='remnanode.install' AND created_by='axottle-install' AND agent_id=$3
 			           AND status='leased' AND lease_expires_at > now() + interval '45 minutes' AND created_at > now() - interval '1 minute'))
 			ORDER BY (id=$2) DESC, created_at ASC
@@ -1022,7 +1024,7 @@ func (p *AgentPlane) leaseNextTask(ctx context.Context, ident AgentIdentity, pol
 		    agent_id = $2,
 		    leased_at = now(),
 		    lease_expires_at = now() + CASE
-		        WHEN created_by='axottle-delivery' AND kind IN ('subscription.check','subscription.install') THEN interval '60 seconds'
+		        WHEN created_by='axottle-delivery' AND kind IN ('subscription.check','subscription.install','subscription.gateway.install','subscription.gateway.check') THEN interval '60 seconds'
 		        WHEN created_by='axottle-install' AND kind='remnanode.install' THEN interval '46 minutes'
 		        WHEN created_by='axottle-install' AND kind='ufw.bootstrap' THEN interval '10 minutes'
 		        WHEN created_by='axottle-availability' AND kind='availability.check' THEN interval '35 seconds'
@@ -1138,7 +1140,7 @@ func (p *AgentPlane) handleTaskResult(w http.ResponseWriter, r *http.Request, ta
 	}
 	if subscriptionTask(kind) {
 		var valid bool
-		status, resJSON, valid, err = roleResult(ctx, tx, ident, taskID, status, body.Result)
+		status, resJSON, valid, err = roleResult(ctx, tx, ident, taskID, kind, status, body.Result, p.Secrets)
 		if err != nil {
 			storageFailure(w)
 			return

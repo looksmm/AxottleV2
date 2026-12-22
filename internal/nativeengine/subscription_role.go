@@ -15,7 +15,7 @@ import (
 )
 
 func subscriptionTask(kind string) bool {
-	return kind == "subscription.check" || kind == "subscription.install"
+	return kind == "subscription.check" || kind == "subscription.install" || gatewayTask(kind)
 }
 
 // The queue carries a one-use binding, never the credential or a user-supplied
@@ -75,7 +75,7 @@ const expiredRoleTask = `((status='pending' AND created_at<clock_timestamp()-int
  OR (status='leased' AND lease_expires_at<=clock_timestamp()))`
 
 const cancelExpiredRoles = `UPDATE agent_tasks SET status='canceled',finished_at=now(),updated_at=now(),lease_expires_at=NULL
- WHERE created_by='axottle-delivery' AND kind IN ('subscription.install','subscription.check')
+ WHERE created_by='axottle-delivery' AND kind IN ('subscription.install','subscription.check','subscription.gateway.install','subscription.gateway.check')
  AND status IN ('pending','leased') AND ` + expiredRoleTask
 
 // A successful task acknowledges systemd start, not installation completion.
@@ -84,7 +84,7 @@ const cancelExpiredRoles = `UPDATE agent_tasks SET status='canceled',finished_at
 func roleJobsBusy(ctx context.Context, tx *sql.Tx, node, previous string) (bool, error) {
 	var busy bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM agent_tasks t WHERE t.node_id IN ($1,$2)
- AND kind IN ('subscription.install','subscription.check') AND created_by='axottle-delivery'
+ AND kind IN ('subscription.install','subscription.check','subscription.gateway.install','subscription.gateway.check') AND created_by='axottle-delivery'
  AND ((status IN ('pending','leased') AND NOT `+expiredRoleTask+`)
  OR (kind='subscription.install' AND leased_at>clock_timestamp()-interval '16 minutes'
  AND (status<>'succeeded' OR result_json->>'Installation'='running')
@@ -146,7 +146,7 @@ func (a *APIPlane) queueRoleTask(ctx context.Context, r *http.Request, owner str
 	result, err := tx.ExecContext(ctx, `INSERT INTO agent_tasks(id,node_id,agent_id,kind,payload_json,created_by)
  SELECT $1,$2,$3,$4,jsonb_build_object('binding',$5::text,'enrollment',$6::text) ||
  CASE WHEN $7 THEN '{"setup_node":true}'::jsonb ELSE '{}'::jsonb END,'axottle-delivery'
- WHERE NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND kind IN ('subscription.install','subscription.check') AND status IN ('pending','leased','running'))`, id, cfg.TargetNodeID, cfg.TargetAgentID, kind, binding, tgt.enrollment, cfg.SetupNode != "")
+ WHERE NOT EXISTS (SELECT FROM agent_tasks WHERE node_id=$2 AND kind IN ('subscription.install','subscription.check','subscription.gateway.install','subscription.gateway.check') AND status IN ('pending','leased','running'))`, id, cfg.TargetNodeID, cfg.TargetAgentID, kind, binding, tgt.enrollment, cfg.SetupNode != "")
 	if err != nil {
 		return status, err
 	}
@@ -236,7 +236,7 @@ func rolePayload(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind 
 	if err != nil || tgt.State != "ready" || tgt.registration != ident.credentialHash {
 		return nil, err
 	}
-	install := kind == "subscription.install"
+	install := kind == "subscription.install" || kind == gatewayInstall
 	allowed := !install && roleBinding(cfg, id, kind, tgt.registration, "") == binding
 	if install {
 		// Lock only live owner sessions. A logged-out or demoted owner can no
@@ -263,6 +263,9 @@ func rolePayload(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind 
 	if !allowed {
 		return nil, nil
 	}
+	if gatewayTask(kind) {
+		return gatewayPayload(ctx, tx, vault, cfg, tgt, id, kind)
+	}
 	wire, err := roleWire(ctx, tx, vault, cfg, install, tgt.base)
 	if err != nil {
 		return nil, nil
@@ -272,13 +275,16 @@ func rolePayload(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind 
 
 // Rebuild the public observation from an allowlist. Agent stderr, arbitrary
 // fields and echoed credentials must never reach task history or hooks.
-func roleResult(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, status string, raw []byte) (string, string, bool, error) {
+func roleResult(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind, status string, raw []byte, vault *secretstore.Service) (string, string, bool, error) {
 	var valid bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM agent_tasks t JOIN agents a ON a.id=t.agent_id AND a.node_id=t.node_id
  WHERE t.id=$1 AND t.agent_id=$2 AND t.node_id=$3 AND a.auth_token_hash=$4 AND a.role='node'
  AND t.payload_json->>'enrollment'=extract(epoch from a.enrolled_at)::text AND t.status='leased' AND t.lease_expires_at>clock_timestamp() AND t.created_by='axottle-delivery' FOR UPDATE OF t FOR SHARE OF a)`, id, ident.ID, ident.NodeID, ident.credentialHash).Scan(&valid)
 	if err != nil || !valid {
 		return "", "", false, err
+	}
+	if gatewayTask(kind) {
+		return gatewayResult(ctx, tx, vault, ident, id, kind, status, raw)
 	}
 	var dst subpage.TargetState
 	cfg, err := roleTaskServer(ctx, tx, id, ident.NodeID)

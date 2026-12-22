@@ -192,12 +192,12 @@ func checkSetupDelivery(t *testing.T, cache bool) {
 	result := []byte(`{"Domain":"sub.example.org","Target":"11.22.33.44","Origin":"11.22.33.45","Prefix":"sub","Installation":"running"}`)
 	if cache {
 		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", "https://changed.example.org")
-		if status, _, ok, err := roleResult(ctx, tx, ident, id, "succeeded", result); err != nil || !ok || status != "failed" {
+		if status, _, ok, err := roleResult(ctx, tx, ident, id, "subscription.install", "succeeded", result, api.Secrets); err != nil || !ok || status != "failed" {
 			t.Fatal("accepted a result after changing the upstream", err)
 		}
 		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", upstream)
 	}
-	status, _, ok, err := roleResult(ctx, tx, ident, id, "succeeded", result)
+	status, _, ok, err := roleResult(ctx, tx, ident, id, "subscription.install", "succeeded", result, api.Secrets)
 	if err != nil || !ok || status != "succeeded" {
 		t.Fatal(status, err)
 	}

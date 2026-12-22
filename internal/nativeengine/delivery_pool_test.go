@@ -99,7 +99,7 @@ func TestPoolServices(t *testing.T) {
 
 func TestDeliveryPoolPostgres(t *testing.T) {
 	db, exec := abuseTestDB(t)
-	for _, table := range strings.Fields("admins admin_projects admin_totp sessions remnawave_connections secrets franchise_services franchise_claims node_domains") {
+	for _, table := range strings.Fields("admins admin_projects admin_totp sessions remnawave_connections secrets franchise_services franchise_claims node_domains subscription_page_instances decoy_site_deployments flow_blocks") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
 	exec(`CREATE TABLE franchise_partner_domains(host text PRIMARY KEY,service text,squad text,expires timestamptz NOT NULL)`)
@@ -145,6 +145,81 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 		s.Subpage != "unknown" || s.Caddy != "unknown" || s.Gateway != "separate" {
 		t.Fatal("prepared node without a domain", s)
 	}
+	t.Run("managed zone is visible but cannot be taken over", func(t *testing.T) {
+		const name = "test1.example.org"
+		exec(`INSERT INTO franchise_services(id,project_id,revision,draft) VALUES('zone','p',3,'{"Name":"Shop","Connection":"rw","Domain":"test1.example.org"}');
+ UPDATE franchise_services SET live=draft,published=revision WHERE id='zone';
+ INSERT INTO franchise_claims(resource,service) VALUES ('host:test1.example.org','zone')`)
+		view := get()
+		existing := view.domain(name)
+		if existing.Kind != "legacy" || existing.Franchise != "zone" || existing.Name != "Shop" || existing.TXT != "" || existing.IP != "" || existing.Remove || existing.Move {
+			t.Fatal(existing)
+		}
+		for _, action := range []string{"add", "remove", "move", "check", "gateway", "primary"} {
+			request("owner", &poolRequest{action, "n", name, view.Revision}, 409)
+		}
+		exec(`DELETE FROM franchise_claims WHERE service='zone';DELETE FROM franchise_services WHERE id='zone'`)
+	})
+	t.Run("existing node alias and managed suffix", func(t *testing.T) {
+		exec(`INSERT INTO node_domains(id,node_id,domain) VALUES ('existing','n','alias.example.org')`)
+		request("owner", &poolRequest{"add", "n", "alias.example.org", get().Revision}, 409)
+		if get().node("n").Domain != "" {
+			t.Fatal("took ownership of existing alias")
+		}
+		exec("DELETE FROM node_domains WHERE id='existing'")
+		f := t.TempDir() + "/zones.json"
+		if err := os.WriteFile(f, []byte(`[{"Suffix":"managed.example.org","Project":"p","Connection":"rw"}]`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AXOTTLE_FRANCHISE_ZONES", f)
+		request("owner", &poolRequest{"add", "n", "primary.managed.example.org", get().Revision}, 200)
+		v := get()
+		if len(v.ManagedZones) != 1 || v.ManagedZones[0] != "managed.example.org" {
+			t.Fatal(v.ManagedZones)
+		}
+		request("owner", &poolRequest{"add", "n", "extra.managed.example.org", v.Revision}, 409)
+		request("owner", &poolRequest{"add", "n", "extra.example.org", v.Revision}, 200)
+		v = get()
+		if d := v.domain("extra.example.org"); d.GatewayAction != "primary_required" || !d.Remove {
+			t.Fatal(d)
+		}
+		request("owner", &poolRequest{"gateway", "n", "extra.example.org", v.Revision}, 409)
+		request("owner", &poolRequest{"remove", "n", "extra.example.org", v.Revision}, 200)
+		request("owner", &poolRequest{"remove", "n", "primary.managed.example.org", get().Revision}, 200)
+	})
+	t.Run("add before DNS and remove only the same unused reservation", func(t *testing.T) {
+		const name = "unused.example.org"
+		for _, node := range []string{"n", "gateway"} {
+			request("owner", &poolRequest{"add", node, name, get().Revision}, 200)
+			view := get()
+			first := view.domain(name)
+			if first.State != "dns" || first.Checked != nil || !first.Remove || first.TXT == "" {
+				t.Fatal(first)
+			}
+			remove := poolRequest{"remove", node, name, view.Revision}
+			request("staff", &remove, 403)
+			request("owner", &poolRequest{"remove", "other", name, view.Revision}, 409)
+			exec(`INSERT INTO franchise_partner_domains(host,expires) VALUES ('unused.example.org',now()+interval '1 minute')`)
+			request("owner", &remove, 409)
+			if get().domain(name).Remove {
+				t.Fatal("live TLS grant not protected")
+			}
+			exec(`DELETE FROM franchise_partner_domains WHERE host='unused.example.org'`)
+			request("owner", &remove, 200)
+			if v := get(); v.domain(name).Domain != "" || v.node("n").Domain != "" {
+				t.Fatal("not released", v)
+			}
+			request("owner", &poolRequest{"add", node, name, get().Revision}, 200)
+			request("owner", &remove, 409)
+			view = get()
+			if view.domain(name).TXT == first.TXT {
+				t.Fatal("reused old DNS proof")
+			}
+			remove.Revision = view.Revision
+			request("owner", &remove, 200)
+		}
+	})
+	p = get()
 	req := poolRequest{"add", "gateway", "partner.example.org", p.Revision}
 	request("staff", &req, 403)
 	request("owner", &req, 200)
@@ -272,6 +347,7 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 	if claim := p.domain(req.Domain); claim.Partner || claim.Move || claim.Kind != "alias" {
 		t.Fatal("claim was lost", claim)
 	}
+	request("owner", &poolRequest{"remove", "gateway", req.Domain, p.Revision}, 409)
 	request("owner", &poolRequest{"add", "gateway", "bad.xn--p1ai", p.Revision}, 409)
 	request("owner", &poolRequest{"add", "n", "panel.example.org", p.Revision}, 409)
 	request("owner", &poolRequest{"add", "n", "sub.example.org", p.Revision}, 200)
@@ -299,6 +375,7 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 	if p = get(); p.Requested != d.Domain || p.domain(d.Domain).Kind == "main" {
 		t.Fatal("staged change misreported", p)
 	}
+	request("owner", &poolRequest{"remove", "n", d.Domain, p.Revision}, 409)
 	exec(`INSERT INTO agent_tasks(id,node_id,agent_id,kind,created_by,status,payload_json,result_json,finished_at)
  SELECT 'observed',node_id,id,'subscription.check','axottle-delivery','succeeded',
  jsonb_build_object('enrollment',extract(epoch from enrolled_at)::text,'setup_node',true),

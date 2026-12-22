@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
 )
 
@@ -18,21 +19,22 @@ type DeliveryDomain struct {
 	Published                                      string `json:"-"`
 	GatewayIP                                      string `json:"-"`
 	gatewayProject, gatewayConnection, gatewayNode string
+	registration                                   gatewayRegistration
 }
 
 // DeliveryDomains uses the same ownership checks as the public site. A host
 // or squad left over from an older publication is not a current binding.
 func (s Service) DeliveryDomains(ctx context.Context, project, connection, service string) ([]DeliveryDomain, error) {
-	return deliveryDomains(ctx, s.DB, project, connection, service, false)
+	return deliveryDomains(ctx, s.DB, project, connection, service, false, s.Vault)
 }
 
 // LockDeliveryDomain serializes a probe assignment with the publication.
 // Provision and publication take a conflicting lock on the service.
-func LockDeliveryDomain(ctx context.Context, tx *sql.Tx, project, connection string, want DeliveryDomain) bool {
+func LockDeliveryDomain(ctx context.Context, tx *sql.Tx, project, connection string, want DeliveryDomain, vault ...*secretstore.Service) bool {
 	if want.ID == "" {
 		return false
 	}
-	rows, err := deliveryDomains(ctx, tx, project, connection, want.ID, true)
+	rows, err := deliveryDomains(ctx, tx, project, connection, want.ID, true, vault...)
 	if err != nil || len(rows) != 1 || rows[0] != want {
 		return false
 	}
@@ -46,7 +48,7 @@ type domainQuery interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-func deliveryDomains(ctx context.Context, db domainQuery, project, connection, service string, lock bool) ([]DeliveryDomain, error) {
+func deliveryDomains(ctx context.Context, db domainQuery, project, connection, service string, lock bool, vault ...*secretstore.Service) ([]DeliveryDomain, error) {
 	query := `SELECT s.id, s.live->>'Domain', s.live->>'External', COALESCE(f.page,''), s.live @> '{"PartnerDomain":true}', s.published::text
  FROM franchise_services s
  JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||(s.live->>'Domain')
@@ -81,7 +83,10 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 	if err = rows.Err(); err != nil || len(hosts) == 0 {
 		return items, err
 	}
-	routes := coreRoutes()
+	routes, err := managedRoutes(ctx, db, vault...)
+	if err != nil {
+		return nil, err
+	}
 	if routes.empty() {
 		return items, nil
 	}
@@ -102,6 +107,7 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 		d.GatewayIP = cfg.IP
 		if cfg.IP != routes.primary.IP {
 			d.gatewayProject, d.gatewayConnection, d.gatewayNode = project, connection, entry.Node
+			d.registration = routes.managed[entry.Node]
 		}
 	}
 	return items, nil
@@ -110,9 +116,18 @@ func deliveryDomains(ctx context.Context, db domainQuery, project, connection, s
 // CheckGateway performs only the public routing challenge. It must not issue
 // domain grants, bind a domain, or change DNS (unlike publishing a franchise).
 func (d DeliveryDomain) CheckGateway(ctx context.Context) bool {
+	return (Service{}).CheckGateway(ctx, d)
+}
+
+// CheckGateway resolves secrets on demand and rechecks the registration.
+// The delivery DTO never contains credentials or a reusable proof.
+func (s Service) CheckGateway(ctx context.Context, d DeliveryDomain) bool {
 	var proof string
 	if d.Partner {
-		routes := coreRoutes()
+		routes, err := managedRoutes(ctx, s.DB, s.Vault)
+		if err != nil || routes.managed[d.gatewayNode] != d.registration {
+			return false
+		}
 		cfg := routes.primary
 		if d.gatewayNode != "" {
 			cfg, _ = routes.additional(d.gatewayProject, d.gatewayConnection, d.gatewayNode, d.GatewayIP)

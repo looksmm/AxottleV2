@@ -125,7 +125,7 @@ func (a *APIPlane) deliveryDNS(ctx context.Context, q probeReader, records []fra
 	if a.delivery.partnerDNS != nil {
 		return a.delivery.partnerDNS(records)
 	}
-	return franchise.PartnerDNS(ctx, q, records)
+	return franchise.PartnerDNS(ctx, q, records, a.Secrets)
 }
 
 func deliveryTargetVersion(cfg subpage.Server, t deliveryTarget) string {
@@ -220,7 +220,7 @@ func (a *APIPlane) checkDelivery(ctx context.Context, cfg subpage.Server) {
 
 func (a *APIPlane) deliveryProbe(ctx context.Context, cfg subpage.Server, t deliveryTarget) deliverySample {
 	if t.Kind == "draft" {
-		ok := t.TXT != "" && franchise.PartnerDNSReady(ctx, a.db, cfg.Project, cfg.Connection, t.ID, t.Domain)
+		ok := t.TXT != "" && franchise.PartnerDNSReady(ctx, a.db, cfg.Project, cfg.Connection, t.ID, t.Domain, a.Secrets)
 		if ok && t.CanSchedule {
 			a.prepareWhenReady(ctx, cfg, t)
 		}
@@ -242,7 +242,7 @@ func (a *APIPlane) deliveryProbe(ctx context.Context, cfg subpage.Server, t deli
 		if d.Page != "" {
 			reading.Link = a.deliveryLink(ctx, cfg, t)
 		}
-		ok := d.CheckGateway(ctx)
+		ok := a.franchises().CheckGateway(ctx, d)
 		gateway = &ok
 	}
 	assigned, err := a.probeAccount(ctx, cfg, t)
@@ -466,7 +466,7 @@ func (a *APIPlane) deliveryControl(w http.ResponseWriter, r *http.Request, op *O
 			fail(409, "Автоматическая подготовка уже назначена.")
 			return
 		}
-		if !franchise.PartnerDNSReady(ctx, tx, cfg.Project, cfg.Connection, target.ID, target.Domain) {
+		if !franchise.PartnerDNSReady(ctx, tx, cfg.Project, cfg.Connection, target.ID, target.Domain, a.Secrets) {
 			fail(409, "Проверьте A и TXT партнёра. Дождитесь обновления DNS.")
 			return
 		}
