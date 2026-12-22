@@ -62,7 +62,7 @@ func (j *setupJob) lockSubscriptionAccess(ctx context.Context, tx *sql.Tx) error
 	}
 	server := subpage.Server{Domain: j.q.Domain}
 	owner := Operator{IsBootstrapSuperuser: true}
-	if err != nil || server.PanelURL(base) == "" || json.Unmarshal(grants, &owner.Permissions) != nil || !canSetupSubscription(&owner) {
+	if err != nil || subscriptionPanelURL(server, base) == "" || json.Unmarshal(grants, &owner.Permissions) != nil || !canSetupSubscription(&owner) {
 		return errSubscriptionAccess
 	}
 	return nil

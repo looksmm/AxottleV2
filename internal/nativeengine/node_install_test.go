@@ -318,11 +318,13 @@ func checkNodeInstall(t *testing.T, mode string) {
 	base := "/api/v1/nodes/install/"
 	if subscription {
 		t.Setenv("AXOTTLE_SUBSCRIPTION_SERVER", "")
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_LISTEN", "127.0.0.1:18089")
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", "https://panel.example.org/")
 		q.Mode, q.Cert, q.Profile, q.Inbounds, q.NodePort = "subscription", "none", "", nil, 0
 		call("POST", base+"start", q, 403)
 		exec(`CREATE TABLE franchise_claims (LIKE public.franchise_claims INCLUDING ALL);
  UPDATE admins SET is_bootstrap_superuser=true WHERE id='admin';
- UPDATE remnawave_connections SET api_url='https://panel.example.org/api' WHERE id='c';
+ UPDATE remnawave_connections SET api_url='http://127.0.0.1:18089/api' WHERE id='c';
  INSERT INTO franchise_claims(resource,service) VALUES ('host:partner.example.org','partner')`)
 		partner := q
 		partner.Domain = "partner.example.org"

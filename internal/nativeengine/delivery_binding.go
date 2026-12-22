@@ -159,7 +159,7 @@ func (a *APIPlane) bindingStatus(ctx context.Context, tx *sql.Tx, c *subpage.Ser
 	if err != nil {
 		return view, b, err
 	}
-	view.PanelURL = c.PanelURL(base)
+	view.PanelURL = subscriptionPanelURL(*c, base)
 	if c.PanelBinding {
 		view.Mode = "pending"
 	}

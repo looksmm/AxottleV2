@@ -15,7 +15,41 @@ import (
 	"github.com/looksmm/AxottleV2/internal/subpage"
 )
 
+func TestSubscriptionPanelURL(t *testing.T) {
+	const local = "http://127.0.0.1:18089"
+	const remote = "https://panel.example.org"
+	t.Setenv("AXOTTLE_REMNAWAVE_CACHE_LISTEN", "127.0.0.1:18089")
+	t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", remote+"/api/")
+	s := subpage.Server{Domain: "sub.example.org"}
+	for base, want := range map[string]string{
+		local: remote, local + "/": remote, local + "/api": remote, local + "/api/": remote,
+		"https://other.example.org/api/": "https://other.example.org",
+		"http://127.0.0.1:18090":         "", "http://panel.example.org": "",
+		local + "/v1": "", local + "/api?x=1": "", local + "#a": "",
+	} {
+		if got := subscriptionPanelURL(s, base); got != want {
+			t.Errorf("panel for %q = %q, want %q", base, got, want)
+		}
+	}
+	for _, invalid := range []string{"", local, remote + "/admin", remote + ":443", "https://sub.example.org"} {
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", invalid)
+		if subscriptionPanelURL(s, local) != "" {
+			t.Error("invalid upstream accepted")
+		}
+	}
+	t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", remote)
+	t.Setenv("AXOTTLE_REMNAWAVE_CACHE_LISTEN", "192.168.1.1:18089")
+	if subscriptionPanelURL(s, "http://192.168.1.1:18089") != "" {
+		t.Fatal("non-local cache")
+	}
+}
+
 func TestSetupDeliveryPostgres(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { checkSetupDelivery(t, false) })
+	t.Run("cache", func(t *testing.T) { checkSetupDelivery(t, true) })
+}
+
+func checkSetupDelivery(t *testing.T, cache bool) {
 	db, exec := abuseTestDB(t)
 	for _, table := range strings.Fields("admins admin_projects admin_totp sessions remnawave_connections secrets franchise_claims") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
@@ -26,6 +60,12 @@ func TestSetupDeliveryPostgres(t *testing.T) {
  INSERT INTO remnawave_connections(id,project_id,name,api_url,api_token_encrypted) VALUES ('rw','p','Live','https://panel.example.org/api/','other');
  UPDATE nodes SET ip='11.22.33.44',domain='sub.example.org',node_type='subscription',runtime_mode='subscription_page', connection_id='rw' WHERE id='n';
  UPDATE agents SET capabilities_json='{"subscription_delivery":true}' WHERE id='a'`, sha256.Sum256([]byte("owner")), sha256.Sum256([]byte("staff"))))
+	const upstream = "https://panel.example.org"
+	if cache {
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_LISTEN", "127.0.0.1:18089")
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", upstream+"/api")
+		exec("UPDATE remnawave_connections SET api_url='http://127.0.0.1:18089/api/' WHERE id='rw'")
+	}
 	api := NewAPIPlane(db, NewAgentPlane(db, nil))
 	peer := NewAgentPlane(db, nil)
 	var err error
@@ -85,13 +125,18 @@ func TestSetupDeliveryPostgres(t *testing.T) {
 		t.Fatal("wrong node scope")
 	}
 	v := request("owner", bind, "", 200).Binding
-	if v.State != "ready" || v.Current != "" || v.Origin != "" || v.SetupNode != "n" {
+	if v.State != "ready" || v.Current != "" || v.Origin != "" || v.SetupNode != "n" || v.PanelURL != upstream {
 		t.Fatal("unexpected binding", v)
 	}
 	in := bindingInput{Action: "bind", Revision: v.Revision, Domain: v.Domain, Node: "n", Token: secret, Prefix: "sub", Origin: v.Target}
 	post := func(code int) { t.Helper(); body, _ := json.Marshal(in); request("owner", bind, string(body), code) }
 	post(422)
 	in.Origin = cfg.Origin
+	if cache {
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", "https://changed.example.org")
+		post(409)
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", upstream)
+	}
 	post(200)
 	post(409)
 	base, err := setupDeliveryServer(ctx, db, "p", "rw", "n")
@@ -120,16 +165,39 @@ func TestSetupDeliveryPostgres(t *testing.T) {
 		t.Fatal(agent, err)
 	}
 	ident := AgentIdentity{ID: "a", NodeID: "n", Role: "node", credentialHash: "hash"}
+	if cache {
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", "https://changed.example.org")
+		if task, err := peer.leaseNextTask(ctx, ident, ""); err != nil || task != nil {
+			t.Fatal("dispatch after change", err)
+		}
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", upstream)
+		id = "tk_" + randomHex(12)
+		if state, err := api.queueRoleTask(ctx, r, "me", bound, id, "subscription.install"); err != nil || state.State != "ready" {
+			t.Fatal("requeue", state, err)
+		}
+	}
 	task, err := peer.leaseNextTask(ctx, ident, "")
 	if err != nil || task == nil || task.ID != id || !strings.Contains(string(task.Payload), secret) {
 		t.Fatal("unable to dispatch", err)
+	}
+	var payload struct{ PanelURL string }
+	if json.Unmarshal(task.Payload, &payload) != nil || payload.PanelURL != upstream || strings.Contains(string(task.Payload), "127.0.0.1") {
+		t.Fatal("wrong origin for the remote SUB")
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	status, _, ok, err := roleResult(ctx, tx, ident, id, "succeeded", []byte(`{"Domain":"sub.example.org","Target":"11.22.33.44","Origin":"11.22.33.45","Prefix":"sub","Installation":"running"}`))
+	result := []byte(`{"Domain":"sub.example.org","Target":"11.22.33.44","Origin":"11.22.33.45","Prefix":"sub","Installation":"running"}`)
+	if cache {
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", "https://changed.example.org")
+		if status, _, ok, err := roleResult(ctx, tx, ident, id, "succeeded", result); err != nil || !ok || status != "failed" {
+			t.Fatal("accepted a result after changing the upstream", err)
+		}
+		t.Setenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM", upstream)
+	}
+	status, _, ok, err := roleResult(ctx, tx, ident, id, "succeeded", result)
 	if err != nil || !ok || status != "succeeded" {
 		t.Fatal(status, err)
 	}

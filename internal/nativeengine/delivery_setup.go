@@ -5,10 +5,26 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/looksmm/AxottleV2/internal/subpage"
 )
+
+// Only the Core's own Remnawave cache has a known upstream. An independent
+// SUB must connect to that HTTPS origin, never to the Core's loopback port.
+func subscriptionPanelURL(s subpage.Server, base string) string {
+	if strings.HasPrefix(base, "http://") {
+		listener := strings.TrimSpace(os.Getenv("AXOTTLE_REMNAWAVE_CACHE_LISTEN"))
+		local := strings.TrimSuffix(strings.TrimSuffix(base, "/"), "/api")
+		if listener == "" || local != "http://"+listener || !setupPanelURL(base, listener) {
+			return ""
+		}
+		base = strings.TrimSpace(os.Getenv("AXOTTLE_REMNAWAVE_CACHE_UPSTREAM"))
+	}
+	return s.PanelURL(base)
+}
 
 type setupDeliveryNode struct {
 	ID         string `json:"id"`
@@ -66,7 +82,7 @@ func (a *APIPlane) setupDeliveryOverview(w http.ResponseWriter, r *http.Request,
 		storageFailure(w)
 		return
 	}
-	available := a.Secrets != nil && a.agents != nil && (subpage.Server{}).PanelURL(base) != ""
+	available := a.Secrets != nil && a.agents != nil && subscriptionPanelURL(subpage.Server{}, base) != ""
 	if c != nil {
 		domain, target, origin, prefix = c.Domain, c.Target, c.Origin, c.Prefix
 		available = available && !c.CheckOnly
@@ -101,7 +117,7 @@ func (a *APIPlane) validateSubscriptionSetup(ctx context.Context, project, conn,
 	var claimed bool
 	err = a.db.QueryRowContext(ctx, `SELECT api_url,EXISTS(SELECT FROM franchise_claims WHERE resource='host:'||$3)
  FROM remnawave_connections WHERE project_id=$1 AND id=$2`, project, conn, domain).Scan(&base, &claimed)
-	if err != nil || (subpage.Server{Domain: domain}).PanelURL(base) == "" {
+	if err != nil || subscriptionPanelURL(subpage.Server{Domain: domain}, base) == "" {
 		return errors.New("Проверьте HTTPS-адрес подключения Remnawave и домен выдачи.")
 	}
 	if claimed {

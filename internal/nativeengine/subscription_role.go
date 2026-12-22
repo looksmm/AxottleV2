@@ -42,6 +42,7 @@ func lockRoleTarget(ctx context.Context, tx *sql.Tx, cfg *subpage.Server) (roleT
  FROM nodes n JOIN agents a ON a.node_id=n.id JOIN remnawave_connections c ON c.project_id=n.project_id
  WHERE n.id=$1 AND n.project_id=$2 AND a.id=$3 AND c.id=$5 FOR SHARE OF n,a,c`,
 		cfg.TargetNodeID, cfg.Project, cfg.TargetAgentID, cfg.Target, cfg.Connection).Scan(&tgt.Name, &tgt.registration, &tgt.base, &tgt.enrollment, &online, &supported, &matched)
+	tgt.base = subscriptionPanelURL(*cfg, tgt.base)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		tgt.State = "mismatch"
@@ -49,7 +50,7 @@ func lockRoleTarget(ctx context.Context, tx *sql.Tx, cfg *subpage.Server) (roleT
 		return tgt, err
 	case !matched || tgt.Name == "" || tgt.registration == "":
 		tgt.State = "mismatch"
-	case cfg.BoundPanelURL != "" && (cfg.TargetEnrollment != tgt.enrollment || cfg.BoundPanelURL != cfg.PanelURL(tgt.base)):
+	case cfg.BoundPanelURL != "" && (cfg.TargetEnrollment != tgt.enrollment || cfg.BoundPanelURL != tgt.base):
 		tgt.State = "mismatch"
 	case !online:
 		tgt.State = "offline"
@@ -284,6 +285,16 @@ func roleResult(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, status
 	if status != "succeeded" || len(raw) > 4096 || json.Unmarshal(raw, &dst) != nil || err != nil || cfg == nil || cfg.TargetAgentID != ident.ID || cfg.TargetNodeID != ident.NodeID ||
 		dst.Domain != cfg.Domain || dst.Origin != cfg.Origin || dst.Target != cfg.Target || dst.Prefix != cfg.Prefix || dst.Pages < 0 || dst.Days < -100000 || dst.Days > 100000 {
 		return "failed", "{}", true, nil
+	}
+	if cfg.BoundPanelURL != "" {
+		var base string
+		err = tx.QueryRowContext(ctx, `SELECT api_url FROM remnawave_connections WHERE project_id=$1 AND id=$2 FOR SHARE`, cfg.Project, cfg.Connection).Scan(&base)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", "", false, err
+		}
+		if cfg.BoundPanelURL != subscriptionPanelURL(*cfg, base) {
+			return "failed", "{}", true, nil
+		}
 	}
 	switch dst.Installation {
 	case "", "staged", "running", "failed":
