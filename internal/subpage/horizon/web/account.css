@@ -61,7 +61,7 @@ dialog button {
 }
 .columns a,
 dialog a {
-  color: var(--accent);
+  color: var(--ink-accent, var(--accent));
   text-decoration: none;
 }
 .columns a:focus-visible,
@@ -156,7 +156,7 @@ h3 {
 }
 .dev .symbol {
   background: var(--hover);
-  color: var(--accent);
+  color: var(--ink-accent, var(--accent));
   width: 36px;
   height: 36px;
 }
@@ -194,7 +194,7 @@ h3 {
   padding-inline: 6px;
 }
 .apps .selected svg {
-  color: var(--accent);
+  color: var(--ink-accent, var(--accent));
 }
 .apps .more {
   flex: 0 0 36px;
@@ -245,7 +245,7 @@ h3 {
 .actions,
 .link {
   font-size: 13px;
-  color: var(--accent);
+  color: var(--ink-accent, var(--accent));
 }
 .actions button,
 .link {
@@ -292,7 +292,7 @@ dialog .choice {
   padding: 10px 14px;
   min-height: 46px;
   justify-content: space-between;
-  color: var(--accent);
+  color: var(--ink-accent, var(--accent));
   width: 100%;
   text-align: left;
 }
@@ -315,7 +315,7 @@ summary {
 }
 .summary summary:after {
   content: '+';
-  color: var(--accent);
+  color: var(--ink-accent, var(--accent));
   font-size: 20px;
 }
 .summary details[open] summary:after {
@@ -449,3 +449,34 @@ noscript {
     font-size: 16px;
   }
 }
+
+.summary.cards .stat, .guide-card {
+  padding: 14px;
+  margin-top: 12px;
+  background: var(--hover);
+  border: 0;
+  border-radius: 14px;
+}
+#sky { filter: hue-rotate(var(--horizon-hue, 0deg)); }
+.connect .primary:not(:hover) {
+  color: var(--button-text, white);
+}
+.guide-steps .stat { margin-top: 12px; }
+.guide-steps :is(h3, summary), .dialogBody .stat:is(.timeline,.guide-card) h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.guide-steps :is(h3, summary)::before, .dialogBody .stat:is(.timeline,.guide-card) h3::before {
+  content: '';
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--step);
+}
+.guide-steps .timeline { border-left: 2px solid var(--step); padding-left: 14px; border-top: 0; }
+.guide-steps .muted { white-space: pre-line; font-size: 14px; margin-block: 8px; }
+.guide-steps summary { cursor: pointer; }
+.guide-steps summary::after { content: '+'; margin-left: auto; }
+.guide-steps details[open] summary::after { content: '−'; }

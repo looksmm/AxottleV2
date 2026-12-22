@@ -3,19 +3,44 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "github.com/looksmm/AxottleV2-sdk/version"
-SEQUENCE = 234
+SEQUENCE = 235
 
 
-def verify_delivery_kit(horizon):
+AGENT = "github.com/looksmm/AxottleV2-agent"
+
+
+def stage_agent(stage, horizon):
+    """Compile the pinned Agent with the same generated page as the Core archive.
+
+    Use a private source directory. Never edit the module cache or accept a
+    replacement module. Retain the dependency versions selected by Core.
+    """
     directory = subprocess.check_output(
-        ["go", "list", "-mod=readonly", "-f", "{{.Dir}}", "github.com/looksmm/AxottleV2-agent/cmd/axottle-agent"],
+        ["go", "list", "-mod=readonly", "-f", "{{if not .Module.Replace}}{{.Module.Dir}}{{end}}",
+         AGENT + "/cmd/axottle-agent"],
         cwd=ROOT, env=dict(os.environ, GOWORK="off"), text=True)
-    kit = Path(directory.strip()) / "deliverykit"
+    if not directory.strip():
+        raise SystemExit("Expected the pinned Agent module")
+    source = Path(directory.strip())
+    for name in ("cmd/axottle-agent", "internal", "siterecovery"):
+        shutil.copytree(source / name, stage / name, copy_function=shutil.copyfile)
+    for name in ("go.mod", "go.sum"):
+        shutil.copyfile(ROOT / name, stage / name)
+    subprocess.run(["go", "mod", "edit", "-module=" + AGENT, "-droprequire=" + AGENT],
+                   cwd=stage, env=dict(os.environ, GOWORK="off"), check=True)
+    kit = stage / "cmd/axottle-agent/deliverykit"
+    (kit / "horizon.tar.gz").write_bytes(horizon)
+    verify_delivery_kit(kit, horizon)
+
+
+def verify_delivery_kit(kit, horizon):
     source = ROOT / "packaging/subscription-pages"
     for name in ("bootstrap.py", "role.py", "refresh.py", "control.py", "Caddyfile", "compose.yml",
                  "snapshot.cjs", "axottle-page-refresh.service", "axottle-page-refresh.timer",
@@ -32,12 +57,33 @@ def verify_delivery_kit(horizon):
             raise SystemExit("Agent and Core disagree on gatewaykit/" + name)
 
 
+def build_agent(output, flags, arch=None, horizon=None):
+    env = dict(os.environ, GOWORK="off")
+    if horizon is None:
+        horizon = subprocess.check_output(
+            ["go", "run", "-mod=readonly", "./cmd/axottle-subscription-page"], cwd=ROOT, env=env)
+    if arch:
+        env.update(CGO_ENABLED="0", GOOS="linux", GOARCH=arch)
+    output = Path(output).resolve()
+    with tempfile.TemporaryDirectory(prefix="axottle-agent-") as work:
+        stage_agent(Path(work), horizon)
+        subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
+                        "-ldflags", flags, "-o", output, "./cmd/axottle-agent"],
+                       cwd=work, check=True, env=env)
+    if horizon not in output.read_bytes():
+        raise SystemExit("Agent binary does not embed the packaged Horizon page")
+
+
 def main():
+    if len(sys.argv) == 5 and sys.argv[1] == "build":
+        build_agent(sys.argv[2], sys.argv[3], sys.argv[4])
+        return
     out = Path(sys.argv[1]).resolve()
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     os.chdir(ROOT)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    inputs = ["go.mod", "go.sum", "packaging", "cmd/axottle-agent-package", "internal/releasechannel", __file__]
+    inputs = ["go.mod", "go.sum", "packaging", "cmd/axottle-agent-package", "cmd/axottle-subscription-page",
+              "internal/subpage/horizon", "internal/statuspage", "internal/releasechannel", __file__]
 
     def clean():
         if subprocess.check_output(["git", "status", "--porcelain", "--", *inputs]):
@@ -45,16 +91,13 @@ def main():
 
     clean()
     env = dict(os.environ, GOWORK="off", CGO_ENABLED="0")
-    verify_delivery_kit(subprocess.check_output(
-        ["go", "run", "-mod=readonly", "./cmd/axottle-subscription-page"], env=env))
+    horizon = subprocess.check_output(
+        ["go", "run", "-mod=readonly", "./cmd/axottle-subscription-page"], env=env)
     label = "looksmm-" + revision[:12]
     metadata = {"version": label}
     for arch in ("amd64", "arm64"):
         target = out / ("looksmm-agent-linux-" + arch)
-        subprocess.run(["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false",
-                        "-ldflags", f"-s -w -X {VERSION}.Version={label} -X {VERSION}.Commit={revision}",
-                        "-o", target, "github.com/looksmm/AxottleV2-agent/cmd/axottle-agent"],
-                       check=True, env=dict(env, GOOS="linux", GOARCH=arch))
+        build_agent(target, f"-s -w -X {VERSION}.Version={label} -X {VERSION}.Commit={revision}", arch, horizon)
         metadata[arch] = hashlib.sha256(target.read_bytes()).hexdigest()
     tools = subprocess.check_output(["go", "run", "-mod=readonly", "./cmd/axottle-agent-package", "node-tools"], env=env)
     subprocess.run(["bash", "-n"], input=tools, check=True)

@@ -16,7 +16,7 @@ const context = vm.createContext({
   navigator: {},
   console,
 });
-vm.runInContext(read('widgets.bundle.js') + '\n' + read('account.js'), context);
+vm.runInContext(read('widgets.bundle.js') + '\n' + read('colors.js') + '\n' + read('account.js'), context);
 const link = 'https://example.org/prefix/abc_123';
 test('import uses the original platform template and encodes the user label', () => {
   for (const app of ['happ', 'incy']) {
@@ -62,4 +62,13 @@ test('service links remain separate from application downloads', () => {
   assert.equal(context.action({ ...button, text: { ru: 'Статус сети' } }), 'network');
   assert.equal(context.action({ ...button, text: { en: 'App Store' } }), '');
   assert.equal(context.action({ ...button, link: 'javascript:alert(1)' }), '');
+});
+
+test('guide colors support RGB and named values and keep button text legible', () => {
+  assert.equal(context.guideColor('green'), '#157647');
+  assert.equal(context.guideColor('#A0a0a0'), '#A0a0a0');
+  for (const raw of ['#fff;display:none', 'url(a)', ['green'], '__proto__'])
+    assert.equal(context.guideColor(raw), '');
+  assert.equal(context.buttonText('#ffffff'), '#000');
+  assert.equal(context.buttonText('#072323'), '#fff');
 });

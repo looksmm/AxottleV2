@@ -19,7 +19,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/statuspage"
 )
 
-//go:embed web/*.css web/*.html web/account.js web/franchise.js web/start.js web/public.js web/preview.js web/widgets.bundle.js web/notices.txt
+//go:embed web/*.css web/*.html web/colors.js web/account.js web/franchise.js web/start.js web/public.js web/preview.js web/widgets.bundle.js web/notices.txt
 var files embed.FS
 
 func read(name string) string {
@@ -67,7 +67,7 @@ func build(mode pageMode) (map[string][]byte, string) {
 		}
 		styles = strings.ReplaceAll(styles, "./"+name, src)
 	}
-	common := "(()=>{\n'use strict';\n" + read("widgets.bundle.js") + "\n" + read("account.js") + "\n"
+	common := "(()=>{\n'use strict';\n" + read("widgets.bundle.js") + "\n" + read("colors.js") + "\n" + read("account.js") + "\n"
 	var boot, data, policy string
 	scenery := "(()=>{\n" + sky + "\ntry {mountain()} catch { /* CSS gradient remains */ }\n})();"
 	template := read("index.html")

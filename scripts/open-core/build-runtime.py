@@ -92,10 +92,13 @@ with tempfile.TemporaryDirectory(prefix="axottle-src-") as work, tempfile.Tempor
             if cmd == "axottle-core":
                 flags += f" -X {pkg}EngineRequired=source"
             package = {
-                "axottle-agent": "github.com/looksmm/AxottleV2-agent/cmd/axottle-agent",
                 "axottle-engine": "github.com/looksmm/AxottleV2-engine/cmd/axottle-engine",
             }.get(cmd, "./cmd/" + cmd)
             binary = target / cmd
+            if cmd == "axottle-agent":
+                subprocess.run([sys.executable, "-I", "scripts/open-core/package_agent.py", "build",
+                                str(binary), flags, arch], cwd=source, env=env, check=True)
+                continue
             subprocess.run(
                 ["go", "build", "-mod=readonly", "-trimpath", "-buildvcs=false", "-ldflags", flags, "-o", str(binary), package],
                 cwd=source, env=dict(env, GOOS="linux", GOARCH=arch), check=True,

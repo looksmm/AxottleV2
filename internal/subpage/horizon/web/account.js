@@ -78,10 +78,10 @@ function deepLink(template, url, username) {
     ? s
     : '';
 }
-function textOf(value) {
+function translation(value, language) {
   if (typeof value === 'string') return value;
   return String(
-    value?.[navigator.language?.slice(0, 2)] || value?.ru || value?.en || Object.values(value ?? {})[0] || '',
+    value?.[language] || value?.ru || value?.en || Object.values(value ?? {})[0] || '',
   );
 }
 function subscriptionURL(location, id) {
@@ -107,7 +107,32 @@ function action(item) {
   if (labels.includes('Статус сети') || labels.includes('Network status')) return 'network';
   return '';
 }
-function account(cfg, response, url, previewOS, partner) {
+function buttonText(color) {
+  const [r, g, b] = color.slice(1).match(/../g).map(hex => {
+    const n = parseInt(hex, 16) / 255;
+    return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? '#000' : '#fff';
+}
+
+// The page editor and the franchise cabinet use the same Horizon palette.
+function tint(theme, accent) {
+  const palette = { orbit: '#6750c6', forma: '#ad461d', north: '#087569' };
+  const color = guideColor(accent) || (Object.hasOwn(palette, theme) ? palette[theme] : '#2568de');
+  const style = document.body.style;
+  const text = buttonText(color);
+  style.setProperty('--accent', color);
+  style.setProperty('--hot', 'color-mix(in srgb, var(--accent) 84%, black)');
+  style.setProperty('--hover', 'color-mix(in srgb, var(--accent) 6%, white)');
+  style.setProperty('--bg', 'color-mix(in srgb, var(--accent) 5%, white)');
+  style.setProperty('--button-text', text);
+  style.setProperty('--ink-accent', text === '#000' ? 'color-mix(in srgb, var(--accent) 48%, #0c1932)' : color);
+  const [r, g, b] = color.slice(1).match(/../g).map(hex => parseInt(hex, 16));
+  const hue = (Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180) / Math.PI;
+  style.setProperty('--horizon-hue', hue + 145 + 'deg');
+}
+function account(cfg, response, url, previewOS, partner, previewApp, language) {
+  const textOf = value => translation(value, language || navigator.language?.slice(0, 2));
   const preview = previewOS !== undefined;
   const { user } = response;
   const raw = cfg.platforms;
@@ -152,6 +177,7 @@ function account(cfg, response, url, previewOS, partner) {
     index = 0;
   };
   pick();
+  if (preview && apps[previewApp]) index = previewApp;
   const main = document.querySelector('#site');
   const el = (sel) => main.querySelector(sel);
   const button = (act, body, cl = '', attrs = '') =>
@@ -244,6 +270,7 @@ function account(cfg, response, url, previewOS, partner) {
       card.innerHTML =
         info === 'collapsed' ? `<details><summary>${person}</summary>${details}</details>` : person + details;
       card.classList.toggle('expanded', info === 'expanded');
+      card.classList.toggle('cards', info === 'cards');
     }
     return renew;
   }
@@ -279,6 +306,7 @@ function account(cfg, response, url, previewOS, partner) {
   };
   function render() {
     const area = el('.connect');
+    if (!partner) tint('', apps[index]?.blocks[0]?.svgIconColor);
     const renew = summary();
     const directActions = () =>
       `<div class="actions"><div>${hidden ? '' : button('copy', ico('copy') + 'Ссылка') + button('qr', ico('qr') + 'QR-код')}</div></div>`;
@@ -302,9 +330,12 @@ function account(cfg, response, url, previewOS, partner) {
       ${!hidden ? button('qr', qr() + '<span><strong>На другом устройстве</strong><small>Откройте QR-код и отсканируйте его в приложении.</small></span>', 'qrlink') : ''}
       <div class="actions"><div>${hidden ? '' : button('copy', ico('copy') + 'Ссылка') + button('qr', ico('qr') + 'QR-код', 'mini')}</div>
       ${sources().length ? button('install', 'Скачать ' + html(a.name) + ico('arrow')) : ''}</div>${keyLink}`;
+    if (!partner && a.blocks.length) {
+      area.insertAdjacentHTML('beforeend', `<div class="guide-steps">${guideSteps()}</div>`);
+    }
   }
-  function guide() {
-    const blocks =
+  function guideSteps() {
+    return (
       active && apps[index]
         ? apps[index].blocks
             .map((b, step) => {
@@ -321,15 +352,21 @@ function account(cfg, response, url, previewOS, partner) {
                 .join('');
               const heading = html(textOf(b.title)),
                 body = `<p class="muted">${html(textOf(b.description))}</p>${links}`;
+              const accent = guideColor(b.svgIconColor) || 'var(--accent)';
+              const style = `style="--step:${accent}"`;
               if (guideType === 'accordion')
-                return `<details class="stat"><summary>${heading}</summary>${body}</details>`;
-              return `<div class="stat ${guideType === 'minimal' ? 'minimal' : ''}"><h3>${guideType === 'timeline' ? step + 1 + '. ' : ''}${heading}</h3>${body}</div>`;
+                return `<details class="stat" ${style}><summary>${heading}</summary>${body}</details>`;
+              const layout = ['minimal','timeline'].includes(guideType) ? guideType : 'guide-card';
+              return `<div class="stat ${layout}" ${style}><h3>${guideType === 'timeline' ? step + 1 + '. ' : ''}${heading}</h3>${body}</div>`;
             })
             .join('')
-        : '';
+        : ''
+    );
+  }
+  function guide() {
     show(
       active && apps[index] ? apps[index].name : 'Помощь',
-      external(help, 'Связаться с поддержкой' + ico('arrow'), 'choice') + blocks,
+      external(help, 'Связаться с поддержкой' + ico('arrow'), 'choice') + guideSteps(),
     );
   }
   render();

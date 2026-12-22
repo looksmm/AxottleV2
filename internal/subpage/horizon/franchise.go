@@ -27,7 +27,7 @@ func franchiseAssets() (string, string, string, string) {
 	shell := strings.NewReplacer(`<meta name="referrer" content="no-referrer">`, "", "@@MARK@@", mark, "<style>@@CSS@@</style>", `<link rel="stylesheet" href="/assets/franchise/horizon.css">`,
 		"@@BOOT@@", `<script defer src="/assets/franchise/horizon.js"></script>`,
 		"<script>@@SKY@@</script>", "", "<%= metaDescription %>", "Моя подписка").Replace(read("index.html"))
-	js := "(()=>{\n" + sky + "\ntry{mountain()}catch{}\n" + read("widgets.bundle.js") + "\n" + read("account.js") + "\n" + read("franchise.js") + "\n})();\n" + read("notices.txt")
+	js := "(()=>{\n" + sky + "\ntry{mountain()}catch{}\n" + read("widgets.bundle.js") + "\n" + read("colors.js") + "\n" + read("account.js") + "\n" + read("franchise.js") + "\n})();\n" + read("notices.txt")
 	return shell, css, js, mark
 }
 

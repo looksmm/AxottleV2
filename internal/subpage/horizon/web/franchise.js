@@ -1,29 +1,4 @@
 // No configuration fetch, no network status links and no third-party imports.
-function tint(theme, accent) {
-  const color = /^#[0-9a-f]{6}$/i.test(accent)
-    ? accent
-    : { orbit: '#6750c6', forma: '#ad461d', north: '#087569' }[theme] || '#2568de';
-  const style = document.body.style;
-  style.setProperty('--accent', color);
-  style.setProperty('--hot', 'color-mix(in srgb, var(--accent) 84%, black)');
-  style.setProperty('--hover', 'color-mix(in srgb, var(--accent) 6%, white)');
-  style.setProperty('--bg', 'color-mix(in srgb, var(--accent) 5%, white)');
-  const [r, g, b] = color
-    .substring(1)
-    .match(/../g)
-    .map((x) => parseInt(x, 16) / 255);
-  const hue = (Math.atan2(Math.sqrt(3) * (g - b), 2 * r - g - b) * 180) / Math.PI;
-  style.setProperty('--horizon-hue', hue + 145 + 'deg');
-  const luminance = [r, g, b].reduce(
-    (sum, x, i) =>
-      sum + [0.2126, 0.7152, 0.0722][i] * (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4),
-    0,
-  );
-  if (luminance > 0.18) {
-    style.setProperty('--button-text', '#101828');
-    style.setProperty('--ink-accent', 'color-mix(in srgb, var(--accent) 48%, #0c1932)');
-  }
-}
 const data = document.getElementById('account-data');
 if (data) {
   try {
