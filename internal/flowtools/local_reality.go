@@ -641,6 +641,10 @@ func (s *LocalReality) Panel(w http.ResponseWriter, r *http.Request, read Reader
 		return
 	}
 	flow, op := parts[0], parts[1]
+	if op == "hosts" {
+		s.inspectFlowHosts(w, r, read, project, flow)
+		return
+	}
 	get := r.Method == "GET" && (op == "plan" || op == "status" || op == "statuses" || op == "review")
 	if !get && (r.Method != "POST" || op != "check" && op != "checks") {
 		w.WriteHeader(405)

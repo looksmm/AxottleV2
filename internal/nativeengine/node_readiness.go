@@ -14,6 +14,7 @@ import (
 )
 
 type readinessChange struct {
+	Seconds  int          `json:"seconds"`
 	GuardID  string       `json:"guard_id"`
 	SSHPort  int          `json:"ssh_port"`
 	Backup   bool         `json:"backup_confirmed"`
@@ -120,7 +121,8 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch q.Action {
-		case "ssh_plan", "ssh_apply", "ssh_status", "ssh_confirm":
+		case "ssh_plan", "ssh_apply", "ssh_status", "ssh_confirm",
+			"ssh_lock_plan", "ssh_lock_apply", "ssh_lock_status", "ssh_lock_cancel":
 			a.guardedSSH(w, r, op, q)
 			return
 		}

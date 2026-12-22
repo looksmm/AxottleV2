@@ -17,6 +17,25 @@ func validSSHRequest(q readinessChange) bool {
 	if q.ID == "" || q.Project == "" || q.SSHPort < 1 || q.SSHPort > 65535 || q.Confirm == "" {
 		return false
 	}
+	if q.Role != "" || q.Previous != "" {
+		return false
+	}
+	if strings.HasPrefix(q.Action, "ssh_lock_") {
+		if len(q.Sources) != 0 || q.Backup != (q.Action == "ssh_lock_apply") {
+			return false
+		}
+		switch q.Action {
+		case "ssh_lock_plan", "ssh_lock_apply":
+			return (q.Seconds == 300 || q.Seconds == 900 || q.Seconds == 3600) &&
+				((q.Action == "ssh_lock_plan" && q.GuardID == "") || (q.Action == "ssh_lock_apply" && sshGuardID.MatchString(q.GuardID)))
+		case "ssh_lock_status", "ssh_lock_cancel":
+			return q.Seconds == 0 && sshGuardID.MatchString(q.GuardID)
+		}
+		return false
+	}
+	if q.Seconds != 0 {
+		return false
+	}
 	if q.Action == "ssh_plan" {
 		return q.GuardID == "" && len(q.Sources) == 0 && !q.Backup
 	}
@@ -54,6 +73,25 @@ func sshReceipt(q readinessChange, res map[string]any) (sshGuardResult, bool) {
 	}
 	raw, err := json.Marshal(res)
 	if err != nil || json.Unmarshal(raw, &out) != nil || out.SSH != q.SSHPort || !sshGuardID.MatchString(out.ID) {
+		return out, false
+	}
+	if strings.HasPrefix(q.Action, "ssh_lock_") {
+		if out.ID != q.GuardID && (q.Action != "ssh_lock_plan" || out.Phase != "locked") {
+			return out, false
+		}
+		switch out.Phase {
+		case "ready":
+			return out, q.Action == "ssh_lock_plan" && out.Until == 0
+		case "locked":
+			now := time.Now().Unix()
+			limit := 3600
+			if q.Action == "ssh_lock_apply" {
+				limit = q.Seconds
+			}
+			return out, q.Action != "ssh_lock_cancel" && out.Until > now && out.Until <= now+int64(limit)+30
+		case "restored":
+			return out, q.Action == "ssh_lock_status" || q.Action == "ssh_lock_cancel"
+		}
 		return out, false
 	}
 	if q.Action != "ssh_plan" && out.ID != q.GuardID {
@@ -107,10 +145,14 @@ func (a *APIPlane) guardedSSH(w http.ResponseWriter, r *http.Request, op *Operat
 		fail(409, "Нода или порты изменились")
 		return
 	}
+	capability := "can_guard_ssh"
+	if strings.HasPrefix(q.Action, "ssh_lock_") {
+		capability = "can_pause_ssh"
+	}
 	err = tx.QueryRowContext(ctx, `SELECT id FROM agents WHERE node_id=$1 AND role='node' AND status='online'
- AND capabilities_json->'can_guard_ssh'='true'::jsonb AND last_heartbeat_at>=enrolled_at
+ AND capabilities_json->($2::text)='true'::jsonb AND last_heartbeat_at>=enrolled_at
  AND last_heartbeat_at BETWEEN clock_timestamp()-interval '120 seconds' AND clock_timestamp()+interval '30 seconds'
- FOR SHARE`, q.ID).Scan(&agent)
+ FOR SHARE`, q.ID, capability).Scan(&agent)
 	if err == sql.ErrNoRows {
 		fail(409, "Нет подтверждения от совместимого агента")
 		return
@@ -124,19 +166,23 @@ func (a *APIPlane) guardedSSH(w http.ResponseWriter, r *http.Request, op *Operat
 		fail(403, "Недостаточно прав")
 		return
 	}
-	if q.Action == "ssh_plan" {
+	if q.Action == "ssh_plan" || q.Action == "ssh_lock_plan" {
 		q.GuardID = randomHex(16)
 	}
-	if q.Action == "ssh_apply" {
+	if q.Action == "ssh_apply" || q.Action == "ssh_lock_apply" {
+		plan := strings.TrimSuffix(q.Action, "apply") + "plan"
 		var prepared bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM agent_tasks t JOIN audit_log l
- ON l.summary=t.id AND l.action='node.management.ssh_plan.queued' AND l.resource_id=t.node_id
+ ON l.summary=t.id AND l.action=$7 AND l.resource_id=t.node_id
  WHERE t.node_id=$1 AND t.agent_id=$2 AND t.kind='ufw.management.inspect'
  AND t.created_by=$3 AND l.metadata_json->>'project_id'=$4 AND t.status='succeeded'
  AND t.created_at>=clock_timestamp()-interval '10 minutes' AND t.result_json->>'phase'='ready'
+ AND t.created_at>=(SELECT enrolled_at FROM agents WHERE id=$2)
+ AND t.payload_json->>'node_port'=$8 AND coalesce(t.payload_json#>>'{ssh_guard,seconds}','0')=$9
  AND t.result_json->>'id'=$5 AND t.result_json->>'ssh_port'=$6)
  AND NOT EXISTS (SELECT FROM agent_tasks t WHERE t.node_id=$1 AND t.kind='ufw.management.apply'
- AND t.payload_json->'ssh_guard'->>'id'=$5)`, q.ID, agent, current.Username, q.Project, q.GuardID, strconv.Itoa(sshPort)).Scan(&prepared)
+ AND t.payload_json->'ssh_guard'->>'id'=$5)`, q.ID, agent, current.Username, q.Project, q.GuardID,
+			strconv.Itoa(sshPort), "node.management."+plan+".queued", strconv.Itoa(apiPort), strconv.Itoa(q.Seconds)).Scan(&prepared)
 		if err != nil {
 			storageFailure(w)
 			return
@@ -148,11 +194,15 @@ func (a *APIPlane) guardedSSH(w http.ResponseWriter, r *http.Request, op *Operat
 	}
 	step := strings.TrimPrefix(q.Action, "ssh_")
 	kind := "ufw.management.inspect"
-	if step == "apply" || step == "confirm" {
+	if step == "apply" || step == "confirm" || step == "lock_apply" || step == "lock_cancel" {
 		kind = "ufw.management.apply"
 	}
+	guard := map[string]any{"step": step, "id": q.GuardID}
+	if q.Seconds > 0 {
+		guard["seconds"] = q.Seconds
+	}
 	payload := map[string]any{"axottle_expected_agent_id": agent, "node_port": apiPort, "ssh_port": sshPort,
-		"deadline": time.Now().Unix() + 60, "ssh_guard": map[string]string{"step": step, "id": q.GuardID}}
+		"deadline": time.Now().Unix() + 60, "ssh_guard": guard}
 	if step == "apply" {
 		payload["ssh_sources"] = q.Sources
 	}
@@ -167,8 +217,8 @@ func (a *APIPlane) guardedSSH(w http.ResponseWriter, r *http.Request, op *Operat
 	if err == nil {
 		_, err = tx.ExecContext(ctx, `INSERT INTO audit_log
  (actor_type,actor_id,action,resource_type,resource_id,resource_name,summary,status,metadata_json,created_at)
- VALUES('admin',$1,$2,'node',$3,$4,$5,'ok',jsonb_build_object('project_id',$6::text,'ssh_port',$7::int),clock_timestamp())`,
-			current.Username, "node.management."+q.Action+".queued", q.ID, name, task, q.Project, sshPort)
+ VALUES('admin',$1,$2,'node',$3,$4,$5,'ok',jsonb_build_object('project_id',$6::text,'ssh_port',$7::int,'seconds',$8::int),clock_timestamp())`,
+			current.Username, "node.management."+q.Action+".queued", q.ID, name, task, q.Project, sshPort, q.Seconds)
 	}
 	if err != nil || tx.Commit() != nil {
 		storageFailure(w)

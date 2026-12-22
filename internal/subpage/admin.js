@@ -221,6 +221,105 @@ function showSample(frame, signal, sample) {
   });
 }
 
+// A verified account is only the input to the link test. Both clients and,
+// for partners, both delivery paths must independently confirm its state.
+function deliverySummary(d, partner, t) {
+  const active = d.status === 'ACTIVE';
+  const a = d.settings;
+  const routes = partner ? [d.direct, d.public] : [d.public];
+  const result = (state, title, action, matches) => {
+    let path = '';
+    if (matches) {
+      if (!partner) path = t('По действующей ссылке', 'Current link');
+      else if (!matches(d.direct)) path = t('Через шлюз', 'Via gateway');
+      else if (!matches(d.public)) path = t('Прямая выдача', 'Direct delivery');
+      else path = t('Оба пути выдачи', 'Direct and gateway');
+    }
+    return { state, title, action, path };
+  };
+  if (d.probe === 'denied')
+    return result('unchecked', t('Нет прав на проверку ссылки', 'Link check not permitted'),
+      t('Для проверки нужны права управления подписчиками.', 'Request permission to manage subscribers.'));
+  if (partner && !d.gateway)
+    return result('unchecked', t('Шлюз не подтвердил домен', 'Gateway domain unverified'),
+      t('Проверьте привязку домена к франшизе и повторите проверку.', 'Check the partner domain assignment and retry.'));
+  if (d.probe === 'unverified')
+    return result('unchecked', t('Служебная подписка не подтверждена', 'Service subscription unverified'),
+      t('Сверьте учётную запись без лимита устройств, домен, префикс и сквад.',
+        'Verify the service account has no device limit and check the domain, prefix and squad.'));
+  if (d.probe !== 'checked')
+    return result('unchecked', t('Ссылка не проверялась', 'Link not tested'),
+      t('Задайте служебную подписку на Core для проверки ссылки.', 'Configure a service subscription on Core to check the link.'));
+
+  const endpoint = (r) => r.client === 'endpoints';
+  const placeholder = (r) => ['remarks', 'placeholder'].includes(r.client);
+  const mismatch = (r) => r.browser === 'mismatch';
+  const has = (code) => (r) => r.browser === code || r.client === code;
+  const incomplete = (r) => r.browser !== 'matched' || r.client !== (active ? 'endpoints' : 'remarks');
+  if (!active && routes.some(endpoint))
+    return result('mismatch', t('В профиле неактивной подписки остались точки подключения',
+      'An inactive subscription still lists connection endpoints'),
+      partner && !endpoint(d.direct)
+        ? t('Сверьте правила и кэш шлюза с прямой выдачей.', 'Compare gateway rules and cache with direct delivery.')
+        : t('Проверьте правила ответа и сообщения в Remnawave.', 'Check response rules and messages in Remnawave.'), endpoint);
+  if (active && routes.some(placeholder))
+    return result('mismatch', t('Вместо точек осталась заглушка', 'Active subscription still shows a placeholder'),
+      t('Проверьте синхронизацию после продления и обновите список в Happ.',
+        'Check synchronization after renewal and refresh the list in Happ.'), placeholder);
+  if (routes.some(mismatch))
+    return result('mismatch', t('Страница не совпадает с API', 'Page does not match the API'),
+      t('Сверьте служебную ссылку, статус подписки и кэш страницы.', 'Check the service link, subscription status and page cache.'), mismatch);
+  if (routes.some(has('error')))
+    return result('unavailable', t('Нет пригодного ответа', 'No usable response'),
+      t('Проверьте доступность адреса по HTTPS и повторите запрос.', 'Check HTTPS availability and retry.'), has('error'));
+  if (routes.some(has('redirect')))
+    return result('incomplete', t('Проверка остановилась на перенаправлении', 'Check stopped at a redirect'),
+      t('Сверьте домен и префикс ссылки с маршрутом прокси.', 'Check the domain, path prefix and proxy redirect.'), has('redirect'));
+  if (routes.some(has('headers')))
+    return result('incomplete', t('Адрес в заголовке не подтверждён', 'Response header URL unverified'),
+      t('Сверьте публичные HTTPS-адреса в заголовках ответа.', 'Check public HTTPS URLs in the response headers.'), has('headers'));
+  if (partner && !['default', 'linked'].includes(a.squad))
+    return result(['missing', 'changed', 'missing_page'].includes(a.squad) ? 'mismatch' : 'incomplete',
+      t('Привязка страницы не подтверждена', 'Page assignment unverified'),
+      t('Проверьте External Squad и выбранную в нём страницу.', 'Check the External Squad and its assigned page.'));
+  if (!active && a.custom === false)
+    return result('mismatch', t('Сообщения вместо точек отключены', 'Status messages are disabled'),
+      t('Включите isShowCustomRemarks в Remnawave.', 'Enable isShowCustomRemarks in Remnawave.'));
+  if (!active && a.remarks?.[d.status] === false) {
+    const key = { EXPIRED: 'expiredUsers', LIMITED: 'limitedUsers', DISABLED: 'disabledUsers' }[d.status];
+    return result('mismatch', t('Нет текста для этого статуса', 'Message missing for this status'),
+      t('Задайте текст в Remnawave в поле ', 'Set the message in Remnawave in ') + key + '.');
+  }
+  if (!active && routes.some(has('placeholder')))
+    return result('incomplete', t('Текст заглушки не подтверждён', 'Placeholder message unverified'),
+      t('Сверьте текст в Happ с сообщением для этого статуса в Remnawave.',
+        'Compare the message in Happ with the one configured for this status in Remnawave.'), has('placeholder'));
+  if (routes.some(has('html')))
+    return result('incomplete', t('HTML не подтверждает статус', 'HTML does not confirm the status'),
+      t('Откройте служебную ссылку в браузере и сверьте статус с API.', 'Open the service link in a browser and compare its status with the API.'), has('html'));
+  if (routes.some(incomplete))
+    return result('incomplete', t('Формат ответа не подтверждён', 'Response format unverified'),
+      t('Сверьте шаблон выдачи и обновите подписку в браузере и Happ.', 'Check the delivery template and refresh the link in the browser and Happ.'), incomplete);
+  if (!(Date.parse(d.certificate) > d.checked * 1000))
+    return result('incomplete', t('Сертификат HTTPS не подтверждён', 'HTTPS certificate unverified'),
+      t('Проверьте срок действия сертификата домена.', 'Check the domain certificate expiry date.'), (r) => r === d.public);
+  if (!a.version || !Number.isSafeInteger(a.pages) || a.pages <= 0 ||
+      (!active && (a.custom !== true || a.remarks?.[d.status] !== true)))
+    return result('incomplete', t('Данные Remnawave неполны', 'Incomplete Remnawave data'),
+      t('Проверьте доступ к API, страницы и настройки подписки.', 'Check API access, pages and subscription settings.'));
+  const followUp = {
+    EXPIRED: t('После продления проверьте ту же ссылку.', 'Recheck the same link after renewal.'),
+    LIMITED: t('Повторите проверку после сброса лимита.', 'Recheck after the limit resets.'),
+    DISABLED: t('Повторите проверку после включения подписки.', 'Recheck after reactivation.'),
+  };
+  const detail = active
+    ? t('Браузер подтвердил статус. В ответе для Happ есть точки подключения.',
+        'The browser confirms the status and the Happ response lists endpoints.')
+    : t('В ответе для Happ вместо точек передан заданный текст. ',
+        'The Happ response contains the configured message instead of endpoints. ') + followUp[d.status];
+  return result('ok', t('Ответы соответствуют статусу', 'Responses match the status'), detail, () => true);
+}
+
 class Editor extends HTMLElement {
   static get observedAttributes() {
     return ['lang', 'data-project'];
@@ -1064,39 +1163,33 @@ class Editor extends HTMLElement {
         ),
       ),
     ];
-    const mismatch =
-      d.probe === 'checked' &&
-      d.status !== 'ACTIVE' &&
-      [d.public, d.direct].some((response) => response?.client === 'endpoints');
-    const hint =
-      d.probe === 'denied'
-        ? t(
-            'Для проверки ссылки нужны права управления подписчиками.',
-            'Subscriber management is required to test the link.',
-          )
-        : d.probe === 'unverified'
-          ? t(
-              'Ссылка не проверена. Сверьте служебную учётную запись без лимита устройств, домен, префикс и сквад.',
-              'Link not checked. Verify the service account has no device limit and check the domain, prefix and squad.',
-            )
-          : d.probe !== 'checked'
-            ? t(
-                'Синхронизация не проверена. Задайте служебную подписку на Core для проверки ссылки.',
-                'Sync unverified. Configure a service subscription on Core to check the link.',
-              )
-            : '';
-    return `<div class="stack delivery-report" data-inspection="${kind}" role="status">
+    const verdict = deliverySummary(d, kind === 'partner', t);
+    const status = {
+      ACTIVE: t('Активна', 'Active'),
+      EXPIRED: t('Срок истёк', 'Expired'),
+      LIMITED: t('Лимит исчерпан', 'Limit reached'),
+      DISABLED: t('Отключена', 'Disabled'),
+    }[d.status];
+    return `<div class="stack delivery-report" data-inspection="${kind}">
       <div class="row"><h3>${t('Результат проверки', 'Check result')}</h3><small>${esc(instant(d.checked * 1000))}</small></div>
-      <div class="delivery-info">${sections.join('')}</div>
-      <h3>${t('При окончании подписки', 'When access ends')}</h3>
-      ${kind === 'partner' ? `<p>${a.override ? t('Учтены настройки External Squad.', 'Includes External Squad settings.') : ['missing', 'unknown'].includes(a.squad) ? t('Показаны только общие настройки. Параметры сквада не подтверждены.', 'Global settings only. Squad settings are unconfirmed.') : t('Общие настройки Remnawave', 'Global Remnawave settings')}</p>` : ''}
-      <div class="delivery-info">${notes.join('')}</div>
-      ${a.custom === false ? `<p>${t('Для показа текста включите isShowCustomRemarks в Remnawave.', 'Enable isShowCustomRemarks in Remnawave to display the messages.')}</p>` : ''}
-      ${!ok || typeof a.custom !== 'boolean' || !a.version ? `<p>${t('Часть данных недоступна. Проверьте права токена и версию API.', 'Some data is unavailable. Check token permissions and API version.')}</p>` : ''}
-      ${hint ? `<p>${hint}</p>` : `<div class="sub-heading"><strong>${t('Служебная подписка', 'Service subscription')}</strong><span class="pill">${esc(d.status)}</span></div>`}
-      ${mismatch ? `<div class="notice" role="alert">${t('В профиле неактивной подписки остались точки подключения. Проверьте сообщения и правила ответа в Remnawave.', 'An inactive subscription still lists connection endpoints. Check the messages and response rules in Remnawave.')}</div>` : ''}
+      <div class="delivery-verdict" data-delivery-state="${verdict.state}" role="${verdict.state === 'mismatch' ? 'alert' : 'status'}">
+        ${status ? `<small>${t('Служебная подписка', 'Service subscription')} · ${status} (${esc(d.status)})${verdict.path ? ' · ' + verdict.path : ''}</small>` : ''}
+        <strong>${esc(verdict.title)}</strong>
+        <p>${esc(verdict.action)}</p>
+      </div>
       ${response(d.direct, t('Прямая выдача', 'Direct delivery'))}
       ${response(d.public, kind === 'partner' ? t('Через шлюз', 'Via gateway') : t('По действующей ссылке', 'Current link'))}
+      <details class="delivery-settings">
+        <summary>${t('Настройки Remnawave и сертификат', 'Remnawave settings and certificate')}</summary>
+        <div class="stack">
+          <div class="delivery-info">${sections.join('')}</div>
+          <h3>${t('При окончании подписки', 'When access ends')}</h3>
+          ${kind === 'partner' ? `<p>${a.override ? t('Учтены настройки External Squad.', 'Includes External Squad settings.') : ['missing', 'unknown'].includes(a.squad) ? t('Показаны только общие настройки. Параметры сквада не подтверждены.', 'Global settings only. Squad settings are unconfirmed.') : t('Общие настройки Remnawave', 'Global Remnawave settings')}</p>` : ''}
+          <div class="delivery-info">${notes.join('')}</div>
+          ${a.custom === false ? `<p>${t('Для показа текста включите isShowCustomRemarks в Remnawave.', 'Enable isShowCustomRemarks in Remnawave to display the messages.')}</p>` : ''}
+          ${!ok || typeof a.custom !== 'boolean' || !a.version ? `<p>${t('Часть данных недоступна. Проверьте права токена и версию API.', 'Some data is unavailable. Check token permissions and API version.')}</p>` : ''}
+        </div>
+      </details>
     </div>`;
   }
   deliveryTools(slot) {

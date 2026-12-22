@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -180,12 +182,16 @@ func clientContent(body []byte, status string, messages []string) string {
 	raw := strings.TrimSpace(string(body))
 	if b, e := base64.StdEncoding.DecodeString(raw); e == nil {
 		raw = string(b)
+	} else if b, e := base64.RawStdEncoding.DecodeString(raw); e == nil {
+		raw = string(b)
 	}
 	var profiles []struct {
 		Remarks   string
 		Outbounds []struct {
 			Settings struct {
-				Vnext []struct {
+				Servers json.RawMessage
+				Address json.RawMessage
+				Vnext   []struct {
 					Address string
 					Port    int
 				}
@@ -193,25 +199,37 @@ func clientContent(body []byte, status string, messages []string) string {
 		}
 	}
 	var remarks []string
+	// A single remaining endpoint matters after expiration. For active
+	// accounts, check the full profile before marking delivery successful.
+	var endpoints, unknown bool
+	observe := func(host string, port int, label string) {
+		switch ip, err := netip.ParseAddr(host); {
+		case host == "0.0.0.0" && port == 1:
+			remarks = append(remarks, label)
+		case port < 1 || port > 65535 || host == "" || strings.ContainsAny(host, " \t\r\n/") ||
+			err == nil && ip.Unmap().IsUnspecified():
+			unknown = true
+		default:
+			endpoints = true
+		}
+	}
 	if strings.HasPrefix(raw, "{") {
 		raw = "[" + raw + "]"
 	}
 	if json.Unmarshal([]byte(raw), &profiles) == nil {
 		for _, profile := range profiles {
-			before := len(remarks)
+			found := false
 			for _, out := range profile.Outbounds {
+				if len(out.Settings.Servers) > 0 || len(out.Settings.Address) > 0 {
+					unknown = true
+				}
 				for _, host := range out.Settings.Vnext {
-					if host.Address == "" || host.Port <= 0 {
-						return "unknown"
-					}
-					if host.Address != "0.0.0.0" || host.Port != 1 {
-						return "endpoints"
-					}
-					remarks = append(remarks, profile.Remarks)
+					found = true
+					observe(host.Address, host.Port, profile.Remarks)
 				}
 			}
-			if len(remarks) == before {
-				return "unknown"
+			if !found {
+				unknown = true
 			}
 		}
 	} else {
@@ -221,16 +239,22 @@ func clientContent(body []byte, status string, messages []string) string {
 				continue
 			}
 			u, e := url.Parse(line)
-			if e != nil || u.Scheme != "vless" || u.Hostname() == "" || u.Port() == "" {
-				return "unknown"
+			if e != nil || u.Scheme != "vless" || u.User == nil || u.User.Username() == "" {
+				unknown = true
+				continue
 			}
-			if u.Host != "0.0.0.0:1" {
-				return "endpoints"
+			port, err := strconv.ParseUint(u.Port(), 10, 16)
+			if err != nil {
+				unknown = true
+				continue
 			}
-			remarks = append(remarks, u.Fragment)
+			observe(u.Hostname(), int(port), u.Fragment)
 		}
 	}
-	if len(remarks) == 0 {
+	if endpoints && (status != "ACTIVE" || !unknown && len(remarks) == 0) {
+		return "endpoints"
+	}
+	if unknown || endpoints || len(remarks) == 0 {
 		return "unknown"
 	}
 	if status == "ACTIVE" || len(remarks) != len(messages) {

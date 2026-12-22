@@ -69,6 +69,22 @@ axottle-subpage [data-delivery] .delivery-info .warn { border-color:color-mix(in
 axottle-subpage [data-delivery] .delivery-action { justify-content:flex-start; gap:12px }
 axottle-subpage .delivery-report { padding:16px; border:1px solid var(--axo-border); border-radius:var(--axo-radius-lg,18px); background:var(--axo-surface-2) }
 axottle-subpage .delivery-report .delivery-info>div { background:var(--axo-surface,var(--axo-card)) }
+axottle-subpage.axo-panel-editor .delivery-verdict {
+  --delivery-tone:var(--axo-status-warn);
+  display:grid; grid-template-columns:minmax(0,1fr); gap:8px; line-height:1.45; padding:14px; color:var(--axo-text); font-size:14px;
+  border:1px solid color-mix(in srgb,var(--delivery-tone) 32%,var(--axo-border));
+  border-inline-start:4px solid var(--delivery-tone); border-radius:var(--axo-radius-sm,12px);
+  background:color-mix(in srgb,var(--delivery-tone) 5%,var(--axo-surface,var(--axo-card)))
+}
+axottle-subpage .delivery-verdict[data-delivery-state=ok] { --delivery-tone:var(--axo-status-ok,var(--axo-accent)) }
+axottle-subpage .delivery-verdict[data-delivery-state=unchecked] { --delivery-tone:var(--axo-text-muted) }
+axottle-subpage .delivery-verdict:is([data-delivery-state=mismatch],[data-delivery-state=unavailable]) { --delivery-tone:var(--axo-status-crit) }
+axottle-subpage .delivery-verdict small { color:var(--axo-text-muted); font-weight:550 }
+axottle-subpage .delivery-verdict strong { font-size:16px; font-weight:600 }
+axottle-subpage .delivery-verdict p { margin:0 }
+axottle-subpage .delivery-settings { min-width:0; border-top:1px solid var(--axo-border); padding-top:12px }
+axottle-subpage .delivery-settings summary { cursor:pointer; padding-block:6px; font-weight:550 }
+axottle-subpage .delivery-settings > div { margin-top:12px }
 axottle-subpage .delivery-partner { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:end }
 axottle-subpage .delivery-partner label { display:grid; gap:8px }
 axottle-subpage [data-block=delivery-guide] ol { list-style:decimal; margin:12px 0 0; padding-inline-start:22px; color:var(--axo-text-muted); line-height:1.55 }

@@ -204,3 +204,39 @@ func TestDeliveryClientFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryWholeProfile(t *testing.T) {
+	const (
+		edge     = "vless://test@edge.example.org:443#Live"
+		msg      = "vless://test@0.0.0.0:1#Expired"
+		jsonEdge = `{"outbounds":[{"settings":{"vnext":[{"address":"edge.example.org","port":443}]}}]}`
+		jsonMsg  = `{"remarks":"Expired","outbounds":[{"settings":{"vnext":[{"address":"0.0.0.0","port":1}]}}]}`
+	)
+	for _, input := range []string{
+		edge + "\n" + msg, msg + "\n" + edge, "unrecognized\n" + edge, edge + "\nunrecognized",
+		"[" + jsonEdge + "," + jsonMsg + "]", "[" + jsonMsg + "," + jsonEdge + "]",
+		"[{}, " + jsonEdge + "]", "[" + jsonEdge + ", {}]",
+	} {
+		for _, raw := range []string{input, base64.StdEncoding.EncodeToString([]byte(input))} {
+			// A partial list cannot confirm active delivery. For an inactive
+			// account a single endpoint is enough to report the mismatch.
+			for _, status := range []string{"ACTIVE", "EXPIRED", "DISABLED", "LIMITED"} {
+				want := "endpoints"
+				if status == "ACTIVE" {
+					want = "unknown"
+				}
+				if got := clientContent([]byte(raw), status, nil); got != want {
+					t.Errorf("%s mixed result = %s, want %s", status, got, want)
+				}
+			}
+		}
+	}
+	for _, input := range []string{
+		"vless://test@edge.example.org:0", "vless://test@edge.example.org:65536",
+		"vless://test@0.0.0.0:443", strings.Replace(jsonEdge, "443", "99999", 1),
+	} {
+		if got := clientContent([]byte(input), "ACTIVE", nil); got != "unknown" {
+			t.Errorf("invalid endpoint classified as %s", got)
+		}
+	}
+}

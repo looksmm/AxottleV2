@@ -608,3 +608,107 @@ test('a late inspection cannot verify a new page revision or an unverified partn
   await editor.inspect('partner');
   assert.equal(editor.results.partner, false);
 });
+
+async function summary(payload, lang = 'en') {
+  const { editor, state, calls } = fixture();
+  editor.lang = lang;
+  editor.server = noManagement();
+  editor.partner = payload.partner;
+  const kind = payload.partner ? 'partner' : 'main';
+  state.next = () => reply(payload);
+  await editor.inspect(kind);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'GET');
+  const html = editor.report(kind);
+  const match = html.match(/data-delivery-state="([^"]+)"[\s\S]*?<\/div>/);
+  assert.ok(match, 'missing delivery summary');
+  return { state: match[1], text: match[0], html };
+}
+
+test('the summary checks both browser and client on each path for all four account states', async () => {
+  for (const partner of ['', 'one']) {
+    const payload = inspection(partner);
+    const d = payload.inspection;
+    d.settings.remarks.LIMITED = true;
+    for (const status of ['ACTIVE', 'EXPIRED', 'LIMITED', 'DISABLED', 'ACTIVE']) {
+      d.status = status;
+      d.public = { browser: 'matched', client: status === 'ACTIVE' ? 'endpoints' : 'remarks' };
+      if (partner) d.direct = { ...d.public };
+      const r = await summary(payload);
+      assert.equal(r.state, 'ok');
+      assert.ok(r.text.includes(status));
+      assert.ok(r.text.includes(partner ? 'Direct and gateway' : 'Current link'));
+      assert.ok(r.text.includes(status === 'ACTIVE' ? 'endpoints' : 'message'));
+      assert.ok(r.html.indexOf('data-delivery-state') < r.html.indexOf('data-response'));
+    }
+  }
+});
+
+test('delivery results identify the failing route and never hide inactive endpoints behind errors', async () => {
+  const payload = inspection('one');
+  const d = payload.inspection;
+  d.direct = { browser: 'matched', client: 'remarks' };
+  d.public = { ...d.direct };
+  for (const [part, code, expected, message] of [
+    ['browser', 'html', 'incomplete', /HTML/],
+    ['browser', 'error', 'unavailable', /HTTPS/],
+    ['browser', 'mismatch', 'mismatch', /status/],
+    ['client', 'unknown', 'incomplete', /format/],
+    ['client', 'redirect', 'incomplete', /redirect/],
+    ['client', 'headers', 'incomplete', /header/],
+    ['client', 'placeholder', 'incomplete', /message/],
+    ['client', 'endpoints', 'mismatch', /inactive subscription still lists/],
+  ]) {
+    d.public = { ...d.direct, [part]: code };
+    const r = await summary(payload);
+    assert.equal(r.state, expected, code);
+    assert.match(r.text, message);
+    assert.match(r.text, /Via gateway/);
+  }
+  d.direct.client = 'endpoints';
+  d.public = { browser: 'error', client: 'error' };
+  const failed = await summary(payload, 'ru');
+  assert.equal(failed.state, 'mismatch');
+  assert.match(failed.text, /Прямая выдача/);
+  assert.match(failed.text, /точки подключения/);
+  d.status = 'ACTIVE';
+  d.public = { browser: 'matched', client: 'placeholder' };
+  assert.equal((await summary(payload)).state, 'mismatch');
+});
+
+test('status summaries distinguish missing data, disabled messages, certificate and squad issues', async () => {
+  for (const [mutate, expected, message] of [
+    [d => delete d.settings.pages, 'incomplete', /API/],
+    [d => delete d.certificate, 'incomplete', /HTTPS/],
+    [d => d.settings.squad = 'changed', 'mismatch', /External Squad/],
+    [d => d.settings.squad = 'unknown', 'incomplete', /External Squad/],
+    [d => d.settings.custom = false, 'mismatch', /isShowCustomRemarks/],
+    [d => d.settings.remarks.EXPIRED = false, 'mismatch', /expiredUsers/],
+    [d => d.public.client = 'do-not-display', 'incomplete', /format/],
+    [d => delete d.direct.browser, 'incomplete', /format/],
+  ]) {
+    const payload = inspection('one');
+    const d = payload.inspection;
+    d.direct = { browser: 'matched', client: 'remarks' };
+    d.public = { ...d.direct };
+    mutate(d);
+    const r = await summary(payload);
+    assert.equal(r.state, expected);
+    assert.match(r.text, message);
+    assert.doesNotMatch(r.html, /do-not-display/);
+  }
+});
+
+test('a configured page alone never verifies link delivery or subscriber status', async () => {
+  const payload = inspection();
+  const d = payload.inspection;
+  delete d.public;
+  delete d.status;
+  for (const [probe, phrase] of [['unset', /service subscription/], ['denied', /permission/], ['unverified', /account/]]) {
+    d.probe = probe;
+    const r = await summary(payload);
+    assert.equal(r.state, 'unchecked');
+    assert.match(r.text, phrase);
+    assert.doesNotMatch(r.text, /ACTIVE|EXPIRED/);
+  }
+});
