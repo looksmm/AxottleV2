@@ -104,6 +104,46 @@ func (c *pathCounts) add(key string, r availability.Reading, until time.Time) {
 	}
 }
 
+// Only downgrade path-specific transport failures in the operator view.
+// The worker retains each alarm, its confirmation counters and its history.
+// One fresh, independently successful HTTPS path must corroborate reachability.
+func partialRoutes(n availability.Node, state availability.State, p healthpolicy.Policy, expires time.Time) ([]string, time.Time) {
+	var paths []string
+	var reachableUntil time.Time
+	for key, r := range state.Sources {
+		if r.Stale || r.Total == 0 {
+			continue
+		}
+		if key == n.ID {
+			return nil, expires
+		}
+		if r.Alarm || r.Failed > 0 || r.OK < r.Total {
+			if key == "core" || key == "xray" || r.Total != 1 {
+				return nil, expires
+			}
+			recovering := r.Alarm && r.Passed > 0 && r.OK == 1 && r.Code == "ok" && r.HTTP >= 200 && r.HTTP < 500
+			if !recovering && !(r.OK == 0 && (r.Code == "tcp" || r.Code == "tls_timeout")) {
+				return nil, expires
+			}
+			paths = append(paths, key)
+			continue
+		}
+		if key != "xray" && r.Code == "ok" && r.HTTP >= 200 && r.HTTP < 500 && r.OK == 1 && r.Total == 1 {
+			if until := time.Unix(r.At+availability.SourceTTL(key, p)+1, 0).UTC(); until.After(reachableUntil) {
+				reachableUntil = until
+			}
+		}
+	}
+	if len(paths) == 0 || reachableUntil.IsZero() {
+		return nil, expires
+	}
+	slices.Sort(paths)
+	if reachableUntil.Before(expires) {
+		expires = reachableUntil
+	}
+	return paths, expires
+}
+
 func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time, peers map[string]string, independent, detail bool) map[string]any {
 	mode := "axottle_managed"
 	supported := n.Valid()
@@ -184,6 +224,15 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 			}
 		}
 	}
+	var partial []string
+	if !stale && supported && !independent && n.Relay == nil && (state.Signal.Status == "incident" || state.Signal.Status == "pending") {
+		partial, expires = partialRoutes(n, state, p, expires)
+		if len(partial) != 0 {
+			state.Signal.Status = "partial"
+			state.Signal.Title = "Часть маршрутов требует проверки"
+			incidents, recovering = []string{}, []string{}
+		}
+	}
 	slices.Sort(incidents)
 	slices.Sort(recovering)
 	item := map[string]any{
@@ -193,6 +242,9 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 		"incident_sources": incidents, "recovering_sources": recovering, "heartbeat_at": n.HeartbeatAt,
 	}
 	if !stale {
+		if len(partial) != 0 {
+			item["partial_sources"] = partial
+		}
 		item["expires_at"] = expires
 		if !counts.Expires.IsZero() {
 			if expires.Before(counts.Expires) {

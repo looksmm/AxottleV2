@@ -78,6 +78,16 @@ func privateFile(path string) ([]byte, error) {
 }
 
 func LoadServer(project, connection string) (*Server, error) {
+	s, err := ConfiguredServer()
+	if err != nil || s == nil || s.Project != project || s.Connection != connection {
+		return nil, err
+	}
+	return s, nil
+}
+
+// ConfiguredServer reads the private inventory for the background delivery
+// agent. HTTP handlers must always use the project-scoped LoadServer.
+func ConfiguredServer() (*Server, error) {
 	path := os.Getenv("AXOTTLE_SUBSCRIPTION_SERVER")
 	if path == "" {
 		return nil, nil
@@ -86,9 +96,6 @@ func LoadServer(project, connection string) (*Server, error) {
 	var s Server
 	if err != nil || json.Unmarshal(raw, &s) != nil || !s.valid() {
 		return nil, ErrInventory
-	}
-	if s.Project != project || s.Connection != connection {
-		return nil, nil
 	}
 	return &s, nil
 }

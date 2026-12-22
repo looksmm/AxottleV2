@@ -153,6 +153,7 @@ func New(cfg Config) (*Server, error) {
 			build, revision := flowtools.AgentBuild()
 			s.apiPlane.StartNodeInstalls(mCtx, os.Getenv("AXOTTLE_PUBLIC_URL"), build, revision)
 			s.apiPlane.StartFranchises(mCtx)
+			s.apiPlane.StartDeliveryAgent(mCtx)
 			s.apiPlane.StatusPages.Start(mCtx)
 			geoassets.StartClientUpdates(mCtx, s.database)
 			regionprobe.Service{DB: s.database, Vault: cfg.Secrets}.Start(mCtx)

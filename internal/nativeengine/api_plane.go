@@ -98,6 +98,7 @@ type APIPlane struct {
 	journalUTF8 bool
 
 	remnawave remnaCache
+	delivery  deliveryWorker
 
 	regionMu         sync.Mutex
 	pendingRegions   map[string]*RegionCheckJob

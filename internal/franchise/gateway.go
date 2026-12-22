@@ -19,6 +19,8 @@ import (
 )
 
 const challenge = "/.well-known/axottle-franchise"
+const edgeHealthPath = "/internal/franchise-edge-health"
+const gateHost = "axottle-domain-gate:3011"
 
 func marker(host, squad string) string { return hash("axottle-v1\n" + host + "\n" + squad) }
 
@@ -132,9 +134,30 @@ type gate struct {
 func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
 	host := strings.ToLower(strings.TrimSuffix(r.Host, ":443"))
-	if r.URL.Path == askPath {
-		if r.Method != "GET" || r.Host != "axottle-domain-gate:3011" {
+	if r.URL.Path == askPath || r.URL.Path == edgeHealthPath {
+		if r.Method != "GET" || r.Host != gateHost {
 			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == edgeHealthPath {
+			peer, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil || !net.ParseIP(peer).IsLoopback() {
+				http.NotFound(w, r)
+				return
+			}
+			// A recently loaded empty registry is healthy. Do not fetch a
+			// new registry or disclose any routes during a health check.
+			fresh := false
+			if g.edge != nil {
+				g.edge.mu.RLock()
+				fresh = g.edge.table != nil && time.Since(g.edge.at) < time.Minute
+				g.edge.mu.RUnlock()
+			}
+			if !fresh {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		if _, allowed := g.edge.lookup(r.Context(), strings.ToLower(r.URL.Query().Get("domain"))); !allowed {

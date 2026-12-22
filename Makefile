@@ -25,6 +25,8 @@ test: web
 	python3 -I scripts/open-core/test_release_host.py
 	python3 -I scripts/open-core/test_ledger_totals.py
 	python3 -m unittest discover -s packaging/security -p test_install_local.py
+	python3 -B -m unittest discover -s packaging/subscription-pages -p 'test_*.py'
+	node --test packaging/subscription-pages/partner-edge/health.test.cjs
 	node --test internal/statuspage/admin.test.cjs internal/subpage/admin.test.cjs
 	node --test scripts/browser/action-layout.test.cjs internal/flowtools/*_test.cjs
 	npm --prefix web/admin test

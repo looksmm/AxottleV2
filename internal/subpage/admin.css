@@ -94,3 +94,25 @@ axottle-subpage [data-block=delivery-guide] ol { list-style:decimal; margin:12px
   axottle-subpage [data-delivery] .delivery-info { gap:10px }
   axottle-subpage .delivery-report { padding:10px }
 }
+
+axottle-subpage .agent-tabs { display:flex; flex-wrap:wrap; gap:12px }
+axottle-subpage .agent-tabs button { flex:1 1 152px; min-height:44px }
+axottle-subpage .agent-tabs button[aria-pressed=true] {
+  background:var(--axo-accent-soft); color:var(--axo-accent);
+  border-color:color-mix(in srgb,var(--axo-accent) 46%,var(--axo-border))
+}
+axottle-subpage [data-subpage]:not([data-pane=agent]) [data-delivery-agent],
+axottle-subpage [data-subpage]:not([data-pane=server]) [data-delivery],
+axottle-subpage [data-subpage]:not([data-pane=edit]) :is(form,[data-feedback],[data-alert]),
+axottle-subpage [data-subpage]:not([data-pane=edit]) .toolbar :is([data-changes],[data-save],[data-reset],[data-preview],label:has([name=page])) { display:none !important }
+axottle-subpage [data-subpage]:not([data-pane=edit]) .toolbar .pickers { grid-template-columns:minmax(0,1fr) }
+axottle-subpage .agent-domain { display:grid; min-width:0; gap:5px }
+axottle-subpage .agent-domain small { color:var(--axo-text-muted); font-weight:550 }
+axottle-subpage .agent-entry .delivery-info strong { overflow-wrap:anywhere; user-select:all }
+axottle-subpage .agent-entry [data-agent-action] { justify-self:start }
+axottle-subpage .agent-entry .divider p { flex:1 1 210px }
+@container subpage (max-width: 425px) {
+  axottle-subpage .agent-tabs { display:grid; grid-template-columns:minmax(0,1fr) }
+  axottle-subpage [data-delivery-agent] :is(button,a.button) { width:100% }
+  axottle-subpage .agent-entry .pill { white-space:normal; overflow-wrap:anywhere }
+}

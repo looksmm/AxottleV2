@@ -22,7 +22,9 @@ function sample(mode = 'list') {
       { ...failed, incident_sources: ['xray', 'de'], recovering_sources: [],
         path_counts: { expires_at: new Date(Date.now() + 175000).toISOString(),
           peers: { ok: 12, total: 13 }, core: { ok: 1, total: 1 }, xray: { ok: 23, total: 24 } } },
-      { ...normal, id: 'de', name: 'Frankfurt', host: 'fra.example.org' },
+      { ...normal, id: 'it', name: 'Milan', host: 'mil.example.org' },
+      { ...normal, id: 'de', name: 'Frankfurt', host: 'fra.example.org', signal: { status: 'partial' },
+        expires_at: new Date(Date.now()+175000).toISOString(), partial_sources:['wl'] },
       { ...failed, id: 'br', name: 'Brussels', host: 'br.example.org', incident_sources: ['de'] },
       { ...normal, id: 'fi', name: 'Helsinki', host: 'hel.example.org', relay: { port: 4443 }, stale: true, live: false,
         updated_at: new Date(Date.now() - 600000).toISOString(), signal: { status: 'unknown' } },
@@ -108,7 +110,8 @@ function availabilityScenarios(page, fixtures) {
 
   async function list(checkWidths) {
     await page.locator('.av-node[data-node-id="wl"][data-state="incident"]').waitFor();
-    assert.equal(await page.locator('.av-node').count(), 5);
+    await page.locator('.av-node[data-node-id="de"][data-state="partial"]').waitFor();
+    assert.equal(await page.locator('.av-node').count(), 6);
     await themes('availability-monitor', '.av-overview', checkWidths);
     const origin = page.locator('.av-origin-list button[data-origin="de"]');
     await origin.click();

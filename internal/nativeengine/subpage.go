@@ -69,6 +69,11 @@ func (a *APIPlane) handleSubscriptionPage(w http.ResponseWriter, r *http.Request
 			return
 		}
 		out["connections"] = list
+		if op.IsBootstrapSuperuser {
+			if cfg, err := subpage.ConfiguredServer(); err == nil && cfg != nil && cfg.Project == pid {
+				out["agent_connection_id"] = cfg.Connection
+			}
+		}
 		writeJSON(w, 200, out)
 		return
 	}
@@ -185,6 +190,18 @@ func (a *APIPlane) subscriptionServer(w http.ResponseWriter, r *http.Request) {
 	}
 	canInspect := op.Can("remnawave.manage")
 	canPartners := canInspect && op.Can("subscribers.manage") && op.Can("nodes.operate") && op.Can("settings.manage")
+	if r.URL.Query().Get("view") == "agent" {
+		if !canPartners || !op.IsBootstrapSuperuser || !manage || r.URL.Query().Has("partner") {
+			fail(403, "Управление агентом доступно владельцу панели.")
+			return
+		}
+		if cfg == nil || a.Secrets == nil || a.FranchisesUnavailable() {
+			fail(503, "Проверьте подключение сервера выдачи и доступность франшиз.")
+			return
+		}
+		a.deliveryControl(w, r, op, *cfg)
+		return
+	}
 	result := map[string]any{"project_id": pid, "connection_id": cid, "manage": manage && cfg != nil && !cfg.CheckOnly, "server": nil, "can_inspect": canInspect}
 	if cfg != nil {
 		result["delivery"] = map[string]any{"domain": cfg.Domain, "prefix": cfg.Prefix, "check_only": cfg.CheckOnly}

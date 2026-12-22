@@ -3,9 +3,9 @@ package franchise
 import (
 	"context"
 	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -223,7 +223,8 @@ func (g *edgeRegistry) refresh(ctx context.Context) {
 		g.mu.Unlock()
 		return
 	}
-	g.attempt = time.Now()
+	started := time.Now()
+	g.attempt = started
 	g.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -240,14 +241,38 @@ func (g *edgeRegistry) refresh(ctx context.Context) {
 	if res.StatusCode != 200 {
 		return
 	}
-	var next map[string]edgeGrant
-	b, e := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-	if e != nil || json.Unmarshal(b, &next) != nil {
+	// A pending challenge explicitly carries Live=false. Missing or malformed
+	// grants must not replace the previous snapshot or extend its lifetime.
+	var grants map[string]struct {
+		External, Proof string
+		Expires         int64
+		Live            *bool
+	}
+	if !readProviderJSON(res, 4<<20, &grants) || grants == nil {
 		return
 	}
+	next := make(map[string]edgeGrant, len(grants))
+	now := time.Now().Unix()
+	for host, v := range grants {
+		if len(host) > 244 || !domainRE.MatchString(host) || !uuidRE.MatchString(v.External) ||
+			v.Live == nil || v.Expires <= 0 || len(v.Proof) != 64 {
+			return
+		}
+		if _, err := hex.DecodeString(v.Proof); err != nil {
+			return
+		}
+		// Core selects unexpired leases. One may expire in transit.
+		if v.Expires > now {
+			next[host] = edgeGrant{External: v.External, Proof: v.Proof, Expires: v.Expires, Live: *v.Live}
+		}
+	}
 	g.mu.Lock()
-	g.table = next
-	g.at = time.Now()
+	// The request timeout exceeds the refresh cooldown. Measure freshness
+	// from request start so an older reply cannot supersede a newer one.
+	if ctx.Err() == nil && started.After(g.at) {
+		g.table = next
+		g.at = started
+	}
 	g.mu.Unlock()
 }
 func (g *edgeRegistry) lookup(ctx context.Context, host string) (edgeGrant, bool) {
@@ -287,4 +312,11 @@ func startEdge(ctx context.Context, store string) *edgeRegistry {
 		}
 	}()
 	return g
+}
+
+// PartnerDNSReady only reads DNS. It cannot grant a certificate, reserve a
+// hostname, modify a zone or make an unpublished service public.
+func PartnerDNSReady(ctx context.Context, id, host string) bool {
+	cfg, err := coreEdge()
+	return err == nil && idRE.MatchString(id) && cfg.verify(ctx, net.DefaultResolver, id, host) == nil
 }

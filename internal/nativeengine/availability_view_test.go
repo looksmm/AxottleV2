@@ -290,3 +290,48 @@ func TestAvailabilityListCounts(t *testing.T) {
 		t.Fatal("paused target")
 	}
 }
+
+func TestPartialRoutes(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	p := healthpolicy.Default()
+	p.Front, p.Peers = true, true
+	good := availability.Reading{Sample: availability.Sample{Code: "ok", HTTP: 403}, OK: 1, Total: 1, At: now.Unix()}
+	bad := availability.Reading{Sample: availability.Sample{Code: "tcp"}, Total: 1, At: now.Unix(), Alarm: true}
+	recovering, pending, last := good, bad, good
+	recovering.Alarm, recovering.Passed = true, 1
+	pending.Alarm, pending.Failed = false, 1
+	last.At -= availability.SourceTTL("core", p)
+	peers := map[string]string{"a": "A", "b": "B", "c": "C"}
+	view := func(at time.Time, sources map[string]availability.Reading, detail bool) map[string]any {
+		n := availability.Node{ID: "n", Updated: now, Target: availability.Target{IP: "1.1.1.1", Host: "test.example"}, State: availability.State{Sources: sources}}
+		return availabilityView(n, p, at, peers, false, detail)
+	}
+	sources := map[string]availability.Reading{"core": last, "a": bad, "b": recovering, "c": pending}
+	for _, detail := range []bool{false, true} {
+		got := view(now, sources, detail)
+		if got["signal"].(availability.Signal).Status != "partial" || !slices.Equal(got["partial_sources"].([]string), []string{"a", "b", "c"}) ||
+			len(got["incident_sources"].([]string)) != 0 || len(got["recovering_sources"].([]string)) != 0 || !got["expires_at"].(time.Time).Equal(now.Add(time.Second)) {
+			t.Fatal(got)
+		}
+		if detail && !got["sources"].(map[string]availability.Reading)["a"].Alarm {
+			t.Fatal("lost diagnostic")
+		}
+		if got = view(now.Add(time.Second), sources, detail); got["signal"].(availability.Signal).Status != "incident" || got["partial_sources"] != nil {
+			t.Fatal(got)
+		}
+	}
+	if got := view(now, map[string]availability.Reading{"a": pending, "b": good}, false); got["signal"].(availability.Signal).Status != "partial" {
+		t.Fatal(got)
+	}
+	broken, wrong, cert, dns, absent := good, good, bad, bad, good
+	absent.HTTP = 0
+	broken.HTTP, wrong.Code, cert.Code, dns.Code = 503, "unknown", "certificate", "dns_mismatch"
+	for _, v := range []map[string]availability.Reading{
+		{"a": bad}, {"a": bad, "xray": good}, {"a": bad, "core": bad, "b": good}, {"a": bad, "xray": pending, "core": good},
+		{"a": bad, "core": absent}, {"a": bad, "core": broken}, {"a": bad, "b": wrong}, {"a": cert, "core": good}, {"a": dns, "core": good}, {"a": bad, "b": recovering},
+	} {
+		if got := view(now, v, false); got["signal"].(availability.Signal).Status != "incident" || got["partial_sources"] != nil {
+			t.Fatal(got)
+		}
+	}
+}

@@ -334,6 +334,7 @@ class Editor extends HTMLElement {
     this.sync();
   }
   disconnectedCallback() {
+    clearTimeout(this.agentTimer);
     this.language?.disconnect();
     this.cancel?.abort();
     this.project = null;
@@ -389,6 +390,11 @@ class Editor extends HTMLElement {
     return result;
   }
   clear(state) {
+    clearTimeout(this.agentTimer);
+    this.agent = null;
+    this.agentNotice = '';
+    this.agentAllowed = this.agentBusy = false;
+    this.pane = 'edit';
     this.cancel?.abort();
     this.cancel = new AbortController();
     this.state = state;
@@ -416,6 +422,7 @@ class Editor extends HTMLElement {
       this.connections = first.connections;
       if (!this.connections.length) return this.empty();
       this.cid = this.connections.find((c) => c.id === connection)?.id || this.connections[0].id;
+      this.agentAllowed = first.agent_connection_id === this.cid;
       const list = await this.request(this.cid, '', false, signal);
       if (!this.active(signal)) return;
       this.pages = list.pages;
@@ -429,19 +436,19 @@ class Editor extends HTMLElement {
       if (!this.active(signal)) return;
       this.accept(data);
       this.draw();
-      void this.serverStatus();
+      if (!this.agentAllowed) void this.serverStatus();
     } catch (e) {
       if (!this.active(signal)) return;
       if (rejected(e)) return this.denied();
       this.state = 'error';
       this.draw();
-      if (this.cid) void this.serverStatus();
+      if (this.cid && !this.agentAllowed) void this.serverStatus();
     }
   }
   empty() {
     this.state = 'empty';
     this.draw();
-    if (this.cid) void this.serverStatus();
+    if (this.cid && !this.agentAllowed) void this.serverStatus();
   }
   accept(data) {
     this.state = 'ready';
@@ -742,8 +749,13 @@ class Editor extends HTMLElement {
                 ? t('Добавьте подключение в разделе Remnawave.', 'Add a connection in Remnawave.')
                 : t('В этом подключении нет страниц подписок.', 'This connection has no subscription pages.');
     this.innerHTML = `<style>${panelStyle}</style><div role="status" data-progress></div>
-      <div class="stack" data-subpage="${state}">
+      <div class="stack" data-subpage="${state}" data-pane="${this.pane}">
         ${this.closest('[data-editor-page]') ? '' : `<h1 class="legacy-name">${t('Выдача подписок', 'Subscription delivery')}</h1>`}
+        ${this.cid ? `<div class="agent-tabs" role="group" aria-label="${t('Выдача подписок', 'Subscription delivery')}">
+          <button type="button" data-pane-button="edit">${t('Редактор страницы','Page editor')}</button>
+          ${this.agentAllowed ? `<button type="button" data-pane-button="agent">${t('Агент и домены','Agent and domains')}</button>` : ''}
+          <button type="button" data-pane-button="server">${t('Сервер выдачи','Delivery server')}</button>
+        </div>` : ''}
         <section class="stack toolbar">
           <div class="row"><div class="sub-heading">
             <h2>Remnawave</h2>
@@ -783,6 +795,7 @@ class Editor extends HTMLElement {
         </section>
         <div class="stack" data-feedback hidden></div>
         <div data-alert hidden></div>
+        ${this.agentAllowed ? '<div class="stack" data-delivery-agent></div>' : ''}
         ${this.cid ? '<section class="stack" data-delivery></section>' : ''}
         ${data ? this.form(d) : ''}
       </div>`;
@@ -802,7 +815,12 @@ class Editor extends HTMLElement {
           void this.switchTo(key === 'connection' ? value : this.cid, key === 'page' ? value : '');
         };
     }
+    for (const button of this.querySelectorAll('[data-pane-button]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.paneButton === this.pane));
+      button.onclick = () => this.showPane(button.dataset.paneButton);
+    }
     this.delivery();
+    if (this.pane === 'agent') this.renderAgent();
     if (!data) return;
     const form = this.querySelector('form');
     form.onsubmit = (e) => e.preventDefault();
@@ -1191,6 +1209,147 @@ class Editor extends HTMLElement {
         </div>
       </details>
     </div>`;
+  }
+  showPane(pane) {
+    this.pane = pane;
+    const slot = this.querySelector('[data-subpage]');
+    if (!slot) return;
+    slot.dataset.pane = pane;
+    for (const button of slot.querySelectorAll('[data-pane-button]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.paneButton === pane));
+    }
+    if (pane === 'agent') void this.loadAgent();
+    if (pane === 'server' && !this.server && !this.checking) void this.serverStatus();
+  }
+  async loadAgent(action = '', row) {
+    const { cid, project, t } = this;
+    const { signal } = this.cancel;
+    if (!this.agentAllowed || this.agentBusy || this.busy || this.confirming || !this.active(signal)) return;
+    if (action) {
+      if (!row?.managed || !this.agent?.includes(row) ||
+          (row.kind === 'draft' ? action !== 'prepare' : action !== (row.auto ? 'disable' : 'enable'))) return;
+      const question = {
+        enable: t('Агент сможет вернуть исходную страницу, если привязка группы в Remnawave опустеет. Управляйте этой парой только через Axottle.', 'The agent may restore the original page if the group loses its binding. Manage this pair exclusively through Axottle.'),
+        disable: t('Агент продолжит проверять домен без исправления привязки.', 'The agent will keep checking this domain without restoring its binding.'),
+        prepare: t('При необходимости агент создаст страницу и группу в Remnawave, закрепит домен и проверит HTTPS. Публикация остаётся за вами.', 'The agent will create a page and squad if needed, reserve the domain and check HTTPS. Publication remains manual.'),
+      };
+      if (!await this.confirm(row.domain + ' · ' + question[action], t('Подтвердить', 'Confirm'), '', false)) return;
+      if (!this.active(signal) || this.agentBusy || this.busy || !this.agent?.includes(row)) return;
+      this.lock('server');
+    }
+    const url = '/api/v1/subscription-page/server?' + new URLSearchParams({ connection_id: cid, view: 'agent' });
+    const headers = { 'X-Axottle-Project': project, 'Content-Type': 'application/json' };
+    const scoped = (v) => v?.project_id === project && v.connection_id === cid;
+    this.agentBusy = true;
+    this.agentNotice = '';
+    this.renderAgent();
+    try {
+      if (action) {
+        const updated = await get(url, { method: 'POST', headers, signal,
+          body: JSON.stringify({ action, id: row.id, version: row.version }) }, 70000);
+        if (!scoped(updated) || updated.action !== action || updated.id !== row.id) throw Error();
+      }
+      const result = await get(url, { method: 'GET', headers, signal }, 12000);
+      if (!this.active(signal)) return;
+      if (!scoped(result) || !Array.isArray(result.targets) || result.targets[0]?.kind !== 'main' ||
+          result.ttl !== 660 || !result.targets.every((item) =>
+            ['main', 'published', 'draft'].includes(item?.kind) && string(item.domain) && string(item.id) &&
+            /^[a-f0-9]{64}$/.test(item.version) && (!item.sample || Number.isSafeInteger(item.sample.checked)))) throw Error();
+      this.agent = result.targets;
+      this.agentNotice = action;
+    } catch (e) {
+      if (!this.active(signal)) return;
+      if (rejected(e)) return this.denied();
+      this.agent = null;
+      this.agentNotice = e.status === 409 ? 'conflict' : 'error';
+    } finally {
+      if (this.active(signal)) {
+        this.agentBusy = false;
+        if (action) this.lock('');
+        this.renderAgent();
+        clearTimeout(this.agentTimer);
+        if (this.isConnected && this.pane === 'agent') {
+          this.agentTimer = setTimeout(() => {
+            if (this.active(signal) && this.pane === 'agent') void this.loadAgent();
+          }, 60000);
+        }
+      }
+    }
+  }
+  renderAgent() {
+    const slot = this.querySelector('[data-delivery-agent]');
+    if (!slot) return;
+    const { t, metric, agentBusy: busy, agentNotice: notice } = this;
+    const rows = this.agent || [];
+    const labels = {
+      linked: t('Страница подключена', 'Page linked'),
+      unbound: t('Страница не привязана', 'No page assigned'),
+      restored: t('Привязка восстановлена', 'Binding restored'),
+      manual: t('Под управлением владельца', 'Owner managed'),
+      changed: t('Привязка изменилась', 'Binding changed'),
+      unavailable: t('Не удалось сверить группу', 'Could not verify squad'),
+    };
+    const render = (row, index) => {
+      const now = Math.floor(Date.now() / 1000);
+      const sample = row.sample && now >= row.sample.checked - 60 && now - row.sample.checked < 660 ? row.sample : null;
+      const d = sample?.inspection;
+      const draft = row.kind === 'draft';
+      const partner = row.kind === 'published';
+      const title = draft ? t('Черновик партнёра', 'Partner draft') : partner ? t('Домен франшизы', 'Franchise domain') : t('Основной домен', 'Main domain');
+      const when = sample ? new Date(sample.checked * 1000).toLocaleString(t('ru-RU', 'en-GB')) : t('Нет свежего замера', 'No fresh check');
+      let facts = '', text = '', control = '';
+      if (draft) {
+        if (row.ip && row.txt) {
+          facts = metric('A · ' + row.domain, row.ip) + metric('TXT · _axottle.' + row.domain, row.txt);
+          text = row.bound ? t('Домен закреплён. Публикация доступна во «Франшизах».', 'Reserved. Publish from Franchises.') :
+            sample?.dns ? t('Обе записи подтверждены. Агент может подготовить выдачу и проверить HTTPS.', 'Both DNS records confirmed. The agent can prepare delivery and check HTTPS.') :
+            t('Передайте партнёру эти две записи. Доступ к его DNS не требуется. Агент проверит их автоматически.', 'Send these two records to your partner. No DNS credentials are required. The agent checks them automatically.');
+          if (row.managed && !row.bound) control = `<button type="button" data-agent-action="prepare" data-index="${index}" ${busy ? 'disabled' : ''}>${t('Подготовить домен', 'Prepare domain')}</button>`;
+        } else text = t('Подключите шлюз для партнёрских доменов на сервере выдачи.', 'Configure the partner gateway on your delivery server.');
+      } else {
+        const unknown = t('Нет данных', 'No data');
+        facts = metric('Remnawave', d?.settings?.version || unknown);
+        if (partner) facts += metric(t('Шлюз', 'Gateway'), d?.gateway === true ? t('Подтверждён', 'Verified') : d?.gateway === false ? t('Нет подтверждения', 'Unverified') : unknown);
+        if (row.managed) facts += metric(t('Группа и страница', 'Squad and page'), labels[sample?.link] || unknown);
+        else facts += metric(t('Страницы', 'Pages'), d?.settings?.pages ?? unknown);
+        const cert = Date.parse(d?.certificate);
+        facts += metric(t('Сертификат до', 'Certificate expires'), Number.isFinite(cert) ? new Date(cert).toLocaleDateString(t('ru-RU','en-GB')) : unknown);
+        if (d?.settings && (d.probe !== 'checked' || (d.public && (!partner || d.direct)))) {
+          const verdict = deliverySummary(d, partner, t);
+          text = verdict.title + '. ' + verdict.action;
+        }
+        if (row.managed) {
+          const enable = !row.auto && ['linked','unbound','restored'].includes(sample?.link);
+          control = `<button type="button" data-agent-action="${row.auto ? 'disable' : 'enable'}" data-index="${index}" ${busy || (!row.auto && !enable) ? 'disabled' : ''}>${row.auto ? t('Отключить восстановление', 'Disable repair') : t('Включить восстановление', 'Enable repair')}</button>`;
+        }
+      }
+      return `<section class="stack agent-entry" data-agent-kind="${row.kind}">
+        <div class="row"><div class="agent-domain"><small>${title}</small><h3>${esc(row.domain)}</h3></div><span class="pill">${esc(when)}</span></div>
+        ${facts ? `<div class="delivery-info">${facts}</div>` : ''}
+        ${text ? `<p>${esc(text)}</p>` : ''}
+        ${row.managed && partner ? `<div class="row divider"><p>${row.auto ? t('Автовосстановление включено', 'Automatic repair enabled') : t('Только наблюдение', 'Monitoring only')} · ${t('Только для пустой привязки этой страницы', 'Only for a missing binding to this page')}</p>${control}</div>` : control}
+      </section>`;
+    };
+    const messages = {
+      conflict: t('Состояние изменилось или домен не готов. Обновите список и сверьте DNS и настройки франшизы.', 'State changed or domain not ready. Refresh and verify DNS and franchise settings.'),
+      error: t('Нет подтверждения от агента. Обновите состояние перед повтором.', 'No confirmation. Refresh before retrying.'),
+      prepare: t('Домен подготовлен. Завершите публикацию во «Франшизах».', 'Domain prepared. Publish from Franchises.'),
+      enable: t('Автовосстановление включено для выбранного домена.', 'Automatic repair enabled for this domain.'),
+      disable: t('Агент продолжит проверки без изменений в Remnawave.', 'The agent will continue checks without making changes.'),
+    };
+    slot.innerHTML = `<section class="stack">
+       <div class="row"><h2>${t('Агент выдачи на Core','Delivery agent on Core')}</h2>
+       <button type="button" data-agent-refresh data-icon="refresh" ${busy ? 'disabled' : ''}>${busy ? t('Обновляем…','Loading…') : t('Обновить состояние','Refresh status')}</button></div>
+       <p>${t('Агент проверяет выдачу каждые 5 минут. Для нового поддомена сохраните черновик во «Франшизах» и выберите «Домен партнёра».','The agent checks delivery every 5 minutes. To add a subdomain, select Partner domain and save a draft in Franchises.')}</p>
+       <div class="actions"><a class="button" href="/new/franchises">${t('Франшизы','Franchises')}</a>
+       <a class="button" target="_blank" rel="noopener noreferrer" href="https://github.com/looksmm/AxottleV2/blob/main/docs/partner-edge.ru.md">${t('Подключить шлюз','Set up gateway')}</a></div>
+       ${notice ? `<div role="${rows.length ? 'status':'alert'}" class="notice">${esc(messages[notice])}</div>` : ''}
+      </section>${rows.map(render).join('')}`;
+    decoratePanel(slot);
+    slot.querySelector('[data-agent-refresh]').onclick = () => this.loadAgent();
+    for (const button of slot.querySelectorAll('[data-agent-action]')) {
+      button.onclick = () => this.loadAgent(button.dataset.agentAction, rows[Number(button.dataset.index)]);
+    }
   }
   deliveryTools(slot) {
     const { t, server: s } = this;

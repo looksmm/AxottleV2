@@ -712,3 +712,48 @@ test('a configured page alone never verifies link delivery or subscriber status'
     assert.doesNotMatch(r.text, /ACTIVE|EXPIRED/);
   }
 });
+
+test('delivery agent uses a scoped command, preserves the editor draft and re-reads state',async () => {
+  const {editor,calls,state,change}=fixture();
+  change();
+  editor.agentAllowed=true;
+  const row={kind:'published',id:'partner',domain:'partner.example.org',managed:true,version:'a'.repeat(64)};
+  const list={project_id:'p',connection_id:'c',targets:[{kind:'main',id:'',domain:'main.example.org',version:'b'.repeat(64)},row],ttl:660};
+  state.next=()=>reply(list);
+  await editor.loadAgent();
+  assert.equal(calls[0].method,'GET');
+  assert.match(calls[0].url,/connection_id=c&view=agent$/);
+  const target=editor.agent[1];
+  await editor.loadAgent('prepare',target);
+  await editor.loadAgent('enable',row);
+  assert.equal(calls.length,1);
+  state.next=c=>c.method==='POST'?reply({project_id:'p',connection_id:'c',id:'partner',action:'enable'}):reply(list);
+  await editor.loadAgent('enable',target);
+  assert.deepEqual(calls.map(c=>c.method),['GET','POST','GET']);
+  assert.deepEqual(calls[1].body,{action:'enable',id:'partner',version:row.version});
+  assert.equal(calls[1].headers['X-Axottle-Project'],'p');
+  assert.ok(editor.dirty);
+  assert.equal(editor.settings.brand,'Draft');
+  state.next=()=>reply({...list,project_id:'other'});
+  await editor.loadAgent();
+  assert.equal(editor.agent,null);
+  assert.equal(editor.agentNotice,'error');
+  state.next=()=>reply({},403);
+  await editor.loadAgent();
+  assert.equal(editor.state,'denied');
+  assert.equal(editor.agentAllowed,false);
+});
+
+test('agent ignores a late response from a closed connection and never applies a draft automatically', async () => {
+  const {editor,state,calls}=fixture();
+  editor.agentAllowed=true;
+  const wait=Promise.withResolvers();
+  state.next=()=>wait.promise;
+  const first=editor.loadAgent();
+  await editor.loadAgent();
+  editor.clear('empty');
+  wait.resolve(reply({project_id:'p',connection_id:'c',ttl:660,targets:[{kind:'main',id:'',domain:'old.example.org',version:'a'.repeat(64)}]}));
+  await first;
+  assert.equal(editor.agent,null);
+  assert.equal(calls.length,1);
+});

@@ -174,10 +174,10 @@ func TestSubscriptionDomainsPostgres(t *testing.T) {
 			t.Fatalf("expected %d, got %d, error %v", want, len(rows), err)
 		}
 		if want > 0 {
-			if rows[0] != (DeliveryDomain{ID: id, Domain: live.Domain, Squad: external, Page: primary, Partner: true}) {
+			if rows[0] != (DeliveryDomain{ID: id, Domain: live.Domain, Squad: external, Page: primary, Partner: true, Published: "1"}) {
 				t.Fatal("wrong publication")
 			}
-			if public := string(Encode(rows)); strings.Contains(public, primary) || strings.Contains(public, external) || strings.Contains(public, draft.Domain) {
+			if public := string(Encode(rows)); public != `[{"id":"`+id+`","domain":"`+live.Domain+`"}]` {
 				t.Fatal("private fields in response")
 			}
 		}

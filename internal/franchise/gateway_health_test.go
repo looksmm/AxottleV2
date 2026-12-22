@@ -1,0 +1,191 @@
+package franchise
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestGatewayPartnerOverlay(t *testing.T) {
+	dir := t.TempDir()
+	put := func(name string, data []byte) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	key := strings.Repeat("x", 64)
+	t.Setenv("AXOTTLE_FRANCHISE_EDGE", put("edge.json", Encode(edgeSettings{IP: "192.0.2.1", Key: key})))
+	t.Setenv("AXOTTLE_FRANCHISE_GATE", put("gate.json", Encode(obj{
+		"Listen": "0.0.0.0:3011", "Container": true,
+		"Backend": "https://remna.example.org", "Page": "http://page:3010", "Prefix": "sub",
+		"StoreOrigin": "https://core.example.org", "SubscriptionPageToken": true,
+		"TokenFile": put("page.token", []byte("fixture")), "Registry": put("routes.json", []byte("{}")),
+	})))
+	g, err := LoadGateway(os.Getenv("AXOTTLE_FRANCHISE_GATE"))
+	if err != nil || g.listen != "0.0.0.0:3011" || !g.byUsername || g.api.base != "https://remna.example.org/api" {
+		t.Fatal("gateway rejected partner-only inventory")
+	}
+	cfg, err := edgeConfig("/unused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.edge = &edgeRegistry{store: g.store, key: cfg.Key}
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = roundtrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://core.example.org/franchise-store/domains" || r.Method != "GET" ||
+			r.Header.Get("X-Axottle-Edge") != key || r.Header.Get("Authorization") != "" {
+			t.Fatal("wrong registry or credential")
+		}
+		w := httptest.NewRecorder()
+		io.WriteString(w, "{}")
+		return w.Result(), nil
+	})
+	g.edge.refresh(t.Context())
+	req := httptest.NewRequest("GET", "http://"+gateHost+edgeHealthPath, nil)
+	req.RemoteAddr = "127.0.0.1:8080"
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatal("empty authenticated registry was not ready")
+	}
+}
+
+func TestGatewayEdgeHealth(t *testing.T) {
+	empty := &edgeRegistry{at: time.Now(), table: map[string]edgeGrant{}}
+	fresh := &edgeRegistry{at: time.Now(), table: map[string]edgeGrant{"partner.example.org": {Proof: "fixture"}}}
+	stale := &edgeRegistry{at: time.Now().Add(-time.Minute), table: empty.table}
+	const local = "127.0.0.1:8080"
+	for _, tc := range []struct {
+		registry           *edgeRegistry
+		host, peer, method string
+		want               int
+	}{
+		{nil, gateHost, local, "GET", 503},
+		{&edgeRegistry{at: time.Now()}, gateHost, local, "GET", 503},
+		{stale, gateHost, local, "GET", 503},
+		{empty, gateHost, local, "GET", 204},
+		{fresh, gateHost, "[::1]:8080", "GET", 204},
+		{fresh, "partner.example.org", local, "GET", 404},
+		{fresh, gateHost, "192.0.2.1:1234", "GET", 404},
+		{fresh, gateHost, local, "POST", 404},
+	} {
+		req := httptest.NewRequest(tc.method, "http://"+tc.host+edgeHealthPath, nil)
+		req.RemoteAddr = tc.peer
+		w := httptest.NewRecorder()
+		gate{edge: tc.registry}.ServeHTTP(w, req)
+		if w.Code != tc.want || w.Header().Get("Cache-Control") != "private, no-store" || tc.want != 404 && w.Body.Len() != 0 {
+			t.Errorf("%s %s from %s: got %d, want %d", tc.method, tc.host, tc.peer, w.Code, tc.want)
+		}
+		if tc.registry != nil && !tc.registry.attempt.IsZero() {
+			t.Fatal("health check caused a registry request")
+		}
+	}
+}
+
+func TestGatewayEdgeRefreshValidation(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	body := ""
+	http.DefaultTransport = roundtrip(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		io.WriteString(w, body)
+		return w.Result(), nil
+	})
+	g := &edgeRegistry{store: "https://core.example.org", key: strings.Repeat("x", 64)}
+	refresh := func(value string) {
+		body = value
+		g.attempt = time.Time{} // allow the next fixture without a one-second wait
+		g.refresh(t.Context())
+	}
+	refresh(`{"error":{}}`)
+	if g.table != nil || !g.at.IsZero() {
+		t.Fatal("gateway became ready on an error document")
+	}
+	const host = "partner.example.org"
+	cfg := edgeSettings{Key: g.key}
+	live := edgeGrant{External: external, Expires: time.Now().Add(time.Hour).Unix(), Proof: cfg.proof("s", host, external), Live: true}
+	pending := live
+	pending.Live = false
+	pending.Proof = cfg.proof("s2", "pending.example.org", external)
+	pending.Expires = time.Now().Add(10 * time.Minute).Unix()
+	expiring := live
+	expiring.Expires = time.Now().Unix()
+	expiring.Proof = cfg.proof("s3", "ending.example.org", external)
+	// edgeList encodes these exact fields. A lease selected moments before
+	// expiry may have elapsed by the time the gateway receives the response.
+	refresh(string(Encode(map[string]edgeGrant{
+		host: live, "pending.example.org": pending, "ending.example.org": expiring,
+	})))
+	if g.at.IsZero() || len(g.table) != 2 || g.table[host] != live || g.table["pending.example.org"] != pending {
+		t.Fatal("valid live or pending grant lost, or expired grant retained")
+	}
+	at := g.at
+	badProof := live
+	badProof.Proof = strings.Repeat("z", 64)
+	missingLive := obj{"External": external, "Proof": live.Proof, "Expires": live.Expires}
+	for _, invalid := range []string{
+		`null`, `{"error":{}}`, `{"partner.example.org":null}`, `{} {}`,
+		string(Encode(obj{host: missingLive})),
+		string(Encode(obj{host: badProof})),
+		string(Encode(obj{host: live, "other.example.org": edgeGrant{}})),
+		string(Encode(obj{"unknown": live})),
+		string(Encode(obj{host: obj{"External": "bad", "Proof": live.Proof, "Expires": live.Expires, "Live": false}})),
+		string(Encode(obj{host: obj{"External": external, "Proof": live.Proof, "Expires": 0, "Live": false}})),
+		"{}" + strings.Repeat(" ", 4<<20),
+	} {
+		refresh(invalid)
+		if !g.at.Equal(at) || len(g.table) != 2 || g.table[host] != live {
+			t.Fatal("invalid response replaced trusted data or extended freshness")
+		}
+	}
+	refresh(`{}`)
+	if g.table == nil || len(g.table) != 0 {
+		t.Fatal("empty registry must clear old permissions")
+	}
+}
+
+func TestGatewayEdgeRefreshOverlap(t *testing.T) {
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	g := &edgeRegistry{store: "https://core.example.org", key: strings.Repeat("x", 64)}
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	first := true
+	http.DefaultTransport = roundtrip(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if first {
+			first = false
+			close(started)
+			<-release
+			w.Write(Encode(map[string]edgeGrant{"partner.example.org": {
+				External: external, Expires: time.Now().Add(time.Hour).Unix(), Live: true,
+				Proof: strings.Repeat("a", 64),
+			}}))
+		} else {
+			io.WriteString(w, "{}")
+		}
+		return w.Result(), nil
+	})
+	go func() {
+		defer close(done)
+		g.refresh(t.Context())
+	}()
+	<-started
+	g.mu.Lock()
+	g.attempt = time.Time{}
+	g.mu.Unlock()
+	g.refresh(t.Context())
+	at := g.at
+	close(release)
+	<-done
+	if at.IsZero() || !g.at.Equal(at) || g.table == nil || len(g.table) != 0 {
+		t.Fatal("a delayed response restored a revoked domain")
+	}
+}

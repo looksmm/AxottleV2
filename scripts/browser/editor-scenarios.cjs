@@ -75,14 +75,27 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
     }
     assert.equal(r.request().method(), 'GET');
     if (!params.has('connection_id'))
-      return r.fulfill({json: {...init, connections: [{id: 'rw', name: 'Основное подключение'}]}});
+      return r.fulfill({json: {...init, agent_connection_id: 'rw', connections: [{id: 'rw', name: 'Основное подключение'}]}});
     if (!params.has('page_id'))
       return r.fulfill({json: {...init, connection_id: 'rw', pages: [{uuid: 'main', name: 'Основная'}]}});
     return r.fulfill({json: subscription});
   };
   await page.route(base + sub + '**', subRequest);
+  const deliveryAgent = r => {
+    const checked = Math.floor(Date.now()/1000);
+    const domain = 'partner.' + 'x'.repeat(48) + '.example.org';
+    const inspection = {domain, probe:'unset', gateway:true, settings:{version:'3.4.5',pages:2}};
+    const sample = {checked, inspection, link:'linked'};
+    return r.fulfill({json:{project_id:'p', connection_id:'rw', ttl:660, period:300, targets:[
+      {kind:'main', domain:'main.example.org', id:'', version:'a'.repeat(64), sample:{checked,inspection:{...inspection,domain:'main.example.org'}}},
+      {kind:'published', domain, id:'one', managed:true, version:'b'.repeat(64), sample},
+      {kind:'draft', domain:'second.example.org', id:'two', managed:true, version:'c'.repeat(64),
+        txt:'axottle='+'z'.repeat(32), ip:'192.0.2.3',sample:{checked,dns:false}},
+    ]}});
+  };
+  await page.route(base + server + '**view=agent', deliveryAgent);
   const paths = {routes: 'geo-assets', geo: 'geo-assets', subscription: 'subscription-page', status: 'statuspage'};
-  const screens = ['status', 'subscription', 'routes', 'geo', 'delivery'];
+  const screens = ['status', 'subscription', 'delivery-agent', 'routes', 'geo', 'delivery'];
   const go = key => navigate(base + '/new/' + paths[key]);
   const layout = async key => {
     await checkActions(page, key);
@@ -123,6 +136,12 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
       if (paths[key] && key !== 'geo') await go(key);
       if (key === 'status') await show('axottle-statuspage [name=brand]');
       if (key === 'subscription') await show('axottle-subpage [name=brand]');
+      if (key === 'delivery-agent') {
+        await click('[data-pane-button=agent]');
+        await show('[data-agent-action=prepare]');
+        await show('[data-agent-action=enable]');
+        assert.equal(await locate('axottle-subpage input[name=brand]').isVisible(), false);
+      }
       if (key === 'routes') await show('[data-routing-tab=manual]');
       if (key === 'geo') await click('[data-routing-tab=geo]');
       if (key === 'delivery') await click('[data-routing-tab=subscriptions]');
@@ -263,6 +282,12 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   const brand = locate('axottle-subpage input[name=brand]');
   const updated = 'Север — новый проект';
   await brand.fill(updated);
+  await click('[data-pane-button=agent]');
+  await show('[data-agent-kind=draft]');
+  await click('[data-pane-button=server]');
+  await show('[data-delivery] h2');
+  await click('[data-pane-button=edit]');
+  assert.equal(await brand.inputValue(),updated);
   await stay(brand, updated);
   await click('axottle-subpage [data-preview]');
   const frame = locate('axottle-subpage dialog[open] iframe');
@@ -349,6 +374,7 @@ async function editorScenarios(page, fixtures, op, navigate, base, capture) {
   await show('axottle-statuspage[data-project=p2]');
   assert.equal(await active(), 'p2');
   assert.equal(await statusBrand.count(), 0);
+  await page.unroute(base + server + '**view=agent',deliveryAgent);
   await page.unroute(base + sub + '**', subRequest);
   Object.assign(fixtures, original);
 }
