@@ -15,8 +15,6 @@ func TestGatewayIdentityOutage(t *testing.T) {
 		found  = `{"response":{"isFound":true,"user":{"username":"observer","shortUuid":"sample"}}}`
 	)
 	valid := string(Encode(obj{"response": account{Username: "observer", ShortUUID: "sample", ExternalSquadUUID: external}}))
-	previous := remoteClient
-	t.Cleanup(func() { remoteClient = previous })
 	for _, path := range []string{info, byName, byID} {
 		t.Run(path[1:], func(t *testing.T) {
 			success := valid
@@ -45,7 +43,7 @@ func TestGatewayIdentityOutage(t *testing.T) {
 				{"restored", 200, success, 200},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					remoteClient = &http.Client{Transport: roundtrip(func(r *http.Request) (*http.Response, error) {
+					transport := roundtrip(func(r *http.Request) (*http.Response, error) {
 						if r.URL.Path != path {
 							if path == byName && r.URL.Path == info {
 								return response(found)
@@ -61,9 +59,10 @@ func TestGatewayIdentityOutage(t *testing.T) {
 						res, err := response(tc.body)
 						res.StatusCode = tc.code
 						return res, err
-					})}
+					})
 					delivered := false
 					g := gate{
+						transport:  transport,
 						api:        remote{"https://remna.example.org/api", "fixture"},
 						byUsername: path != byID,
 						domains:    map[string]string{"shop.example.org": external},

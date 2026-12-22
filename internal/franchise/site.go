@@ -260,9 +260,9 @@ func (g gate) storeRequest(r *http.Request, path, host, squad string) (*http.Res
 	}
 	timeout := 18 * time.Second
 	if path == "theme" {
-		timeout = 1500 * time.Millisecond
+		timeout = 4 * time.Second
 	}
-	return (&http.Client{Timeout: timeout, CheckRedirect: remoteClient.CheckRedirect}).Do(req)
+	return g.do(req, timeout)
 }
 func (g gate) shop(w http.ResponseWriter, r *http.Request, host, squad string) {
 	if r.Method == "POST" && (r.Header.Get("Origin") != "https://"+host || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded") {
@@ -337,6 +337,11 @@ func subscriptionBrowser(r *http.Request) bool {
 	return false
 }
 
+func themeUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, "Страница временно недоступна. Обновите страницу через несколько секунд.", http.StatusServiceUnavailable)
+}
+
 func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string, a account) bool {
 	if g.store == "" {
 		return false
@@ -345,7 +350,7 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 	v, e := g.theme(r, host, squad)
 	if e != nil {
 		if browser {
-			http.Error(w, "Страница временно недоступна", 503)
+			themeUnavailable(w)
 		}
 		return browser
 	}

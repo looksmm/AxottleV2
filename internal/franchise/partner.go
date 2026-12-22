@@ -430,9 +430,9 @@ type edgeRegistry struct {
 	at, attempt time.Time
 }
 
-// An idle HTTP/2 session can stop delivering frames while TCP still
-// considers it connected. Give every registry poll its own TLS connection,
-// isolated from store traffic. A canceled poll cannot poison the next one.
+// TCP can keep a stalled HTTP/2 connection alive across many request timeouts.
+// Give each remote gateway request its own connection, including registry
+// polls, identity checks and store requests.
 func edgeTransport() *http.Transport {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)

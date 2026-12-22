@@ -120,6 +120,7 @@ func pageResponse(res *http.Response) error {
 }
 
 type gate struct {
+	transport  http.RoundTripper
 	store      string
 	themes     *themeCache
 	api        remote
@@ -129,6 +130,13 @@ type gate struct {
 	registry   string
 	prefix     string
 	byUsername bool
+}
+
+// Keep the gateway's outbound requests off the process-wide connection pool.
+// In particular, do not replay checkout or cabinet POSTs on a broken connection.
+func (g gate) do(req *http.Request, timeout time.Duration) (*http.Response, error) {
+	client := http.Client{Transport: g.transport, Timeout: timeout, CheckRedirect: remoteClient.CheckRedirect}
+	return client.Do(req)
 }
 
 func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -194,7 +202,12 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if ok && g.store != "" && r.Method == "GET" && r.URL.Path == "/" {
-		if view, e := g.theme(r, host, squad); e == nil && view.Cabinet {
+		view, err := g.theme(r, host, squad)
+		if err != nil {
+			themeUnavailable(w)
+			return
+		}
+		if view.Cabinet {
 			r.Header.Del("X-Key-Proof")
 			g.serveCabinet(w, r, host, squad)
 			return
@@ -292,7 +305,7 @@ func (g gate) identity(ctx context.Context, short string) (account, error) {
 			IsFound *bool
 			User    struct{ Username, ShortUUID string }
 		}
-		if err := g.api.pageLookup(ctx, "/sub/"+short+"/info", false, &info); err != nil {
+		if err := g.pageLookup(ctx, "/sub/"+short+"/info", false, &info); err != nil {
 			return v, err
 		}
 		if info.IsFound == nil {
@@ -310,7 +323,7 @@ func (g gate) identity(ctx context.Context, short string) (account, error) {
 		}
 		path = "/users/by-username/" + username
 	}
-	if err := g.api.pageLookup(ctx, path, true, &v); err != nil {
+	if err := g.pageLookup(ctx, path, true, &v); err != nil {
 		return account{}, err
 	}
 	if v.ShortUUID == "" || g.byUsername && v.Username == "" {
@@ -322,17 +335,17 @@ func (g gate) identity(ctx context.Context, short string) (account, error) {
 	return v, nil
 }
 
-func (a remote) pageLookup(ctx context.Context, path string, auth bool, dst any) error {
-	req, e := http.NewRequestWithContext(ctx, "GET", a.base+path, nil)
+func (g gate) pageLookup(ctx context.Context, path string, auth bool, dst any) error {
+	req, e := http.NewRequestWithContext(ctx, "GET", g.api.base+path, nil)
 	if e != nil {
 		return errRemote
 	}
 	req.Header.Set("X-Forwarded-Proto", "https")
 	req.Header.Set("X-Forwarded-For", "127.0.0.1")
 	if auth {
-		req.Header.Set("Authorization", "Bearer "+a.token)
+		req.Header.Set("Authorization", "Bearer "+g.api.token)
 	}
-	res, e := remoteClient.Do(req)
+	res, e := g.do(req, 9*time.Second)
 	if e != nil {
 		return errRemote
 	}
@@ -438,11 +451,15 @@ func LoadGateway(path string) (*Gateway, error) {
 	}, ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 		http.Error(w, "Subscription service unavailable", 502)
 	}}
+	transport := edgeTransport()
+	if page.Scheme == "https" {
+		proxy.Transport = transport
+	}
 	api := remote{strings.TrimSuffix(strings.TrimRight(cfg.Backend, "/"), "/api") + "/api", key}
 	return &Gateway{
 		listen: cfg.Listen,
 		gate: gate{
-			store: cfg.StoreOrigin, themes: &themeCache{}, api: api,
+			transport: transport, store: cfg.StoreOrigin, themes: &themeCache{}, api: api,
 			domains: cfg.Domains, page: proxy, registry: cfg.Registry,
 			prefix: cfg.Prefix, byUsername: cfg.SubscriptionPageToken,
 		},

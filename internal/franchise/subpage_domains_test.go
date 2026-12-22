@@ -19,12 +19,10 @@ import (
 // Remnawave response following refresh of the same subscription URL.
 func TestSubscriptionGatewayRefresh(t *testing.T) {
 	const host, short, squad = "shop.example.org", "sample", "11111111-1111-1111-1111-111111111111"
-	previous := remoteClient
-	t.Cleanup(func() { remoteClient = previous })
 	status, owner := "ACTIVE", squad
 	for _, restricted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restricted=%t", restricted), func(t *testing.T) {
-			remoteClient = &http.Client{Transport: roundtrip(func(r *http.Request) (*http.Response, error) {
+			transport := roundtrip(func(r *http.Request) (*http.Response, error) {
 				if r.Method != "GET" || r.URL.Host != "panel.example.org" {
 					t.Fatal("unexpected API request")
 				}
@@ -47,7 +45,7 @@ func TestSubscriptionGatewayRefresh(t *testing.T) {
 				rec := httptest.NewRecorder()
 				json.NewEncoder(rec).Encode(obj{"response": account})
 				return rec.Result(), nil
-			})}
+			})
 			origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path != "/sub/"+short || r.Header.Get("Authorization") != "" {
 					t.Fatal("incorrect forwarding")
@@ -80,7 +78,7 @@ func TestSubscriptionGatewayRefresh(t *testing.T) {
 					resp.Request = r
 					return resp, nil
 				})}
-			g := gate{domains: map[string]string{host: squad}, prefix: "sub", byUsername: restricted, page: proxy, api: remote{"https://panel.example.org/api", "fixture"}}
+			g := gate{transport: transport, domains: map[string]string{host: squad}, prefix: "sub", byUsername: restricted, page: proxy, api: remote{"https://panel.example.org/api", "fixture"}}
 			read := func(handler http.Handler, link, agent string, refresh bool) *httptest.ResponseRecorder {
 				r := httptest.NewRequest("GET", link, nil)
 				r.Header.Set("User-Agent", agent)

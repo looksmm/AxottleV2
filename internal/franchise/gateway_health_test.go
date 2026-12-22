@@ -244,3 +244,96 @@ func TestGatewayRegistryRecoversAfterStalledConnection(t *testing.T) {
 		t.Fatalf("expected a fresh connection per poll and removal of revoked grant, connections=%d", connections.Load())
 	}
 }
+
+// Model an installed gateway with a page-scoped token. A healthy registry
+// alone doesn't exercise Remnawave, the theme, or the cabinet.
+func TestGatewayRecoversSubscriptionAfterThemeFailure(t *testing.T) {
+	const host = "shop.example.org"
+	var requests, connections, themes, checkouts atomic.Int32
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.ProtoMajor != 1 || !r.Close {
+			t.Errorf("reusable connection for %s", r.URL.Path)
+		}
+		switch r.URL.Path {
+		case "/api/sub/sample/info":
+			io.WriteString(w, `{"response":{"isFound":true,"user":{"username":"observer","shortUuid":"sample"}}}`)
+		case "/api/users/by-username/observer":
+			w.Write(Encode(obj{"response": account{ID: 1, Username: "observer", ShortUUID: "sample", ExternalSquadUUID: external}}))
+		case "/franchise-store/theme":
+			switch themes.Add(1) {
+			case 1:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			case 2:
+				panic(http.ErrAbortHandler) // lose the connection before headers
+			default:
+				w.Write(Encode(site{Name: "Test", Theme: "orbit", Cabinet: true}))
+			}
+		case "/franchise-store/account":
+			if r.Header.Get("X-Key-Proof") == "" {
+				t.Error("missing subscription proof")
+			}
+			io.WriteString(w, "cabinet")
+		case "/sample":
+			io.WriteString(w, "profile")
+		case "/franchise-store/shop":
+			checkouts.Add(1)
+			panic(http.ErrAbortHandler)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	upstream.EnableHTTP2 = true
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	upstream.StartTLS()
+	defer upstream.Close()
+	dir := t.TempDir()
+	token, config := filepath.Join(dir, "page.token"), filepath.Join(dir, "gate.json")
+	if err := os.WriteFile(token, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, Encode(obj{
+		"Listen": "127.0.0.1:3011", "SubscriptionPageToken": true, "TokenFile": token,
+		"Backend": upstream.URL, "StoreOrigin": upstream.URL, "Page": upstream.URL,
+		"Domains": map[string]string{host: external},
+	}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := LoadGateway(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.transport.(*http.Transport).TLSClientConfig = upstream.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	for _, tc := range []struct {
+		path, agent string
+		status      int
+		body        string
+	}{
+		{"/", "Mozilla", 503, ""},
+		{"/sample", "Mozilla", 503, ""},
+		{"/sample", "Mozilla", 200, "cabinet"},
+		{"/sample", "Happ", 200, "profile"},
+	} {
+		r := httptest.NewRequest("GET", "https://"+host+tc.path, nil)
+		r.Header.Set("User-Agent", tc.agent)
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != tc.status || tc.status == 200 && w.Body.String() != tc.body || tc.status == 503 && w.Header().Get("Retry-After") == "" {
+			t.Fatalf("%s %s: got %d %q", tc.agent, tc.path, w.Code, w.Body.String())
+		}
+	}
+	r := httptest.NewRequest("POST", "https://"+host+"/shop", strings.NewReader("action=invoice"))
+	r.Header.Set("Origin", "https://"+host)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, r)
+	if w.Code != 503 || checkouts.Load() != 1 || themes.Load() != 3 || requests.Load() != connections.Load() {
+		t.Fatalf("checkout status %d, checkouts %d, themes %d, requests %d, connections %d",
+			w.Code, checkouts.Load(), themes.Load(), requests.Load(), connections.Load())
+	}
+}

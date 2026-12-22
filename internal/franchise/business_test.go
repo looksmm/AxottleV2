@@ -511,10 +511,7 @@ func TestBrandedPage(t *testing.T) {
 		json.NewEncoder(w).Encode(site{Name: "Orbit", Bot: "OrbitBot", Support: "https://example.com", Theme: "orbit"})
 	}))
 	defer h.Close()
-	old := http.DefaultTransport
-	http.DefaultTransport = h.Client().Transport
-	defer func() { http.DefaultTransport = old }()
-	g := gate{store: h.URL, themes: &themeCache{}}
+	g := gate{transport: h.Client().Transport, store: h.URL, themes: &themeCache{}}
 	r := httptest.NewRequest("GET", "https://sub.example.org/abc", nil)
 	r.Header.Set("User-Agent", "Mozilla/5.0")
 	r.Header.Set("Accept", "text/html")

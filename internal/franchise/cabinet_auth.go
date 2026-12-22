@@ -85,7 +85,7 @@ func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad s
 		}
 		w.Header().Set("Content-Type", "application/json")
 	}
-	res, e := (&http.Client{Timeout: 32 * time.Second, CheckRedirect: remoteClient.CheckRedirect}).Do(req)
+	res, e := g.do(req, 32*time.Second)
 	if e != nil {
 		w.WriteHeader(503)
 		return
