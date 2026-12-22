@@ -8,7 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "github.com/looksmm/AxottleV2-sdk/version"
-SEQUENCE = 233
+SEQUENCE = 234
 
 
 def verify_delivery_kit(horizon):
@@ -23,6 +23,13 @@ def verify_delivery_kit(horizon):
         expected = horizon if name == "horizon.tar.gz" else (source / name).read_bytes()
         if (kit / name).read_bytes() != expected:
             raise SystemExit("Agent and Core disagree on deliverykit/" + name)
+
+    gateway = kit.parent / "gatewaykit"
+    for name in ("partner_edge.py", "partner-edge/partners.caddy", "partner-edge/health.cjs",
+                 "partner-edge/compose.override.yaml", "release-v1.pub"):
+        expected = ROOT / "internal/releasechannel" / name if name == "release-v1.pub" else source / name
+        if (gateway / name).read_bytes() != expected.read_bytes():
+            raise SystemExit("Agent and Core disagree on gatewaykit/" + name)
 
 
 def main():
