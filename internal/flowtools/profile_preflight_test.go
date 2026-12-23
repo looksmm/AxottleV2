@@ -114,7 +114,7 @@ func TestInterruptedProfileProof(t *testing.T) {
 	n.ConfigProfile.ActiveInbounds = p.Inbounds
 	ctx := context.Background()
 	j := &profileJournal{db, "project", "conn", "flow", "plan"}
-	g := &profileGuard{node: n, live: p}
+	g := &profileGuard{node: n, live: p, meta: meta}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" || r.URL.Path != "/api/config-profiles/new" {
 			t.Error("Unexpected write or profile")
@@ -135,6 +135,20 @@ func TestInterruptedProfileProof(t *testing.T) {
 		return e
 	}
 	if e := start("plan", "rev", "{}"); e != nil {
+		t.Fatal(e)
+	}
+	guard(false)
+	if e := j.confirm(ctx, meta.ID, g); e != nil {
+		t.Fatal(e)
+	}
+	guard(true)
+	changed := *g
+	changed.live.Name = "axottle-entry-another"
+	if e := j.forgetReverted(ctx, changed); e != nil {
+		t.Fatal(e)
+	}
+	guard(true)
+	if e := j.forgetReverted(ctx, *g); e != nil {
 		t.Fatal(e)
 	}
 	guard(false)

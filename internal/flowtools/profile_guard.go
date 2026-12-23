@@ -11,12 +11,13 @@ import (
 
 // Per-apply snapshots. Profile names alone never establish ownership.
 type profileGuard struct {
-	starter    *firstEntry
-	meta       nodeMeta
-	pending    bool
-	beforeBind func() error
-	node       remnaNode
-	live       remnaConfigProfile
+	starter     *firstEntry
+	restoreSite *siteReturn
+	meta        nodeMeta
+	pending     bool
+	beforeBind  func() error
+	node        remnaNode
+	live        remnaConfigProfile
 }
 
 func (c *remnawaveClient) inspectBindings(ctx context.Context, db *sql.DB, project, conn string, nodes map[string]nodeMeta, plans ...*compiledProfile) error {

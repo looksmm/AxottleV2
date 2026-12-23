@@ -158,6 +158,9 @@ func (c *remnawaveClient) entryMergeBase(ctx context.Context, g *profileGuard, n
 	if g.starter != nil || !validXHTTPTLS(in, n.Domain) || intVal(in["port"]) != port {
 		return base, nil
 	}
+	if g.restoreSite != nil {
+		return c.movedXHTTPBase(ctx, g, n, in, block)
+	}
 	for i, item := range sliceAny(base["inbounds"]) {
 		live, _ := item.(map[string]any)
 		if intVal(live["port"]) != port || !isXHTTPTLS(live) || xhttpMode(live) == xhttpMode(in) {

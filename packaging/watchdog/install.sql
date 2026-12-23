@@ -107,3 +107,4 @@ COMMIT;
 
 \ir availability.sql
 \ir notification_filters.sql
+\ir sites.sql

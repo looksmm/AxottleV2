@@ -125,6 +125,7 @@ type compiledPlanDoc struct {
 	RelayPaths   flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 	Relays       map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
 	FirstEntries map[string]firstEntry       `json:"first_entries"`
+	SiteReturn   *siteReturn                 `json:"site_return,omitempty"`
 	GeoDirect    *geoassets.Policy           `json:"geo_direct"`
 	Configurator flowconfig.Settings         `json:"configurator"`
 	Compiler     string                      `json:"compiler"`
@@ -546,6 +547,14 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if err != nil {
 			return true, err
 		}
+		if issues, _ := fresh["issues"].([]map[string]any); stringVal(fresh["status"]) == "failed" {
+			for _, issue := range issues {
+				if issue["code"] == "flow.site_https_conflict" {
+					response(w, http.StatusConflict, issue)
+					return true, nil
+				}
+			}
+		}
 		if !found || !supported || stringVal(fresh["status"]) != "compiled" || current.Configurator != cfg || !current.GeoDirect.Equal(plan.GeoDirect) || stringVal(fresh["revision"]) != plan.Revision {
 			response(w, http.StatusConflict, map[string]string{"message": "После компиляции изменились граф, пул, настройки конфигуратора или GeoAssets. Пересоберите план."})
 			return true, nil
@@ -733,6 +742,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 	}
 	// Inspect all entries before modifying exit profiles or recording an apply.
+	sites, err := projectSites(ctx, s.Database, project)
+	if err != nil {
+		return true, err
+	}
 	draftPorts := draftGraphPorts(draftGraphRaw)
 	reviewedPorts := make(map[string]int)
 	udpPorts := make(map[string]int)
@@ -848,6 +861,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		guard := rw.bindings[node]
 		chosen, _ := resolveSafeEntryPort(port, guard.live.Config, nodesByID[node], inspected)
+		if sites[node] && takesSiteHTTPS(inbound, chosen) {
+			response(w, http.StatusConflict, map[string]string{"code": "flow.site_https_conflict", "field": "advanced.port", "message": siteConflict(nm, inbound), "block_id": block, "node_id": node})
+			return true, nil
+		}
 		if conflict := requestedPortConflict(draftPorts[block], chosen, "TCP", nm, block); conflict != nil {
 			response(w, http.StatusConflict, conflict)
 			return true, nil
@@ -868,6 +885,19 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if chosen == 0 {
 			response(w, http.StatusConflict, map[string]any{"code": "no_available_entry_port", "node_id": node, "ports": candidates, "message": "Входные порты заняты или недоступны"})
 			return true, nil
+		}
+		move, err := s.reviewSiteReturn(r, read, &plan, guard, inbound)
+		if err != nil {
+			return true, err
+		}
+		if move != nil {
+			if plan.SiteReturn == nil || *move != *plan.SiteReturn || chosen != move.Port || !unclaimed(inspected[chosen]) {
+				return true, errors.New("Условия возврата HTTPS изменились или новый порт занят. Пересоберите план.")
+			}
+			guard.restoreSite = move
+		} else if m := plan.SiteReturn; m != nil && (!recovering || m.Node != node || m.Profile != guard.live.UUID || m.Port != chosen || m.Tag != inbound["tag"] ||
+			m.Inbound != findInboundUUID(guard.live.Inbounds, m.Tag) || !firstEntryAllowed(r, read)) {
+			return true, errors.New("Назначение входа изменилось. Пересоберите план возврата HTTPS.")
 		}
 		if err := rw.checkEntryMerge(ctx, guard, nm, inbound, chosen, block); err != nil {
 			response(w, http.StatusConflict, map[string]any{"code": "flow.entry_port_conflict", "message": err.Error(), "block_id": block, "node_id": node, "field": "transport"})
@@ -1095,7 +1125,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				}
 				return true, err
 			}
-		} else if plan.Palette.WebPools != nil || cdnInbound(rawInbound) || isXHTTPTLS(rawInbound) && before.starter == nil {
+		} else if plan.Palette.WebPools != nil || cdnInbound(rawInbound) || isXHTTPTLS(rawInbound) && before.starter == nil && before.restoreSite == nil {
 			// The Remnawave binding may be committed before Xray has picked up a
 			// new listener. Never publish an unconfirmed port or open it to everyone.
 			wait, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -1103,6 +1133,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				st, ok := s.inspectNodePorts(r.WithContext(wait), read, nm.ID, []int{entryPort})[entryPort]
 				return st, ok
 			}, func() error { return rw.reloadBoundListener(wait, *guard, activeTag) })
+			if err == nil && recovering && plan.SiteReturn != nil {
+				err = s.resumeSiteReturn(r.WithContext(wait), read, *plan.SiteReturn, guard, activeTag, entryPort)
+			}
 			cancel()
 			if err != nil {
 				if before.starter != nil && before.starter.CDN {

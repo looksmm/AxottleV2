@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/looksmm/AxottleV2/internal/sitehealth"
 	"github.com/looksmm/AxottleV2/internal/telegram"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -20,6 +21,7 @@ type Monitor struct {
 	Managed     bool
 	Key         []byte
 	conn        telegram.Connection
+	checkSite   func(context.Context, sitehealth.Target) error
 }
 
 // A managed connection is reloaded before each pass. A deleted or invalid
@@ -260,6 +262,10 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
+	// Slow HTTPS responses must not consume the timeout for agent checks.
+	sites, stop := context.WithTimeout(ctx, 11*time.Second)
+	siteErr := s.measureSites(sites, m.DB, dry, m.checkSite)
+	stop()
 	scanCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
 	// This optional view is installed separately. A broken or missing
@@ -279,6 +285,11 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 		abuse, s.abuseReady = s.abuseNotices(probe, m.DB)
 		external, s.probeReady = s.probeNotices(probe, m.DB)
 		done()
+	}
+	// The site projection is an optional upgrade. Keep service and agent
+	// checks running even if the projection is not readable.
+	if siteErr != nil {
+		siteErr = errors.New("Watch: не удалось прочитать список сайтов HTTPS")
 	}
 	summary, notices, err := s.scan(scanCtx, m.DB, !dry, ready)
 	now := time.Now().UTC()
@@ -303,7 +314,7 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 		notices = nil
 	} else {
 		if dry {
-			return summary, nil
+			return summary, siteErr
 		}
 		if m.Announce && !s.Announced && s.Telegram && s.Running && (!m.Managed || m.conn.Health) {
 			announcement = summary.String()
@@ -317,7 +328,7 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 	}
 	// Persist confirmation state and snapshots independently of Telegram.
 	if !s.Running || !s.Telegram {
-		return summary, errors.Join(failure, configErr)
+		return summary, errors.Join(failure, configErr, siteErr)
 	}
 	if m.Managed && !m.conn.Health {
 		notices = nil
@@ -330,5 +341,5 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 	if err = s.save(m.StateFile); err != nil {
 		return summary, err
 	}
-	return summary, errors.Join(failure, notifyErr)
+	return summary, errors.Join(failure, notifyErr, siteErr)
 }

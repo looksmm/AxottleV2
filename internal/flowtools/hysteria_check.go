@@ -109,7 +109,11 @@ func (rw *remnawaveClient) restoreBoundProfile(ctx context.Context, before, afte
 	}
 	if before.live.UUID == "" {
 		// Do not delete a newly created profile that might now be bound elsewhere.
-		return errors.New("Привязка возвращена. Проверьте созданный профиль без активных входов")
+		restored := errors.New("Привязка возвращена. Проверьте созданный профиль без активных входов")
+		if rw.journal != nil && after.pending && before.starter != nil {
+			return errors.Join(restored, rw.journal.forgetReverted(ctx, after))
+		}
+		return restored
 	}
 	live, e = rw.getConfigProfile(ctx, after.live.UUID)
 	if e != nil || live.UUID != old || !reflect.DeepEqual(live.Config, after.live.Config) {
@@ -162,20 +166,23 @@ func checkQUIC(ctx context.Context, n nodeMeta, port int) error {
 // Remnawave hashes the base profile before filtering active inbounds. With no
 // users on a new listener, its second update may skip the Xray reload.
 func (rw *remnawaveClient) reloadBoundListener(ctx context.Context, after profileGuard, tag string) error {
-	changed := errors.New("Назначение или профиль изменились. Перезапуск Xray отменён")
+	if !rw.unchangedListener(ctx, after, tag) {
+		return errors.New("Назначение или профиль изменились. Перезапуск Xray отменён")
+	}
+	return rw.call(ctx, http.MethodPost, "/nodes/"+after.node.UUID+"/actions/restart", map[string]any{"forceRestart": true}, nil)
+}
+
+func (rw *remnawaveClient) unchangedListener(ctx context.Context, after profileGuard, tag string) bool {
 	id := findInboundUUID(after.live.Inbounds, tag)
 	if id == "" || !slices.Contains(inboundIDs(after.node), id) || after.node.UUID == "" || after.node.ConfigProfile.ActiveConfigProfileUUID != after.live.UUID {
-		return changed
+		return false
 	}
 	live, e := rw.getConfigProfile(ctx, after.live.UUID)
 	if e != nil || live.UUID != after.live.UUID || !reflect.DeepEqual(live.Config, after.live.Config) || findInboundUUID(live.Inbounds, tag) != id {
-		return changed
+		return false
 	}
 	n, e := rw.getNode(ctx, after.node.UUID)
-	if e != nil || !sameBinding(n, after.node) {
-		return changed
-	}
-	return rw.call(ctx, http.MethodPost, "/nodes/"+n.UUID+"/actions/restart", map[string]any{"forceRestart": true}, nil)
+	return e == nil && sameBinding(n, after.node)
 }
 
 // Four consecutive free readings permit one reload of this node alone.

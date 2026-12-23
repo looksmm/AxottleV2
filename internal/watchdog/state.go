@@ -15,6 +15,8 @@ type retry struct {
 	Count int
 }
 type State struct {
+	Sites            map[string]siteSample `json:",omitempty"`
+	missingSites     bool
 	Backoff          map[string]retry    `json:",omitempty"`
 	TelegramRevision string              `json:",omitempty"`
 	Paths            map[string]*problem `json:",omitempty"`
@@ -76,6 +78,14 @@ func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (
 	entries := s.Nodes[n.ID]
 	var notices []notice
 	expected := map[string]bool{"agent_offline": true, "queue": true}
+	if sample, ok := s.Sites[n.ID]; ok {
+		expected[siteKey] = true
+		if sample.fresh(now) {
+			checks = append(checks, check{siteKey, sample.Failure, sample.At.UTC().Format(time.RFC3339Nano), sample.Failure != ""})
+		}
+	} else {
+		delete(entries, siteKey)
+	}
 	if n.Collect {
 		expected["services"] = true
 		expected["telemetry"] = true

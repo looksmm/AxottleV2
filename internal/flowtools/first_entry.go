@@ -27,6 +27,7 @@ type firstEntry struct {
 	Profile string        `json:"profile"`
 	Inbound string        `json:"inbound"`
 	Version string        `json:"site_version"`
+	Digest  string        `json:"site_digest,omitempty"`
 	Hash    string        `json:"profile_revision"`
 	Site    flowSiteState `json:"site"`
 }
@@ -51,9 +52,10 @@ const localSiteTarget = "127.0.0.1:8443"
 
 func wizardEntry(ctx context.Context, db *sql.DB, project string, n nodeMeta) (x firstEntry, conn string, e error) {
 	e = db.QueryRowContext(ctx, `SELECT n.remnawave_node_id,n.connection_id,n.config_profile_uuid,r.params#>>'{active_inbounds,0}',
- coalesce((SELECT d.metadata_json->>'active_version' FROM decoy_site_deployments d WHERE d.node_id=n.id AND d.enabled AND lower(d.domain)=lower(n.domain)
- AND d.deploy_status IN ('installed','deployed','verified','verification_limited')),'')
+ coalesce(d.metadata_json->>'active_version',''),coalesce(d.metadata_json->>'native_index_sha256','')
  FROM nodes n JOIN agents a ON a.node_id=n.id
+ LEFT JOIN LATERAL (SELECT metadata_json FROM decoy_site_deployments WHERE node_id=n.id AND enabled AND lower(domain)=lower(n.domain)
+ AND deploy_status IN ('installed','deployed','verified','verification_limited') ORDER BY updated_at DESC,id LIMIT 1) d ON true
  JOIN node_install_recipes r ON r.node_id=n.id
  JOIN node_install_recipes orig ON orig.node_id=n.id AND orig.mode='native_ssh' AND orig.status='success'
  JOIN agent_enrollment_tokens t ON t.id=orig.id AND t.node_id=n.id
@@ -68,7 +70,7 @@ func wizardEntry(ctx context.Context, db *sql.DB, project string, n nodeMeta) (x
  AND r.params->>'ip'=n.ip AND r.params->>'node_port'=n.node_port::text AND r.params->>'connection_id'=n.connection_id
  AND r.params->>'config_profile_uuid'=n.config_profile_uuid AND jsonb_array_length(r.params->'active_inbounds')=1
  AND NOT EXISTS(SELECT 1 FROM flow_generated_resources f WHERE f.resource_type='remnawave_config_profile' AND f.metadata_json->>'node_id'=n.id)
- AND NOT EXISTS(SELECT 1 FROM node_install_recipes j WHERE j.node_id=n.id AND j.status='running')`, n.ID, project, n.RemnawaveNodeID, n.Domain, n.IP).Scan(&x.Node, &conn, &x.Profile, &x.Inbound, &x.Version)
+ AND NOT EXISTS(SELECT 1 FROM node_install_recipes j WHERE j.node_id=n.id AND j.status='running')`, n.ID, project, n.RemnawaveNodeID, n.Domain, n.IP).Scan(&x.Node, &conn, &x.Profile, &x.Inbound, &x.Version, &x.Digest)
 	return
 }
 
@@ -229,10 +231,7 @@ func (x firstEntry) accepts(plan *compiledPlanDoc, n nodeMeta, in map[string]any
 	if !x.Direct.present() {
 		return ownSiteEntry(in, n)
 	}
-	if x.movesSite(in) {
-		return x.Site.Revision != ""
-	}
-	return x.Site == (flowSiteState{})
+	return !x.movesSite(in) && x.Site == (flowSiteState{})
 }
 
 func firstEntryAllowed(r *http.Request, read Reader) bool {
@@ -284,6 +283,8 @@ func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg str
 	field := "assigned_node_ids"
 	if code == "flow.entry_port_conflict" {
 		field = "transport"
+	} else if code == "flow.site_https_conflict" || code == "flow.site_return" {
+		field = "advanced.port"
 	} else if code == "flow.cdn_origin" {
 		field = "cdn_provider"
 	} else if code == "flow.ws_origin" {
@@ -347,6 +348,10 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				continue
 			}
 			issue := func(code, sev, msg string) { bindingIssue(doc, n, block, code, sev, msg) }
+			if sites, _ := doc["site_checks"].(map[string]bool); !transit && sites[id] && takesSiteHTTPS(in, intVal(in["port"])) {
+				// entrySiteChecks already rejected this listener.
+				continue
+			}
 			cdn := !transit && n.acceptsCDN(in)
 			if cdn {
 				if p.Palette.Yandex[id] != n.CDN {
@@ -413,7 +418,10 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				if cdn {
 					x.CDN = true
 					msg = "Flow заменит тестовый вход Primary локальным XHTTP на 127.0.0.1:9003. HTTPS останется в Nginx."
-				} else if direct.present() && !x.movesSite(in) {
+				} else if direct.present() && x.movesSite(in) {
+					issue("flow.site_https_conflict", "error", siteConflict(n, in))
+					continue
+				} else if direct.present() {
 					msg = "Flow заменит тестовый вход на 1234 только на этой ноде. Прямой вход " + firstListenerLabel(in) + ". Профиль Primary сохранится."
 				} else if !transit {
 					if x.Version == "" {
@@ -441,8 +449,17 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				continue
 			}
 			if !transit {
+				move, err := s.reviewSiteReturn(r, read, p, guard, in)
+				if err != nil {
+					issue("flow.site_https_conflict", "error", err.Error())
+					continue
+				}
+				guard.restoreSite = move
 				if e := rw.checkEntryMerge(ctx, guard, n, in, intVal(in["port"]), block); e != nil {
 					issue("flow.entry_port_conflict", "error", e.Error())
+				} else if move != nil {
+					doc["site_return"] = move
+					issue("flow.site_return", "warning", fmt.Sprintf("%s · XHTTP перейдёт с TCP/443 на TCP/%d. Nginx снова примет HTTPS для %s. Обновите подписки в клиентах.", n.Name, move.Port, n.Domain))
 				}
 			}
 		}
