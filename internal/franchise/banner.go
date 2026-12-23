@@ -34,15 +34,51 @@ func (s Service) SaveBanner(ctx context.Context, pid, id, revision string, src i
 }
 func (s Service) saveImage(ctx context.Context, pid, id, revision string, data []byte, ext string) (string, error) {
 	digest := hash(string(data))
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", ErrUnavailable
+	}
+	defer tx.Rollback()
 	var host string
-	e := s.DB.QueryRowContext(ctx, `WITH owner AS (SELECT id, draft->>'Domain' AS host FROM franchise_services WHERE project_id=$1 AND id=$2 AND revision::text=$3 AND deletion IS NULL AND draft->>'Domain'<>'' AND (live->>'Domain'=draft->>'Domain' OR EXISTS (SELECT FROM franchise_claims h WHERE h.service=$2 AND h.resource='host:'||(draft->>'Domain'))) FOR UPDATE),
- saved AS (INSERT INTO franchise_banners(service,digest,content) SELECT id,$4,$5 FROM owner WHERE (SELECT count(*) FROM franchise_banners WHERE service=$2)<100 ON CONFLICT DO NOTHING)
- SELECT host FROM owner WHERE (SELECT count(*) FROM franchise_banners WHERE service=$2)<100 OR EXISTS(SELECT FROM franchise_banners WHERE service=$2 AND digest=$4)`, pid, id, revision, digest, data).Scan(&host)
-	if e != nil {
+	// Serialize uploads with saves, restores and publication. Read references
+	// in a new statement after acquiring the lock, including queued saves.
+	err = tx.QueryRowContext(ctx, `SELECT draft->>'Domain' FROM franchise_services
+ WHERE project_id=$1 AND id=$2 AND revision::text=$3 AND deletion IS NULL AND draft->>'Domain'<>''
+ AND (live->>'Domain'=draft->>'Domain' OR EXISTS (
+ SELECT FROM franchise_claims h WHERE h.service=$2 AND h.resource='host:'||(draft->>'Domain'))) FOR UPDATE`, pid, id, revision).Scan(&host)
+	if err != nil {
 		return "", ErrConflict
+	}
+	// Touch deduplicated uploads too. The editor sends a batch of images
+	// before saving their URLs together in the next draft.
+	if _, err = tx.ExecContext(ctx, `INSERT INTO franchise_banners(service,digest,content)
+ VALUES($1,$2,$3) ON CONFLICT(service,digest) DO UPDATE SET created_at=clock_timestamp()`, id, digest, data); err != nil {
+		return "", ErrUnavailable
+	}
+	// Every revision can be restored by ID, even beyond the report page.
+	// Keep referenced assets and a working set of the 32 newest uploads.
+	// An archive with 100 referenced files must still accept new designs.
+	if _, err = tx.ExecContext(ctx, `WITH candidates AS MATERIALIZED (
+ SELECT digest FROM franchise_banners WHERE service=$1
+ AND (SELECT count(*) FROM franchise_banners WHERE service=$1)>100
+ ORDER BY created_at DESC,digest OFFSET 32
+ ), configs AS (
+ SELECT draft AS cfg FROM franchise_services WHERE id=$1
+ UNION ALL SELECT live FROM franchise_services WHERE id=$1
+ UNION ALL SELECT config FROM franchise_history WHERE service=$1
+ ), referenced AS (
+ SELECT DISTINCT m[1] AS digest FROM configs,
+ LATERAL regexp_matches(cfg::text, '/assets/franchise/banners/([0-9a-f]{64})[.](?:jpg|ico)', 'g') m
+ WHERE EXISTS (SELECT FROM candidates)
+ )
+ DELETE FROM franchise_banners b USING candidates c
+ WHERE b.service=$1 AND b.digest=c.digest AND b.digest<>$2
+ AND NOT EXISTS (SELECT FROM referenced r WHERE r.digest=b.digest)`, id, digest); err != nil || tx.Commit() != nil {
+		return "", ErrUnavailable
 	}
 	return "https://" + host + bannerPath + digest + ext, nil
 }
+
 func bannerKey(path string) string {
 	file, ok := strings.CutPrefix(path, bannerPath)
 	name, ext := strings.CutSuffix(file, ".jpg")

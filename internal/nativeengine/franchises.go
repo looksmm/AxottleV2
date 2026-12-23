@@ -307,7 +307,7 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 		result["Revision"] = in.Revision
 		result["Provider"] = in.Provider
 		result["checked_at"] = time.Now().UTC()
-	} else if r.Method == "POST" && (path == "device-webhook" || path == "merchant" || path == "reserve" || path == "settle" || path == "cancel" || path == "reverse" || path == "recheck") {
+	} else if r.Method == "POST" && (path == "device-webhook" || path == "merchant" || path == "reserve" || path == "settle" || path == "cancel" || path == "reverse" || path == "recheck" || path == "dismiss") {
 		var in franchise.BusinessInput
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		dec.DisallowUnknownFields()
@@ -326,6 +326,8 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 		description := "Изменение расчётов франшизы"
 		if path == "device-webhook" {
 			description = "Настройка вебхука устройств Remnawave"
+		} else if path == "dismiss" {
+			description = "Подтверждено отсутствие счёта в кассе. Закрыт заказ " + in.Payment
 		}
 		a.recordAudit(ctx, op, "franchise."+path, "franchise", in.ID, "", description, true)
 		result["accepted"] = true

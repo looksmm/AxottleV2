@@ -241,8 +241,12 @@ function account(cfg, response, url, previewOS, partner, previewApp, language) {
   el('footer').insertAdjacentHTML('beforeend', button('privacy', ico('lock') + 'Безопасность'));
   function summary() {
     const feature = (role) => https(buttons().find((b) => action(b) === role)?.link);
-    const network = feature('network'),
-      renew = partner?.Proof ? '#renew' : feature('renew');
+    const network = feature('network');
+    const url = feature('renew');
+    const renew = (text, style) => partner?.Proof
+      ? button('renew', text + ico('arrow'), style)
+      : external(url, text + ico('arrow'), style);
+    const link = renew('Продлить', 'link');
     el('header .network')?.remove();
     el('header .help')?.remove();
     el('.tools').insertAdjacentHTML(
@@ -260,8 +264,8 @@ function account(cfg, response, url, previewOS, partner, previewApp, language) {
       deviceRows() +
       (partner?.Devices > 0 ? `<div class="stat row"><small>${ico('phone')}Устройств по тарифу</small><b>${Number(partner.Devices)}</b></div>` : '') +
       (partner?.Bot ? `<div class="stat">${external('https://t.me/'+encodeURIComponent(partner.Bot), 'Открыть бота'+ico('arrow'),'link')}</div>` : '') +
-      (remaining || renew
-        ? `<div class="stat row"><small>${remaining}</small>${external(renew, 'Продлить' + ico('arrow'), 'link')}</div>`
+      (remaining || link
+        ? `<div class="stat row"><small>${remaining}</small>${link}</div>`
         : '');
     const card = el('.summary');
     card.hidden = info === 'hidden';
@@ -312,7 +316,7 @@ function account(cfg, response, url, previewOS, partner, previewApp, language) {
       `<div class="actions"><div>${hidden ? '' : button('copy', ico('copy') + 'Ссылка') + button('qr', ico('qr') + 'QR-код')}</div></div>`;
     const keyLink = keys.length ? button('keys', 'Ключи подключения', 'link') : '';
     if (!active) {
-      area.innerHTML = `<h2>${statusLabel}</h2><p class="muted">${status === 'LIMITED' ? 'Дождитесь обновления лимита или уточните условия тарифа.' : 'Для подключения нужна действующая подписка.'}</p>${external(renew, 'Продлить подписку' + ico('arrow'), 'primary') || external(help, 'Обратиться за помощью' + ico('arrow'), 'primary')}`;
+      area.innerHTML = `<h2>${statusLabel}</h2><p class="muted">${status === 'LIMITED' ? 'Дождитесь обновления лимита или уточните условия тарифа.' : 'Для подключения нужна действующая подписка.'}</p>${renew('Продлить подписку', 'primary') || external(help, 'Обратиться за помощью' + ico('arrow'), 'primary')}`;
       return;
     }
     if (!apps.length) {
@@ -390,13 +394,13 @@ function account(cfg, response, url, previewOS, partner, previewApp, language) {
     const act = target.dataset.action;
     if (
       preview &&
-      (target.matches('a') || act === 'copy' || act?.startsWith('copyitem-') || act?.startsWith('key-'))
+      (target.matches('a') || act === 'renew' || act === 'copy' || act?.startsWith('copyitem-') || act?.startsWith('key-'))
     ) {
       e.preventDefault();
       show('Предпросмотр', '<p>В предпросмотре переходы и копирование отключены.</p>');
       return;
     }
-    if (partner?.Proof && target.getAttribute("href")==="#renew") {
+    if (partner?.Proof && act === 'renew') {
       e.preventDefault();
       const f=document.createElement('form');
       f.method="post"; f.action="/shop";

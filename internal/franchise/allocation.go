@@ -187,6 +187,11 @@ func allocate(v snapshot, p Plan, q purchase, now time.Time) (keyAllocation, err
 			after.Limit = limit
 			sort.Strings(after.Squads)
 			after.Devices = p.Devices + out.Extra
+			// Cap the effective limit only. Already paid seats become usable
+			// again on a smaller plan. Never bill for an unusable new seat.
+			if q.Seats == 0 && q.Max > 0 && p.Devices <= q.Max {
+				after.Devices = min(after.Devices, q.Max)
+			}
 			after.Until = until
 			if before.Until.After(until) {
 				after.Until = before.Until
@@ -282,6 +287,9 @@ func (s Service) fulfilPurchase(ctx context.Context, o order, r remote) error {
 	shop := o.Purchase == nil
 	if shop {
 		o.Purchase = &purchase{Kind: renew}
+		if o.Live.cabinet() {
+			o.Purchase.Max = o.Live.Cabinet.MaxDevices
+		}
 	}
 	var raw []byte
 	if e := s.DB.QueryRowContext(ctx, "SELECT allocation,target FROM franchise_orders WHERE id=$1 AND status='paid'", o.ID).Scan(&raw, &o.Target); e != nil {

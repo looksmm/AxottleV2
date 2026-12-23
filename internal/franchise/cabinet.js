@@ -108,6 +108,14 @@
     (data.Site.Methods || []).filter(
       (m) => enabled(kind, m.ID) && (!qty || enabled("devices", m.ID)),
     );
+  const seatProvider = () =>
+    (data.Site.Methods || []).some((m) => enabled("devices", m.ID));
+  const planDevices = (p) =>
+    Math.min(data.Options.MaxDevices || 100, p.Devices + data.ExtraSeats + qty);
+  const seatNote = (p) =>
+    planDevices(p) < p.Devices + data.ExtraSeats
+      ? '<p class="hint">Достигнут лимит устройств. Купленные места сохранятся для других тарифов.</p>'
+      : "";
   const canAdd = () =>
     (data.Site.Methods || []).some(
       (m) =>
@@ -265,7 +273,7 @@
       `<div class="summary"><b>${title}</b><p>${message}</p></div>`;
     const limits = main() || k;
     const seats = limits
-      ? `<div class="dev">${icon("monitor-smartphone")}${k?.URL ? btn("devices", "Устройства", "link") : "Устройства"}<b>${k?.Devices || limits.Devices ? "до " + (k?.Devices || limits.Devices) : "без лимита"}</b>${active(main()) && canAdd() && data.Options.SeatPrice && data.Keys.every((x) => x.Devices > 0 && x.Devices < data.Options.MaxDevices) ? btn("seats", "Добавить", "link", "plus") : ""}</div>`
+      ? `<div class="dev">${icon("monitor-smartphone")}${k?.URL ? btn("devices", "Устройства", "link") : "Устройства"}<b>${k?.Devices || limits.Devices ? "до " + (k?.Devices || limits.Devices) : "без лимита"}</b>${active(main()) && seatProvider() && data.Options.SeatPrice && data.Keys.filter(active).every((x) => x.Devices > 0 && x.Devices < data.Options.MaxDevices) ? btn("seats", "Добавить", "link", "plus") : ""}</div>`
       : "";
     if (!k)
       return `<section class="key card">${tabs}${desc("Второй ключ ещё не создан", trafficReady() ? "После покупки ссылка появится в боте в разделе «Моя подписка». Срок до " + date(main().Until) : "Выберите тариф со вторым ключом, чтобы подключить трафик.")}${botLink()}${seats}</section>`;
@@ -309,8 +317,9 @@
         cancelButton(open)
       );
     }
+    const quotaLabel = (n) => (n ? n + " ГБ" : "без лимита");
     const trial = data.Trial
-      ? `<p>Пробный период · ${data.Trial.Days} дн. · устройств до ${data.Trial.Devices}${data.Trial.Extra ? " · " + esc(data.Options.ExtraName || "Второй ключ") + " " + (data.Trial.GB ? data.Trial.GB + " ГБ" : "без лимита") : ""}</p>${btn("trial", "Попробовать бесплатно", "soft")}`
+      ? `<p>Пробный период · ${data.Trial.Days} дн. · устройств до ${data.Trial.Devices}${data.Trial.ExtraGB != null ? " · Основной ключ " + quotaLabel(data.Trial.GB) : ""}${data.Trial.Extra ? " · " + esc(data.Options.ExtraName || "Второй ключ") + " " + quotaLabel(data.Trial.ExtraGB ?? data.Trial.GB) : ""}</p>${btn("trial", "Попробовать бесплатно", "soft")}`
       : "";
     const plans = kind === "subscription",
       packs = kind === "traffic",
@@ -363,7 +372,7 @@
       const next =
         Math.max(Date.now(), Date.parse(main()?.Until) || 0) +
         item.Days * 86400000;
-      html += `<div class="changes"><p class="hint">${esc(item.Description)}</p><div>${icon("calendar-days")}<span>До ${date(next)} · ${item.GB ? item.GB + " ГБ" : "безлимит"}</span></div><div>${icon("monitor-smartphone")}<span>Устройств на ключ · ${item.Devices + data.ExtraSeats + qty}</span></div>${item.Extra ? `<div>${icon("database")}<span>${esc(data.Options.ExtraName || "Второй ключ")} · ${item.ExtraGB ? "+" + item.ExtraGB + " ГБ" : "безлимит"}</span></div>` : data.Keys.some((k) => k.Slot === "wl") ? "<p>Срок второго ключа останется прежним.</p>" : ""}</div>`;
+      html += `<div class="changes"><p class="hint">${esc(item.Description)}</p><div>${icon("calendar-days")}<span>До ${date(next)} · ${item.GB ? item.GB + " ГБ" : "безлимит"}</span></div><div>${icon("monitor-smartphone")}<span>Устройств на ключ · ${planDevices(item)}</span></div>${seatNote(item)}${item.Extra ? `<div>${icon("database")}<span>${esc(data.Options.ExtraName || "Второй ключ")} · ${item.ExtraGB ? "+" + item.ExtraGB + " ГБ" : "безлимит"}</span></div>` : data.Keys.some((k) => k.Slot === "wl") ? "<p>Срок второго ключа останется прежним.</p>" : ""}</div>`;
     }
     if (packs)
       html += `<p>${esc(titleExtra())} · +${item.GB} ГБ. Срок и лимит устройств сохранятся.</p>`;
@@ -457,6 +466,7 @@
           String(left % 60).padStart(2, "0")
         : "Сверяем состояние счёта";
       if (!left) {
+        if (screen === "cashier") close();
         x.parentNode.querySelector("a")?.remove();
         x.parentNode.querySelector('[data-a^="cancel:"]')?.remove();
         if (!x.dataset.requested && !busy && !document.hidden) {
@@ -495,7 +505,14 @@
         el(".payment")?.scrollIntoView({ block: "start" }),
       );
     initial = false;
-    if (screen === "cashier") close();
+    if (screen === "cashier") {
+      const url = dlg.querySelector("a")?.getAttribute("href");
+      // A guest sees an anonymised order ID. Match the actual payment link.
+      if (!url || !v.Orders.some((b) =>
+        b.Status === "invoiced" && b.URL === url &&
+        (!b.Expires || Date.parse(b.Expires) > Date.now())
+      )) close();
+    }
     if (screen === "history" && !data.Gift) historyView();
     schedule();
   }
@@ -546,15 +563,17 @@
             schedule();
             return;
           }
-          await load();
-          if (cancelling) {
-            if (after?.Status === "invoiced")
-              hint(
-                "Отмена не подтверждена. Если уже платили, дождитесь результата или напишите в поддержку.",
-              );
-            else if (after) hint(states[after.Status] || "Статус обновлён.");
-          }
-          if (paid) hint("Готово. Подписка обновлена.");
+          await run(async () => {
+            await load();
+            if (cancelling) {
+              if (after?.Status === "invoiced")
+                hint(
+                  "Отмена не подтверждена. Если уже платили, дождитесь результата или напишите в поддержку.",
+                );
+              else if (after) hint(states[after.Status] || "Статус обновлён.");
+            }
+            if (paid) hint("Готово. Подписка обновлена.");
+          });
         }
       } catch (e) {
         if (e.message) hint(e.message);
@@ -592,7 +611,7 @@
           : main()
             ? "Продление подписки"
             : "Покупка подписки",
-      `<b>${desc}</b>${q.Kind === "traffic" ? "<p>Срок подписки останется прежним.</p>" : ""}${kind === "subscription" ? '<p class="hint">' + esc(p.Description) + "</p><p>До " + date(result.Until) + " · устройств на ключ " + (p.Devices + qty + data.ExtraSeats) + "</p>" : ""}${qty ? "<p>Дополнительные места · " + qty + "</p>" : ""}<p>${esc(methods().find((m) => m.ID === method).Name)}</p>${result.Gross > result.Amount ? "<p>Скидка " + money(result.Gross - result.Amount) + "</p>" : ""}${btn("invoice", "Оплатить " + money(result.Amount), "primary")}`,
+      `<b>${desc}</b>${q.Kind === "traffic" ? "<p>Срок подписки останется прежним.</p>" : ""}${kind === "subscription" ? '<p class="hint">' + esc(p.Description) + "</p><p>До " + date(result.Until) + " · устройств на ключ " + planDevices(p) + "</p>" + seatNote(p) : ""}${qty ? "<p>Дополнительные места · " + qty + "</p>" : ""}<p>${esc(methods().find((m) => m.ID === method).Name)}</p>${result.Gross > result.Amount ? "<p>Скидка " + money(result.Gross - result.Amount) + "</p>" : ""}${btn("invoice", "Оплатить " + money(result.Amount), "primary")}`,
       "quote",
     );
   }
@@ -663,12 +682,19 @@
         );
         return;
       }
-      case "copyGift":
-        el("#fund-url").select();
-        await navigator.clipboard.writeText(el("#fund-url").value);
-        close();
-        hint("Ссылка скопирована");
+      case "copyGift": {
+        const input = el("#fund-url");
+        try {
+          await navigator.clipboard.writeText(input.value);
+          close();
+          hint("Ссылка скопирована");
+        } catch {
+          input.focus();
+          input.select();
+          hint("Скопируйте выделенную ссылку вручную.");
+        }
         return;
+      }
       case "unshare":
         await api("unshare");
         close();

@@ -218,7 +218,7 @@ func (m merchant) invoiceState(ctx context.Context, b bill) (string, error) {
 			return "", errProvider
 		}
 		switch v.Status {
-		case "SUCCESS":
+		case "SUCCESS", "OVERPAID":
 			return "paid", nil
 		case "PROCESS", "UNDERPAID":
 			return "processing", nil

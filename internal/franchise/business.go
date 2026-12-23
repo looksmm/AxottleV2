@@ -185,6 +185,11 @@ func (s Service) Summary(ctx context.Context, pid, id string) (Summary, error) {
 	return v, e
 }
 
+// A provider timeout can leave an order without a bill. Reuse this predicate
+// in the report and recheck it atomically at the time of dismissal.
+const unissuedReview = `status='review' AND currency='RUB' AND provider IS NOT NULL
+ AND external_id IS NULL AND invoice_url IS NULL AND charge IS NULL AND paid IS NULL AND delivered IS NULL`
+
 func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, in BusinessInput) error {
 	if s.Vault == nil || pid == "" || actor == "" || pid != in.Project || in.ID == "" {
 		return ErrAccess
@@ -278,6 +283,19 @@ func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, 
 		}
 		var r sql.Result
 		r, e = tx.ExecContext(ctx, `UPDATE franchise_payouts SET state=$3,resolved_at=now() WHERE service=$1 AND id=$2 AND state='reserved'`, in.ID, in.Payment, state)
+		if e == nil {
+			if n, _ := r.RowsAffected(); n != 1 {
+				return ErrConflict
+			}
+		}
+	case "dismiss":
+		if in.Reference != "" || in.Payment == "" {
+			return ErrConflict
+		}
+		var r sql.Result
+		r, e = tx.ExecContext(ctx, `UPDATE franchise_orders SET status='cancelled',checked_at=now(),
+ detail='Администратор подтвердил отсутствие счёта в кассе.'
+ WHERE service=$1 AND id=$2 AND `+unissuedReview, in.ID, in.Payment)
 		if e == nil {
 			if n, _ := r.RowsAffected(); n != 1 {
 				return ErrConflict
