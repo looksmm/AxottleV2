@@ -214,7 +214,7 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 			return nil, ErrUnavailable
 		}
 		if !used {
-			trial = obj{"Days": c.Trial.Days, "Devices": c.Trial.Devices, "GB": c.Trial.ExtraGB, "Extra": len(c.Trial.Extra) > 0}
+			trial = obj{"Days": c.Trial.Days, "Devices": c.Trial.Devices, "GB": c.Trial.GB, "ExtraGB": c.Trial.ExtraGB, "Extra": len(c.Trial.Extra) > 0}
 		}
 	}
 	if o.Guest {

@@ -56,16 +56,17 @@ func (s Service) site(ctx context.Context, host, squad string, themeOnly bool) (
 	var raw []byte
 	var v site
 	var id string
-	if s.DB.QueryRowContext(ctx, `SELECT s.id,s.live,s.username FROM franchise_services s JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||$1
+	var running bool
+	if s.DB.QueryRowContext(ctx, `SELECT s.id,s.live,s.username,s.running FROM franchise_services s JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||$1
  JOIN franchise_claims x ON x.service=s.id AND x.resource='external:'||$2
- WHERE ($3::boolean OR s.live->>'Domain'=$1) AND s.live->>'External'=$2 AND s.deletion IS NULL`, host, squad, themeOnly).Scan(&id, &raw, &v.Bot) != nil {
+ WHERE ($3::boolean OR s.live->>'Domain'=$1) AND s.live->>'External'=$2 AND s.deletion IS NULL`, host, squad, themeOnly).Scan(&id, &raw, &v.Bot, &running) != nil {
 		return v, ErrAccess
 	}
 	c, e := liveConfig(raw)
 	if e != nil {
 		return v, e
 	}
-	v.Cabinet = c.cabinet() && host == c.Domain
+	v.Cabinet = running && c.cabinet() && host == c.Domain
 	v.Name = c.Name
 	v.Logo = siteLogo(c)
 	v.Favicon = iconHref(c.Favicon, c.Logo)
@@ -75,7 +76,7 @@ func (s Service) site(ctx context.Context, host, squad string, themeOnly bool) (
 	v.Accent = c.Business.Accent
 	v.PageTitle = c.Business.PageTitle
 	v.Promos = c.Business.Promo != "" || c.Business.partnerPromos()
-	if c.Domain != host {
+	if !running || c.Domain != host {
 		return v, nil
 	}
 	for _, p := range c.Plans {

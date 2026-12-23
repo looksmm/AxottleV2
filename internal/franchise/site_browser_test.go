@@ -109,3 +109,20 @@ func TestFranchiseThemeBrowser(t *testing.T) {
 		t.Fatalf("%v %s", err, out)
 	}
 }
+
+func TestCabinetLifecycleBrowser(t *testing.T) {
+	if os.Getenv("AXOTTLE_NATIVE_FRANCHISES") != "1" {
+		t.Skip("set AXOTTLE_NATIVE_FRANCHISES=1 and install Playwright")
+	}
+	c := Config{Name: "Fixture", Domain: "cabinet.example", Cabinet: &Cabinet{Enabled: true}, Business: Business{Theme: "orbit"}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !Asset(w, r) {
+			cabinetHeaders(w)
+			w.Write([]byte(cabinetPage(owner{order: order{Live: c}})))
+		}
+	}))
+	defer server.Close()
+	if output, err := exec.CommandContext(t.Context(), "node", "cabinet_lifecycle.cjs", server.URL).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, output)
+	}
+}

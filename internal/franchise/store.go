@@ -328,6 +328,7 @@ type OrderSummary struct {
 	ID, Plan, Currency, Status, Detail, Provider string
 	Amount, Returned, Chat                       int64
 	At                                           time.Time
+	CanDismiss                                   bool
 }
 type Stat struct {
 	Day                        string
@@ -373,7 +374,7 @@ func (s Service) Report(ctx context.Context, pid, id string) (Report, error) {
 		return out, ErrUnavailable
 	}
 	rows, e = s.DB.QueryContext(ctx, `SELECT id,chat,plan->>'Name',currency,amount,status,created_at,detail,coalesce(provider,''),
- coalesce((SELECT sum(r.amount)::bigint FROM franchise_reversals r WHERE r.order_id=o.id),0)
+ coalesce((SELECT sum(r.amount)::bigint FROM franchise_reversals r WHERE r.order_id=o.id),0), (`+unissuedReview+`)
  FROM franchise_orders o WHERE service=$1 ORDER BY (status='review') DESC, created_at DESC LIMIT 50`, id)
 	if e != nil {
 		return out, ErrUnavailable
@@ -381,7 +382,7 @@ func (s Service) Report(ctx context.Context, pid, id string) (Report, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var o OrderSummary
-		if rows.Scan(&o.ID, &o.Chat, &o.Plan, &o.Currency, &o.Amount, &o.Status, &o.At, &o.Detail, &o.Provider, &o.Returned) != nil {
+		if rows.Scan(&o.ID, &o.Chat, &o.Plan, &o.Currency, &o.Amount, &o.Status, &o.At, &o.Detail, &o.Provider, &o.Returned, &o.CanDismiss) != nil {
 			return out, ErrUnavailable
 		}
 		out.Orders = append(out.Orders, o)

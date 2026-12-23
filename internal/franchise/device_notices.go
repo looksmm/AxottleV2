@@ -65,40 +65,56 @@ func (s Service) DeviceWebhook(w http.ResponseWriter, r *http.Request, id string
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Drop incomplete or unstable snapshots instead of treating missing pages
-// as disconnects. Never store raw HWIDs, subscription links or event bodies.
-func (r remote) deviceInventory(ctx context.Context) (map[int64][]hwRecord, error) {
-	all := map[int64][]hwRecord{}
+// Offset pages can overlap or shrink as devices connect and disconnect.
+// Additions can still be verified, but a missing row is not a disconnect
+// until a stable pass. Never persist raw HWIDs or subscription links.
+type inventory struct {
+	devices  map[int64][]hwRecord
+	unstable bool
+}
+
+func (r remote) deviceInventory(ctx context.Context) (inventory, error) {
+	out := inventory{devices: map[int64][]hwRecord{}}
 	seen := map[string]bool{}
+	const maxDevices = 500000
 	total := -1
-	for start := 0; ; {
+	for start := 0; start < maxDevices; {
 		var page struct {
 			Devices []hwRecord
 			Total   *int
 		}
 		if err := r.call(ctx, "GET", fmt.Sprintf("/hwid/devices?size=500&start=%d", start), nil, &page); err != nil {
-			return nil, err
+			return inventory{}, err
 		}
-		if page.Total == nil || *page.Total < 0 || *page.Total > 500000 || (total >= 0 && *page.Total != total) || page.Devices == nil {
-			return nil, errRemote
+		if page.Total == nil || *page.Total < 0 || *page.Total > maxDevices || page.Devices == nil || len(page.Devices) > 500 {
+			return inventory{}, errRemote
+		}
+		if total >= 0 && *page.Total != total {
+			out.unstable = true
 		}
 		total = *page.Total
-		if len(page.Devices) > 500 || start+len(page.Devices) > total || (len(page.Devices) == 0 && start < total) {
-			return nil, errRemote
+		next := start + len(page.Devices)
+		if next > maxDevices || next > total && !out.unstable || next == start && start < total {
+			return inventory{}, errRemote
 		}
 		for _, d := range page.Devices {
+			if d.HWID == "" || d.UserID <= 0 {
+				return inventory{}, errRemote
+			}
 			k := fmt.Sprintf("%d/%s", d.UserID, d.HWID)
-			if d.HWID == "" || d.UserID <= 0 || seen[k] {
-				return nil, errRemote
+			if seen[k] {
+				out.unstable = true
+				continue
 			}
 			seen[k] = true
-			all[d.UserID] = append(all[d.UserID], d)
+			out.devices[d.UserID] = append(out.devices[d.UserID], d)
 		}
-		start += len(page.Devices)
-		if start == total {
-			return all, nil
+		start = next
+		if start >= total {
+			return out, nil
 		}
 	}
+	return inventory{}, errRemote
 }
 
 type deviceOwner struct {
@@ -110,7 +126,11 @@ type deviceOwner struct {
 
 type deviceInfo struct{ Device, Slot string }
 
-func (s Service) reconcileDevices(ctx context.Context, r remote, c Config, epoch int64, u deviceOwner, all map[int64][]hwRecord) error {
+func (s Service) reconcileDevices(ctx context.Context, r remote, c Config, epoch int64, u deviceOwner, all inventory) error {
+	if all.unstable && u.known == nil {
+		// A partial initial baseline would later announce existing devices.
+		return nil
+	}
 	var old []string
 	if u.known != nil && json.Unmarshal(u.known, &old) != nil {
 		return ErrUnavailable
@@ -121,13 +141,20 @@ func (s Service) reconcileDevices(ctx context.Context, r remote, c Config, epoch
 		slot string
 		id   int64
 	}{{"main", u.main}, {"wl", u.wl}} {
-		for _, d := range all[item.id] {
+		for _, d := range all.devices[item.id] {
 			key := hash(fmt.Sprintf("%s/%d/%s", u.service, u.chat, d.HWID))
 			if _, ok := current[key]; ok {
 				continue
 			}
 			current[key] = deviceInfo{d.label(), item.slot}
 			keys = append(keys, key)
+		}
+	}
+	if all.unstable {
+		for _, key := range old {
+			if _, found := current[key]; !found {
+				keys = append(keys, key)
+			}
 		}
 	}
 	slices.Sort(keys)

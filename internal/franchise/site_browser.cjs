@@ -51,7 +51,8 @@ const { chromium } = require('playwright');
       await page.locator('[data-action=app-1]').click();
       assert.equal(await page.locator('[data-action=app-1]').getAttribute('aria-pressed'), 'true');
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
-      await page.locator('[href="#renew"]').first().click();
+      assert.equal(await page.locator('a[href="#renew"]').count(), 0);
+      await page.locator('button[type=button][data-action=renew]').first().click();
       await page.locator('select[name=provider]').waitFor();
       const shop = 'https://' + host + '/shop';
       const opened = page.waitForRequest(

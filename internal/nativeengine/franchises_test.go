@@ -74,6 +74,18 @@ func TestMerchantScopePostgres(t *testing.T) {
 	if err != nil || len(bots) != 1 || !bots[0].DeviceHook || bots[0].Revision != 4 {
 		t.Fatal("webhook setting missing from project", err)
 	}
+	exec(`INSERT INTO franchise_clients(service,chat) VALUES('one',123);
+ INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,provider)
+ VALUES('ambiguous','one',123,'{"Name":"Test"}',100,'RUB','review','cryptobot')`)
+	const dismiss = `{"Project":"p","ID":"one","Revision":4,"Payment":"ambiguous"}`
+	call("operator", "POST", "dismiss", dismiss, 403)
+	call("owner", "POST", "dismiss", dismiss, 200)
+	call("owner", "POST", "dismiss", dismiss, 409)
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM audit_log WHERE action='franchise.dismiss'
+ AND resource_id='one' AND actor_id='main' AND status='ok' AND summary LIKE '%ambiguous%'`).Scan(&count); err != nil || count != 1 {
+		t.Fatal("expected one owner audit entry for the closed order", count, err)
+	}
 	for _, table := range []string{"franchise_services", "audit_log", "franchise_history", "franchise_merchants", "secrets"} {
 		var found bool
 		if err := db.QueryRow("SELECT EXISTS(SELECT FROM "+table+" s WHERE to_jsonb(s)::text LIKE '%'||$1||'%')", token).Scan(&found); err != nil || found {

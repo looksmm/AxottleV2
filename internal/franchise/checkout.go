@@ -296,10 +296,11 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 	var b bill
 	var id, provider string
 	var attempt int
-	var cancel, closed, final bool
+	var cancel, closed, final, expired bool
 	e := s.DB.QueryRowContext(ctx, `UPDATE franchise_orders o SET retry=now()+interval '50 seconds',poll_until=now()+interval '50 seconds',attempt=attempt+1 WHERE id=(
  SELECT id FROM franchise_orders WHERE status IN ('invoiced','closed') AND retry<=now()
- ORDER BY retry LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING service,provider,id,amount,external_id,attempt,cancel_requested,status='closed',coalesce(closed_at<=now()-interval '72 hours',false)`).Scan(&id, &provider, &b.ID, &b.Amount, &b.External, &attempt, &cancel, &closed, &final)
+ ORDER BY retry LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING service,provider,id,amount,external_id,attempt,cancel_requested,status='closed',coalesce(closed_at<=now()-interval '72 hours',false),
+ coalesce(expires_at<=now(),false)`).Scan(&id, &provider, &b.ID, &b.Amount, &b.External, &attempt, &cancel, &closed, &final, &expired)
 	if e == sql.ErrNoRows {
 		return false, nil
 	}
@@ -336,6 +337,10 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 				detail = "Проверьте закрытый счёт в кассе."
 			}
 		}
+	case e == nil && state == "closed" && provider == "cardlink" && expired && !cancel:
+		// Inactive NEW after the provider TTL is not a manual close.
+		state = "cancelled"
+		detail = "Срок действия счёта истёк."
 	case e == nil && state == "closed":
 		detail = "Счёт закрыт в кабинете. Проверяем позднее зачисление."
 	case e == nil && (state == "failed" || state == "cancelled"):
@@ -431,7 +436,7 @@ func (s Service) billingLoop(ctx context.Context) {
 func discountUsage(ctx context.Context, tx *sql.Tx, id string) (int64, int64, error) {
 	var uses, spent int64
 	if tx.QueryRowContext(ctx, `SELECT count(*) FILTER(WHERE x.used_promo),coalesce(sum(x.discount),0) FROM franchise_splits x
- JOIN franchise_orders o ON o.id=x.order_id WHERE x.service=$1 AND x.discount>0 AND o.status NOT IN ('failed','refunded','cancelled')
+ JOIN franchise_orders o ON o.id=x.order_id WHERE x.service=$1 AND x.discount>0 AND o.status NOT IN ('failed','refunded','cancelled','closed')
  AND x.created_at >= date_trunc('month',now(),'Europe/Moscow')`, id).Scan(&uses, &spent) != nil {
 		return 0, 0, ErrUnavailable
 	}

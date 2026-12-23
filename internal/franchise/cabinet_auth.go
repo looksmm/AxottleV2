@@ -238,6 +238,14 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 		o, e = s.identify(ctx, host, squad)
 	}
 	if errors.Is(e, ErrAccess) {
+		// During the gateway's theme cache lifetime it can still request the
+		// cabinet after a pause. Only fall back for the same verified site.
+		if r.Method == "GET" && r.Header.Get("X-Subscription-View") == "by-key" {
+			if site, err := s.site(ctx, host, squad, false); err == nil && !site.Cabinet {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
 		http.NotFound(w, r)
 		return
 	}

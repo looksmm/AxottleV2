@@ -17,7 +17,7 @@ import (
 var Landscape = string(franchiseart.Renderer) + "\n" + read("landscape.js")
 
 const LandscapeTag = `<script type="module" src="/assets/franchise/landscape.js?v=1"></script>`
-const accountTag = `<script defer src="/assets/franchise/horizon.js?v=2"></script>`
+const accountTag = `<script defer src="/assets/franchise/horizon.js?v=3"></script>`
 const styleTag = `<link rel="stylesheet" href="/assets/franchise/horizon.css?v=2">`
 const FranchiseTags = styleTag + accountTag + LandscapeTag
 
