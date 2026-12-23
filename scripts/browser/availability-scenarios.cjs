@@ -165,6 +165,7 @@ function availabilityScenarios(page, fixtures) {
       await recent.locator('.av-clear-history').click();
       assert.equal(await recent.locator('li').count(), 2);
       assert.equal(await page.locator('.av-peers').count(), 0);
+      assert.equal(await page.locator('[data-availability-scope]').count(), 0);
       assert(requests.some(([method, path]) => method === 'GET' && path.includes('/health/availability?node_id=wl')));
       assert.deepEqual(requests.filter(([method, path]) =>
         method !== 'GET' || /\/nodes\/wl\/(?:agent|recipes|tasks|services)/.test(path)), []);
@@ -174,6 +175,55 @@ function availabilityScenarios(page, fixtures) {
     fixtures[availabilityPath] = sample('managed');
     await page.getByRole('tab', { name: 'Обзор', exact: true }).click();
     await page.waitForURL(/tab=overview/);
+  }
+
+  async function scope(checkWidths) {
+    const pattern = '**/api/v1/health/availability-scope*';
+    const writes = [];
+    const record = {
+      project: 'p', node_id: 'wl', can_manage: true, revision: 0,
+      policy: { mode: 'all', countries: [], overrides: {} },
+      peers: [
+        { id: 'fi', country: 'FI', name: 'Helsinki' },
+        { id: 'de', country: 'DE', name: 'Frankfurt' },
+        { id: 'nl', country: 'NL', name: 'Rotterdam' },
+      ],
+    };
+    const respond = async route => {
+      const request = route.request();
+      if (request.method() === 'POST') {
+        const body = request.postDataJSON();
+        writes.push(body);
+        record.revision++;
+        record.policy = body.policy;
+      } else {
+        assert.equal(new URL(request.url()).searchParams.get('node_id'), 'wl');
+      }
+      await route.fulfill({ json: record });
+    };
+    await page.route(pattern, respond);
+    try {
+      const editor = page.locator('[data-availability-scope]');
+      const click = name => editor.getByRole('button', { name, exact: true }).click();
+      await click('Настроить');
+      await click('Выбранные страны');
+      await click('Финляндия');
+      await click('Правило для Rotterdam');
+      await page.getByRole('option', { name: 'Только статистика', exact: true }).click();
+      await themes('availability-scope', '[data-availability-scope]', checkWidths);
+      await click('Сохранить');
+      await editor.getByText('Сохранено.', { exact: false }).waitFor();
+      assert.deepEqual(writes, [{
+        project: 'p', node_id: 'wl', revision: 0,
+        policy: { mode: 'selected', countries: ['DE','NL'], overrides: { nl: 'statistics' } },
+      }]);
+      await click('Настроить');
+      await editor.getByRole('button', { name: 'Финляндия', pressed: false }).waitFor();
+      await click('Отмена');
+      assert.equal(writes.length, 1);
+    } finally {
+      await page.unroute(pattern, respond);
+    }
   }
 
   async function policy(checkWidths) {
@@ -228,7 +278,7 @@ function availabilityScenarios(page, fixtures) {
     }
   }
 
-  return { prepare: () => prepare(fixtures), list, independent, policy, layout };
+  return { prepare: () => prepare(fixtures), list, independent, scope, policy, layout };
 }
 
 module.exports = { availabilityScenarios };
