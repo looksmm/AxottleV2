@@ -28,7 +28,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
 
-const directDeliveryVersion = 19
+const directDeliveryVersion = 20
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -722,6 +722,10 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			return nil, false, nil
 		}
 	}
+	// Keep the full graph snapshot for editing and restore, but use exactly
+	// the same set of active proxies as graphResources for the runtime plan.
+	var detached []string
+	in.Blocks, detached = in.routedBlocks()
 	var palette paletteCompiler
 	palette.prepare(&in)
 	blocksByID := map[string]dcBlock{}
@@ -1361,6 +1365,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	})
 
 	entryRules := make([]map[string]any, 0, len(entryEdges))
+	defaults := map[string]int{}
 	for _, e := range entryEdges {
 		inTag := entryBlockTag[e.SourceBlockID]
 		if w, ok := palette.webWarps[e.SourceBlockID]; ok {
@@ -1386,11 +1391,15 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 
 		mode := strings.TrimSpace(stringVal(e.Condition["route_mode"]))
 		appliedConds := applyEdgeConditions(rule, e.Condition)
+		if len(detached) > 0 && !conditional(e) && !appliedConds {
+			defaults[e.SourceBlockID]++
+		}
 		if mode != "conditions" || !appliedConds {
 			rule["network"] = "tcp,udp"
 		}
 		entryRules = append(entryRules, rule)
 	}
+	issues = append(issues, detachedProxyIssues(detached, entryBlocks, defaults)...)
 
 	// Use exactly the same override and single-member handling as Apply.
 	rawBalancers := make([]any, 0, len(entryBalancers))
