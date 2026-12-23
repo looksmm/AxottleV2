@@ -25,10 +25,10 @@ github.com/looksmm/AxottleV2-agent v0.0.0-20261223072410-9a3a0f6b9cf0 h1:sv6Jxpc
 github.com/looksmm/AxottleV2-agent v0.0.0-20261223072410-9a3a0f6b9cf0/go.mod h1:QkS0t2cI836W229PHLL1KpuK+1X2EGq7QCDf3++eZG0=
 github.com/looksmm/AxottleV2-engine v0.0.0-20261223125030-46424ff9f5a4 h1:HWMShZEf/XzjJfMQAovKUtkljH8NL26+JhILJ1+36pw=
 github.com/looksmm/AxottleV2-engine v0.0.0-20261223125030-46424ff9f5a4/go.mod h1:K8WcpFoPEO5+6PTqNVQdoO8nLYW4hxkM6ffexaNFJT0=
-github.com/looksmm/AxottleV2-sdk v0.0.0-20261223124534-c1d304465216 h1:1NHo+MQWJrBBDO8qnJ+kHDGwW9AFycTK6hnPbDRrMxU=
-github.com/looksmm/AxottleV2-sdk v0.0.0-20261223124534-c1d304465216/go.mod h1:IiH21xd+sQ1U8yACnUljyRTG5XRdfwwbmpZ7f125IrA=
-github.com/looksmm/AxottleV2-web v0.0.0-20261223130127-99cfda43ae49 h1:QVDekf/OEh+JsazNU/jGS0yvtzs9uu3SqAfu/VMPugk=
-github.com/looksmm/AxottleV2-web v0.0.0-20261223130127-99cfda43ae49/go.mod h1:lB9nq/K0/hH5Ej5jdhuBeeP4QUGwoyiviqMFIN/zPEI=
+github.com/looksmm/AxottleV2-sdk v0.0.0-20261223142724-b693a6a429ed h1:WAfRdGe1nPPmxdgRU4Iry/Rm4FH5l6QXf19WE3ZduDM=
+github.com/looksmm/AxottleV2-sdk v0.0.0-20261223142724-b693a6a429ed/go.mod h1:IiH21xd+sQ1U8yACnUljyRTG5XRdfwwbmpZ7f125IrA=
+github.com/looksmm/AxottleV2-web v0.0.0-20261223142910-d0ee7cc72fee h1:cgbwvASVrsgu5NWmn4UsfxbGH5e+TCCsdWSNzWbOQWM=
+github.com/looksmm/AxottleV2-web v0.0.0-20261223142910-d0ee7cc72fee/go.mod h1:lB9nq/K0/hH5Ej5jdhuBeeP4QUGwoyiviqMFIN/zPEI=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/quic-go/go-ossfuzz-seeds v0.1.0 h1:APacT+iIaNF6fd8AGEiN3bT/Jtkd2jz4v4TzM7MFjy0=
 github.com/quic-go/go-ossfuzz-seeds v0.1.0/go.mod h1:3IOHRbJIc+L6YKMwfDtJAM9Vj9k0YY4muhuyUYk5tbk=

@@ -98,7 +98,9 @@ func TestAudienceCampaign(t *testing.T) {
 	for _, n := range []int64{11, 12, 13, 14, 15} {
 		f.chat(n, "/start")
 	}
-	f.chat(15, "/mail_off")
+	f.audience(AudienceInput{Action: "ban", Chat: 15, Banned: true})
+	// A legacy column must not change the preview or final delivery.
+	f.exec("UPDATE franchise_clients SET mute_mail=true WHERE service=$1", f.id)
 	var preview struct {
 		ID                      string
 		Ready, Missing, Matched int
@@ -127,13 +129,18 @@ func TestAudienceCampaign(t *testing.T) {
 	}
 	in.Action = "resume"
 	f.audience(in)
-	f.chat(11, "/mail_off")
+	f.audience(AudienceInput{Action: "ban", Chat: 11, Banned: true})
 	old := mailHTTP
 	t.Cleanup(func() { mailHTTP = old })
 	calls := 0
 	mailHTTP = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
 		calls++
 		defer r.Body.Close()
+		var body obj
+		f.must(json.NewDecoder(r.Body).Decode(&body))
+		if body["reply_markup"] != nil {
+			t.Fatal("unexpected action in buttonless campaign")
+		}
 		switch calls {
 		case 1:
 			return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(`{"parameters":{"retry_after":2}}`))}, nil
@@ -242,6 +249,7 @@ func TestAudienceMigration(t *testing.T) {
 		t.Fatal("duplicate", e)
 	}
 	f.check("SELECT ref=11 FROM franchise_clients WHERE service=$1 AND chat=12", f.id)
+	f.check("SELECT count(*)=1 AND min(amount)=1200 FROM franchise_adjustments WHERE service=$1", f.id)
 	f.access(11, 101, "main", time.Now().UTC().Truncate(time.Millisecond).Add(time.Hour))
 	more, e := f.nextReferral(f.ctx)
 	f.must(e)
@@ -259,7 +267,7 @@ func TestAudienceRestoreAndPairing(t *testing.T) {
 	var pair struct{ URL string }
 	f.must(json.Unmarshal(f.audience(AudienceInput{Action: "pair"}), &pair))
 	code := strings.TrimPrefix(pair.URL, "https://t.me/testbot?start=")
-	f.chat(11, "/start "+code)
+	f.chat(11, "  /start@Fixture_Bot   "+code+"  ")
 	f.chat(12, "/start "+code)
 	var p struct{ ID string }
 	f.must(json.Unmarshal(f.audience(AudienceInput{Action: "preview", Filter: audienceFilter{IDs: []int64{12}}, Mail: mailSpec{Text: "test"}}), &p))
@@ -272,6 +280,16 @@ func TestAudienceRestoreAndPairing(t *testing.T) {
 	if len(f.sent) != 1 || f.sent[0].Chat != 11 {
 		t.Fatal("test sent to wrong user")
 	}
+	var withButton struct{ ID string }
+	f.must(json.Unmarshal(f.audience(AudienceInput{Action: "preview", Mail: mailSpec{Text: "test", Button: "Меню", Action: "home"}}), &withButton))
+	callBot = func(_ context.Context, _, method string, payload, _ any) error {
+		rows := payload.(obj)["reply_markup"].(obj)["inline_keyboard"].([][]obj)
+		if method != "sendMessage" || len(rows) != 1 || len(rows[0]) != 1 || rows[0][0]["callback_data"] != "home" {
+			t.Fatal(method, rows)
+		}
+		return nil
+	}
+	f.audience(AudienceInput{Action: "test", Request: withButton.ID, Chat: 11})
 	in.Action = "start"
 	f.audience(in)
 	f.check("SELECT count(*)=1 AND min(chat)=12 FROM franchise_recipients WHERE campaign=$1", p.ID)
@@ -307,4 +325,148 @@ func TestAudienceConcurrentDebits(t *testing.T) {
 		t.Fatal(first, second)
 	}
 	f.check("SELECT sum(amount)=300 FROM franchise_adjustments WHERE service=$1", f.id)
+}
+
+func TestChannelCallbackWithBanner(t *testing.T) {
+	f := newNoticeTest(t)
+	f.Replies = make(chan string, 1)
+	const banner = "https://example.org/welcome.jpg"
+	f.live.Screens = map[string]Screen{"new": {Text: "Добро пожаловать", Image: banner}}
+	f.exec("UPDATE franchise_services SET live=$1,bot_id=123456,owner='agent',lease_until=now()+interval '10 minutes' WHERE id=$2", Encode(f.live), f.id)
+	f.exec("INSERT INTO franchise_channel(service,version,mode,channel,handle,title,prompt) VALUES($1,'v1','entry',-1001234567890,'@example','Test','')", f.id)
+	status := "left"
+	var ack obj
+	var calls []string
+	callBot = func(_ context.Context, _, method string, payload, out any) error {
+		body := payload.(obj)
+		switch method {
+		case "getChatMember":
+			chat := body["user_id"].(int64)
+			state := status
+			if chat == 123456 {
+				state = "administrator"
+			} else if status == "unavailable" {
+				return errors.New("unavailable")
+			}
+			return json.Unmarshal(Encode(obj{"status": state, "user": obj{"id": chat}}), out)
+		case "answerCallbackQuery":
+			ack = body
+			return nil
+		case "sendMessage", "editMessageText":
+			rows := body["reply_markup"].(obj)["inline_keyboard"].([][]obj)
+			if len(rows) != 2 || len(rows[0]) != 1 || len(rows[1]) != 1 || rows[0][0]["url"] != "https://t.me/example" || rows[1][0]["callback_data"] != "check_channel" {
+				t.Fatal(rows)
+			}
+			calls = append(calls, method)
+			if method == "editMessageText" && status == "left" {
+				return botpoll.ErrNotModified
+			}
+			return nil
+		case "sendPhoto":
+			if body["photo"] != banner || body["caption"] != "Добро пожаловать" || body["message_id"] != nil {
+				t.Fatal(body)
+			}
+			calls = append(calls, method)
+			return json.Unmarshal(Encode(obj{"photo": []obj{{"file_id": "banner", "file_unique_id": "unique"}}}), out)
+		default:
+			t.Fatalf("unexpected Telegram method %s", method)
+		}
+		return nil
+	}
+	chat := obj{"type": "private", "id": 11}
+	for i, st := range []string{"left", "left", "unavailable", "member"} {
+		status = st
+		ack = nil
+		event := obj{"update_id": i + 1}
+		if i == 0 {
+			event["message"] = obj{"chat": chat, "from": chat, "text": "/start"}
+		} else {
+			event["callback_query"] = obj{"id": "cb", "data": "check_channel", "from": chat, "message": obj{"chat": chat, "message_id": 51}}
+		}
+		f.must(f.Event(f.ctx, f.pid, "n", "agent", botpoll.Request{ID: f.id, Epoch: 1, Update: Encode(event)}))
+		if i > 0 && ack["callback_query_id"] != "cb" {
+			t.Fatal("missing callback", ack)
+		}
+		if i == 1 || i == 2 {
+			want := "не найдена"
+			if i == 2 {
+				want = "Не удалось проверить"
+			}
+			if ack["show_alert"] != true || !strings.Contains(fmt.Sprint(ack["text"]), want) {
+				t.Fatal(ack)
+			}
+		} else if ack["text"] != nil || ack["show_alert"] != nil {
+			t.Fatal(ack)
+		}
+		if !f.flush(f.ctx, f.id) || f.flush(f.ctx, f.id) {
+			t.Fatal("expected one durable reply")
+		}
+	}
+	if strings.Join(calls, ",") != "sendMessage,editMessageText,editMessageText,sendPhoto" {
+		t.Fatal(calls)
+	}
+	f.check("SELECT pending_action='' FROM franchise_clients WHERE service=$1 AND chat=11", f.id)
+	f.check("SELECT fault='' AND media_fault='' FROM franchise_services WHERE id=$1", f.id)
+}
+
+func TestEntryGateCommandsAndBans(t *testing.T) {
+	f, _ := cabinetFixture(t)
+	f.live.Business.Partner = "44"
+	f.exec("INSERT INTO franchise_channel(service,version,mode,channel,handle,title,prompt) VALUES($1,'v1','entry',-1001234567890,'@example','Test','')", f.id)
+	for _, cmd := range []string{"/start account", "/start@fixture_bot cabinet", " /login@Fixture_Bot ", "/reminders_off", "/reminders", "/account", "/renew", "/support", "/help", "/paysupport", "/device:main:foo", "/devices:main", "/trial", "/partner", "/fp:balance", "/invite"} {
+		msg := f.chat(11, cmd)
+		if msg.ChannelVersion != "v1" || len(msg.Rows) != 1 || msg.Rows[0][0]["callback_data"] != "check_channel" || msg.LoginDigest != "" || msg.Manage != "" || msg.Account {
+			t.Fatal(cmd, msg)
+		}
+	}
+	f.check("SELECT NOT mute_reminders FROM franchise_clients WHERE chat=11")
+	f.check("SELECT count(*)=0 FROM franchise_login")
+	f.check("SELECT count(*)=0 FROM franchise_orders")
+	if msg := f.chat(44, "/partner@fixture_bot"); msg.ChannelVersion != "" || !strings.Contains(msg.Text, "Кабинет партнёра") {
+		t.Fatal(msg)
+	}
+	if msg := f.chat(44, "/account"); msg.ChannelVersion != "v1" {
+		t.Fatal("partner used customer action")
+	}
+	f.audience(AudienceInput{Action: "ban", Banned: true, Chat: 11})
+	for _, cmd := range []string{"/reminders_off", "/login", "/start cabinet", "/account", "/trial", "/devices:main", "/start account"} {
+		msg := f.chat(11, cmd)
+		if !strings.Contains(msg.Text, "ограничено") || msg.ChannelVersion != "" || len(msg.Rows) > 0 {
+			t.Fatal(cmd, msg)
+		}
+	}
+	f.check("SELECT NOT mute_reminders AND pending_action='' FROM franchise_clients WHERE chat=11")
+	f.audience(AudienceInput{Action: "ban", Chat: 11})
+	f.exec("UPDATE franchise_channel SET mode='trial',version='v2'")
+	for _, cmd := range []string{"  /login@fixture_bot  ", " /start@Fixture_Bot    cabinet  "} {
+		if msg := f.chat(11, cmd); msg.LoginDigest == "" {
+			t.Fatal(cmd, msg)
+		}
+	}
+	if msg := f.chat(11, "/trial@Fixture_Bot"); msg.ChannelVersion != "v2" {
+		t.Fatal(msg)
+	}
+	if msg := f.chat(11, "/login@another_bot"); msg.Chat != 0 {
+		t.Fatal("another bot mentioned")
+	}
+}
+
+func TestAudienceSyncedWithoutVPNActivity(t *testing.T) {
+	f := newNoticeTest(t)
+	f.chat(11, "/start")
+	f.access(11, 101, "main", time.Now().Add(time.Hour))
+	f.audience(AudienceInput{Action: "sync"})
+	var data struct {
+		Verified, Online int
+		Rows             []struct{ Online *bool }
+	}
+	f.must(json.Unmarshal(f.audience(AudienceInput{Action: "users"}), &data))
+	if len(data.Rows) != 1 || data.Verified != 1 || data.Online != 0 || data.Rows[0].Online == nil || *data.Rows[0].Online {
+		t.Fatal(data)
+	}
+	f.exec("UPDATE franchise_access SET synced=now()-interval '6 minutes',vpn_seen=now()")
+	f.must(json.Unmarshal(f.audience(AudienceInput{Action: "users"}), &data))
+	if data.Verified != 0 || data.Rows[0].Online != nil {
+		t.Fatal(data)
+	}
 }

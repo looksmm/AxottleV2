@@ -154,7 +154,7 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 		fault = "Не удалось получить события Telegram. Проверьте токен и второй процесс бота."
 	}
 	var result reply
-	var cb string
+	var cb, alert string
 	var key string
 	if len(req.Update) > 0 && string(req.Update) != "null" {
 		var u update
@@ -181,6 +181,12 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 			}
 			if u.Callback != nil {
 				cb = u.Callback.ID
+				if u.Callback.Data == "check_channel" && result.ChannelVersion != "" {
+					alert = "Подписка на канал не найдена. Подпишитесь и повторите проверку."
+					if !membership.known || membership.version != result.ChannelVersion {
+						alert = "Не удалось проверить подписку в Telegram. Попробуйте позже."
+					}
+				}
 				if result.Chat > 0 && result.Invoice == nil {
 					result.Message = u.Callback.Message.ID
 					result.Current = largest(u.Callback.Message.Photo)
@@ -209,7 +215,11 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 	}
 	if cb != "" {
 		ack, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_ = callBot(ack, key, "answerCallbackQuery", obj{"callback_query_id": cb}, nil)
+		answer := obj{"callback_query_id": cb}
+		if alert != "" {
+			answer["text"], answer["show_alert"] = alert, true
+		}
+		_ = callBot(ack, key, "answerCallbackQuery", answer, nil)
 		cancel()
 	}
 	if result.Check != nil {
@@ -220,10 +230,28 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 	}
 	return nil
 }
+
+// Normalize commands before both membership preflight and dispatch. A suffix
+// for another bot must never turn into a command for this one.
+func botCommand(text string) (cmd, recipient, arg string) {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "/") {
+		return text, "", ""
+	}
+	if i := strings.IndexAny(text, " \t\n\r"); i >= 0 {
+		arg = strings.TrimSpace(text[i+1:])
+		text = text[:i]
+	}
+	cmd, recipient, _ = strings.Cut(text, "@")
+	return cmd, recipient, arg
+}
+
 func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c Config, u update) (reply, error) {
 	if q := u.Check; q != nil {
 		var valid bool
-		e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND id=$3 AND amount=$4 AND currency='XTR' AND status='pending' AND created_at>now()-interval '30 minutes')`, id, q.From.ID, q.Payload, q.Amount).Scan(&valid)
+		e := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders WHERE service=$1 AND chat=$2 AND id=$3 AND amount=$4 AND currency='XTR' AND status='pending' AND created_at>now()-interval '30 minutes'
+ AND EXISTS(SELECT FROM franchise_clients WHERE service=$1 AND chat=$2 AND NOT banned)
+ AND NOT EXISTS(SELECT FROM franchise_channel WHERE service=$1 AND mode='entry' AND NOT (version=$5 AND $6)))`, id, q.From.ID, q.Payload, q.Amount, u.membership.version, u.membership.known && u.membership.member).Scan(&valid)
 		answer := obj{"pre_checkout_query_id": q.ID, "ok": valid && q.Currency == "XTR"}
 		if answer["ok"] == false {
 			answer["error_message"] = "Заказ истёк. Выберите тариф заново."
@@ -236,16 +264,24 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	var started bool
 	if m := u.Message; m != nil && m.Chat.Type == "private" && m.Chat.ID == m.From.ID {
 		from = m.From
-		if command := strings.TrimSpace(m.Text); command == "/partner" || username != "" && strings.EqualFold(command, "/partner@"+strings.TrimPrefix(username, "@")) {
-			m.Text = "/partner"
+		cmd, recipient, arg := botCommand(m.Text)
+		if recipient != "" && !strings.EqualFold(recipient, strings.TrimPrefix(username, "@")) {
+			return reply{}, nil
+		}
+		m.Text = cmd
+		if arg != "" {
+			m.Text += " " + arg
 		}
 		action = strings.TrimPrefix(m.Text, "/")
-		if cmd, arg, _ := strings.Cut(strings.TrimSpace(m.Text), " "); cmd == "/start" || username != "" && strings.EqualFold(cmd, "/start@"+strings.TrimPrefix(username, "@")) {
+		if cmd == "/start" {
 			started = true
-			ref = partnerID(strings.TrimPrefix(strings.TrimSpace(arg), "ref_"))
+			ref = partnerID(strings.TrimPrefix(arg, "ref_"))
 			action = "home"
 			if c.cabinet() && arg == "account" {
 				action = "account"
+			}
+			if c.cabinet() && arg == "cabinet" {
+				action = "login"
 			}
 		}
 	} else if q := u.Callback; q != nil && q.Message.Chat.Type == "private" && q.From.ID == q.Message.Chat.ID {
@@ -278,6 +314,19 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		_, e = tx.ExecContext(ctx, `UPDATE franchise_orders SET status=$6,charge=$5,retry=now() WHERE service=$1 AND chat=$2 AND id=$3 AND amount=$4 AND currency='XTR' AND ((status='pending' AND $6='verify') OR (charge=$5 AND status NOT IN ('refunded','refund_check') AND $6='refund_check'))`, id, chat, p.Payload, p.Amount, p.Charge, status)
 		return reply{}, e
 	}
+	if chat == partnerID(c.Business.Partner) {
+		if r, handled, err := partnerChat(ctx, tx, id, c, from, action, u); handled || err != nil {
+			return r, err
+		}
+	}
+	var banned bool
+	var pendingAction string
+	if e = tx.QueryRowContext(ctx, "SELECT banned,pending_action FROM franchise_clients WHERE service=$1 AND chat=$2", id, chat).Scan(&banned, &pendingAction); e != nil {
+		return reply{}, e
+	}
+	if banned {
+		return message(chat, "Действие ограничено администратором."), nil
+	}
 	if started && strings.HasPrefix(u.Message.Text, "/start pair_") {
 		res, err := tx.ExecContext(ctx, "UPDATE franchise_pairing SET chat=$3,digest=NULL WHERE service=$1 AND digest=$2 AND expires>now()", id, hash(strings.TrimPrefix(u.Message.Text, "/start pair_")), chat)
 		if err != nil {
@@ -288,15 +337,25 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		}
 		return message(chat, "Ссылка устарела. Создайте новую в панели."), nil
 	}
-	if action == "mail_off" || action == "mail_on" {
-		_, err := tx.ExecContext(ctx, "UPDATE franchise_clients SET mute_mail=$3 WHERE service=$1 AND chat=$2", id, chat, action == "mail_off")
-		if action == "mail_off" {
-			return keyboard(message(chat, "Рассылки отключены. Сервисные уведомления сохранятся."), [][]obj{{c.key("Включить рассылки", "mail_on")}}), err
-		}
-		return keyboard(message(chat, "Рассылки включены."), [][]obj{{c.key("Отключить рассылки", "mail_off")}}), err
+	if action == "servers" {
+		action = "home"
 	}
-	if c.cabinet() && u.Message != nil && (u.Message.Text == "/start cabinet" || u.Message.Text == "/login") {
-		action = "login"
+	if action == "check_channel" {
+		action = pendingAction
+		if action == "" {
+			action = "home"
+		}
+	}
+	if msg, stop, err := checkChannelGate(ctx, tx, id, chat, c, action, u.membership); stop {
+		return msg, err
+	}
+	if pendingAction != "" && action == pendingAction {
+		if _, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET pending_action='' WHERE service=$1 AND chat=$2", id, chat); e != nil {
+			return reply{}, e
+		}
+	}
+	if action == "partner" || strings.HasPrefix(action, "fp:") {
+		return keyboard(message(chat, "Раздел доступен только владельцу франшизы."), [][]obj{{c.key("Главное меню", "home")}}), nil
 	}
 	if action == "reminders" || action == "reminders_off" || action == "reminders_on" {
 		var muted bool
@@ -308,36 +367,6 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 			label, text, next = "Включить", "Напоминания отключены. Уведомления о платежах, устройствах и бонусах сохранятся.", "reminders_on"
 		}
 		return keyboard(message(chat, text), [][]obj{{c.key(label, next)}, {c.key("Главное меню", "home")}}), e
-	}
-	if action == "servers" {
-		action = "home"
-	}
-	if action == "partner" || strings.HasPrefix(action, "fp:") || chat == partnerID(c.Business.Partner) {
-		if r, handled, err := partnerChat(ctx, tx, id, c, from, action, u); handled || err != nil {
-			return r, err
-		}
-	}
-	var banned bool
-	var pendingAction string
-	if e = tx.QueryRowContext(ctx, "SELECT banned,pending_action FROM franchise_clients WHERE service=$1 AND chat=$2", id, chat).Scan(&banned, &pendingAction); e != nil {
-		return reply{}, e
-	}
-	if action == "check_channel" {
-		action = pendingAction
-		if action == "" {
-			action = "home"
-		}
-	}
-	if banned && !skipChannel(action) {
-		return keyboard(message(chat, "Действие ограничено администратором."), [][]obj{{c.key("Поддержка", "support")}, {c.key("Моя подписка", "account")}}), nil
-	}
-	if msg, stop, err := checkChannelGate(ctx, tx, id, chat, c, action, u.membership); stop {
-		return msg, err
-	}
-	if pendingAction != "" && action == pendingAction {
-		if _, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET pending_action='' WHERE service=$1 AND chat=$2", id, chat); e != nil {
-			return reply{}, e
-		}
 	}
 	if c.cabinet() && action == "login" {
 		return loginCode(ctx, tx, id, chat, c)
@@ -367,9 +396,18 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if c.cabinet() && u.Message == nil && u.Callback != nil && len(action) <= 64 && deviceAction(action) {
 		return reply{Chat: chat, Manage: action}, nil
 	}
+	if !expires.Valid && c.cabinet() && c.offersWeb() && (action == "buy" || action == "renew" || action == "account") {
+		return keyboard(message(chat, "Выберите тариф в личном кабинете."), [][]obj{{c.purchaseButton()}, {c.key("Назад", "home")}}), nil
+	}
 	if action == "account" || action == "renew" {
 		if !expires.Valid {
 			return fallback("У вас пока нет подписки."), nil
+		}
+		// Returning to the account also cancels an outstanding key rotation.
+		if action == "account" {
+			if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_key_confirmations WHERE service=$1 AND chat=$2 AND device_hash=''", id, chat); e != nil {
+				return reply{}, e
+			}
 		}
 		return reply{Chat: chat, Account: true}, nil
 	}
@@ -428,11 +466,16 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		msg.ImageVersion = screen.ImageVersion
 	}
 	var rows [][]obj
+	hasPurchase := false
 	for _, b := range screen.Buttons {
-		if c.cabinet() && b.Action == "buy" {
-			if !expires.Valid {
-				continue
+		if c.cabinet() && !expires.Valid && (b.Action == "buy" || b.Action == "renew") {
+			if c.offersWeb() && !hasPurchase {
+				rows = append(rows, []obj{c.purchaseButton()})
+				hasPurchase = true
 			}
+			continue
+		}
+		if c.cabinet() && b.Action == "buy" {
 			b.Label = "Продлить подписку"
 			b.Action = "renew"
 		}
@@ -472,14 +515,19 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		}
 		rows = append(rows, []obj{c.key("Поддержка", "support")})
 	}
-	if home && c.cabinet() && !expires.Valid && (c.Trial == nil || used) && c.offersWeb() {
-		rows = append([][]obj{{c.url("Открыть кабинет", "account", "https://"+c.Domain+"/#renew")}}, rows...)
+	if home && c.cabinet() && !expires.Valid && !hasPurchase && (c.Trial == nil || used) && c.offersWeb() {
+		rows = append([][]obj{{c.purchaseButton()}}, rows...)
 	}
 	if home && partnerID(c.Business.Partner) == chat {
 		rows = append(rows, []obj{c.key("Кабинет партнёра", "partner")})
 	}
 	return keyboard(msg, s.paymentButtons(ctx, tx, id, chat, c, rows)), nil
 }
+
+func (c Config) purchaseButton() obj {
+	return c.url("Купить подписку", "buy", "https://"+c.Domain+"/#renew")
+}
+
 func (s Service) accountReply(ctx context.Context, pid, id string, chat int64, c Config) (reply, error) {
 	r, e := s.remna(ctx, pid, c.Connection)
 	if e != nil {

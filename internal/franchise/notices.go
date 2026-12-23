@@ -233,7 +233,7 @@ func (s Service) dispatchNotice(ctx context.Context) (bool, error) {
 	}
 	var send bool
 	err = s.DB.QueryRowContext(ctx, `UPDATE franchise_notices q SET
- state=CASE WHEN $3 AND NOT c.blocked AND f.running AND f.published=$2 AND f.deletion IS NULL AND (`+condition+`)
+ state=CASE WHEN $3 AND NOT c.blocked AND NOT c.banned AND f.running AND f.published=$2 AND f.deletion IS NULL AND (`+condition+`)
  THEN 'sending' ELSE 'skipped' END,attempted=clock_timestamp()
  FROM franchise_clients c JOIN franchise_services f ON f.id=c.service
  WHERE q.id=$1 AND q.state='pending' AND q.service=c.service AND q.chat=c.chat RETURNING q.state='sending'`, n.id, n.epoch, msg.Chat > 0).Scan(&send)
@@ -262,14 +262,27 @@ func ignoreEmpty(err error) error {
 	}
 	return err
 }
+
+// An interrupted Telegram send may have succeeded. Do not replay it.
+func (s Service) settleNotices(ctx context.Context) error {
+	_, err := s.DB.ExecContext(ctx, `UPDATE franchise_notices SET state='unknown'
+ WHERE state='sending' AND due<now() AND coalesce(attempted, due)<now()-interval '1 minute'`)
+	return err
+}
+
 func (s Service) noticeLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	for {
+	for i := 0; ; i++ {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+		if i%60 == 0 {
+			if err := s.settleNotices(ctx); err != nil && ctx.Err() == nil {
+				log.Print("franchises: notice reconciliation deferred")
+			}
 		}
 		for range 8 {
 			op, cancel := context.WithTimeout(ctx, 30*time.Second)

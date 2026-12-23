@@ -89,6 +89,7 @@ func newNoticeTest(t *testing.T) *noticeTest {
 		case r.Method == "PATCH" && r.URL.Path == "/api/users":
 			var change struct {
 				ID       int64
+				Status   string
 				ExpireAt time.Time
 			}
 			decoder := json.NewDecoder(r.Body)
@@ -97,6 +98,9 @@ func newNoticeTest(t *testing.T) *noticeTest {
 			for name, a := range f.users {
 				if a.ID == change.ID {
 					a.ExpireAt = change.ExpireAt
+					if change.Status != "" {
+						a.Status = change.Status
+					}
 					f.users[name] = a
 					out = a
 					f.patches++

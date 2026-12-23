@@ -118,7 +118,8 @@ func (s Service) advance(ctx context.Context, o order, tx *sql.Tx) error {
 // a later payment, including during backoff. Reversed awards are not work.
 const awaitingDays = `EXISTS(SELECT FROM (` + referralLedger + `) b
  WHERE b.service=o.service AND b.recipient=o.chat AND b.paid>0 AND b.days>0
- AND b.targets IS NOT NULL AND b.granted IS NULL)`
+ AND b.targets IS NOT NULL AND b.granted IS NULL AND isfinite(b.retry)
+ AND EXISTS(SELECT FROM franchise_clients c WHERE c.service=b.service AND c.chat=b.recipient AND NOT c.banned))`
 
 func (s Service) next(ctx context.Context) (bool, error) {
 	tx, e := s.DB.BeginTx(ctx, nil)
