@@ -69,25 +69,29 @@ func checkCDNTransit(ctx context.Context, project, entryBlock string, n nodeMeta
 	}
 	slices.Sort(blocks)
 	for _, block := range blocks {
-		var failed []string
-		confirmed := 0
+		var failed, pending []string
 		for _, x := range res {
 			if !groups[block][x.IP] || x.Code != "tcp" {
 				continue
 			}
-			name := x.Name
-			if x.Active {
-				confirmed++
-			} else {
-				name += " (вход ещё не подтверждён)"
+			// A new transit listener and its source-specific firewall rule
+			// are provisioned by Apply. A refused connection before that
+			// cannot establish a routing failure for this pool.
+			if !x.Active {
+				pending = append(pending, x.Name)
+				continue
 			}
-			failed = append(failed, name)
+			failed = append(failed, x.Name)
+		}
+		if len(pending) > 0 {
+			slices.Sort(pending)
+			bindingIssue(doc, n, block, "flow.cdn_transit_pending", "info", n.Name+" · Транзитный вход TCP/2053 для «"+strings.Join(pending, "», «")+"» ещё не подтверждён. Core настроит его при применении Flow. Проверьте соединение после применения.")
 		}
 		if len(failed) == 0 {
 			continue
 		}
 		severity := "warning"
-		if confirmed == len(groups[block]) {
+		if len(failed) == len(groups[block]) {
 			severity = "error"
 		}
 		slices.Sort(failed)

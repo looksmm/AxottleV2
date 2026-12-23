@@ -83,6 +83,52 @@ func readPark(ctx context.Context, q parkReader, project string, keys resourceKe
 	}
 	return inv, versions, nil
 }
+
+// A disconnected proxy may stay on the canvas while an operator switches to
+// a pool. Only a fully isolated top-level proxy is dormant. A half-connected
+// branch, a blocking rule or a pool member still needs normal validation.
+func (in dcCompileInput) routedBlocks() ([]dcBlock, []string) {
+	if !slices.ContainsFunc(in.Blocks, func(b dcBlock) bool { return b.Type == "external_proxy" }) {
+		return in.Blocks, nil
+	}
+	linked := make(map[string]bool)
+	for _, e := range in.Edges {
+		linked[e.SourceBlockID], linked[e.TargetBlockID] = true, true
+	}
+	blocks := make([]dcBlock, 0, len(in.Blocks))
+	var detached []string
+	for _, b := range in.Blocks {
+		if b.Type == "external_proxy" && !linked[b.ID] {
+			detached = append(detached, b.ID)
+			continue
+		}
+		blocks = append(blocks, b)
+	}
+	return blocks, detached
+}
+
+// Dropping the last edge must never implicitly route traffic to DIRECT.
+// Count only explicit routes that actually produced an outbound rule.
+func detachedProxyIssues(ids []string, entries []dcBlock, defaults map[string]int) []map[string]any {
+	if len(ids) == 0 {
+		return nil
+	}
+	code, severity := "flow.unused_proxy", "info"
+	message := "Внешний прокси без связей останется на схеме. Трафик через него не пойдёт."
+	if len(entries) == 0 || slices.ContainsFunc(entries, func(b dcBlock) bool { return defaults[b.ID] != 1 }) {
+		code, severity = "flow.invalid_path", "error"
+		message = "Внешний прокси отключён. Подключите его или задайте один основной маршрут для каждого входа."
+	}
+	issues := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		issues = append(issues, map[string]any{
+			"code": code, "severity": severity, "block_id": id, "message": message,
+			"params": map[string]any{"block_ids": []string{id}},
+		})
+	}
+	return issues
+}
+
 func graphResources(in dcCompileInput) resourceKeys {
 	keys := resourceKeys{}
 	add := func(blocks []dcBlock) {
@@ -97,7 +143,8 @@ func graphResources(in dcCompileInput) resourceKeys {
 			}
 		}
 	}
-	add(in.Blocks)
+	blocks, _ := in.routedBlocks()
+	add(blocks)
 	for _, p := range in.Pools {
 		add(p.Blocks)
 	}
