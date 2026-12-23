@@ -52,8 +52,9 @@ type payment struct {
 	Charge   string `json:"telegram_payment_charge_id"`
 }
 type update struct {
-	ID      int64 `json:"update_id"`
-	Message *struct {
+	membership membership
+	ID         int64 `json:"update_id"`
+	Message    *struct {
 		Chat struct {
 			ID   int64
 			Type string
@@ -118,6 +119,8 @@ func (s Service) Lease(ctx context.Context, pid, node, owner string) ([]botpoll.
 
 type obj = map[string]any
 type reply struct {
+	ChannelVersion            string `json:",omitempty"`
+	campaign                  string
 	epoch                     int64 // set only when dispatching a persisted reply
 	Chat, Message             int64
 	Current                   photoSize
@@ -134,6 +137,7 @@ func message(id int64, txt string) reply     { return reply{Chat: id, Text: txt}
 func keyboard(msg reply, rows [][]obj) reply { msg.Rows = rows; return msg }
 
 func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll.Request) error {
+	membership := s.preflight(ctx, pid, node, owner, req)
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return e
@@ -170,6 +174,7 @@ func (s Service) Event(ctx context.Context, pid, node, owner string, req botpoll
 			if e != nil {
 				return e
 			}
+			u.membership = membership
 			result, e = s.process(ctx, tx, req.ID, username, c, u)
 			if e != nil {
 				return e
@@ -253,10 +258,10 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if chat <= 0 || from.Bot {
 		return reply{}, nil
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_clients(service,chat,ref,started_at,first_name)
- VALUES($1,$2,(SELECT chat FROM franchise_clients WHERE service=$1 AND chat=$3 AND chat<>$2),CASE WHEN $4 THEN now() END,$5)
- ON CONFLICT(service,chat) DO UPDATE SET seen=now(),started_at=coalesce(franchise_clients.started_at,excluded.started_at),
- first_name=coalesce(nullif(excluded.first_name,''),franchise_clients.first_name)`, id, chat, ref, started, noticeName(from.Name))
+	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_clients(service,chat,ref,started_at,first_name,username)
+ VALUES($1,$2,(SELECT chat FROM franchise_clients WHERE service=$1 AND chat=$3 AND chat<>$2),CASE WHEN $4 THEN now() END,$5,$6)
+ ON CONFLICT(service,chat) DO UPDATE SET seen=now(),username=excluded.username,blocked=false,started_at=coalesce(franchise_clients.started_at,excluded.started_at),
+ first_name=coalesce(nullif(excluded.first_name,''),franchise_clients.first_name)`, id, chat, ref, started, noticeName(from.Name), noticeName(from.Username))
 	if e != nil {
 		return reply{}, e
 	}
@@ -272,6 +277,23 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		}
 		_, e = tx.ExecContext(ctx, `UPDATE franchise_orders SET status=$6,charge=$5,retry=now() WHERE service=$1 AND chat=$2 AND id=$3 AND amount=$4 AND currency='XTR' AND ((status='pending' AND $6='verify') OR (charge=$5 AND status NOT IN ('refunded','refund_check') AND $6='refund_check'))`, id, chat, p.Payload, p.Amount, p.Charge, status)
 		return reply{}, e
+	}
+	if started && strings.HasPrefix(u.Message.Text, "/start pair_") {
+		res, err := tx.ExecContext(ctx, "UPDATE franchise_pairing SET chat=$3,digest=NULL WHERE service=$1 AND digest=$2 AND expires>now()", id, hash(strings.TrimPrefix(u.Message.Text, "/start pair_")), chat)
+		if err != nil {
+			return reply{}, err
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			return message(chat, "Чат подтверждён для тестовых рассылок на 10 минут."), nil
+		}
+		return message(chat, "Ссылка устарела. Создайте новую в панели."), nil
+	}
+	if action == "mail_off" || action == "mail_on" {
+		_, err := tx.ExecContext(ctx, "UPDATE franchise_clients SET mute_mail=$3 WHERE service=$1 AND chat=$2", id, chat, action == "mail_off")
+		if action == "mail_off" {
+			return keyboard(message(chat, "Рассылки отключены. Сервисные уведомления сохранятся."), [][]obj{{c.key("Включить рассылки", "mail_on")}}), err
+		}
+		return keyboard(message(chat, "Рассылки включены."), [][]obj{{c.key("Отключить рассылки", "mail_off")}}), err
 	}
 	if c.cabinet() && u.Message != nil && (u.Message.Text == "/start cabinet" || u.Message.Text == "/login") {
 		return loginCode(ctx, tx, id, chat, c)
@@ -293,6 +315,28 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if action == "partner" || strings.HasPrefix(action, "fp:") || chat == partnerID(c.Business.Partner) {
 		if r, handled, err := partnerChat(ctx, tx, id, c, from, action, u); handled || err != nil {
 			return r, err
+		}
+	}
+	var banned bool
+	var pendingAction string
+	if e = tx.QueryRowContext(ctx, "SELECT banned,pending_action FROM franchise_clients WHERE service=$1 AND chat=$2", id, chat).Scan(&banned, &pendingAction); e != nil {
+		return reply{}, e
+	}
+	if action == "check_channel" {
+		action = pendingAction
+		if action == "" {
+			action = "home"
+		}
+	}
+	if banned && !skipChannel(action) {
+		return keyboard(message(chat, "Действие ограничено администратором."), [][]obj{{c.key("Поддержка", "support")}, {c.key("Моя подписка", "account")}}), nil
+	}
+	if msg, stop, err := checkChannelGate(ctx, tx, id, chat, c, action, u.membership); stop {
+		return msg, err
+	}
+	if pendingAction != "" && action == pendingAction {
+		if _, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET pending_action='' WHERE service=$1 AND chat=$2", id, chat); e != nil {
+			return reply{}, e
 		}
 	}
 	var used, active bool
@@ -345,7 +389,7 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 			return reply{}, err
 		}
 		msg.line(c, "invite", details+"\n\nВаша ссылка для приглашения\n"+refURL)
-		return keyboard(msg, [][]obj{{c.url("Поделиться с другом", "share", "https://t.me/share/url?url="+url.QueryEscape(refURL))}, {c.key("Назад", "home")}}), nil
+		return keyboard(msg, [][]obj{{c.url("Поделиться с другом", "share", "https://t.me/share/url?url="+url.QueryEscape(refURL))}, {c.key("Вывод через поддержку", "support")}, {c.key("Назад", "home")}}), nil
 	}
 	// Old inline keyboards now refresh the menu and cannot create an invoice.
 	if action == "buy" || strings.HasPrefix(action, "plan:") {

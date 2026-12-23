@@ -46,7 +46,12 @@ type shopView struct {
 	Amount                              int64
 }
 
-func rub(n int64) string { return fmt.Sprintf("%d,%02d ₽", n/100, n%100) }
+func rub(n int64) string {
+	if n < 0 {
+		return "-" + rub(-n)
+	}
+	return fmt.Sprintf("%d,%02d ₽", n/100, n%100)
+}
 func (s Service) site(ctx context.Context, host, squad string, themeOnly bool) (site, error) {
 	var raw []byte
 	var v site

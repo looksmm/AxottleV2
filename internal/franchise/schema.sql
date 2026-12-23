@@ -215,6 +215,52 @@ CREATE UNIQUE INDEX IF NOT EXISTS franchise_ref_days ON franchise_referrals(serv
 CREATE INDEX IF NOT EXISTS franchise_ref_balance ON franchise_referrals(service,recipient);
 CREATE INDEX IF NOT EXISTS franchise_ref_due ON franchise_referrals(retry) WHERE days>0 AND granted IS NULL;
 
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS username text NOT NULL DEFAULT '';
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS banned boolean NOT NULL DEFAULT false;
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS blocked boolean NOT NULL DEFAULT false;
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS mute_mail boolean NOT NULL DEFAULT false;
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS personal_rate integer CHECK(personal_rate BETWEEN 0 AND 100);
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS pending_action text NOT NULL DEFAULT '';
+ALTER TABLE franchise_access ADD COLUMN IF NOT EXISTS vpn_seen timestamptz;
+ALTER TABLE franchise_access ADD COLUMN IF NOT EXISTS synced timestamptz;
+ALTER TABLE franchise_access ADD COLUMN IF NOT EXISTS remote_status text;
+CREATE INDEX IF NOT EXISTS franchise_invited ON franchise_clients(service,ref) WHERE ref IS NOT NULL;
+CREATE TABLE IF NOT EXISTS franchise_adjustments (
+ service text, chat bigint, request text, amount bigint NOT NULL, actor text NOT NULL, reason text NOT NULL,
+ at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(service,request),
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS franchise_adjustments_client ON franchise_adjustments(service,chat);
+CREATE TABLE IF NOT EXISTS franchise_opening (
+ service text, chat bigint, id text UNIQUE NOT NULL, cutoff timestamptz NOT NULL,
+ days int NOT NULL CHECK(days BETWEEN 0 AND 365), targets jsonb, granted timestamptz,
+ retry timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(service,chat),
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS franchise_channel (
+ service text PRIMARY KEY REFERENCES franchise_services ON DELETE CASCADE,
+ version text NOT NULL, mode text NOT NULL, channel bigint NOT NULL, handle text NOT NULL,
+ title text NOT NULL, prompt text NOT NULL, fault boolean NOT NULL DEFAULT false
+);
+CREATE TABLE IF NOT EXISTS franchise_pairing (
+ service text REFERENCES franchise_services ON DELETE CASCADE, actor text, digest text,
+ expires timestamptz NOT NULL, chat bigint, PRIMARY KEY(service,actor)
+);
+CREATE TABLE IF NOT EXISTS franchise_campaigns (
+ id text PRIMARY KEY, service text NOT NULL REFERENCES franchise_services ON DELETE CASCADE,
+ actor text NOT NULL, spec jsonb NOT NULL, state text NOT NULL, created timestamptz NOT NULL DEFAULT now(),
+ matched int NOT NULL DEFAULT 0, missing int NOT NULL DEFAULT 0, UNIQUE(service,id)
+);
+CREATE INDEX IF NOT EXISTS franchise_campaign_list ON franchise_campaigns(service,created DESC);
+CREATE TABLE IF NOT EXISTS franchise_recipients (
+ service text NOT NULL, campaign text, chat bigint, state text NOT NULL DEFAULT 'pending',
+ due timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(campaign,chat),
+ FOREIGN KEY(service,campaign) REFERENCES franchise_campaigns(service,id) ON DELETE CASCADE,
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS franchise_mail_queue ON franchise_recipients(service,due,campaign,chat) WHERE state='pending';
+CREATE UNIQUE INDEX IF NOT EXISTS franchise_one_sender ON franchise_recipients(service) WHERE state='sending';
+
 -- Workspace restores go to axottle_restore_<24 hex>. Never revive a login,
 -- a link or an unfinished partner confirmation from the time of the dump.
 -- Init runs before the workers start, under the schema transaction lock.
@@ -236,6 +282,10 @@ BEGIN
      DELETE FROM franchise_gifts;
      DELETE FROM franchise_key_confirmations;
      DELETE FROM franchise_partner_dialogs;
+     DELETE FROM franchise_pairing;
+     DELETE FROM franchise_campaigns WHERE state='preview';
+     UPDATE franchise_campaigns SET state='paused' WHERE state='running';
+     UPDATE franchise_recipients SET state='unknown' WHERE state='sending';
      UPDATE franchise_notices SET state='skipped',attempted=now() WHERE state IN ('pending','sending');
    END IF;
  END IF;

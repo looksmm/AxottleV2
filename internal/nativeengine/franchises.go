@@ -231,6 +231,21 @@ func (a *APIPlane) franchisePanel(w http.ResponseWriter, r *http.Request, path s
 			fail(404, "Неизвестный раздел.")
 			return
 		}
+	} else if r.Method == "POST" && path == "audience" {
+		var in franchise.AudienceInput
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512<<10))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || in.Project != pid || len(in.ID) != 32 || len(in.Action) > 16 {
+			fail(400, "Проверьте параметры запроса.")
+			return
+		}
+		value, err := s.Audience(ctx, op.ID, in)
+		if err != nil {
+			fail(400, err.Error())
+			return
+		}
+		a.recordAudit(ctx, op, "franchise.audience."+in.Action, "franchise", in.ID, "", "Аудитория · "+strconv.FormatInt(in.Chat, 10), true)
+		result["audience"] = value
 	} else if r.Method == "POST" && path == "banner" && (r.Header.Get("Content-Type") == "image/jpeg" || r.Header.Get("Content-Type") == "image/x-icon") {
 		id := r.URL.Query().Get("id")
 		save := s.SaveBanner

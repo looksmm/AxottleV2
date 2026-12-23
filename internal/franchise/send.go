@@ -173,6 +173,11 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 	if wait.Valid && wait.Time.After(time.Now()) {
 		return &botpoll.RetryAfter{Seconds: 1 + int(time.Until(wait.Time).Seconds())}
 	}
+	if r.ChannelVersion != "" {
+		if err := s.channelButton(ctx, id, &r); err != nil {
+			return err
+		}
+	}
 	// Preserve a long body intact when it cannot be a Telegram caption.
 	if (r.Image != "" || r.Current.File != "") && len(utf16.Encode([]rune(r.Text))) > 1024 {
 		r.Image = ""
@@ -247,7 +252,12 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 			}
 		}
 		var sent struct{ Photo []photoSize }
-		err := callBot(ctx, token, method, payload, &sent)
+		var err error
+		if r.campaign != "" {
+			err = s.sendCampaign(ctx, id, token, r.campaign, r.Chat, payload)
+		} else {
+			err = callBot(ctx, token, method, payload, &sent)
+		}
 		var retry *botpoll.RetryAfter
 		switch {
 		case err == nil:

@@ -91,7 +91,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	b.ShortUUID = "shortwl"
 	b.ActiveInternalSquads = []Option{{ID: wl}}
 	b.TrafficLimitBytes = 15 * gib
-	b.UserTraffic = &struct{ UsedTrafficBytes int64 }{6 * gib}
+	b.UserTraffic = &trafficUsage{UsedTrafficBytes: 6 * gib}
 	users := map[int64]*account{11: &a, 12: &b}
 	writes := map[int64]int{}
 	failSecond := false

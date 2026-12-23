@@ -217,6 +217,7 @@ func (s Service) Run(ctx context.Context) {
 	go s.reminderLoop(ctx)
 	go s.deviceLoop(ctx)
 	go s.referralLoop(ctx)
+	go s.mailLoop(ctx)
 	go s.partnerLoop(ctx)
 	go s.billingLoop(ctx)
 	go s.expiryLoop(ctx)

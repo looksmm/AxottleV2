@@ -292,6 +292,9 @@ func (s Service) purgeNext(parent context.Context) bool {
 				return false
 			}
 		}
+		if e = s.Vault.WithTx(tx).Delete(ctx, channelKey(id)); e != nil {
+			return false
+		}
 		if e = s.Vault.WithTx(tx).Delete(ctx, deviceHookKey(id)); e != nil {
 			return false
 		}

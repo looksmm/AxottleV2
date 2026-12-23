@@ -47,7 +47,7 @@ func (r noticeRules) valid() bool {
 
 // Use the same eligibility predicates at scheduling and at dispatch.
 // Existing access, including expired access, rules out the first trial.
-const trialDue = `NOT c.mute_reminders AND c.started_at IS NOT NULL
+const trialDue = `NOT c.banned AND NOT c.blocked AND NOT c.mute_reminders AND c.started_at IS NOT NULL
  AND NOT coalesce((f.live#>>'{Notifications,Templates,trial,Paused}')::boolean,false)
  AND jsonb_typeof(f.live->'Trial')='object'
  AND coalesce((f.live#>>'{Notifications,TrialHours}')::int,24)>0
@@ -55,7 +55,7 @@ const trialDue = `NOT c.mute_reminders AND c.started_at IS NOT NULL
  AND NOT EXISTS(SELECT FROM franchise_access a WHERE a.service=c.service AND a.chat=c.chat)
  AND NOT EXISTS(SELECT FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat
  AND (currency='TRIAL' OR paid IS NOT NULL OR status NOT IN ('failed','pending','cancelled')))`
-const expiryDue = `NOT c.mute_reminders
+const expiryDue = `NOT c.banned AND NOT c.blocked AND NOT c.mute_reminders
  AND NOT coalesce((f.live#>>'{Notifications,Templates,expiry,Paused}')::boolean,false)
  AND EXISTS(SELECT FROM franchise_access a
  WHERE a.service=c.service AND a.chat=c.chat AND a.slot='main' AND a.expires>now()
@@ -233,7 +233,7 @@ func (s Service) dispatchNotice(ctx context.Context) (bool, error) {
 	}
 	var send bool
 	err = s.DB.QueryRowContext(ctx, `UPDATE franchise_notices q SET
- state=CASE WHEN $3 AND f.running AND f.published=$2 AND f.deletion IS NULL AND (`+condition+`)
+ state=CASE WHEN $3 AND NOT c.blocked AND f.running AND f.published=$2 AND f.deletion IS NULL AND (`+condition+`)
  THEN 'sending' ELSE 'skipped' END,attempted=clock_timestamp()
  FROM franchise_clients c JOIN franchise_services f ON f.id=c.service
  WHERE q.id=$1 AND q.state='pending' AND q.service=c.service AND q.chat=c.chat RETURNING q.state='sending'`, n.id, n.epoch, msg.Chat > 0).Scan(&send)

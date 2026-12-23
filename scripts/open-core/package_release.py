@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location('package_dev', Path(__file__).with
 bundle = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle)
 ROOT = bundle.ROOT
-SEQUENCE = 31
+SEQUENCE = 32
 # Reviewed minimum sequence for an atomic Core-only update with binary rollback.
 # Raise this for incompatible schema/service changes, or set to 0 for manual releases.
 CORE_UPDATE_FROM = 25

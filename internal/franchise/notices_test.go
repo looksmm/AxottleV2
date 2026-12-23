@@ -63,6 +63,14 @@ func newNoticeTest(t *testing.T) *noticeTest {
 		}
 		var out any
 		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/hwid/devices/"):
+			out = obj{"devices": []hwRecord{}, "total": 0}
+		case r.Method == "GET" && r.URL.Path == "/api/users":
+			users := []account{}
+			for _, v := range f.users {
+				users = append(users, v)
+			}
+			out = obj{"total": len(users), "users": users}
 		case r.URL.Path == "/api/hwid/devices":
 			total := len(f.inventory)
 			if f.brokenPage {
