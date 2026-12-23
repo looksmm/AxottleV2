@@ -80,6 +80,29 @@ func readPaths(ctx context.Context, tx *sql.Tx, query string) (map[string]pathIn
 // confirm recovery of a previously reported source.
 func (s *State) pathNotices(now time.Time, n node, data pathInput, policy healthpolicy.Policy, snapshot *Snapshot, names map[string]string) []notice {
 	before := s.Paths[n.ID]
+	// Use the worker's decision from the same observation as the verdict.
+	// Removing a source from alerting is not a successful recovery.
+	if stats := data.signal.Statistics; stats != nil {
+		data.sources = maps.Clone(data.sources)
+		for _, id := range stats.Sources {
+			if id == "" || id == "core" || id == "xray" {
+				continue
+			}
+			// A legacy receipt only identifies the destination. A change of
+			// scope alone cannot prove that the old failing path recovered.
+			if before != nil && data.signal.Status == "ok" && !before.Excluded[id] {
+				if r, ok := data.sources[id]; !ok || r.Alarm || r.Stale || r.Total == 0 || r.OK < r.Total {
+					delete(s.Paths, n.ID)
+					before = nil
+				}
+			}
+			delete(s.PathSources[n.ID], "peer:"+id)
+			delete(data.sources, id)
+		}
+		if len(s.PathSources[n.ID]) == 0 {
+			delete(s.PathSources, n.ID)
+		}
+	}
 	// Legacy Watch has one receipt per destination for the entire ongoing
 	// incident. Its summary can change between scans even when no alert is due.
 	adopt := before != nil && before.notified() && data.signal.Status == "incident"
@@ -217,6 +240,13 @@ func (s *State) path(now time.Time, n node, v availability.Signal, policy health
 		}
 		p.Incident = Incident{Key: key, Title: "Сбой доступности · " + v.Title, Since: at}
 		p.Confirmed = true
+		p.Excluded = nil
+		if v.Statistics != nil {
+			p.Excluded = make(map[string]bool, len(v.Statistics.Sources))
+			for _, id := range v.Statistics.Sources {
+				p.Excluded[id] = true
+			}
+		}
 		snapshot.Health = "degraded"
 		if !slices.Contains(n.Mutes, key) {
 			snapshot.Incidents = append(snapshot.Incidents, p.Incident)

@@ -107,6 +107,19 @@ func TestNotificationFilterViews(t *testing.T) {
 	check(true, false)
 	exec(`UPDATE system_settings SET value_json='{"project":"second","node_id":"node","rules":[{"source":"core","expires_at":null},{"source":"iwtsy","port":443,"expires_at":null}]}' WHERE key='notification_mutes.v1.node'`)
 	check(true, false)
+	// Both deployed SQL adapters pass the entire signal through. Even when
+	// Core is also failing, a statistics-only peer must never get a notice.
+	exec(`UPDATE system_settings SET value_json=jsonb_set(value_json,'{signal,statistics}',
+ '{"sources":["peer"],"ok":0,"total":1}'::jsonb) WHERE key='availability.v1.node'`)
+	paths, detailed, err := loadAvailability(ctx, tx)
+	if err != nil || !detailed || !paths["node"].signal.StatisticsOnly("peer") {
+		t.Fatal("missing peer policy in Watch", err)
+	}
+	var report Snapshot
+	events := s.pathNotices(time.Now(), node{ID: "node", Name: "Target"}, paths["node"], healthpolicy.Default(), &report, map[string]string{"peer": "Peer"})
+	if len(events) != 1 || !strings.Contains(events[0].text, "HTTPS с панели") || report.Health != "degraded" {
+		t.Fatal("wrong alerts for mixed observations", events, report)
+	}
 	exec(`DROP VIEW axottle_watch.notification_sources;
  CREATE VIEW axottle_watch.notification_sources AS SELECT 'bad' AS id;
  DROP VIEW axottle_watch.notification_probes;`)

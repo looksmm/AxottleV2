@@ -1098,7 +1098,10 @@ const fixtures = {
             await btn('Все разделы').click();
             await modal.getByRole('button', { name: title, exact: true }).click();
             await page.getByRole('tab', { name: title, selected: true, exact: true }).waitFor();
-            if (tab === 'monitoring') await page.locator('.av-target[data-mode=axottle_managed]').waitFor();
+            if (tab === 'monitoring') {
+              await page.locator('.av-target[data-mode=axottle_managed]').waitFor();
+              await availability.scope(checkWidths);
+            }
             await checkWidths('node-' + tab);
           }
         }

@@ -101,6 +101,10 @@ func (c *pathCounts) add(key string, r availability.Reading, until time.Time) {
 			c.Peers.OK++
 		}
 	}
+	c.limit(until)
+}
+
+func (c *pathCounts) limit(until time.Time) {
 	if c.Expires.IsZero() || until.Before(c.Expires) {
 		c.Expires = until
 	}
@@ -113,7 +117,7 @@ func partialRoutes(n availability.Node, state availability.State, p healthpolicy
 	var paths []string
 	var reachableUntil time.Time
 	for key, r := range state.Sources {
-		if r.Stale || r.Total == 0 {
+		if state.Signal.StatisticsOnly(key) || r.Stale || r.Total == 0 {
 			continue
 		}
 		if key == n.ID {
@@ -194,12 +198,23 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 	var counts pathCounts
 	expires := n.Updated.Add(3 * time.Minute)
 	if stale {
-		state.Signal = availability.Signal{Status: "unknown"}
+		state.Signal = availability.Signal{Status: "unknown", Statistics: state.Signal.Statistics}
+		if stats := state.Signal.Statistics; stats != nil {
+			stats.OK, stats.Total = 0, 0
+		}
 	}
 	for key, r := range state.Sources {
 		if stale {
 			r.Stale = true
 			state.Sources[key] = r
+		}
+		if state.Signal.StatisticsOnly(key) {
+			// Retire the displayed counts at the next sample expiry. Optional
+			// samples never shorten the lifetime of the health verdict.
+			if !detail && !r.Stale && r.Total > 0 && supported {
+				counts.limit(time.Unix(r.At+availability.SourceTTL(key, p)+1, 0).UTC())
+			}
+			continue
 		}
 		// Older snapshots can contain a failed sample without confirmation
 		// counters. A read cannot confirm an incident or count another try.
@@ -237,6 +252,10 @@ func availabilityView(n availability.Node, p healthpolicy.Policy, now time.Time,
 	}
 	slices.Sort(incidents)
 	slices.Sort(recovering)
+	// List responses carry bounded counts. Source IDs belong to the detail view.
+	if !detail && state.Signal.Statistics != nil {
+		state.Signal.Statistics.Sources = nil
+	}
 	item := map[string]any{
 		"id": n.ID, "name": n.Name, "host": n.Host, "management_mode": mode, "relay": relay,
 		"has_agent": n.Agent != "", "live": n.Live, "capable": n.Capable, "paused": n.Paused,

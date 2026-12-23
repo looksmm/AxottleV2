@@ -45,8 +45,12 @@ type securityRequest struct {
 }
 
 func securityWrite(r *http.Request, req any) bool {
+	return strictJSONBody(r, req, 4096)
+}
+
+func strictJSONBody(r *http.Request, req any, limit int64) bool {
 	var raw json.RawMessage
-	if decodeJSONLimit(r, &raw, 4096) != nil {
+	if decodeJSONLimit(r, &raw, limit) != nil {
 		return false
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
