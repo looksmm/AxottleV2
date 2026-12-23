@@ -283,7 +283,7 @@ func bindingIssue(doc map[string]any, n nodeMeta, block, code, severity, msg str
 	field := "assigned_node_ids"
 	if code == "flow.entry_port_conflict" {
 		field = "transport"
-	} else if code == "flow.site_https_conflict" {
+	} else if code == "flow.site_https_conflict" || code == "flow.site_return" {
 		field = "advanced.port"
 	} else if code == "flow.cdn_origin" {
 		field = "cdn_provider"
@@ -449,8 +449,17 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				continue
 			}
 			if !transit {
+				move, err := s.reviewSiteReturn(r, read, p, guard, in)
+				if err != nil {
+					issue("flow.site_https_conflict", "error", err.Error())
+					continue
+				}
+				guard.restoreSite = move
 				if e := rw.checkEntryMerge(ctx, guard, n, in, intVal(in["port"]), block); e != nil {
 					issue("flow.entry_port_conflict", "error", e.Error())
+				} else if move != nil {
+					doc["site_return"] = move
+					issue("flow.site_return", "warning", fmt.Sprintf("%s · XHTTP перейдёт с TCP/443 на TCP/%d. Nginx снова примет HTTPS для %s. Обновите подписки в клиентах.", n.Name, move.Port, n.Domain))
 				}
 			}
 		}

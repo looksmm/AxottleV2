@@ -1,6 +1,7 @@
 package flowtools
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
+	"github.com/looksmm/AxottleV2/internal/sitehealth"
 )
 
 func swedenFixture() dcCompileInput {
@@ -326,11 +328,18 @@ func swedenDB(t *testing.T) *sql.DB {
 // Exercise the same handlers as Studio, including the saved plan, live
 // preflight, profile handoff, client host and repeat submission.
 func TestSwedenApply(t *testing.T) {
+	t.Run("transfer", func(t *testing.T) { testSwedenApply(t, false) })
+	t.Run("interrupted", func(t *testing.T) { testSwedenApply(t, true) })
+}
+
+func testSwedenApply(t *testing.T, interrupted bool) {
 	db := swedenDB(t)
 	_, _, remote, primary, _ := starterFixture()
 	var saved remnaConfigProfile
 	var bound, occupied, otherHost, otherNode atomic.Bool
 	var writes, hosts atomic.Int32
+	var listener, published atomic.Int32
+	var public, drift, failSite atomic.Bool
 	var catalog []remnaHostSummary
 	var mu sync.Mutex
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -385,9 +394,10 @@ func TestSwedenApply(t *testing.T) {
 				return
 			}
 			in := cloneMap(ins[0])
-			if !validXHTTPTLS(in, "se.example.org") || intVal(in["port"]) != 443 {
+			if !validXHTTPTLS(in, "se.example.org") || intVal(in["port"]) != 443 && intVal(in["port"]) != 9443 {
 				t.Error("invalid TLS")
 			}
+			listener.Store(int32(intVal(in["port"])))
 			saved.UUID = "profile"
 			saved.Inbounds = []remnaInboundRef{{"inbound", stringVal(in["tag"])}}
 			res = saved
@@ -411,15 +421,22 @@ func TestSwedenApply(t *testing.T) {
 			}
 			var summary remnaHostSummary
 			var raw json.RawMessage
-			if json.NewDecoder(r.Body).Decode(&raw) != nil || json.Unmarshal(raw, &summary) != nil || json.Unmarshal(raw, &h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || string(h.VerifyPeerCertByName) != "null" || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != 443 || h.Path != "/sweden" || cloneMap(h.Extra["xmux"])["maxConnections"] != "3-5" || h.Extra["xPaddingBytes"] != "100-800" {
+			if json.NewDecoder(r.Body).Decode(&raw) != nil || json.Unmarshal(raw, &summary) != nil || json.Unmarshal(raw, &h) != nil || h.Address != "se.example.org" || h.SNI != h.Address || h.Host != h.Address || string(h.VerifyPeerCertByName) != "null" || h.Alpn != "h2" || h.SecurityLayer != "DEFAULT" || h.Port != int(listener.Load()) || h.Path != "/sweden" || cloneMap(h.Extra["xmux"])["maxConnections"] != "3-5" || h.Extra["xPaddingBytes"] != "100-800" {
 				t.Errorf("wrong host %+v", h)
 			}
+			published.Store(int32(h.Port))
 			if _, ok := cloneMap(h.Extra["xmux"])["maxConcurrency"]; ok {
 				t.Error("inactive maxConcurrency sent to Remnawave")
 			}
 			if r.Method == "POST" {
 				summary.UUID = fmt.Sprintf("host%d", hosts.Add(1))
 				catalog = append(catalog, summary)
+			} else {
+				for i, h := range catalog {
+					if h.UUID == summary.UUID {
+						catalog[i] = summary
+					}
+				}
 			}
 			res = map[string]string{"uuid": summary.UUID}
 		default:
@@ -436,19 +453,55 @@ func TestSwedenApply(t *testing.T) {
  INSERT INTO flow_graphs(id,bundle_id,version_id) VALUES('graph','flow','draft')`)
 	api := nativeengine.NewAPIPlane(db, nil)
 	s := LocalReality{Database: db}
+	s.checkSite = func(_ context.Context, target sitehealth.Target) error {
+		if !public.Load() || listener.Load() != 9443 || target.Host != "se.example.org" {
+			t.Fatal("premature site check")
+		}
+		if failSite.Load() {
+			return fmt.Errorf("HTTP 400")
+		}
+		return nil
+	}
 	s.PostTask = func(_ *http.Request, _ string, body, out any) int {
 		kind := body.(map[string]any)["kind"].(string)
 		raw := []byte(`{}`)
 		switch kind {
 		case "listener.inspect":
-			owners := []any{}
-			if bound.Load() {
-				owners = append(owners, map[string]any{"process": "xray"})
+			var targets []any
+			for _, port := range []int{443, 9443} {
+				owners := []any{}
+				if bound.Load() && port == int(listener.Load()) {
+					owners = append(owners, map[string]any{"process": "xray"})
+				}
+				if occupied.Load() || public.Load() && port == 443 {
+					owners = append(owners, map[string]any{"process": "other"})
+				}
+				targets = append(targets, map[string]any{"port": port, "protocol": "tcp", "supported": true, "free": len(owners) == 0, "owners": owners})
 			}
-			if occupied.Load() {
-				owners = append(owners, map[string]any{"process": "other"})
+			raw, _ = json.Marshal(map[string]any{"targets": targets})
+		case "webserver.config":
+			payload := body.(map[string]any)["payload"].(map[string]any)
+			switch payload["action"] {
+			case "flow_restore":
+				if listener.Load() == 443 || public.Swap(true) {
+					t.Fatal("unsafe Nginx change")
+				}
+			case "flow_release":
+				if !public.Swap(false) {
+					t.Fatal("unexpected rollback")
+				}
+			case "flow_check":
+			default:
+				t.Fatal(payload["action"])
 			}
-			raw, _ = json.Marshal(map[string]any{"targets": []any{map[string]any{"port": 443, "protocol": "tcp", "supported": true, "free": len(owners) == 0, "owners": owners}}})
+			mode, revision := "local", "a"
+			if public.Load() {
+				mode, revision = "staged", "b"
+			}
+			if drift.Load() {
+				revision = "c"
+			}
+			raw, _ = json.Marshal(map[string]any{"path": payload["path"], "revision": strings.Repeat(revision, 64), "flow_mode": mode, "valid": true, "applied": true})
 		case "ufw.management.apply", "ufw.apply_rule":
 			if !bound.Load() {
 				t.Fatal("premature firewall change")
@@ -549,9 +602,50 @@ func TestSwedenApply(t *testing.T) {
 	payload, _ = json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
 	w = call("POST", "apply", string(payload))
 	mu.Lock()
-	defer mu.Unlock()
 	if w.Code != 200 || hosts.Load() != 2 || len(sliceAny(saved.Config["inbounds"])) != 1 || xhttpMode(cloneMap(sliceAny(saved.Config["inbounds"])[0])) != "packet-up" {
 		t.Fatal("retune", w.Code, w.Body, hosts.Load())
+	}
+	tag := saved.Inbounds[0].Tag
+	mu.Unlock()
+
+	// Legacy site was handed off before the HTTPS conflict guard existed.
+	fixtureSQL(t, db, "UPDATE decoy_site_deployments SET enabled=true WHERE id='site'")
+	next := strings.Replace(graph, `"mode":"auto"`, `"mode":"packet-up"`, 1)
+	call("PUT", "graph", strings.Replace(next, `"port":443`, `"port":9443`, 1))
+	before = writes.Load()
+	otherHost.Store(true)
+	compile(false)
+	otherHost.Store(false)
+	compile(true)
+	if !strings.Contains(w.Body.String(), "flow.site_return") {
+		t.Fatal("missing review", w.Body)
+	}
+	payload, _ = json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
+	drift.Store(true)
+	w = call("POST", "apply", string(payload))
+	if w.Code < 400 || writes.Load() != before {
+		t.Fatal("site changed", w.Code, w.Body)
+	}
+	drift.Store(false)
+	failSite.Store(true)
+	w = call("POST", "apply", string(payload))
+	if w.Code < 400 || !strings.Contains(w.Body.String(), "HTTP 400") || public.Load() || listener.Load() != 443 || published.Load() != 443 {
+		t.Fatal("rollback", w.Code, w.Body, public.Load(), listener.Load(), published.Load())
+	}
+	failSite.Store(false)
+	if interrupted {
+		// The panel stopped after the listener PATCH. The original host and
+		// the local Nginx remain unchanged until the reviewed plan resumes.
+		mu.Lock()
+		sliceAny(saved.Config["inbounds"])[0].(map[string]any)["port"] = 9443
+		listener.Store(9443)
+		mu.Unlock()
+	}
+	w = call("POST", "apply", string(payload))
+	mu.Lock()
+	defer mu.Unlock()
+	if w.Code != 200 || !public.Load() || listener.Load() != 9443 || published.Load() != 9443 || hosts.Load() != 2 || len(saved.Inbounds) != 1 || saved.Inbounds[0].Tag != tag {
+		t.Fatal("move", w.Code, w.Body, public.Load(), listener.Load(), published.Load())
 	}
 }
 

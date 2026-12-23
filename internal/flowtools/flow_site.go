@@ -116,6 +116,9 @@ func (s *LocalReality) waitFree443(r *http.Request, read Reader, n nodeMeta) err
 // release 443 until the new independent profile is ready for binding.
 func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnawaveClient, g *profileGuard, name string, config map[string]any, tag string) (remnaConfigProfile, error) {
 	ctx := r.Context()
+	if g.restoreSite != nil {
+		return s.moveEntryOffHTTPS(r, read, rw, g, name, config, tag)
+	}
 	if g.starter == nil || g.starter.CDN {
 		return rw.saveBoundProfile(ctx, g, name, config)
 	}
