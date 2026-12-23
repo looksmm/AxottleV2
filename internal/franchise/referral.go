@@ -179,17 +179,21 @@ func (s Service) nextReferral(ctx context.Context) (bool, error) {
 	var o order
 	var days int
 	var live, targets []byte
-	err = tx.QueryRowContext(ctx, `SELECT r.order_id,r.service,r.recipient,f.project_id,f.live,r.days,r.targets
- FROM (`+referralLedger+`) r JOIN franchise_clients c ON c.service=r.service AND c.chat=r.recipient
+	const eligibleFrom = `
+ FROM (` + referralLedger + `) r JOIN franchise_clients c ON c.service=r.service AND c.chat=r.recipient
  JOIN franchise_services f ON f.id=c.service
- WHERE f.running AND f.deletion IS NULL AND NOT c.banned AND r.days>0 AND r.granted IS NULL AND r.retry<=now()
- AND (r.payer IS NULL OR coalesce((f.live#>>'{Notifications,ReferralDays}')::int,5)>0)
- AND r.paid>0
+ WHERE f.running AND f.deletion IS NULL AND r.days>0 AND r.granted IS NULL AND r.retry<=now() AND r.paid>0
  AND EXISTS(SELECT FROM franchise_access a WHERE a.service=c.service AND a.chat=c.chat AND a.slot='main')
- AND NOT EXISTS(SELECT FROM franchise_orders p WHERE p.service=c.service AND p.chat=c.chat AND p.status='paid')
- AND NOT EXISTS(SELECT FROM (`+referralLedger+`) b WHERE b.service=c.service AND b.recipient=c.chat AND b.paid>0
- AND b.granted IS NULL AND b.targets IS NOT NULL AND b.order_id<>r.order_id)
- ORDER BY r.retry,r.order_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED FOR KEY SHARE OF f SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.PID, &live, &days, &targets)
+ AND (r.targets IS NOT NULL OR (NOT c.banned AND (r.payer IS NULL OR coalesce((f.live#>>'{Notifications,ReferralDays}')::int,5)>0)
+ AND NOT EXISTS(SELECT FROM franchise_orders p WHERE p.service=c.service AND p.chat=c.chat AND p.status='paid')))
+ AND NOT EXISTS(SELECT FROM (` + referralLedger + `) b WHERE b.service=c.service AND b.recipient=c.chat AND b.paid>0
+ AND b.granted IS NULL AND b.targets IS NOT NULL AND b.order_id<>r.order_id)`
+	// A saved target must finish before the next payment can run. Check again
+	// under the client lock in case an earlier worker has just committed.
+	err = tx.QueryRowContext(ctx, `SELECT r.order_id `+eligibleFrom+` ORDER BY r.retry,r.order_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED FOR KEY SHARE OF f SKIP LOCKED`).Scan(&o.ID)
+	if err == nil {
+		err = tx.QueryRowContext(ctx, `SELECT r.service,r.recipient,f.project_id,f.live,r.days,r.targets `+eligibleFrom+` AND r.order_id=$1`, o.ID).Scan(&o.Service, &o.Chat, &o.PID, &live, &days, &targets)
+	}
 	if err != nil {
 		return false, ignoreEmpty(err)
 	}

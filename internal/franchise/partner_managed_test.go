@@ -176,4 +176,11 @@ func TestManagedPartnerGatewaysPostgres(t *testing.T) {
 		t.Fatal("legacy conflict accepted")
 	}
 	must(tx.Rollback())
+	exec("UPDATE agents SET enrolled_at=to_timestamp(3000)")
+	tx = begin()
+	if gateways, err := ManagedPartnerGateways(ctx, tx, "p", "rw", s.Vault); err != nil || gateways[file.Node] != file.IP {
+		t.Fatal("retired owner disabled file route", err)
+	}
+	must(tx.Rollback())
+	list(g.Key, 404)
 }

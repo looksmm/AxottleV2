@@ -142,19 +142,28 @@ func (s Service) checkout(ctx context.Context, domain, squad string, in storeInp
 	if !providerName(in.Provider) || err != nil {
 		return result, errSession
 	}
+	const source = ` FROM franchise_services s JOIN franchise_store_sessions t ON t.service=s.id AND s.published=t.epoch
+ JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||$1
+ JOIN franchise_clients c ON c.service=s.id AND c.chat=t.chat AND NOT c.banned
+ WHERE s.running AND s.deletion IS NULL AND s.live->>'Domain'=$1 AND s.live->>'External'=$2 AND t.digest=$3 AND t.expires>now()`
+	var id string
+	var chat int64
+	if s.DB.QueryRowContext(ctx, "SELECT s.id,t.chat"+source, domain, squad, digest).Scan(&id, &chat) != nil {
+		return result, errSession
+	}
+	v, e := s.webMembership(ctx, id, chat, false)
+	if e != nil {
+		return result, e
+	}
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return result, ErrUnavailable
 	}
 	defer tx.Rollback()
 	var raw []byte
-	var id string
-	var chat int64
 	var fixedPlan string
-	e = tx.QueryRowContext(ctx, `SELECT s.id,s.live,t.chat,t.plan_id FROM franchise_services s JOIN franchise_store_sessions t ON t.service=s.id AND s.published=t.epoch
- JOIN franchise_claims h ON h.service=s.id AND h.resource='host:'||$1
- WHERE s.running AND s.deletion IS NULL AND s.live->>'Domain'=$1 AND s.live->>'External'=$2 AND t.digest=$3 AND t.expires>now() FOR UPDATE OF s,t`, domain, squad, digest).Scan(&id, &raw, &chat, &fixedPlan)
-	if e != nil || fixedPlan != "" && fixedPlan != in.Plan {
+	e = tx.QueryRowContext(ctx, "SELECT s.live,t.plan_id"+source+" AND s.id=$4 AND t.chat=$5 FOR UPDATE OF s,t", domain, squad, digest, id, chat).Scan(&raw, &fixedPlan)
+	if e != nil || fixedPlan != "" && fixedPlan != in.Plan || !v.current(ctx, tx, id, chat) {
 		return result, errSession
 	}
 	c, e := liveConfig(raw)

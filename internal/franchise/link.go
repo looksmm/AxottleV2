@@ -32,6 +32,7 @@ func (s Service) issueLink(ctx context.Context, tx linkDB, id string, chat int64
 	err = tx.QueryRowContext(ctx, `INSERT INTO franchise_store_sessions(service,chat,digest,epoch,expires,plan_id)
  SELECT id,$2,$3,published,now()+interval '10 minutes',$4 FROM franchise_services
  WHERE id=$1 AND running AND deletion IS NULL AND live->>'Domain'=$5 AND live->>'External'=$6
+ AND EXISTS(SELECT FROM franchise_clients WHERE service=$1 AND chat=$2 AND NOT banned)
  AND EXISTS(SELECT FROM franchise_merchants WHERE service=$1 AND enabled)
  ON CONFLICT(service,chat) DO UPDATE SET digest=excluded.digest,expires=excluded.expires,epoch=excluded.epoch,plan_id=excluded.plan_id
  RETURNING digest`, id, chat, hash(raw), plan, c.Domain, c.External).Scan(&issued)
@@ -92,6 +93,7 @@ func (s Service) linkDetails(ctx context.Context, domain, squad, code string) (s
 	var selected string
 	err = s.DB.QueryRowContext(ctx, `SELECT t.plan_id FROM franchise_store_sessions t
  JOIN franchise_services s ON t.service=s.id AND t.epoch=s.published
+ JOIN franchise_clients c ON c.service=s.id AND c.chat=t.chat AND NOT c.banned
  WHERE s.running AND s.deletion IS NULL AND s.live->>'Domain'=$1 AND s.live->>'External'=$2
  AND t.digest=$3 AND t.expires>now()`, domain, squad, digest).Scan(&selected)
 	if err != nil {

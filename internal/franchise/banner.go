@@ -35,7 +35,7 @@ func (s Service) SaveBanner(ctx context.Context, pid, id, revision string, src i
 func (s Service) saveImage(ctx context.Context, pid, id, revision string, data []byte, ext string) (string, error) {
 	digest := hash(string(data))
 	var host string
-	e := s.DB.QueryRowContext(ctx, `WITH owner AS (SELECT id, draft->>'Domain' AS host FROM franchise_services WHERE project_id=$1 AND id=$2 AND revision::text=$3 AND deletion IS NULL AND draft->>'Domain'<>'' AND (live->>'Domain'=draft->>'Domain' OR (published IS NULL AND EXISTS (SELECT FROM franchise_claims h WHERE h.service=$2 AND h.resource='host:'||(draft->>'Domain')))) FOR UPDATE),
+	e := s.DB.QueryRowContext(ctx, `WITH owner AS (SELECT id, draft->>'Domain' AS host FROM franchise_services WHERE project_id=$1 AND id=$2 AND revision::text=$3 AND deletion IS NULL AND draft->>'Domain'<>'' AND (live->>'Domain'=draft->>'Domain' OR EXISTS (SELECT FROM franchise_claims h WHERE h.service=$2 AND h.resource='host:'||(draft->>'Domain'))) FOR UPDATE),
  saved AS (INSERT INTO franchise_banners(service,digest,content) SELECT id,$4,$5 FROM owner WHERE (SELECT count(*) FROM franchise_banners WHERE service=$2)<100 ON CONFLICT DO NOTHING)
  SELECT host FROM owner WHERE (SELECT count(*) FROM franchise_banners WHERE service=$2)<100 OR EXISTS(SELECT FROM franchise_banners WHERE service=$2 AND digest=$4)`, pid, id, revision, digest, data).Scan(&host)
 	if e != nil {

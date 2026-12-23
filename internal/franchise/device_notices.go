@@ -232,19 +232,26 @@ func (s Service) scanDevices(ctx context.Context) (bool, error) {
 		if err != nil {
 			return true, err
 		}
+		var owners []deviceOwner
 		for clients.Next() {
 			u := deviceOwner{service: b.id}
 			if err = clients.Scan(&u.chat, &u.known, &u.main, &u.wl); err != nil {
 				clients.Close()
 				return true, err
 			}
+			owners = append(owners, u)
+		}
+		if err = clients.Close(); err != nil {
+			return true, err
+		}
+		if err = clients.Err(); err != nil {
+			return true, err
+		}
+		// Release the connection before remote lookups and per-client writes.
+		for _, u := range owners {
 			if err = s.reconcileDevices(ctx, r, b.c, b.epoch, u, all); err != nil {
 				last = err
 			}
-		}
-		clients.Close()
-		if clients.Err() != nil {
-			return true, clients.Err()
 		}
 	}
 	return true, last

@@ -445,7 +445,7 @@ func (a *APIPlane) HandleFranchiseAgent(w http.ResponseWriter, r *http.Request) 
 // specific, unchanged draft. It cannot publish a bot or edit Remnawave.
 func (a *APIPlane) BindFranchiseDomain(ctx context.Context, domain string, rev int64) error {
 	var pid, id string
-	if e := a.db.QueryRowContext(ctx, `SELECT min(project_id),min(id) FROM franchise_services WHERE draft->>'Domain'=$1 HAVING count(*)=1`, domain).Scan(&pid, &id); e != nil {
+	if e := a.db.QueryRowContext(ctx, `SELECT min(project_id),min(id) FROM franchise_services WHERE draft->>'Domain'=$1 AND deletion IS NULL HAVING count(*)=1`, domain).Scan(&pid, &id); e != nil {
 		return franchise.ErrConflict
 	}
 	_, e := a.franchises().Change(ctx, pid, "local-admin", "bind", franchise.Change{ID: id, Project: pid, Revision: rev})

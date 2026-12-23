@@ -22,18 +22,19 @@ import (
 )
 
 type poolNode struct {
-	ID              string        `json:"id"`
-	Name            string        `json:"name"`
-	IP              string        `json:"ip"`
-	Domain          string        `json:"domain"`
-	Online          bool          `json:"online"`
-	Ready           bool          `json:"ready"`
-	PartnerGateway  bool          `json:"partner_gateway,omitempty"`
-	Configured      bool          `json:"configured"`
-	Services        *poolServices `json:"services,omitempty"`
-	supportsGateway bool
-	heartbeat       *time.Time
-	enrolled        *time.Time
+	ID                 string        `json:"id"`
+	Name               string        `json:"name"`
+	IP                 string        `json:"ip"`
+	Domain             string        `json:"domain"`
+	Online             bool          `json:"online"`
+	Ready              bool          `json:"ready"`
+	GatewayMaintenance string        `json:"gateway_maintenance,omitempty"`
+	PartnerGateway     bool          `json:"partner_gateway,omitempty"`
+	Configured         bool          `json:"configured"`
+	Services           *poolServices `json:"services,omitempty"`
+	supportsGateway    bool
+	heartbeat          *time.Time
+	enrolled           *time.Time
 }
 type poolDomain struct {
 	Domain         string                `json:"domain"`
@@ -123,7 +124,7 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT n.id,n.name,n.ip,coalesce(n.domain,''),
  coalesce(a.status='online' AND a.last_heartbeat_at>now()-interval '3 minutes' AND a.last_heartbeat_at BETWEEN a.enrolled_at AND now(),false),
- coalesce(a.capabilities_json @> '{"subscription_delivery":true}',false), coalesce(a.capabilities_json @> '{"subscription_gateway":true}',false),coalesce(a.id,''),coalesce(a.enrolled_at::text,''),
+ coalesce(a.capabilities_json @> '{"subscription_delivery":true}',false), coalesce(a.capabilities_json @> '{"subscription_gateway":true,"subscription_gateway_update":true}',false),coalesce(a.id,''),coalesce(a.enrolled_at::text,''),
  CASE WHEN a.last_heartbeat_at BETWEEN a.enrolled_at AND now() THEN a.last_heartbeat_at END,a.enrolled_at
  FROM nodes n LEFT JOIN agents a ON a.node_id=n.id AND a.role='node'
  WHERE n.project_id=$1 AND n.connection_id=$2 AND n.status='active' AND n.node_type='subscription'
@@ -302,6 +303,34 @@ func (a *APIPlane) readPool(ctx context.Context, tx *sql.Tx, pid, cid string, cf
 			bound[cfg.TargetNodeID] = true
 		}
 	}
+	// Only offer maintenance for a registry entry owned by this SUB. An
+	// explicit operation can repair re-enrolment even with no free draft.
+	if a.Secrets != nil {
+		managed, err := subpool.ManagedGateways(ctx, a.Secrets.WithTx(tx))
+		if err != nil {
+			return p, err
+		}
+		files := franchise.PartnerGateways(pid, cid)
+		for i := range p.Nodes {
+			n := &p.Nodes[i]
+			if !bound[n.ID] || n.IP == p.Gateway || files[n.ID] != "" || !n.Ready || !subpage.ValidServerDomain(n.Domain) {
+				continue
+			}
+			for _, g := range managed {
+				if g.Project != pid || g.Connection != cid || g.Node != n.ID || g.IP != n.IP {
+					continue
+				}
+				n.GatewayMaintenance = "update"
+				if !n.PartnerGateway {
+					n.GatewayMaintenance = "rebind"
+				}
+				if !n.supportsGateway {
+					n.GatewayMaintenance = "update_agent"
+				}
+				break
+			}
+		}
+	}
 	transfers, err := franchise.LiveTransfers(ctx, tx, pid, cid)
 	if err != nil {
 		return p, err
@@ -462,7 +491,7 @@ func (a *APIPlane) deliveryPool(w http.ResponseWriter, r *http.Request, op *Oper
 	if r.Method == "POST" {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !subpage.ValidServerDomain(req.Domain) || len(req.Domain) > 244 || req.Revision == "" || !slices.Contains([]string{"add", "check", "move", "primary", "cancel_primary", "gateway", "remove", "cancel_transfer", "verify_txt", "activate"}, req.Action) {
+		if dec.Decode(&req) != nil || dec.Decode(new(any)) != io.EOF || !subpage.ValidServerDomain(req.Domain) || len(req.Domain) > 244 || req.Revision == "" || !slices.Contains([]string{"add", "check", "move", "primary", "cancel_primary", "gateway", "gateway_update", "remove", "cancel_transfer", "verify_txt", "activate"}, req.Action) {
 			fail(400, "Проверьте домен и выбранное действие.")
 			return
 		}
@@ -509,7 +538,7 @@ func (a *APIPlane) deliveryPool(w http.ResponseWriter, r *http.Request, op *Oper
 		fail(409, "Удалить можно только свободный домен. Проверьте привязку в карточке.")
 		return
 	}
-	if req.Action == "gateway" {
+	if req.Action == "gateway" || req.Action == "gateway_update" {
 		if err := a.startGateway(ctx, r, op, p, req); err != nil {
 			if errors.Is(err, subpage.ErrChanged) || errors.Is(err, subpool.ErrConflict) {
 				conflict()

@@ -270,7 +270,7 @@ func TestDeliveryPoolPostgres(t *testing.T) {
 		request("owner", &move, 409)
 		t.Setenv("AXOTTLE_FRANCHISE_EDGES", dir+"/unconfigured")
 		exec(`INSERT INTO system_settings(key,value_json) VALUES('delivery.sub.v1.fixture','{"node":"n"}');
- UPDATE agents SET capabilities_json=capabilities_json||'{"subscription_gateway":true}'::jsonb WHERE id='a'`)
+ UPDATE agents SET capabilities_json=capabilities_json||'{"subscription_gateway":true,"subscription_gateway_update":true}'::jsonb WHERE id='a'`)
 		move.Revision = get().Revision
 		request("owner", &move, 200)
 		if d := get().domain(name); d.GatewayAction != subpool.GatewayInstall || d.TXT != "" {

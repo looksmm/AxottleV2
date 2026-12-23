@@ -230,15 +230,19 @@ func (s Service) accountAction(ctx context.Context, o owner, q accountRequest) (
 }
 
 func (s Service) startTrial(ctx context.Context, o owner) (any, error) {
-	if o.Live.Trial == nil {
+	if o.Live.Trial == nil || o.Guest {
 		return nil, ErrAccess
+	}
+	v, e := s.webMembership(ctx, o.Service, o.Chat, true)
+	if e != nil {
+		return nil, e
 	}
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
 		return nil, ErrUnavailable
 	}
 	defer tx.Rollback()
-	if !lockOwner(ctx, tx, o) {
+	if !lockOwner(ctx, tx, o) || !v.current(ctx, tx, o.Service, o.Chat) {
 		return nil, ErrConflict
 	}
 	res, e := tx.ExecContext(ctx, `INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid)
@@ -257,7 +261,7 @@ func (s Service) startTrial(ctx context.Context, o owner) (any, error) {
 }
 
 const registeredOwner = `SELECT 1 FROM franchise_services s JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published
- WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND t.digest=$3 AND t.chat=$4`
+ WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND t.digest=$3 AND t.chat=$4 AND EXISTS(SELECT FROM franchise_clients WHERE service=s.id AND chat=$4 AND NOT banned)`
 
 func lockOwner(ctx context.Context, tx *sql.Tx, o owner) bool {
 	var n int
@@ -265,7 +269,7 @@ func lockOwner(ctx context.Context, tx *sql.Tx, o owner) bool {
 		if o.Gift == "" && o.Access == "" {
 			return false
 		}
-		return tx.QueryRowContext(ctx, `SELECT 1 FROM franchise_services s WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND ($3='' OR EXISTS(SELECT FROM franchise_gifts WHERE service=s.id AND digest=$3 AND chat=$4 AND epoch=s.published AND expires>now())) FOR UPDATE`, o.Service, o.Epoch, o.Gift, o.Chat).Scan(&n) == nil
+		return tx.QueryRowContext(ctx, `SELECT 1 FROM franchise_services s WHERE s.id=$1 AND s.published=$2 AND s.running AND s.deletion IS NULL AND EXISTS(SELECT FROM franchise_clients WHERE service=s.id AND chat=$4 AND NOT banned) AND ($3='' OR EXISTS(SELECT FROM franchise_gifts WHERE service=s.id AND digest=$3 AND chat=$4 AND epoch=s.published AND expires>now())) FOR UPDATE`, o.Service, o.Epoch, o.Gift, o.Chat).Scan(&n) == nil
 	}
 	return tx.QueryRowContext(ctx, registeredOwner+" FOR UPDATE OF s,t", o.Service, o.Epoch, o.Session, o.Chat).Scan(&n) == nil
 }
@@ -287,6 +291,10 @@ func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create 
 		}
 		o.Live.Business.Personal = nil
 	}
+	v, e := s.webMembership(ctx, o.Service, o.Chat, false)
+	if e != nil {
+		return nil, e
+	}
 	// Do remote reads before taking the billing lock. Recheck the revision and
 	// unsettled orders under the lock. Never apply this quote as an entitlement.
 	r, e := s.remna(ctx, o.PID, o.Live.Connection)
@@ -302,7 +310,7 @@ func (s Service) orderCabinet(ctx context.Context, o owner, q selection, create 
 		return nil, ErrUnavailable
 	}
 	defer tx.Rollback()
-	if !lockOwner(ctx, tx, o) {
+	if !lockOwner(ctx, tx, o) || !v.current(ctx, tx, o.Service, o.Chat) {
 		return nil, ErrConflict
 	}
 	var result checkout

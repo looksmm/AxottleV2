@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2/internal/remnapage"
+	"github.com/looksmm/AxottleV2/internal/subpage/horizon"
 )
 
 type inspectTransport func(*http.Request) (*http.Response, error)
@@ -182,6 +183,7 @@ func TestDeliveryNoRedirectOrInternalHeaders(t *testing.T) {
 
 func TestDeliveryClientFormats(t *testing.T) {
 	for input, want := range map[string]string{
+		horizon.FranchisePage(horizon.Subscriber{Cabinet: true, Theme: "orbit", Status: "EXPIRED"}): "matched",
 		"<html>existing site</html>":                                             "html",
 		`<script id="account-data">{"Status":"ACTIVE"}</script>`:                 "mismatch",
 		`<script id="account-data">{"Status":"EXPIRED","Preview":true}</script>`: "mismatch",

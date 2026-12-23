@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,6 @@ def stage_agent(stage, horizon):
     subprocess.run(["go", "mod", "edit", "-module=" + AGENT, "-droprequire=" + AGENT],
                    cwd=stage, env=dict(os.environ, GOWORK="off"), check=True)
     kit = stage / "cmd/axottle-agent/deliverykit"
-    (kit / "horizon.tar.gz").write_bytes(horizon)
     verify_delivery_kit(kit, horizon)
 
 
@@ -46,8 +46,10 @@ def verify_delivery_kit(kit, horizon):
                  "snapshot.cjs", "axottle-page-refresh.service", "axottle-page-refresh.timer",
                  "axottle-subscription-bootstrap.service", "horizon.tar.gz"):
         expected = horizon if name == "horizon.tar.gz" else (source / name).read_bytes()
-        if (kit / name).read_bytes() != expected:
-            raise SystemExit("Agent and Core disagree on deliverykit/" + name)
+        actual = (kit / name).read_bytes()
+        if actual != expected:
+            raise SystemExit(f"Agent and Core disagree on deliverykit/{name} "
+                             f"(Agent {hashlib.sha256(actual).hexdigest()}, Core {hashlib.sha256(expected).hexdigest()})")
 
     gateway = kit.parent / "gatewaykit"
     for name in ("partner_edge.py", "partner-edge/partners.caddy", "partner-edge/health.cjs",
@@ -59,6 +61,10 @@ def verify_delivery_kit(kit, horizon):
 
 def build_agent(output, flags, arch=None, horizon=None):
     env = dict(os.environ, GOWORK="off")
+    release = (ROOT / "VERSION").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", release):
+        raise SystemExit("Expected a stable version for the subscription gateway")
+    flags += " -X main.gatewayDefaultRelease=" + release
     if horizon is None:
         horizon = subprocess.check_output(
             ["go", "run", "-mod=readonly", "./cmd/axottle-subscription-page"], cwd=ROOT, env=env)
@@ -82,7 +88,7 @@ def main():
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     os.chdir(ROOT)
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    inputs = ["go.mod", "go.sum", "packaging", "cmd/axottle-agent-package", "cmd/axottle-subscription-page",
+    inputs = ["go.mod", "go.sum", "VERSION", "packaging", "cmd/axottle-agent-package", "cmd/axottle-subscription-page",
               "internal/subpage/horizon", "internal/statuspage", "internal/releasechannel", __file__]
 
     def clean():

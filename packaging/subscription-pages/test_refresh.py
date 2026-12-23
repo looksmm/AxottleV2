@@ -56,6 +56,18 @@ class RefreshTests(unittest.TestCase):
         self.assertFalse(self.loaded.exists())
         self.assertFalse((self.directory / "attempt").exists())
 
+    def test_corrected_digest_skips_failed_attempt_cooldown(self):
+        self.snapshot.return_value = ("invalid", 3)
+        self.reload_worker.side_effect = [refresh.CheckFailed(), None]
+        with self.assertRaises(refresh.CheckFailed):
+            refresh.refresh(self.directory)
+        refresh.refresh(self.directory)
+        self.snapshot.return_value = ("corrected", 4)
+        refresh.refresh(self.directory)
+        self.assertEqual(self.reload_worker.call_count, 2)
+        self.assertEqual(self.loaded.read_text().strip(), "corrected")
+        self.assertFalse((self.directory / "attempt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

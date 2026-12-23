@@ -86,6 +86,26 @@ var errInactive = errors.New("У выбранного ключа закончи�
 var errSeats = errors.New("Проверьте доступные места. Уменьшение действующего лимита или превышение максимума требует сверки.")
 var errQuota = errors.New("Объём трафика требует сверки. Проверьте квоту и период сброса в Remnawave.")
 
+// Remnawave keeps the usage counter on a NO_RESET key. Carry unused bytes
+// forward and cover any overrun so the entire new pack is available.
+func quotaAfter(a account, gb int) (int64, error) {
+	if gb == 0 {
+		return 0, nil
+	}
+	if gb < 0 || gb > 100000 || a.TrafficLimitBytes < 0 || a.TrafficLimitStrategy != "" && a.TrafficLimitStrategy != "NO_RESET" {
+		return 0, errQuota
+	}
+	previous := a.TrafficLimitBytes
+	if a.UserTraffic != nil {
+		previous = max(previous, a.UserTraffic.UsedTrafficBytes)
+	}
+	added := int64(gb) * gib
+	if previous > 100000*gib-added {
+		return 0, errQuota
+	}
+	return previous + added, nil
+}
+
 func allocate(v snapshot, p Plan, q purchase, now time.Time) (keyAllocation, error) {
 	out := keyAllocation{Extra: v.Extra + q.Seats, Keys: map[string]updateKey{}}
 	base := v.Keys["main"]
@@ -130,13 +150,21 @@ func allocate(v snapshot, p Plan, q purchase, now time.Time) (keyAllocation, err
 				sort.Strings(after.Squads)
 				after.Until = base.ExpireAt
 				after.Devices = base.HWIDDeviceLimit
-				after.Limit = int64(q.GB) * gib
+				limit, err := quotaAfter(a, q.GB)
+				if err != nil {
+					return out, err
+				}
+				after.Limit = limit
 				break
 			}
 			if !active || a.TrafficLimitBytes <= 0 || q.GB <= 0 {
 				return out, errQuota
 			}
-			after.Limit += int64(q.GB) * gib
+			limit, err := quotaAfter(a, q.GB)
+			if err != nil {
+				return out, err
+			}
+			after.Limit = limit
 		case seats:
 			if before.Devices <= 0 {
 				return out, errSeats
@@ -144,17 +172,19 @@ func allocate(v snapshot, p Plan, q purchase, now time.Time) (keyAllocation, err
 			after.Devices += q.Seats
 		case renew:
 			after.Squads = slices.Clone(p.Squads)
-			after.Limit = int64(p.GB) * gib
+			gb := p.GB
 			if slot == "wl" {
 				after.Squads = slices.Clone(p.Extra)
-				after.Limit = int64(p.ExtraGB) * gib
-				if has && before.Limit > 0 && after.Limit > 0 {
-					after.Limit += before.Limit
-				}
-				if active && before.Limit == 0 && after.Limit > 0 {
+				gb = p.ExtraGB
+				if active && before.Limit == 0 && gb > 0 {
 					return out, errQuota
 				}
 			}
+			limit, err := quotaAfter(a, gb)
+			if err != nil {
+				return out, err
+			}
+			after.Limit = limit
 			sort.Strings(after.Squads)
 			after.Devices = p.Devices + out.Extra
 			after.Until = until
@@ -192,7 +222,20 @@ func (r remote) applyKey(ctx context.Context, o order, slot string, k updateKey)
 		if !usable(a) {
 			return a, errInactive
 		}
-		if k.After.matches(a) && (a.Status == "ACTIVE" || o.Purchase.Kind == seats && a.Status == "LIMITED") {
+		if k.After.matches(a) {
+			if a.Status == "ACTIVE" || o.Purchase.Kind == seats && a.Status == "LIMITED" {
+				return a, nil
+			}
+			// The quota may be visible before the status change. Reapply only the
+			// status if the key still has traffic, never add a second pack.
+			if a.Status != "LIMITED" || k.After.Limit > 0 && a.UserTraffic != nil && a.UserTraffic.UsedTrafficBytes >= k.After.Limit {
+				return a, errRemote
+			}
+			_ = r.call(ctx, "PATCH", "/users", obj{"id": a.ID, "status": "ACTIVE"}, nil)
+			a, e = r.lookup(ctx, o.Service, o.Chat, slot, o.Live)
+			if e != nil || !k.After.matches(a) || a.Status != "ACTIVE" || link(a, o.Live) == "" {
+				return account{}, errRemote
+			}
 			return a, nil
 		}
 		if k.Before.ID == 0 || !k.Before.matches(a) {
@@ -204,7 +247,7 @@ func (r remote) applyKey(ctx context.Context, o order, slot string, k updateKey)
 	if e != nil {
 		method = "POST"
 		body["username"] = userName(o.Service, o.Chat, slot)
-		if slot == "wl" {
+		if slot == "wl" || k.After.Limit > 0 {
 			body["trafficLimitStrategy"] = "NO_RESET"
 		}
 	} else {
@@ -234,8 +277,14 @@ func (r remote) applyKey(ctx context.Context, o order, slot string, k updateKey)
 	return a, nil
 }
 func (s Service) fulfilPurchase(ctx context.Context, o order, r remote) error {
+	// Shop, Telegram and trial renewals use the same persisted before/after
+	// states as cabinet purchases. A retry never recalculates a quota.
+	shop := o.Purchase == nil
+	if shop {
+		o.Purchase = &purchase{Kind: renew}
+	}
 	var raw []byte
-	if e := s.DB.QueryRowContext(ctx, "SELECT allocation FROM franchise_orders WHERE id=$1 AND status='paid'", o.ID).Scan(&raw); e != nil {
+	if e := s.DB.QueryRowContext(ctx, "SELECT allocation,target FROM franchise_orders WHERE id=$1 AND status='paid'", o.ID).Scan(&raw, &o.Target); e != nil {
 		return ErrUnavailable
 	}
 	if raw == nil {
@@ -243,11 +292,44 @@ func (s Service) fulfilPurchase(ctx context.Context, o order, r remote) error {
 		if e != nil {
 			return e
 		}
+		if shop && o.Target.Valid {
+			// Older versions saved only an expiry and could crash between creating
+			// the key and recording its ID locally.
+			for _, slot := range []string{"main", "wl"} {
+				if v.Keys[slot].ID != 0 || slot == "wl" && len(o.Plan.Extra) == 0 {
+					continue
+				}
+				a, err := r.lookup(ctx, o.Service, o.Chat, slot, o.Live)
+				if err == nil {
+					v.Keys[slot] = a
+				} else if !errors.Is(err, errMissing) {
+					return err
+				}
+			}
+		}
 		allocation, e := allocate(v, o.Plan, *o.Purchase, time.Now())
 		if e != nil {
 			return e
 		}
-		if e = s.DB.QueryRowContext(ctx, "UPDATE franchise_orders SET allocation=coalesce(allocation,$2) WHERE id=$1 AND status='paid' RETURNING allocation", o.ID, Encode(allocation)).Scan(&raw); e != nil {
+		var target any
+		if shop {
+			target = allocation.Keys["main"].After.Until
+			if o.Target.Valid {
+				for slot, k := range allocation.Keys {
+					if k.Before.Until.After(o.Target.Time) {
+						return ErrConflict
+					}
+					k.After.Until = o.Target.Time
+					// A pre-upgrade PATCH with this expiry already applied the old
+					// absolute quota. Do not credit another pack on recovery.
+					if k.Before.Until.Equal(o.Target.Time) && v.Keys[slot].Status == "ACTIVE" {
+						k.After.Limit = k.Before.Limit
+					}
+					allocation.Keys[slot] = k
+				}
+			}
+		}
+		if e = s.DB.QueryRowContext(ctx, "UPDATE franchise_orders SET allocation=coalesce(allocation,$2),target=coalesce(target,$3) WHERE id=$1 AND status='paid' RETURNING allocation", o.ID, Encode(allocation), target).Scan(&raw); e != nil {
 			return ErrUnavailable
 		}
 	}

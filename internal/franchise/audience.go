@@ -93,10 +93,10 @@ const audienceRows = `WITH filters AS (SELECT $2::jsonb f),
  CASE WHEN w.synced>now()-interval '5 minutes' THEN w.vpn_seen END)>now()-interval '5 minutes' END AS online,
  greatest(a.vpn_seen,w.vpn_seen) AS vpn_seen,
  (SELECT count(*) FROM franchise_clients i WHERE i.service=c.service AND i.ref=c.chat) AS invites,
- (SELECT o.plan->>'Name' FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat AND o.delivered IS NOT NULL
+ (SELECT o.plan->>'Name' FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat AND o.status='delivered' AND o.delivered IS NOT NULL
  AND coalesce(o.purchase->>'Kind','subscription')='subscription' ORDER BY o.delivered DESC LIMIT 1) AS plan,
- EXISTS(SELECT FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat AND o.currency='TRIAL' AND o.delivered IS NOT NULL) AS trial,
- (SELECT min(o.delivered) FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat AND o.delivered IS NOT NULL AND o.amount>0) AS first_paid
+ EXISTS(SELECT FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat AND o.currency='TRIAL' AND o.status='delivered' AND o.delivered IS NOT NULL) AS trial,
+ (SELECT min(o.delivered) FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat AND o.status='delivered' AND o.delivered IS NOT NULL AND o.amount>0) AS first_paid
  FROM franchise_clients c LEFT JOIN franchise_access a ON a.service=c.service AND a.chat=c.chat AND a.slot='main'
  LEFT JOIN franchise_access w ON w.service=c.service AND w.chat=c.chat AND w.slot='wl' CROSS JOIN filters
  WHERE c.service=$1 AND ($3::bigint=0 OR c.chat=$3)
@@ -253,6 +253,12 @@ func (a audience) editClient(ctx context.Context) error {
 		return e
 	}
 	defer tx.Rollback()
+	if a.Action == "ban" {
+		var lock string
+		if tx.QueryRowContext(ctx, "SELECT id FROM franchise_services WHERE id=$1 AND project_id=$2 AND deletion IS NULL FOR UPDATE", a.ID, a.Project).Scan(&lock) != nil {
+			return errStale
+		}
+	}
 	var chat int64
 	if tx.QueryRowContext(ctx, "SELECT chat FROM franchise_clients WHERE service=$1 AND chat=$2 FOR UPDATE", a.ID, a.Chat).Scan(&chat) != nil {
 		return errStale
@@ -264,7 +270,14 @@ func (a audience) editClient(ctx context.Context) error {
 		}
 		_, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET personal_rate=$3 WHERE service=$1 AND chat=$2", a.ID, chat, a.Rate)
 	case "ban":
-		_, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET banned=$3 WHERE service=$1 AND chat=$2", a.ID, chat, a.Banned)
+		_, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET banned=$3,pending_action='' WHERE service=$1 AND chat=$2", a.ID, chat, a.Banned)
+		if e == nil && a.Banned {
+			for _, table := range []string{"franchise_login", "franchise_sessions", "franchise_store_sessions", "franchise_gifts"} {
+				if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE service=$1 AND chat=$2", a.ID, chat); e != nil {
+					return e
+				}
+			}
+		}
 	case "adjust":
 		if a.Amount == 0 || a.Amount > 1e11 || a.Amount < -1e11 || len(a.Request) != 36 || strings.TrimSpace(a.Reason) == "" || len(a.Reason) > 500 {
 			return errAudience
@@ -298,7 +311,7 @@ func (a audience) stats(ctx context.Context) (any, error) {
  clients AS (SELECT chat,ref,(joined AT TIME ZONE 'Europe/Moscow')::date joined FROM franchise_clients WHERE service=$1),
  paid AS (SELECT o.id,o.chat,o.currency,(o.delivered AT TIME ZONE 'Europe/Moscow')::date AS day,
  greatest(0,o.amount-coalesce((SELECT sum(amount) FROM franchise_reversals WHERE order_id=o.id),0)) net
- FROM franchise_orders o WHERE o.service=$1 AND o.delivered IS NOT NULL AND o.amount>0),
+ FROM franchise_orders o WHERE o.service=$1 AND o.status='delivered' AND o.delivered IS NOT NULL AND o.amount>0),
  firsts AS (SELECT chat,min(day) AS day FROM paid GROUP BY chat),
  signups AS (SELECT joined AS day,count(*) joined,count(ref) invited,count(f.chat) converted FROM clients c LEFT JOIN firsts f USING(chat) GROUP BY joined),
  buyers AS (SELECT day,count(*) buyers FROM firsts GROUP BY day),

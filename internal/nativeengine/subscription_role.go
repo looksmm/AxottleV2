@@ -303,11 +303,15 @@ func roleResult(ctx context.Context, tx *sql.Tx, ident AgentIdentity, id, kind, 
 		}
 	}
 	switch dst.Installation {
-	case "", "staged", "running", "failed":
+	case "", "staged", "running", "failed", "update":
 	default:
 		return "failed", "{}", true, nil
 	}
 	switch dst.Problem {
+	case "page_stopped", "page_unhealthy":
+		if !dst.Installed || dst.Installation != "" || dst.HTTPS || dst.Synced {
+			return "failed", "{}", true, nil
+		}
 	case "", "busy", "conflict", "target_mismatch", "prerequisites":
 	default:
 		return "failed", "{}", true, nil
