@@ -37,9 +37,10 @@ go test ./internal/staticui -run '^$' -bench BenchmarkFlightNavigation -benchmem
 ## Где вносить изменения
 
 - В [Web](https://github.com/looksmm/AxottleV2-web) находятся страницы, запросы клиента и ресурсы Go для редактора и оформления. Сборка использует одну версию исходников для статического экспорта и встроенных компонентов. Копия `web/admin` в основном проекте генерируется из зафиксированной версии. При обнаружении локальных изменений сборка остановится и сохранит их.
-- В [SDK](https://github.com/looksmm/AxottleV2-sdk) находятся общие форматы, правила валидации и метаданные версии. Образец `contracttest.HAProxyV1Request` используется тестами панели и агента. При изменении формата сохраните тесты для предыдущей версии.
-- В [Agent](https://github.com/looksmm/AxottleV2-agent) собирается команда `cmd/axottle-agent`. Пакет `siterecovery` также используется инструментом подготовки пакетов в основном проекте.
-- [Engine](https://github.com/looksmm/AxottleV2-engine) содержит компилятор, транспорт, управление процессами, команду `cmd/axottle-engine` и общие модули `runtime` для авторизации, API и миграций. В Core остались `internal/nativeengine`, интеграционные тесты и интерфейс обоих режимов.
+- [SDK](https://github.com/looksmm/AxottleV2-sdk) содержит форматы данных, правила проверки, сетевые пробы, клиентский код и метаданные версии. Образец `contracttest.HAProxyV1Request` используется в тестах панели и агента. При изменении формата сохраните тесты для предыдущей версии.
+- В [Agent](https://github.com/looksmm/AxottleV2-agent) собирается команда `cmd/axottle-agent`. Из компонентов проекта ей нужен только SDK. Тесты SDK и Agent проверяют, что в граф сборки не попадают `database/sql`, `pgx` и пакеты панели. Пакет `siterecovery` используется и при подготовке пакетов в основном проекте.
+- [Engine](https://github.com/looksmm/AxottleV2-engine) содержит компилятор, транспорт, управление процессами и команду `cmd/axottle-engine`. Общие миграции находятся в `runtime/coredata`. Настройки Flow и графы обслуживает `runtime/flowstore`, доступность узлов — `runtime/availabilitystore`, политику проверок — `runtime/healthstore`, схему и запросы TCP-ретрансляторов — `runtime/tcprelaystore`. Эти пакеты используют типы SDK. [Таблица перехода](https://github.com/looksmm/AxottleV2-sdk#переход-на-новые-импорты) поможет обновить серверный код.
+- В Core остаются маршрутизация запросов, `internal/nativeengine`, `internal/flowtools`, данные отдельных сервисов и интеграционные тесты. Например, таблицы франшиз описаны в `internal/franchise/schema.sql`.
 - В [Installer](https://github.com/looksmm/AxottleV2-installer) находится отдельный интерфейс установки. Пакеты панели от него не зависят.
 
 ## Обновление зависимости

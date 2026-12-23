@@ -9,10 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/looksmm/AxottleV2-engine/runtime/auth"
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
-	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"log"
 	"maps"
 	"net"
@@ -23,6 +19,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/looksmm/AxottleV2-engine/runtime/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
 
 const directDeliveryVersion = 18
@@ -222,11 +225,11 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 				}
 			}
 		}
-		current, _, err := flowconfig.Load(ctx, db, flow)
+		current, _, err := flowstore.Load(ctx, db, flow)
 		if err != nil {
 			return nil, false, err
 		}
-		latest, e := cached.Paths.Resolve(ctx, db, project, current.Relays)
+		latest, e := flowstore.ResolveRelayPaths(ctx, db, project, cached.Paths, current.Relays)
 		if e != nil || !cached.Paths.Consistent(current.Relays) || !maps.Equal(cached.Relays, latest) || cached.Configurator != current || !matches || cached.DeliveryVersion != directDeliveryVersion {
 			return nil, false, nil
 		}
@@ -567,7 +570,7 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 	if err != nil {
 		return in, true, fmt.Errorf("read GeoAssets Direct: %w", err)
 	}
-	in.Configurator, _, err = flowconfig.Load(ctx, db, flow)
+	in.Configurator, _, err = flowstore.Load(ctx, db, flow)
 	if err != nil {
 		return in, true, fmt.Errorf("read flow configurator: %w", err)
 	}
@@ -585,7 +588,7 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 	if err != nil {
 		return in, true, err
 	}
-	in.Blocks, in.Edges, err = flowconfig.ReadGraph(ctx, db, flow, in.GraphID)
+	in.Blocks, in.Edges, err = flowstore.ReadGraph(ctx, db, flow, in.GraphID)
 	if err != nil {
 		return in, true, err
 	}
@@ -599,7 +602,7 @@ func loadDirectCompileInput(ctx context.Context, db *sql.DB, project, flow strin
 		}
 	}
 	if flowconfig.HasRelay(in.Blocks) || in.Configurator.Relays != "" {
-		in.RelayOptions, in.RelayError = tcprelay.Available(ctx, db, project)
+		in.RelayOptions, in.RelayError = tcprelaystore.Available(ctx, db, project)
 		in.Blocks, in.Edges, err = flowconfig.ProjectRelays(flow, in.Blocks, in.Edges, in.Configurator.Relays, in.RelayOptions)
 		if err != nil {
 			return in, true, err

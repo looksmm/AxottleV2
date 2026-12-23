@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 )
 
 type observationFixture struct{ agentModeFixture }
@@ -18,7 +18,7 @@ func newObservationFixture(t *testing.T) observationFixture {
 	for _, table := range strings.Fields("node_groups node_group_members node_config_contributions connection_bundles remnawave_nodes_snapshot remnawave_connections node_services flow_generated_resources health_incident_mutes connection_bundle_nodes health_unit_status core_flow_apply_operations health_actions health_node_status_ext") {
 		f.exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
-	f.exec(tcprelay.Schema)
+	f.exec(tcprelaystore.Schema)
 	f.exec(`UPDATE admins SET permissions='["nodes.view","nodes.operate","health.view"]';
  UPDATE nodes SET country_code='NL',last_seen_at=now(),agent_status='online' WHERE id='n';
  UPDATE agents SET role='node',status='online',enrolled_at=now()-interval '10 minutes',last_heartbeat_at=now(),last_metrics_at=now(),hostname='new-host' WHERE id='a';

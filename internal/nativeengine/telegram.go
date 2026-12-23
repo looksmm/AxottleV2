@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"github.com/looksmm/AxottleV2/internal/regionprobe"
 	tg "github.com/looksmm/AxottleV2/internal/telegram"
@@ -58,7 +59,7 @@ func readTelegram(ctx context.Context, tx *sql.Tx, key []byte, pid string, lock 
 	if e != nil {
 		return s, e
 	}
-	h, hRev, e := healthpolicy.Load(ctx, tx)
+	h, hRev, e := healthstore.Load(ctx, tx)
 	if e != nil {
 		return s, e
 	}

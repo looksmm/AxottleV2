@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
@@ -1105,7 +1106,7 @@ func (a *APIPlane) restoreBundleGraphFromVersion(ctx context.Context, unitID, ve
 	if err := json.Unmarshal([]byte(snapRaw), &snap); err != nil {
 		return fmt.Errorf("invalid snapshot json: %w", err)
 	}
-	if err := flowconfig.RestoreRelays(ctx, tx, unitID, sourcePlan, snap.Blocks); err != nil {
+	if err := flowstore.RestoreRelays(ctx, tx, unitID, sourcePlan, snap.Blocks); err != nil {
 		return err
 	}
 	if err := normalizeGraph(snap.Blocks, snap.Edges); err != nil {

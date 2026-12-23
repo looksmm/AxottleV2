@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
 // FlowCommands runs only after the native API has resolved the operator,
@@ -66,7 +66,7 @@ func (a *APIPlane) flowOperation(w http.ResponseWriter, r *http.Request, id, act
 	if action == "resources" {
 		result := map[string]any{"flow_id": id, "project_id": project, "can_edit": edit, "block_types": flowconfig.BlockTypes(false), "pool_types": flowconfig.BlockTypes(true)}
 		if edit {
-			options, err := tcprelay.Available(r.Context(), a.db, project)
+			options, err := tcprelaystore.Available(r.Context(), a.db, project)
 			if err != nil {
 				result["relay_unavailable"] = true
 			} else {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
@@ -297,7 +297,7 @@ func TestProjectDeliveryPresets(t *testing.T) {
 	call("a", "project", `{"preset":{"action":"delete","name":"Рабочий"}}`, 200)
 	call("a", "project", apply, 404)
 	w := httptest.NewRecorder()
-	flowconfig.Serve(w, fixtureRequest("PUT", "x", create), db, "project", "a", false)
+	flowstore.Serve(w, fixtureRequest("PUT", "x", create), db, "project", "a", false)
 	if w.Code != 403 {
 		t.Fatal("preset mutation allowed without edit")
 	}
@@ -360,11 +360,11 @@ func TestPresetWriteRollsBackOnBalancerError(t *testing.T) {
 	fixtureSQL(t, db, `INSERT INTO connection_bundles(id,project_id,name,balancer_settings_json) VALUES ('flow','project','Demo','{}');
  ALTER TABLE connection_bundles ADD CONSTRAINT fixture_reject_balancer CHECK(balancer_settings_json='{}'::jsonb)`)
 	w := httptest.NewRecorder()
-	flowconfig.Serve(w, fixtureRequest("PUT", "x", `{"preset":{"action":"recommend"}}`), db, "project", "flow", true)
+	flowstore.Serve(w, fixtureRequest("PUT", "x", `{"preset":{"action":"recommend"}}`), db, "project", "flow", true)
 	if w.Code != 503 {
 		t.Fatalf("expected failed recommendation, got %d", w.Code)
 	}
-	cfg, at, err := flowconfig.Load(t.Context(), db, "flow")
+	cfg, at, err := flowstore.Load(t.Context(), db, "flow")
 	if err != nil || !at.IsZero() || cfg.Fingerprint != "" {
 		t.Fatal("partial recommendation persisted", err)
 	}

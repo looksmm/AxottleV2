@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
@@ -14,7 +14,7 @@ func TestFlowOverview(t *testing.T) {
 	db := engineFixture(t, `nodes agents node_services node_metrics node_current_status node_suppressions health_incident_mutes health_actions health_unit_status agent_tasks
  synthetic_probes connection_bundles connection_bundle_nodes core_flow_apply_operations node_config_contributions connection_bundle_versions
  system_settings node_groups node_group_members flow_graphs flow_blocks flow_balancers external_probe_results external_probe_providers flow_destination_failure_windows audit_log`)
-	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, tcprelaystore.Schema)
 	fixtureSQL(t, db, `INSERT INTO projects(id,name) VALUES ('outside','Outside');
  INSERT INTO nodes(id,project_id,name,ip,status) VALUES ('n','project','Entry','192.0.2.1','active'),('import','project','Imported','192.0.2.2','imported');
  INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('a','n','dummy','online',now());

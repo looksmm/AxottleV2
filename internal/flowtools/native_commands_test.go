@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
-	"github.com/looksmm/AxottleV2/internal/nativeengine"
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
 func TestNativeCommandBoundary(t *testing.T) {
@@ -21,10 +21,10 @@ func TestNativeCommandBoundary(t *testing.T) {
 	ctx := t.Context()
 	api := nativeengine.NewAPIPlane(db, nil)
 	api.Commands = NativeCommands{Service: &LocalReality{Database: db}}
-	if err := flowconfig.Ensure(ctx, db); err != nil {
+	if err := flowstore.Ensure(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, tcprelaystore.Schema)
 	fixtureSQL(t, db, `
  INSERT INTO connection_bundles(id,project_id,name,draft_version_id,active_version_id) VALUES ('f','project','Flow','d','a');
  INSERT INTO connection_bundle_versions(id,bundle_id,version_number,version_type) VALUES('a','f',1,'applied'),('d','f',2,'draft');

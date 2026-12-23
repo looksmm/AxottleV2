@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
@@ -189,7 +190,7 @@ func TestSystemLifecycle(t *testing.T) {
 		t.Fatal("client squad filter")
 	}
 	w := httptest.NewRecorder()
-	flowconfig.Serve(w, fixtureRequest("GET", "connection-units/"+first+"/configurator", ""), db, "project", first, false)
+	flowstore.Serve(w, fixtureRequest("GET", "connection-units/"+first+"/configurator", ""), db, "project", first, false)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), serviceName(first)) || strings.Contains(w.Body.String(), id1) || strings.Contains(w.Body.String(), id2) {
 		t.Fatal("service status", w.Code)
 	}

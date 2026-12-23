@@ -5,10 +5,10 @@ go 1.26.12
 require (
 	filippo.io/age v1.3.2
 	github.com/jackc/pgx/v5 v5.9.2
-	github.com/looksmm/AxottleV2-agent v0.0.0-20261222134430-c14fe35370cf
-	github.com/looksmm/AxottleV2-engine v0.0.0-20261222135401-9018f1680200
-	github.com/looksmm/AxottleV2-sdk v0.0.0-20261221115148-b1f0aeee5694
-	github.com/looksmm/AxottleV2-web v0.0.0-20261223022232-e7cf6044f249
+	github.com/looksmm/AxottleV2-agent v0.0.0-20261223025247-14dae0360854
+	github.com/looksmm/AxottleV2-engine v0.0.0-20261223025614-d344e3cd17f0
+	github.com/looksmm/AxottleV2-sdk v0.0.0-20261223024627-bd6e9220ddf8
+	github.com/looksmm/AxottleV2-web v0.0.0-20261223024927-8b41a163e6ac
 	github.com/quic-go/quic-go v0.66.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/net v0.60.0

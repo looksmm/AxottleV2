@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
@@ -113,7 +114,7 @@ func (s *systemAccess) verify(ctx context.Context, rw *remnawaveClient, allowed 
 // pair intact. New pairs always use a project-owned System squad.
 func inspectProjectTransit(ctx context.Context, rw *remnawaveClient, db *sql.DB, project, connection, flow string, refs []remnaSquadRef) (transitAccess, error) {
 	a := transitAccess{name: serviceName(flow)}
-	reg, err := flowconfig.LoadSystem(ctx, db, project, connection)
+	reg, err := flowstore.LoadSystem(ctx, db, project, connection)
 	if err != nil {
 		return a, err
 	}
@@ -169,7 +170,7 @@ func (a *transitAccess) provisionSystem(ctx context.Context, rw *remnawaveClient
 		if created.Name != flowconfig.SystemSquad || !remnaUUID.MatchString(created.UUID) {
 			return errors.New("создание System не подтверждено")
 		}
-		if err := flowconfig.BindSystem(ctx, s.db, reg.Project, reg.Connection, created.UUID); err != nil {
+		if err := flowstore.BindSystem(ctx, s.db, reg.Project, reg.Connection, created.UUID); err != nil {
 			return err
 		}
 		reg.Squad = created.UUID
@@ -189,7 +190,7 @@ func (a *transitAccess) provisionSystem(ctx context.Context, rw *remnawaveClient
 		return errors.New("пользователь не включён в System")
 	}
 	m := flowconfig.SystemMember{Flow: s.flow, Username: a.name, UserID: u.ID, Inbounds: []string{}}
-	if err = reg.Record(ctx, s.db, m); err != nil {
+	if err = flowstore.RecordSystem(ctx, s.db, *reg, m); err != nil {
 		return err
 	}
 	reg.Members[s.flow] = m
@@ -256,7 +257,7 @@ func (a *transitAccess) syncSystem(ctx context.Context, rw *remnawaveClient, nee
 		}
 		if len(pending) > len(m.Pending) {
 			m.Pending = pending
-			if err = s.registry.Record(ctx, s.db, m); err != nil {
+			if err = flowstore.RecordSystem(ctx, s.db, s.registry, m); err != nil {
 				return err
 			}
 			s.registry.Members[s.flow] = m
@@ -278,7 +279,7 @@ func (a *transitAccess) syncSystem(ctx context.Context, rw *remnawaveClient, nee
 		m := s.registry.Members[s.flow]
 		m.Inbounds = slices.Clone(needed)
 		m.Pending = nil
-		if err = s.registry.Record(ctx, s.db, m); err != nil {
+		if err = flowstore.RecordSystem(ctx, s.db, s.registry, m); err != nil {
 			return err
 		}
 		s.registry.Members[s.flow] = m

@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
@@ -49,7 +50,7 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	for _, table := range strings.Fields("node_config_contributions connection_bundles flow_graphs flow_blocks flow_generated_resources") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
-	exec(tcprelay.Schema)
+	exec(tcprelaystore.Schema)
 	exec(`CREATE TABLE core_flow_apply_operations(project_id text, status text);
  UPDATE nodes SET node_type='relay',runtime_mode='systemd_relay',ip='1.2.3.4',connection_id='c',node_port=8443 WHERE id='n';
  INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,remnawave_node_id) VALUES('bridge','p','5.6.7.8','RU-test','bridge.example.org','axottle_managed','active','c','remote');
@@ -64,7 +65,7 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	}
 	exec(`INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at)
  VALUES('bridge-a','bridge','bridge-hash','online',now()-interval '15 minutes')`)
-	if pairs, err := tcprelay.Available(ctx, db, "p"); err != nil || len(pairs) != 0 {
+	if pairs, err := tcprelaystore.Available(ctx, db, "p"); err != nil || len(pairs) != 0 {
 		t.Fatalf("stale bridge still offered: %v %v", pairs, err)
 	}
 	exec(`UPDATE agents SET last_heartbeat_at=now() WHERE node_id='bridge'`)
@@ -81,7 +82,7 @@ func TestRelaySettingsPostgres(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("PUT", "/configurator", strings.NewReader(body))
-		flowconfig.Serve(w, r, db, "p", "flow", can)
+		flowstore.Serve(w, r, db, "p", "flow", can)
 		if w.Code != code {
 			t.Fatalf("%d: %s", w.Code, w.Body.String())
 		}
@@ -100,7 +101,7 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	for _, payload := range []string{add, remove, valid, `{"tcp_relays":{}}`, `{"tcp_relays":null,"fingerprint":"ios"}`} {
 		update(payload, true, 409)
 	}
-	if err := flowconfig.Ensure(ctx, db); err != nil {
+	if err := flowstore.Ensure(ctx, db); err != nil {
 		t.Fatal(err)
 	}
 	exec(`INSERT INTO axottle_flow_configurator(bundle_id,mode,tcp_relays) VALUES('flow','inject_hosts','{"bridge":"n"}')`)
@@ -108,7 +109,7 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	if d["tcp_relays"] != nil || d["relay_options"] != nil {
 		t.Fatal("relay options leaked into settings")
 	}
-	if cfg, _, e := flowconfig.Load(ctx, db, "flow"); e != nil || cfg.Relays != `{"bridge":"n"}` {
+	if cfg, _, e := flowstore.Load(ctx, db, "flow"); e != nil || cfg.Relays != `{"bridge":"n"}` {
 		t.Fatal("unrelated edit lost legacy binding", e)
 	}
 	var dirty bool
@@ -145,11 +146,11 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	}
 	check := func(want tcprelay.Backend) {
 		t.Helper()
-		choices, e := tcprelay.Available(ctx, db, "p")
+		choices, e := tcprelaystore.Available(ctx, db, "p")
 		if e != nil || len(choices) != 1 || choices[0].Backend != want {
 			t.Fatalf("bad backend: %+v %v", choices, e)
 		}
-		resolved, e := tcprelay.Resolve(ctx, db, "p", map[string]string{"bridge": "n"})
+		resolved, e := tcprelaystore.Resolve(ctx, db, "p", map[string]string{"bridge": "n"})
 		if e != nil || resolved["bridge"].Config != cfg {
 			t.Fatalf("user binding changed: %+v %v", resolved, e)
 		}
@@ -172,7 +173,7 @@ func TestRelaySettingsPostgres(t *testing.T) {
 	update(valid, true, 409)
 	exec(`UPDATE axottle_flow_configurator SET tcp_relays='{"bridge":"n","other":"offline"}' WHERE bundle_id='flow'`)
 	update(remove, true, 409)
-	loaded, _, err := flowconfig.Load(ctx, db, "flow")
+	loaded, _, err := flowstore.Load(ctx, db, "flow")
 	if err != nil || loaded.Relays != `{"bridge":"n","other":"offline"}` || loaded.Fingerprint != "firefox" {
 		t.Fatal("legacy request changed settings", err)
 	}
@@ -183,7 +184,7 @@ func TestRelaySitePostgres(t *testing.T) {
 	for _, table := range strings.Fields("node_domains node_config_contributions connection_bundles") {
 		exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
-	exec(tcprelay.Schema)
+	exec(tcprelaystore.Schema)
 	exec(`UPDATE nodes SET node_type='relay',runtime_mode='systemd_relay',ip='1.2.3.4',domain='site.example.org',connection_id='c',node_port=443 WHERE id='n';
  INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,remnawave_node_id) VALUES('bridge','p','5.6.7.8','RU-test','bridge.example.org','axottle_managed','active','c','remote');
  INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at) VALUES('bridge-a','bridge','auth-bridge','online',now());

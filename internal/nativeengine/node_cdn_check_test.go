@@ -2,9 +2,11 @@ package nativeengine
 
 import (
 	"encoding/json"
+	"testing"
+
+	"github.com/looksmm/AxottleV2-engine/runtime/availabilitystore"
 	"github.com/looksmm/AxottleV2-sdk/availability"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"testing"
 )
 
 func TestCDNTransitProjectPostgres(t *testing.T) {
@@ -26,11 +28,11 @@ func TestCDNTransitProjectPostgres(t *testing.T) {
 	if x, _, ok := a.cdnReceipt(ctx, "n"); !ok || x != y {
 		t.Fatal("missing receipt")
 	}
-	targets, err := availability.AppliedTransit(ctx, db, "p", "n")
+	targets, err := availabilitystore.AppliedTransit(ctx, db, "p", "n")
 	if err != nil || len(targets) != 1 || targets[0].ID != "e" {
 		t.Fatal(err, targets)
 	}
-	w := availability.Worker{DB: db, Wake: func(source string) {
+	w := availabilitystore.Worker{DB: db, Wake: func(source string) {
 		if source != "n" {
 			t.Fatal("source", source)
 		}
@@ -54,7 +56,7 @@ func TestCDNTransitProjectPostgres(t *testing.T) {
 	if _, err = w.CheckTransit(ctx, "p", "n", targets); err == nil {
 		t.Fatal("cross-project probe")
 	}
-	if x, e := availability.AppliedTransit(ctx, db, "p", "n"); e != nil || len(x) != 0 {
+	if x, e := availabilitystore.AppliedTransit(ctx, db, "p", "n"); e != nil || len(x) != 0 {
 		t.Fatal(x, e)
 	}
 }

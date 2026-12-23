@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
@@ -24,7 +24,7 @@ func TestSubNodeExcludedFromFlowInventory(t *testing.T) {
 func TestNodeListEvidence(t *testing.T) {
 	db := engineFixture(t, `nodes agents node_current_status node_metrics node_services node_groups node_group_members node_suppressions agent_tasks
  connection_bundles node_config_contributions flow_generated_resources remnawave_nodes_snapshot remnawave_connections`)
-	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, tcprelaystore.Schema)
 	fixtureSQL(t, db, `INSERT INTO projects(id,name) VALUES ('other','Other');
  INSERT INTO nodes(id,project_id,name,ip,node_type) VALUES
  ('n','project','Entry','192.0.2.1','node'),('r','project','Relay','192.0.2.2','relay'),('x','other','Outside','192.0.2.3','node');

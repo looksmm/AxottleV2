@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/availabilitystore"
 	"github.com/looksmm/AxottleV2-sdk/availability"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/selfsteal"
@@ -151,14 +152,14 @@ func (a *APIPlane) handleCDNCheck(w http.ResponseWriter, r *http.Request, node s
 			out.EdgeError = err.Error()
 		}
 	})
-	exits, err := availability.AppliedTransit(ctx, a.db, project, node)
+	exits, err := availabilitystore.AppliedTransit(ctx, a.db, project, node)
 	switch {
 	case err != nil:
 		out.ExitError = "Не удалось загрузить выходы применённых Flow."
 	case len(exits) == 0:
 		out.ExitError = "Нет опубликованных выходов с явным IPv4 или IPv6 на TCP/2053."
 	default:
-		worker := availability.Worker{DB: a.db}
+		worker := availabilitystore.Worker{DB: a.db}
 		if a.agents != nil {
 			worker.Wake = a.agents.NotifyTarget
 		}

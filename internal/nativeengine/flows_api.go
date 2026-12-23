@@ -9,8 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
 func (a *APIPlane) handleFlows(w http.ResponseWriter, r *http.Request) bool {
@@ -445,7 +446,7 @@ func (a *APIPlane) handleUpdateFlow(w http.ResponseWriter, r *http.Request, flow
 		return
 	}
 	if transport != nil {
-		if err := flowconfig.SaveXHTTPLocked(ctx, tx, flowID, *transport); err != nil {
+		if err := flowstore.SaveXHTTPLocked(ctx, tx, flowID, *transport); err != nil {
 			storageFailure(w)
 			return
 		}
@@ -543,18 +544,18 @@ func respondDraft(ctx context.Context, tx *sql.Tx, w http.ResponseWriter, projID
 		storageFailure(w)
 		return
 	}
-	blocks, edges, err := flowconfig.ReadGraph(ctx, tx, flowID, graphID)
+	blocks, edges, err := flowstore.ReadGraph(ctx, tx, flowID, graphID)
 	if err != nil {
 		storageFailure(w)
 		return
 	}
-	legacy, err := flowconfig.DraftLegacy(ctx, tx, flowID)
+	legacy, err := flowstore.DraftLegacy(ctx, tx, flowID)
 	if err != nil {
 		storageFailure(w)
 		return
 	}
 	if legacy != "" {
-		opts, err := tcprelay.Available(ctx, tx, projID)
+		opts, err := tcprelaystore.Available(ctx, tx, projID)
 		if err != nil {
 			storageFailure(w)
 			return
@@ -660,7 +661,7 @@ func (a *APIPlane) handlePutFlowGraph(w http.ResponseWriter, r *http.Request, fl
 
 	// An older canvas treats unknown nodes as gateways. Never let it erase
 	// an existing relay or silently turn a legacy binding into a direct route.
-	legacy, err := flowconfig.DraftLegacy(ctx, tx, flowID)
+	legacy, err := flowstore.DraftLegacy(ctx, tx, flowID)
 	if err != nil {
 		storageFailure(w)
 		return

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
@@ -208,14 +209,14 @@ func TestRemovalAppliedResumesAndPreservesPeers(t *testing.T) {
 	fixtureSQL(t, db, `INSERT INTO flow_generated_resources(id,bundle_id,version_id,resource_type,resource_id,ownership,last_synced_at,metadata_json) VALUES
  ('host',$1,'live','remnawave_host',$2,'managed_by_flow_builder',now(),jsonb_build_object('connection_id','conn','role','standard','profile_uuid',$3::text,'inbound_uuid',$4::text)),
  ('profile',$1,'live','remnawave_config_profile',$3,'managed_by_flow_builder',now(),'{"connection_id":"conn","role":"entry","node_id":"node","name":"axottle-entry-test","ha_nodes":["ha1"]}')`, flow, hostID, profileID, inID)
-	if err := flowconfig.BindSystem(t.Context(), db, "project", "conn", squad); err != nil {
+	if err := flowstore.BindSystem(t.Context(), db, "project", "conn", squad); err != nil {
 		t.Fatal(err)
 	}
-	reg, err := flowconfig.LoadSystem(t.Context(), db, "project", "conn")
+	reg, err := flowstore.LoadSystem(t.Context(), db, "project", "conn")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = reg.Record(t.Context(), db, flowconfig.SystemMember{Flow: flow, Username: user.Username, UserID: 52, Inbounds: []string{}}); err != nil {
+	if err = flowstore.RecordSystem(t.Context(), db, reg, flowconfig.SystemMember{Flow: flow, Username: user.Username, UserID: 52, Inbounds: []string{}}); err != nil {
 		t.Fatal(err)
 	}
 	preview := func() map[string]any { return call("GET", unit+"/delete-preview", "", 200) }

@@ -6,11 +6,11 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 )
 
 func (a *APIPlane) ensureConfiguratorTable(ctx context.Context) error {
-	return flowconfig.Ensure(ctx, a.db)
+	return flowstore.Ensure(ctx, a.db)
 }
 
 // HandleFlowConfigurator serves GET/PUT /api/v1/connection-units/{id}/configurator
@@ -47,5 +47,5 @@ func (a *APIPlane) HandleFlowConfigurator(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	flowconfig.Serve(w, r, a.db, projID, flowID, op.Can("connection_units.edit"))
+	flowstore.Serve(w, r, a.db, projID, flowID, op.Can("connection_units.edit"))
 }

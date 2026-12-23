@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
@@ -237,7 +238,7 @@ func (a *APIPlane) loadFlowIPv6State(ctx context.Context, flowID, edgeFilter str
 	if err != nil {
 		return nil, err
 	}
-	st.graphBlocks, st.graphEdges, err = flowconfig.ReadGraph(ctx, a.db, flowID, st.graphID)
+	st.graphBlocks, st.graphEdges, err = flowstore.ReadGraph(ctx, a.db, flowID, st.graphID)
 	if err != nil {
 		return nil, err
 	}

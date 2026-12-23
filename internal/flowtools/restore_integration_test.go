@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
@@ -397,7 +398,7 @@ func TestRestoreCompileAndApply(t *testing.T) {
 	saved = remnaConfigProfile{UUID: active.UUID, Name: active.Name, Inbounds: []remnaInboundRef{route}, Config: map[string]any{"inbounds": []any{inbound}}}
 	initial := saved
 	assigned.Store(&initial)
-	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, tcprelaystore.Schema)
 	fixtureSQL(t, db, `
  UPDATE nodes SET ip='5.6.7.8' WHERE id='node';
  INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,node_type,runtime_mode,node_port) VALUES('relay','project','1.1.1.1','WL','Relay.Example.','axottle_managed','active','conn','relay','systemd_relay',8443);

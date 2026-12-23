@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
 
@@ -43,7 +44,7 @@ func (a *APIPlane) handleGetHealthSettings(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	p, v, err := healthpolicy.Load(r.Context(), a.db)
+	p, v, err := healthstore.Load(r.Context(), a.db)
 	if err != nil {
 		storageFailure(w)
 		return
@@ -76,7 +77,7 @@ func (a *APIPlane) handleUpdateHealthSettings(w http.ResponseWriter, r *http.Req
 		storageFailure(w)
 		return
 	}
-	before, v, err := healthpolicy.Load(ctx, tx)
+	before, v, err := healthstore.Load(ctx, tx)
 	if err != nil {
 		storageFailure(w)
 		return
