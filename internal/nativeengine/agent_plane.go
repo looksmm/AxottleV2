@@ -20,9 +20,9 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/enrollment"
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -1664,7 +1664,7 @@ func clientIPFromRequest(r *http.Request) string {
 
 // Do not fall back to a shorter retention period when policy storage fails.
 func pruneMetrics(ctx context.Context, db *sql.DB) error {
-	p, _, err := healthpolicy.Load(ctx, db)
+	p, _, err := healthstore.Load(ctx, db)
 	if err != nil {
 		return err
 	}

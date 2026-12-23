@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/availabilitystore"
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-sdk/availability"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
@@ -321,12 +323,12 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Axottle-Engine", "native-go")
 	id := r.URL.Query().Get("node_id")
 	ctx := r.Context()
-	p, _, e := healthpolicy.Load(ctx, a.db)
+	p, _, e := healthstore.Load(ctx, a.db)
 	if e != nil {
 		storageFailure(w)
 		return
 	}
-	list, e := availability.InventoryForReport(ctx, a.db, pid, id)
+	list, e := availabilitystore.InventoryForReport(ctx, a.db, pid, id)
 	if e != nil {
 		storageFailure(w)
 		return
@@ -364,9 +366,9 @@ func (a *APIPlane) availabilityReport(w http.ResponseWriter, r *http.Request) {
 			if independent {
 				events, daily, e = a.independentHistory(ctx, pid, n, p.History)
 			} else {
-				events, e = availability.History(ctx, a.db, pid, id)
+				events, e = availabilitystore.History(ctx, a.db, pid, id)
 				if e == nil {
-					daily, e = availability.Daily(ctx, a.db, pid, id, p.History)
+					daily, e = availabilitystore.Daily(ctx, a.db, pid, id, p.History)
 				}
 			}
 			if e != nil {
@@ -397,11 +399,11 @@ func (a *APIPlane) directoryAvailability(ctx context.Context, pid string, op *Op
 	if len(items) == 0 || !canViewAvailability(op) {
 		return
 	}
-	p, _, err := healthpolicy.Load(ctx, a.db)
+	p, _, err := healthstore.Load(ctx, a.db)
 	if err != nil || !p.Scheduler {
 		return
 	}
-	list, err := availability.Inventory(ctx, a.db, pid)
+	list, err := availabilitystore.Inventory(ctx, a.db, pid)
 	if err != nil {
 		return
 	}

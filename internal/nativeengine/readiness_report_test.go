@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 )
 
 type readinessRow struct {
@@ -29,7 +29,7 @@ func readinessFixture(t *testing.T) agentModeFixture {
 	for _, table := range []string{"node_ips", "node_config_contributions", "connection_bundles", "external_probe_providers", "projects"} {
 		f.exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
-	f.exec(tcprelay.Schema)
+	f.exec(tcprelaystore.Schema)
 	f.exec(`UPDATE admins SET permissions='["nodes.view","security.manage","nodes.edit","nodes.operate"]';
  INSERT INTO projects(id,name) VALUES ('p','Active');
  CREATE TABLE axottle_path_history(project_id text NOT NULL,node_id text NOT NULL,source text NOT NULL,ts bigint NOT NULL,reading jsonb NOT NULL,PRIMARY KEY(project_id,node_id,ts,source));

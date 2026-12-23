@@ -11,7 +11,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 )
 
 // Each provider has an independent serial queue. Durable leases protect
@@ -102,7 +102,7 @@ func (s Service) claim(ctx context.Context, kind string) (*job, error) {
 	if e = rows.Err(); e != nil || pick == nil {
 		return nil, e
 	}
-	h, _, e := healthpolicy.Load(ctx, tx)
+	h, _, e := healthstore.Load(ctx, tx)
 	if e != nil || !h.Scheduler {
 		return nil, e
 	}

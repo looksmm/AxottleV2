@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
@@ -34,8 +35,8 @@ const relayObservation = `
     ELSE 'fresh' END AS state
  ) obs `
 
-func resolveRelay(ctx context.Context, db tcprelay.Rows, project, conn, ip string, port, limit int, target string) (tcprelay.Config, error) {
-	options, err := tcprelay.Targets(ctx, db, project, conn)
+func resolveRelay(ctx context.Context, db tcprelaystore.Rows, project, conn, ip string, port, limit int, target string) (tcprelay.Config, error) {
+	options, err := tcprelaystore.Targets(ctx, db, project, conn)
 	if err != nil {
 		return tcprelay.Config{}, errors.New("Не удалось проверить действующие входы")
 	}
@@ -260,7 +261,7 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 	}
 	ctx := r.Context()
 	if action == "relay-targets" && agentIDPattern.MatchString(q.Conn) {
-		items, err := tcprelay.Targets(ctx, a.db, pid, q.Conn)
+		items, err := tcprelaystore.Targets(ctx, a.db, pid, q.Conn)
 		if err != nil {
 			storageFailure(w)
 			return

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
@@ -135,10 +137,10 @@ func TestRelayGraphRoundTripPostgres(t *testing.T) {
 	db := engineFixture(t, "connection_bundles connection_bundle_versions connection_bundle_nodes flow_graphs flow_blocks flow_edges flow_compile_plans core_flow_apply_operations health_unit_status nodes node_ips agents agent_tasks node_config_contributions flow_generated_resources audit_log remnawave_connections system_settings")
 	ctx := t.Context()
 	api := nativeengine.NewAPIPlane(db, nil)
-	if err := flowconfig.Ensure(ctx, db); err != nil {
+	if err := flowstore.Ensure(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, tcprelaystore.Schema)
 	fixtureSQL(t, db, `
  INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,remnawave_node_id) VALUES('bridge','project','5.6.7.8','RU','bridge.example.org','axottle_managed','active','c','remote'),('relay','project','1.1.1.1','WL','','axottle_managed','active','c',NULL);
  UPDATE nodes SET node_type='relay',runtime_mode='systemd_relay',node_port=8443 WHERE id='relay';
@@ -215,7 +217,7 @@ func TestRelayGraphRoundTripPostgres(t *testing.T) {
 	if _, ok := loadLatestCompilePlanJSON(ctx, db, "project", "flow"); ok {
 		t.Fatal("stale backend cache accepted")
 	}
-	if _, err := paths.Resolve(ctx, db, "project", ""); err == nil {
+	if _, err := flowstore.ResolveRelayPaths(ctx, db, "project", paths, ""); err == nil {
 		t.Fatal("apply accepted a different service")
 	}
 	fixtureSQL(t, db, `UPDATE core_tcp_relays SET backend='nginx';

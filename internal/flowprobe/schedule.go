@@ -7,8 +7,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
 
 // The timer polls this gate. A skipped tick must never contact Remnawave or
@@ -34,7 +35,7 @@ func schedule(ctx context.Context, db *sql.DB, project string, work func(healthp
 	if !locked {
 		return nil
 	}
-	p, _, err := healthpolicy.Load(ctx, tx)
+	p, _, err := healthstore.Load(ctx, tx)
 	if err != nil {
 		return errors.New("health policy unavailable")
 	}

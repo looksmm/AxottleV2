@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
 
 type Service struct {
@@ -190,7 +190,7 @@ func (s Service) View(ctx context.Context, pid string, manage bool) (map[string]
 	if e != nil {
 		return nil, e
 	}
-	h, _, e := healthpolicy.Load(ctx, s.DB)
+	h, _, e := healthstore.Load(ctx, s.DB)
 	if e != nil {
 		return nil, e
 	}

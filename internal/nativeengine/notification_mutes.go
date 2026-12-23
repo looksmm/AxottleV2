@@ -12,8 +12,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-sdk/availability"
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"github.com/looksmm/AxottleV2/internal/regionprobe"
 )
 
@@ -135,7 +135,7 @@ func pathNotificationOptions(ctx context.Context, tx *sql.Tx, project, node stri
 	if json.Unmarshal(raw, &s) != nil {
 		return out, nil
 	}
-	p, _, err := healthpolicy.Load(ctx, tx)
+	p, _, err := healthstore.Load(ctx, tx)
 	if err != nil || !p.Scheduler {
 		return out, err
 	}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"golang.org/x/crypto/ssh"
 )
@@ -385,7 +386,7 @@ func checkNodeInstall(t *testing.T, mode string) {
 		}
 	}
 	if relay {
-		exec(tcprelay.Schema)
+		exec(tcprelaystore.Schema)
 		exec(`CREATE TABLE node_config_contributions (LIKE public.node_config_contributions INCLUDING ALL);
    CREATE TABLE connection_bundles (LIKE public.connection_bundles INCLUDING ALL);
    INSERT INTO nodes(id,project_id,ip,name,domain,management_mode,status,connection_id,remnawave_node_id) VALUES('bridge','p','5.6.7.8','RU-test','bridge.example.org','axottle_managed','active','c','remote');

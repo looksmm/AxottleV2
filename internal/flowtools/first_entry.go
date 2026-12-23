@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/availability"
 	"github.com/looksmm/AxottleV2-engine/runtime/auth"
+	"github.com/looksmm/AxottleV2-engine/runtime/availabilitystore"
 )
 
 // An operator must see the exact replacement in the persisted plan first.
@@ -358,7 +358,7 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 						issue("flow.cdn_origin", "error", n.Name+" · "+err.Error())
 						continue
 					}
-					worker := availability.Worker{DB: s.Database, Wake: s.WakeAvailability}
+					worker := availabilitystore.Worker{DB: s.Database, Wake: s.WakeAvailability}
 					checkCDNTransit(ctx, project, block, n, pr, doc, worker.CheckTransit)
 				}
 			}

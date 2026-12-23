@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
@@ -53,5 +54,5 @@ func FlowConfigurator(w http.ResponseWriter, r *http.Request, read Reader, db *s
 		return
 	}
 
-	flowconfig.Serve(w, r, db, project, flow, canEdit)
+	flowstore.Serve(w, r, db, project, flow, canEdit)
 }

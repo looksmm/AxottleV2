@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 )
 
@@ -17,7 +18,7 @@ type relaySiteRequest struct {
 	Site     *tcprelay.Site `json:"site"`
 }
 
-func relayDomains(ctx context.Context, db tcprelay.Rows, node, bridge string) ([]string, error) {
+func relayDomains(ctx context.Context, db tcprelaystore.Rows, node, bridge string) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT lower(domain) FROM nodes WHERE id=$1
  UNION SELECT lower(domain) FROM node_domains WHERE node_id=$1 ORDER BY 1`, node)
 	if err != nil {

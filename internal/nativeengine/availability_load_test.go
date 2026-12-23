@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
 )
 
 type availabilityQueryCounter struct{ count int }
@@ -34,7 +34,7 @@ func TestAvailabilityFleetCost(t *testing.T) {
 	for _, table := range strings.Fields("node_config_contributions connection_bundles connection_bundle_versions health_unit_status core_flow_apply_operations node_groups node_group_members external_probe_results external_probe_providers synthetic_probes connection_bundle_nodes health_incident_mutes node_services") {
 		f.exec("CREATE TABLE " + table + " (LIKE public." + table + " INCLUDING ALL)")
 	}
-	f.exec(tcprelay.Schema)
+	f.exec(tcprelaystore.Schema)
 	f.exec(`UPDATE admins SET permissions='["nodes.view","health.view","connection_units.view"]';
  CREATE TABLE axottle_path_history(project_id text, node_id text,source text,ts bigint,reading jsonb);
  UPDATE nodes SET domain='edge.example' WHERE id='n';

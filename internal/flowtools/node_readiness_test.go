@@ -1,16 +1,17 @@
 package flowtools
 
 import (
-	"github.com/looksmm/AxottleV2-sdk/tcprelay"
-	"github.com/looksmm/AxottleV2/internal/nativeengine"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/looksmm/AxottleV2-engine/runtime/tcprelaystore"
+	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
 
 func TestReadinessPostgres(t *testing.T) {
 	db := engineFixture(t, "nodes agents agent_tasks node_ips node_suppressions system_settings node_config_contributions connection_bundles external_probe_providers audit_log")
-	fixtureSQL(t, db, tcprelay.Schema)
+	fixtureSQL(t, db, tcprelaystore.Schema)
 	fixtureSQL(t, db, `INSERT INTO nodes(id,project_id,name,ip,node_port,ssh_port,management_mode,status) VALUES('node','project','Entry','192.0.2.1',3000,22,'axottle_managed','active'),('foreign','outside','Other','192.0.2.55',3000,22,'axottle_managed','active')`)
 	api := nativeengine.NewAPIPlane(db, nil)
 	call := func(method, path, data string, status int) string {

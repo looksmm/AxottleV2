@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
 )
 
 // Journal only public resource identifiers and hashes. Never persist remote
@@ -325,7 +325,7 @@ func (s *LocalReality) inspectRemoval(ctx context.Context, tx *sql.Tx, p *remova
 	if err = p.inspectDelivery(ctx, idx); err != nil {
 		return err
 	}
-	reg, err := flowconfig.LoadSystem(ctx, s.Database, m.Project, id)
+	reg, err := flowstore.LoadSystem(ctx, s.Database, m.Project, id)
 	if err != nil {
 		return errUnsafeRemoval
 	}

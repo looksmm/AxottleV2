@@ -8,8 +8,9 @@ import (
 	"slices"
 	"time"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/availabilitystore"
+	"github.com/looksmm/AxottleV2-engine/runtime/healthstore"
 	"github.com/looksmm/AxottleV2-sdk/availability"
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"github.com/looksmm/AxottleV2/internal/regionprobe"
 )
 
@@ -127,13 +128,13 @@ func (a *APIPlane) readinessPanel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	nodes, e := availability.Inventory(ctx, a.db, pid)
+	nodes, e := availabilitystore.Inventory(ctx, a.db, pid)
 	if e != nil {
 		storageFailure(w)
 		return
 	}
 	if r.Method == "GET" {
-		pol, _, err := healthpolicy.Load(ctx, a.db)
+		pol, _, err := healthstore.Load(ctx, a.db)
 		if err != nil {
 			storageFailure(w)
 			return
