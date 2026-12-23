@@ -35,23 +35,7 @@ func TestNotificationFilterViews(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Keep both fixture data and the SQL adapters transaction-local. The
-	// integration database role owns the schema, no global roles are needed.
-	install := func(name string) {
-		t.Helper()
-		b, err := os.ReadFile(filepath.Join("../../packaging/watchdog", name+".sql"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var lines []string
-		for _, line := range strings.Split(string(b), "\n") {
-			if line == "BEGIN;" || line == "COMMIT;" || strings.HasPrefix(line, "\\") || strings.HasPrefix(line, "GRANT ") {
-				continue
-			}
-			lines = append(lines, strings.ReplaceAll(line, ":'project_id'", "'proj'"))
-		}
-		exec(strings.Join(lines, "\n"))
-	}
+	install := func(name string) { exec(watchFixtureSQL(t, name, "proj")) }
 	exec("CREATE SCHEMA axottle_watch")
 	install("install")
 	install("availability")
@@ -127,4 +111,21 @@ func TestNotificationFilterViews(t *testing.T) {
  CREATE VIEW axottle_watch.notification_sources AS SELECT 'bad' AS id;
  DROP VIEW axottle_watch.notification_probes;`)
 	check(false, false)
+}
+
+// The integration database role owns the schema, no global roles are needed.
+func watchFixtureSQL(t *testing.T, name, project string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("../../packaging/watchdog", name+".sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if line == "BEGIN;" || line == "COMMIT;" || strings.HasPrefix(line, "\\") || strings.HasPrefix(line, "GRANT ") {
+			continue
+		}
+		lines = append(lines, strings.ReplaceAll(line, ":'project_id'", "'"+project+"'"))
+	}
+	return strings.Join(lines, "\n")
 }

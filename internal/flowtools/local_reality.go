@@ -21,6 +21,7 @@ import (
 
 	"github.com/looksmm/AxottleV2-engine/enginebridge"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+	"github.com/looksmm/AxottleV2/internal/sitehealth"
 )
 
 // All dial parameters come from the current Engine plan. The browser only
@@ -382,6 +383,7 @@ type localJob struct {
 }
 type LocalReality struct {
 	WakeAvailability func(string)
+	checkSite        func(context.Context, sitehealth.Target) error
 	lookupRelay      func(context.Context, string) ([]string, error)
 	probeRelay       func(context.Context, tcprelay.Binding) error
 	Secrets          *secretstore.Service

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/sitehealth"
 )
 
 type flowSiteState struct {
@@ -85,7 +86,7 @@ func (g *profileGuard) canStage(config map[string]any) bool {
 	}
 	in := cloneMap(ins[0])
 	if x := g.starter; x.Direct.present() {
-		return !x.CDN && !x.Transit && x.Direct == directSignature(in, g.meta) && x.movesSite(in) == (x.Site.Revision != "")
+		return !x.CDN && !x.Transit && x.Direct == directSignature(in, g.meta) && !x.movesSite(in) && x.Site == (flowSiteState{})
 	}
 	if realityTargetOf(in) != localSiteTarget || !strings.HasPrefix(stringVal(in["tag"]), "entry-") {
 		return false
@@ -130,11 +131,16 @@ func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnaw
 		}
 		return nil
 	}
+	if ins := sliceAny(config["inbounds"]); x.Direct.present() && len(ins) == 1 {
+		if in := cloneMap(ins[0]); x.movesSite(in) {
+			return zero, errors.New(siteConflict(n, in))
+		}
+	}
 	if !g.canStage(config) {
 		return zero, errors.New("Вход изменился после проверки плана.")
 	}
 	in := cloneMap(sliceAny(config["inbounds"])[0])
-	if x.Direct.present() && !x.movesSite(in) {
+	if x.Direct.present() {
 		port = intVal(in["port"])
 		proto := "tcp"
 		if isHysteria(in) {
@@ -188,6 +194,9 @@ func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnaw
 			st, ok := s.inspectNodePorts(r.WithContext(wait), read, n.ID, []int{port})[port]
 			return st, ok
 		}, func() error { return rw.reloadBoundListener(wait, *g, tag) })
+		if err == nil && x.movesSite(in) {
+			err = s.confirmSite(wait, n, x.Digest)
+		}
 		if err == nil {
 			// Never undo a verified listener just because a firewall task failed.
 			// The starter has already passed wizard, profile and reference checks.
@@ -229,6 +238,34 @@ func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnaw
 	if e = s.waitFree443(req, read, n); e != nil {
 		return zero, errors.Join(err, e)
 	}
-	_, e = s.siteOperation(req, read, n, x.Version, actual, "flow_restore")
+	restored, e := s.siteOperation(req, read, n, x.Version, actual, "flow_restore")
+	if e == nil && restored.Mode != "staged" && restored.Mode != "public" {
+		e = errors.New("Nginx не подтвердил возврат сайта на TCP/443")
+	}
 	return zero, errors.Join(err, e)
+}
+
+// Listener ownership alone says nothing about GET /. Confirm the same
+// published index before cleaning up the starter, using the existing guarded
+// profile and Nginx rollback path on failure.
+func (s *LocalReality) confirmSite(ctx context.Context, n nodeMeta, digest string) error {
+	probe := s.checkSite
+	if probe == nil {
+		probe = sitehealth.Check
+	}
+	target := sitehealth.Target{Host: strings.ToLower(n.Domain), IP: n.IP, Digest: digest}
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		if err = probe(ctx, target); err == nil {
+			return nil
+		}
+	}
+	return fmt.Errorf("HTTPS-сайт %s не прошёл проверку после переключения TCP/443 · %w", n.Domain, err)
 }

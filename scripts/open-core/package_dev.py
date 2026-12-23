@@ -77,6 +77,7 @@ def build(folder, arch, commit, *, version='dev', binaries=None):
                 for name in ('packaging/security/axottlev2-update.socket',
                              'packaging/security/axottlev2-update@.service',
                              'docs/regional-notifications.ru.md', 'packaging/watchdog/notification_filters.sql',
+                             'docs/agent-monitoring.ru.md', 'packaging/watchdog/sites.sql',
                              'docs/subscription-page.md', 'docs/subscription-bootstrap.ru.md',
                              'docs/subscription-lifecycle.ru.md', 'docs/partner-edge.ru.md',
                              'internal/releasechannel/release-v1.pub'):

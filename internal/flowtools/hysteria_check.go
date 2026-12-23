@@ -109,7 +109,11 @@ func (rw *remnawaveClient) restoreBoundProfile(ctx context.Context, before, afte
 	}
 	if before.live.UUID == "" {
 		// Do not delete a newly created profile that might now be bound elsewhere.
-		return errors.New("Привязка возвращена. Проверьте созданный профиль без активных входов")
+		restored := errors.New("Привязка возвращена. Проверьте созданный профиль без активных входов")
+		if rw.journal != nil && after.pending && before.starter != nil {
+			return errors.Join(restored, rw.journal.forgetReverted(ctx, after))
+		}
+		return restored
 	}
 	live, e = rw.getConfigProfile(ctx, after.live.UUID)
 	if e != nil || live.UUID != old || !reflect.DeepEqual(live.Config, after.live.Config) {

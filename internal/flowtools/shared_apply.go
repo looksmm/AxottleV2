@@ -546,6 +546,14 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		if err != nil {
 			return true, err
 		}
+		if issues, _ := fresh["issues"].([]map[string]any); stringVal(fresh["status"]) == "failed" {
+			for _, issue := range issues {
+				if issue["code"] == "flow.site_https_conflict" {
+					response(w, http.StatusConflict, issue)
+					return true, nil
+				}
+			}
+		}
 		if !found || !supported || stringVal(fresh["status"]) != "compiled" || current.Configurator != cfg || !current.GeoDirect.Equal(plan.GeoDirect) || stringVal(fresh["revision"]) != plan.Revision {
 			response(w, http.StatusConflict, map[string]string{"message": "После компиляции изменились граф, пул, настройки конфигуратора или GeoAssets. Пересоберите план."})
 			return true, nil
@@ -733,6 +741,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 	}
 	// Inspect all entries before modifying exit profiles or recording an apply.
+	sites, err := projectSites(ctx, s.Database, project)
+	if err != nil {
+		return true, err
+	}
 	draftPorts := draftGraphPorts(draftGraphRaw)
 	reviewedPorts := make(map[string]int)
 	udpPorts := make(map[string]int)
@@ -848,6 +860,10 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		}
 		guard := rw.bindings[node]
 		chosen, _ := resolveSafeEntryPort(port, guard.live.Config, nodesByID[node], inspected)
+		if sites[node] && takesSiteHTTPS(inbound, chosen) {
+			response(w, http.StatusConflict, map[string]string{"code": "flow.site_https_conflict", "field": "advanced.port", "message": siteConflict(nm, inbound), "block_id": block, "node_id": node})
+			return true, nil
+		}
 		if conflict := requestedPortConflict(draftPorts[block], chosen, "TCP", nm, block); conflict != nil {
 			response(w, http.StatusConflict, conflict)
 			return true, nil

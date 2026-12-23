@@ -57,6 +57,41 @@ func TestSwedenDirectTLS(t *testing.T) {
 	}
 }
 
+func TestSiteHTTPSPortConflict(t *testing.T) {
+	for _, tt := range []struct {
+		protocol, transport, path string
+		port                      int
+		blocked                   bool
+	}{
+		{"vless", "xhttp", "/", 443, true}, {"vless", "xhttp", "/sweden", 443, true},
+		{"vless", "ws", "/ws", 443, true}, {"vless", "raw", "", 443, true},
+		{"vless", "xhttp", "/", 9443, false}, {"hysteria", "hysteria", "", 443, false},
+	} {
+		t.Run(fmt.Sprintf("%s-%d%s", tt.transport, tt.port, tt.path), func(t *testing.T) {
+			f := swedenFixture()
+			f.Sites = map[string]bool{"node-ru5": true}
+			data := f.Blocks[1].Data
+			delete(data, "protocol_template")
+			data["protocol"], data["transport"] = tt.protocol, tt.transport
+			data["advanced"] = map[string]any{"port": tt.port}
+			data["transport_settings"] = map[string]any{"path": tt.path}
+			doc, ok, err := buildDirectCompilePlan(f)
+			if err != nil || !ok {
+				t.Fatal(err)
+			}
+			found := false
+			for _, issue := range doc["issues"].([]map[string]any) {
+				if issue["code"] == "flow.site_https_conflict" {
+					found = issue["severity"] == "error" && issue["field"] == "advanced.port" && strings.Contains(stringVal(issue["message"]), "se.example.org")
+				}
+			}
+			if found != tt.blocked || (doc["status"] == "failed") != tt.blocked {
+				t.Fatal(doc["status"], doc["issues"])
+			}
+		})
+	}
+}
+
 func TestDirectXHTTPManagedTLS(t *testing.T) {
 	const domain = "se.example.org"
 	plan := readPalette(t, swedenFixture(), "compiled")
@@ -463,6 +498,15 @@ func TestSwedenApply(t *testing.T) {
 		t.Fatal("plan", w.Body)
 	}
 	payload, _ := json.Marshal(map[string]string{"expected_compile_plan_id": plan.ID, "expected_compile_revision": plan.Revision})
+	// A site can be installed after the plan was reviewed. A stale plan must
+	// never reach the Nginx handoff or create a Remnawave profile.
+	fixtureSQL(t, db, `INSERT INTO decoy_site_deployments(id,template_id,node_id,domain,deploy_status,metadata_json)
+ VALUES('site','inkdown','node-ru5','SE.EXAMPLE.ORG','deployed','{"active_version":"v1"}')`)
+	w = call("POST", "apply", string(payload))
+	if w.Code != 409 || writes.Load() != 0 || !strings.Contains(w.Body.String(), "flow.site_https_conflict") {
+		t.Fatal("late site conflict", w.Code, w.Body, writes.Load())
+	}
+	fixtureSQL(t, db, `UPDATE decoy_site_deployments SET enabled=false WHERE id='site'`)
 	occupied.Store(true)
 	w = call("POST", "apply", string(payload))
 	if w.Code < 400 || writes.Load() != 0 || !strings.Contains(w.Body.String(), "TCP/443") {

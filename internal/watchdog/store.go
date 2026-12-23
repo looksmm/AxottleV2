@@ -91,11 +91,22 @@ func inspect(ctx context.Context, tx *sql.Tx, now time.Time, n node, p probe, wr
 	return checks, err == nil, err
 }
 
-type Summary struct{ Nodes, Live, Services, Listeners, Warp, Psiphon, Enqueued, Overdue, Incidents int }
+type Summary struct {
+	Nodes, Live, Services, Listeners, Warp, Psiphon, Enqueued, Overdue, Incidents int
+	Sites, HealthySites                                                           int
+	MissingSites                                                                  bool
+}
 
 func (s Summary) String() string {
-	return fmt.Sprintf("Агенты на связи %d/%d · службы подтверждены на %d нодах\nВходы Xray подтверждены на %d нодах · WARP %d · Psiphon %d\nПросроченные задачи %d · открытые проблемы %d",
+	report := fmt.Sprintf("Агенты на связи %d/%d · службы подтверждены на %d нодах\nВходы Xray подтверждены на %d нодах · WARP %d · Psiphon %d\nПросроченные задачи %d · открытые проблемы %d",
 		s.Live, s.Nodes, s.Services, s.Listeners, s.Warp, s.Psiphon, s.Overdue, s.Incidents)
+	if s.MissingSites {
+		return report + "\nПроверка сайтов HTTPS недоступна · требуется sites.sql"
+	}
+	if s.Sites > 0 {
+		report += fmt.Sprintf("\nСайты HTTPS · успешно %d/%d", s.HealthySites, s.Sites)
+	}
+	return report
 }
 
 type Snapshot struct {
@@ -172,6 +183,7 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 	if !s.Running {
 		return finish()
 	}
+	summary.MissingSites = s.missingSites
 	s.SkipReach = !due(now, s.ReachAt, policy.Reach)
 	schedule := due(now, s.ServiceAt, policy.Service)
 	if !s.SkipReach {
@@ -210,6 +222,12 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 		events = append(events, s.pathNotices(now, n, signals[n.ID], policy, &snapshot, names)...)
 		changes = append(changes, events...)
 		if !n.Paused {
+			if site, ok := s.Sites[n.ID]; ok {
+				summary.Sites++
+				if site.fresh(now) && site.Failure == "" {
+					summary.HealthySites++
+				}
+			}
 			summary.Nodes++
 			summary.Overdue += len(n.Overdue)
 			summary.Incidents += len(snapshot.Incidents)

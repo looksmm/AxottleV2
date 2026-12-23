@@ -1,7 +1,9 @@
 package flowtools
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/looksmm/AxottleV2-sdk/agenttasks"
+	"github.com/looksmm/AxottleV2/internal/sitehealth"
 )
 
 func starterFixture() (firstEntry, nodeMeta, remnaNode, remnaConfigProfile, map[string]any) {
@@ -82,9 +85,11 @@ func TestWizardStarterSafety(t *testing.T) {
 }
 
 func TestFlowSiteApply(t *testing.T) {
-	for _, mode := range []string{"ok", "refused", "drift", "stage failed", "tls", "tls-free", "tls-refused", "tls-occupied"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, scenario := range []string{"ok", "refused", "drift", "stage failed", "tls", "tls-free", "tls-occupied", "site 400", "site delayed", "site drift", "site 400 journal", "site drift journal"} {
+		t.Run(scenario, func(t *testing.T) {
+			mode, journal := strings.CutSuffix(scenario, " journal")
 			x, meta, n, old, config := starterFixture()
+			x.Digest = strings.Repeat("a", 64)
 			port := 443
 			if strings.HasPrefix(mode, "tls") {
 				p := readPalette(t, swedenFixture(), "compiled")
@@ -106,6 +111,8 @@ func TestFlowSiteApply(t *testing.T) {
 			g := &profileGuard{node: n, starter: &x, meta: meta}
 			var steps []string
 			var patched, created bool
+			var probes int
+			fresh := remnaConfigProfile{UUID: "fresh", Name: "axottle-entry-test", Inbounds: []remnaInboundRef{{"new", "entry-test"}}, Config: config}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var v any
 				switch r.Method + " " + r.URL.Path {
@@ -122,7 +129,12 @@ func TestFlowSiteApply(t *testing.T) {
 					}
 				case "POST /api/config-profiles":
 					created = true
-					v = remnaConfigProfile{UUID: "fresh", Name: "axottle-entry-test", Inbounds: []remnaInboundRef{{"new", "entry-test"}}, Config: config}
+					v = fresh
+				case "GET /api/config-profiles/fresh":
+					if mode == "site drift" {
+						fresh.Config = map[string]any{"manual": true}
+					}
+					v = fresh
 				case "PATCH /api/nodes":
 					var body struct {
 						ConfigProfile struct {
@@ -130,10 +142,20 @@ func TestFlowSiteApply(t *testing.T) {
 							ActiveInbounds          []string
 						}
 					}
-					if json.NewDecoder(r.Body).Decode(&body) != nil || body.ConfigProfile.ActiveConfigProfileUUID != "fresh" || fmt.Sprint(body.ConfigProfile.ActiveInbounds) != "[new]" {
+					if json.NewDecoder(r.Body).Decode(&body) != nil {
+						t.Error("invalid node request")
+					}
+					if mode == "site 400" && body.ConfigProfile.ActiveConfigProfileUUID == "old" && fmt.Sprint(body.ConfigProfile.ActiveInbounds) == "[in]" {
+						patched = false
+						n.ConfigProfile.ActiveConfigProfileUUID = "old"
+						n.ConfigProfile.ActiveInbounds = old.Inbounds
+						v = n
+						break
+					}
+					if body.ConfigProfile.ActiveConfigProfileUUID != "fresh" || fmt.Sprint(body.ConfigProfile.ActiveInbounds) != "[new]" {
 						t.Error("wrong patch")
 					}
-					if mode == "refused" || mode == "tls-refused" {
+					if mode == "refused" {
 						w.WriteHeader(409)
 						return
 					}
@@ -148,12 +170,34 @@ func TestFlowSiteApply(t *testing.T) {
 			}))
 			defer srv.Close()
 			rw := &remnawaveClient{base: srv.URL, http: srv.Client()}
+			if journal {
+				db := engineFixture(t, "core_flow_apply_operations")
+				fixtureSQL(t, db, `ALTER TABLE core_flow_apply_operations ADD COLUMN IF NOT EXISTS confirmed_profiles jsonb NOT NULL DEFAULT '{}'::jsonb`)
+				if _, _, err := recordApplyIntent(t.Context(), db, "project", "flow", "plan", "rev", "draft", "{}"); err != nil {
+					t.Fatal(err)
+				}
+				rw.journal = &profileJournal{db, "project", "conn", "flow", "plan"}
+				g.pending = true
+			}
 			var s LocalReality
+			s.checkSite = func(_ context.Context, target sitehealth.Target) error {
+				if !patched || target.Host != meta.Domain || target.IP != meta.IP || target.Digest != x.Digest || port != 443 {
+					t.Fatal("wrong publication or premature probe", target)
+				}
+				probes++
+				if mode == "site 400" || mode == "site drift" || mode == "site delayed" && probes == 1 {
+					return errors.New("HTTP 400")
+				}
+				return nil
+			}
 			s.PostTask = func(r *http.Request, path string, body, out any) int {
 				req := body.(map[string]any)
 				kind := req["kind"].(string)
 				var v any
 				if kind == "ufw.management.apply" {
+					if mode == "site 400" || mode == "site drift" || port == 443 && probes == 0 {
+						t.Fatal("cleanup before confirmed HTTPS")
+					}
 					if !patched || !agenttasks.IsFlowSite(r.Context()) || req["payload"].(map[string]any)["cleanup_starter"] != true {
 						t.Fatal("cleanup before verified binding")
 					}
@@ -186,12 +230,25 @@ func TestFlowSiteApply(t *testing.T) {
 			}
 			req := httptest.NewRequest("POST", "/apply", nil)
 			_, e := s.saveEntryProfile(req, nil, rw, g, "axottle-entry-test", config, "entry-test")
-			success := mode == "ok" || mode == "tls" || mode == "tls-free"
-			if success != (e == nil) || patched != success {
+			success := mode == "ok" || mode == "site delayed" || mode == "tls-free"
+			if success != (e == nil) || patched != (success || mode == "site drift") {
 				t.Fatalf("err %v patched %v", e, patched)
 			}
 			want := map[string]string{"ok": "[flow_stage flow_release]", "refused": "[flow_stage flow_release flow_check flow_restore]", "drift": "[flow_stage]", "stage failed": "[flow_stage]"}
-			want["tls"], want["tls-refused"], want["tls-free"], want["tls-occupied"] = want["ok"], want["refused"], "[]", "[]"
+			want["tls"], want["tls-free"], want["tls-occupied"] = "[]", "[]", "[]"
+			want["site 400"], want["site delayed"], want["site drift"] = want["refused"], want["ok"], want["ok"]
+			if mode == "tls" && (created || !strings.Contains(e.Error(), "TCP/443")) {
+				t.Fatal("unguarded site handoff", e)
+			}
+			if mode == "site 400" && (probes != 3 || !strings.Contains(e.Error(), "HTTP 400")) {
+				t.Fatal("failed site was not confirmed", e)
+			}
+			if journal {
+				proof, err := rw.journal.lookup(t.Context(), meta.ID, n)
+				if err != nil || (proof.Profile == "fresh") != patched {
+					t.Fatal("journal and actual binding disagree", proof, err, e)
+				}
+			}
 			if fmt.Sprint(steps) != want[mode] {
 				t.Fatalf("%v %v", steps, e)
 			}

@@ -63,6 +63,24 @@ func (j *profileJournal) confirm(ctx context.Context, id string, g *profileGuard
  WHERE project_id=$1 AND flow_id=$2 AND plan_id=$3 AND status='reconciliation_required' RETURNING plan_id`, j.project, j.flow, j.plan, id, string(raw)).Scan(&plan)
 }
 
+// Only retire the exact receipt that was just rolled back. Other nodes in
+// this apply may already be live and still need their recovery evidence.
+func (j *profileJournal) forgetReverted(ctx context.Context, g profileGuard) error {
+	proof, err := profileProof(j.connection, g.node, g.live)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(proof)
+	if err != nil {
+		return err
+	}
+	_, err = j.db.ExecContext(ctx, `UPDATE core_flow_apply_operations
+ SET confirmed_profiles=confirmed_profiles-$4::text,updated_at=now()
+ WHERE project_id=$1 AND flow_id=$2 AND plan_id=$3 AND status='reconciliation_required'
+ AND confirmed_profiles->$4::text=$5::jsonb`, j.project, j.flow, j.plan, g.meta.ID, string(raw))
+	return err
+}
+
 func (j *profileJournal) lookup(ctx context.Context, id string, n remnaNode) (profileReceipt, error) {
 	var proof profileReceipt
 	if j == nil || len(n.ConfigProfile.ActiveInbounds) == 0 {
