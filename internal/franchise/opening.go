@@ -83,8 +83,10 @@ func (a audience) migrate(ctx context.Context) (any, error) {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO franchise_opening(service,chat,id,cutoff,days) VALUES($1,$2,$3,$4,$5)`, a.ID, v.Chat, id, d.Cutoff, v.Days); err != nil {
 			return nil, err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO franchise_adjustments(service,chat,request,amount,actor,reason) VALUES($1,$2,$3,$4,$5,'Входящий остаток')`, a.ID, v.Chat, id, v.Balance, a.actor); err != nil {
-			return nil, err
+		if v.Balance != 0 {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO franchise_adjustments(service,chat,request,amount,actor,reason) VALUES($1,$2,$3,$4,$5,'Входящий остаток')`, a.ID, v.Chat, id, v.Balance, a.actor); err != nil {
+				return nil, err
+			}
 		}
 		if v.Ref != 0 {
 			var cycle bool

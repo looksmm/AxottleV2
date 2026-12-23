@@ -159,19 +159,23 @@ func (s Service) preflight(ctx context.Context, pid, node, owner string, req bot
 	var cmd string
 	if m := u.Message; m != nil && m.Payment == nil && m.Refund == nil && m.Chat.Type == "private" && m.Chat.ID == m.From.ID {
 		chat = m.From.ID
-		cmd = strings.TrimPrefix(m.Text, "/")
+		cmd, _, _ = botCommand(m.Text)
+		cmd = strings.TrimPrefix(cmd, "/")
 	} else if q := u.Callback; q != nil && q.Message.Chat.Type == "private" && q.From.ID == q.Message.Chat.ID {
 		chat = q.From.ID
 		cmd = q.Data
+	} else if q := u.Check; q != nil {
+		chat = q.From.ID
 	}
-	if chat <= 0 || skipChannel(cmd) {
+	if chat <= 0 {
 		return membership{}
 	}
 	var v membership
 	var channel, bot int64
 	if s.DB.QueryRowContext(ctx, `SELECT g.version,g.channel,f.bot_id FROM franchise_services f JOIN franchise_channel g ON g.service=f.id
  WHERE f.project_id=$1 AND f.id=$2 AND f.running AND f.owner=$3 AND f.published=$4 AND f.live->>'Node'=$5 AND f.lease_until>now()
- AND f.cursor_id<=$6 AND (g.mode='entry' OR (g.mode='trial' AND $7 IN ('trial','check_channel')))`, pid, req.ID, owner, req.Epoch, node, u.ID, cmd).Scan(&v.version, &channel, &bot) != nil {
+ AND NOT EXISTS(SELECT FROM franchise_clients c WHERE c.service=f.id AND c.chat=$8 AND c.banned)
+ AND f.cursor_id<=$6 AND (g.mode='entry' OR (g.mode='trial' AND $7 IN ('trial','check_channel')))`, pid, req.ID, owner, req.Epoch, node, u.ID, cmd, chat).Scan(&v.version, &channel, &bot) != nil {
 		return membership{}
 	}
 	return s.checkMembership(ctx, req.ID, chat, bot, channel, v)
@@ -226,17 +230,7 @@ func (v membership) current(ctx context.Context, tx *sql.Tx, id string, chat int
  WHERE c.service=$1 AND c.chat=$2 AND NOT c.banned`, id, chat).Scan(&version) == nil && version == v.version
 }
 
-func skipChannel(action string) bool {
-	switch action {
-	case "help", "contact", "support", "paysupport", "renew", "account", "reminders", "reminders_on", "reminders_off", "mail_on", "mail_off", "partner":
-		return true
-	}
-	return deviceAction(action) || strings.HasPrefix(action, "fp:")
-}
 func checkChannelGate(ctx context.Context, tx *sql.Tx, id string, chat int64, c Config, action string, m membership) (reply, bool, error) {
-	if skipChannel(action) {
-		return reply{}, false, nil
-	}
 	var version, prompt string
 	e := tx.QueryRowContext(ctx, "SELECT version,prompt FROM franchise_channel WHERE service=$1 AND (mode='entry' OR (mode='trial' AND $2='trial'))", id, action).Scan(&version, &prompt)
 	if errors.Is(e, sql.ErrNoRows) {
@@ -265,7 +259,7 @@ func checkChannelGate(ctx context.Context, tx *sql.Tx, id string, chat int64, c 
 	if !m.known || version != m.version {
 		prompt = "Не удалось проверить подписку. Попробуйте ещё раз или обратитесь в поддержку."
 	}
-	msg := keyboard(message(chat, prompt), [][]obj{{c.key("Проверить подписку", "check_channel")}, {c.key("Моя подписка", "account"), c.key("Поддержка", "support")}})
+	msg := keyboard(message(chat, prompt), [][]obj{{c.key("Проверить подписку", "check_channel")}})
 	msg.ChannelVersion = version
 	return msg, true, nil
 }

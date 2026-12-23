@@ -89,7 +89,9 @@ func TestBanRevokesCabinetAndShop(t *testing.T) {
 	f.exec("INSERT INTO franchise_merchants(service,provider,token_digest,enabled) VALUES($1,'cardlink','fixture',true)", f.id)
 	link, err := f.issueLink(f.ctx, f.DB, f.id, 11, f.live, "")
 	f.must(err)
+	f.exec("INSERT INTO franchise_replies(service,update_id,epoch,payload) VALUES ($1,1,1,$2),($1,2,1,$3)", f.id, Encode(reply{Chat: 11, Manage: "reissue:main"}), Encode(reply{Chat: 12, Account: true}))
 	f.audience(AudienceInput{Action: "ban", Chat: 11, Banned: true})
+	f.check("SELECT count(*)=1 AND min(update_id)=2 FROM franchise_replies")
 	for _, table := range []string{"franchise_gifts", "franchise_login", "franchise_sessions", "franchise_store_sessions"} {
 		f.check("SELECT count(*)=0 FROM " + table)
 	}
@@ -211,18 +213,24 @@ func TestCampaignReleasesUnsentRecipient(t *testing.T) {
 func TestCabinetWithoutTrialHasPurchaseButton(t *testing.T) {
 	f, _ := cabinetFixture(t)
 	f.live.Trial = nil
-	msg := f.chat(12, "/start")
-	count := 0
-	for _, row := range msg.Rows {
-		for _, button := range row {
-			if button["url"] == "https://"+f.live.Domain+"/#renew" {
-				count++
+	for _, buttons := range [][]Button{nil, {{Action: "support", Label: "Помощь"}}, {{Action: "buy"}, {Action: "renew"}}} {
+		f.live.Screens = map[string]Screen{"new": {Buttons: buttons}}
+		for _, cmd := range []string{"/start", "/start account", "/account", "/buy", "/renew"} {
+			msg := f.chat(12, cmd)
+			count := 0
+			for _, row := range msg.Rows {
+				for _, button := range row {
+					if button["url"] == "https://"+f.live.Domain+"/#renew" {
+						count++
+					}
+				}
+			}
+			if count != 1 {
+				t.Fatal(cmd, msg.Rows)
 			}
 		}
 	}
-	if count != 1 {
-		t.Fatal(msg.Rows)
-	}
+	f.check("SELECT count(*)=0 FROM franchise_orders")
 }
 
 func TestAudienceExcludesRefundedStars(t *testing.T) {
@@ -384,5 +392,72 @@ func TestShopRenewalRecoversAbsoluteQuota(t *testing.T) {
 	f.must(f.fulfilPurchase(f.ctx, o, r))
 	if writes != 2 {
 		t.Fatal("replayed legacy renewal")
+	}
+}
+
+func TestNoticeInterruptedDelivery(t *testing.T) {
+	f := newNoticeTest(t)
+	f.chat(11, "/start")
+	f.exec(`INSERT INTO franchise_notices(service,chat,kind,source,state,attempted,due)
+ VALUES ($1,11,'device','stale','sending',now()-interval '10 minutes',now()-interval '9 minutes'),
+ ($1,11,'device','live','sending',now(),now()+interval '1 minute')`, f.id)
+	f.must(f.settleNotices(f.ctx))
+	f.must(f.settleNotices(f.ctx))
+	f.check("SELECT state='unknown' FROM franchise_notices WHERE source='stale'")
+	f.check("SELECT state='sending' FROM franchise_notices WHERE source='live'")
+	f.dispatch(false)
+	if len(f.sent) != 0 {
+		t.Fatal("interrupted send replayed")
+	}
+}
+
+func TestDevicePagesAndCancelTargets(t *testing.T) {
+	f, _ := cabinetFixture(t)
+	f.access(11, 101, "main", time.Now().Add(time.Hour))
+	devices := []hwRecord{}
+	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g"} {
+		devices = append(devices, hwRecord{UserID: 101, HWID: id})
+	}
+	base := remoteClient.Transport
+	remoteClient = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/hwid/devices/101" {
+			return response(string(Encode(obj{"response": obj{"total": len(devices), "devices": devices}})))
+		}
+		return base.RoundTrip(r)
+	})}
+	click := func(action string) reply {
+		t.Helper()
+		msg, err := f.deviceReply(f.ctx, f.pid, f.id, 1, 11, f.live, action)
+		f.must(err)
+		return msg
+	}
+	if msg := click("devices:main:1"); !strings.Contains(msg.Text, "Устройств · 7") {
+		t.Fatal(msg)
+	}
+	devices = devices[:6]
+	if msg := click("devices:main:1"); !strings.Contains(msg.Text, "устарела") {
+		t.Fatal(msg)
+	}
+	if msg := click("device:main:" + devices[0].token(f.users[userName(f.id, 11, "main")])[:32]); msg.Rows[1][0]["callback_data"] != "devices:main" {
+		t.Fatal(msg)
+	}
+	if msg := click("reissue:main"); msg.Rows[1][0]["callback_data"] != "account" {
+		t.Fatal(msg)
+	}
+	f.chat(11, "/account")
+	f.check("SELECT count(*)=0 FROM franchise_key_confirmations")
+	click("reissue:main")
+	f.audience(AudienceInput{Action: "ban", Chat: 11, Banned: true})
+	f.check("SELECT count(*)=0 FROM franchise_key_confirmations")
+	if _, err := f.deviceReply(f.ctx, f.pid, f.id, 1, 11, f.live, "devices:main"); !errors.Is(err, ErrAccess) {
+		t.Fatal("banned device action", err)
+	}
+}
+
+func TestPartnerTelegramContactLength(t *testing.T) {
+	for name, want := range map[string]bool{"@abc": false, "@abcd": true, "@" + strings.Repeat("x", 32): true, "@" + strings.Repeat("x", 33): false, "@1bad": false} {
+		if telegramContact.MatchString(name) != want {
+			t.Fatal(name)
+		}
 	}
 }

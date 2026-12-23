@@ -135,7 +135,7 @@ func (s Service) grantDays(ctx context.Context, tx *sql.Tx, o order, days int, r
 		}
 	}
 	if json.Unmarshal(raw, &targets) != nil || targets["main"].ID == 0 {
-		return ErrUnavailable
+		return ErrConflict
 	}
 	for _, slot := range []string{"main", "wl"} {
 		goal, ok := targets[slot]
@@ -143,16 +143,23 @@ func (s Service) grantDays(ctx context.Context, tx *sql.Tx, o order, days int, r
 			continue
 		}
 		a := snap.Keys[slot]
-		if a.ID != goal.ID || !usable(a) {
+		if a.ID != goal.ID || !usable(a) || !goal.Until.After(time.Now()) {
 			return ErrConflict
 		}
-		if a.ExpireAt.Before(goal.Until) {
-			if !a.ExpireAt.Equal(goal.Before) {
-				return ErrConflict
+		// Only the saved expiry is evidence of this grant. A newer date
+		// might be a separate renewal, including after a lost response.
+		if !a.ExpireAt.Equal(goal.Until) && !a.ExpireAt.Equal(goal.Before) {
+			return ErrConflict
+		}
+		if !a.ExpireAt.Equal(goal.Until) || a.Status == "EXPIRED" {
+			change := obj{"id": goal.ID, "expireAt": goal.Until}
+			// Extending time must not lift a traffic limit.
+			if a.Status != "LIMITED" {
+				change["status"] = "ACTIVE"
 			}
-			_ = r.call(ctx, "PATCH", "/users", obj{"id": goal.ID, "expireAt": goal.Until}, nil)
+			_ = r.call(ctx, "PATCH", "/users", change, nil)
 			a, err = r.lookup(ctx, o.Service, o.Chat, slot, o.Live)
-			if err != nil || a.ID != goal.ID || !usable(a) || !a.ExpireAt.Equal(goal.Until) {
+			if err != nil || a.ID != goal.ID || !a.ExpireAt.Equal(goal.Until) || (a.Status != "ACTIVE" && a.Status != "LIMITED") {
 				return errRemote
 			}
 		}
@@ -170,6 +177,24 @@ func (s Service) grantDays(ctx context.Context, tx *sql.Tx, o order, days int, r
 	return err
 }
 
+// Keep saved dates for manual reconciliation. Infinite retry marks a
+// disputed grant without consuming it or blocking a later purchase.
+// Only attempts with a durable target count against the retry limit.
+const maxDayAttempts = 6
+
+func deferDays(ctx context.Context, tx *sql.Tx, id string, conflict bool) error {
+	table, key := "franchise_referrals", "order_id"
+	if strings.HasPrefix(id, "opening-") {
+		table, key = "franchise_opening", "id"
+	}
+	const attempts = "coalesce((targets#>>'{main,Failures}')::int,0)+1"
+	_, err := tx.ExecContext(ctx, `UPDATE `+table+` SET
+ retry=CASE WHEN targets IS NOT NULL AND ($2 OR `+attempts+` >= $3) THEN 'infinity'::timestamptz ELSE now()+interval '5 minutes' END,
+ targets=jsonb_set(targets,'{main,Failures}',to_jsonb(`+attempts+`))
+ WHERE `+key+`=$1 AND granted IS NULL`, id, conflict, maxDayAttempts)
+	return err
+}
+
 func (s Service) nextReferral(ctx context.Context) (bool, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -184,10 +209,10 @@ func (s Service) nextReferral(ctx context.Context) (bool, error) {
  JOIN franchise_services f ON f.id=c.service
  WHERE f.running AND f.deletion IS NULL AND r.days>0 AND r.granted IS NULL AND r.retry<=now() AND r.paid>0
  AND EXISTS(SELECT FROM franchise_access a WHERE a.service=c.service AND a.chat=c.chat AND a.slot='main')
- AND (r.targets IS NOT NULL OR (NOT c.banned AND (r.payer IS NULL OR coalesce((f.live#>>'{Notifications,ReferralDays}')::int,5)>0)
+ AND NOT c.banned AND (r.targets IS NOT NULL OR ((r.payer IS NULL OR coalesce((f.live#>>'{Notifications,ReferralDays}')::int,5)>0)
  AND NOT EXISTS(SELECT FROM franchise_orders p WHERE p.service=c.service AND p.chat=c.chat AND p.status='paid')))
  AND NOT EXISTS(SELECT FROM (` + referralLedger + `) b WHERE b.service=c.service AND b.recipient=c.chat AND b.paid>0
- AND b.granted IS NULL AND b.targets IS NOT NULL AND b.order_id<>r.order_id)`
+ AND b.granted IS NULL AND b.targets IS NOT NULL AND isfinite(b.retry) AND b.order_id<>r.order_id)`
 	// A saved target must finish before the next payment can run. Check again
 	// under the client lock in case an earlier worker has just committed.
 	err = tx.QueryRowContext(ctx, `SELECT r.order_id `+eligibleFrom+` ORDER BY r.retry,r.order_id LIMIT 1 FOR NO KEY UPDATE OF c SKIP LOCKED FOR KEY SHARE OF f SKIP LOCKED`).Scan(&o.ID)
@@ -202,14 +227,19 @@ func (s Service) nextReferral(ctx context.Context) (bool, error) {
 	}
 	op, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
+	// Roll back partial local changes while retaining the customer lock
+	// until the backoff or review decision commits.
+	if _, err = tx.ExecContext(ctx, "SAVEPOINT grant_days"); err != nil {
+		return true, err
+	}
 	if err = s.grantDays(op, tx, o, days, targets); err != nil {
-		tx.Rollback()
-		query := `UPDATE franchise_referrals SET retry=now()+interval '5 minutes' WHERE order_id=$1 AND granted IS NULL`
-		if strings.HasPrefix(o.ID, "opening-") {
-			query = `UPDATE franchise_opening SET retry=now()+interval '5 minutes' WHERE id=$1 AND granted IS NULL`
+		if _, undo := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT grant_days"); undo != nil {
+			return true, errors.Join(err, undo)
 		}
-		_, delayErr := s.DB.ExecContext(ctx, query, o.ID)
-		return true, errors.Join(err, delayErr)
+		if e := deferDays(ctx, tx, o.ID, errors.Is(err, ErrConflict)); e != nil {
+			return true, errors.Join(err, e)
+		}
+		return true, errors.Join(err, tx.Commit())
 	}
 	return true, tx.Commit()
 }

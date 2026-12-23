@@ -50,11 +50,10 @@ func (m mailSpec) render(chat int64, name, plan string, expires sql.NullTime) re
 	if m.Action != "" {
 		msg.Rows = append(msg.Rows, []obj{{"text": m.Button, "callback_data": m.Action}})
 	}
-	msg.Rows = append(msg.Rows, []obj{{"text": "Отписаться от рассылок", "callback_data": "mail_off"}})
 	return msg
 }
 
-const eligibleMail = `NOT banned AND NOT blocked AND NOT muted`
+const eligibleMail = `NOT banned AND NOT blocked`
 
 func (a audience) preview(ctx context.Context) (any, error) {
 	m := a.Mail
@@ -125,7 +124,6 @@ func (a audience) campaign(ctx context.Context) (any, error) {
 		}
 		msg := m.render(chat, "Алексей", "Пример", sql.NullTime{Time: time.Now().Add(48 * time.Hour), Valid: true})
 		msg.Text = "Тест · " + msg.Text
-		msg.Rows = msg.Rows[:len(msg.Rows)-1]
 		key, e := a.token(ctx, a.ID)
 		if e != nil || a.send(ctx, a.ID, key, msg) != nil {
 			return nil, errMail
@@ -191,7 +189,7 @@ var (
 func (s Service) sendCampaign(ctx context.Context, id, token, campaign string, chat int64, payload any) error {
 	var ok bool
 	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_clients p JOIN franchise_campaigns c USING(service)
- WHERE p.service=$1 AND p.chat=$2 AND c.id=$3 AND c.state='running' AND NOT p.banned AND NOT p.mute_mail AND NOT p.blocked)`, id, chat, campaign).Scan(&ok)
+ WHERE p.service=$1 AND p.chat=$2 AND c.id=$3 AND c.state='running' AND NOT p.banned AND NOT p.blocked)`, id, chat, campaign).Scan(&ok)
 	if err != nil {
 		return err
 	}

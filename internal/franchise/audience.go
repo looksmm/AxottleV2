@@ -86,11 +86,11 @@ func (s Service) Audience(ctx context.Context, actor string, in AudienceInput) (
 const audienceRows = `WITH filters AS (SELECT $2::jsonb f),
  people AS (
  SELECT c.chat,c.first_name AS name,c.username,c.joined,c.seen,c.ref,c.banned,c.blocked,
- c.mute_mail AS muted,c.personal_rate AS rate,c.mute_reminders AS reminders_off,
+ c.personal_rate AS rate,c.mute_reminders AS reminders_off,
  a.expires,CASE WHEN a.synced>now()-interval '5 minutes' THEN a.remote_status END AS status,greatest(a.synced,w.synced) AS synced,
  CASE WHEN greatest(a.synced,w.synced)>now()-interval '5 minutes'
- THEN greatest(CASE WHEN a.synced>now()-interval '5 minutes' THEN a.vpn_seen END,
- CASE WHEN w.synced>now()-interval '5 minutes' THEN w.vpn_seen END)>now()-interval '5 minutes' END AS online,
+ THEN coalesce(greatest(CASE WHEN a.synced>now()-interval '5 minutes' THEN a.vpn_seen END,
+ CASE WHEN w.synced>now()-interval '5 minutes' THEN w.vpn_seen END),'-infinity'::timestamptz)>now()-interval '5 minutes' END AS online,
  greatest(a.vpn_seen,w.vpn_seen) AS vpn_seen,
  (SELECT count(*) FROM franchise_clients i WHERE i.service=c.service AND i.ref=c.chat) AS invites,
  (SELECT o.plan->>'Name' FROM franchise_orders o WHERE o.service=c.service AND o.chat=c.chat AND o.status='delivered' AND o.delivered IS NOT NULL
@@ -133,10 +133,10 @@ func (a audience) profile(ctx context.Context) (any, error) {
  'orders',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT o.id,o.plan->>'Name' AS name,o.purchase->>'Kind' AS kind,o.status,o.paid,o.amount,o.currency,o.created_at,
  coalesce((SELECT sum(amount) FROM franchise_reversals WHERE order_id=o.id),0) AS refunded
  FROM franchise_orders o WHERE o.service=$1 AND o.chat=$3 ORDER BY created_at DESC LIMIT 100)t),
- 'credits',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT l.payer,l.percent,l.days,l.granted,l.paid,l.credit,o.amount,o.delivered,o.id
+ 'credits',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT l.payer,l.percent,l.days,l.granted,(l.granted IS NULL AND l.paid>0 AND l.retry='infinity') AS review,l.paid,l.credit,o.amount,o.delivered,o.id
  FROM (`+referralLedger+`) l JOIN franchise_orders o ON o.id=l.order_id WHERE l.service=$1 AND l.recipient=$3 ORDER BY o.delivered DESC LIMIT 100)t),
  'adjustments',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT amount,actor,reason,at FROM franchise_adjustments WHERE service=$1 AND chat=$3 ORDER BY at DESC LIMIT 100)t),
- 'opening',(SELECT json_build_object('days',days,'granted',granted,'cutoff',cutoff) FROM franchise_opening WHERE service=$1 AND chat=$3))
+ 'opening',(SELECT json_build_object('days',days,'granted',granted,'review',granted IS NULL AND retry='infinity','cutoff',cutoff) FROM franchise_opening WHERE service=$1 AND chat=$3))
  FROM selected p`, a.ID, Encode(audienceFilter{}), a.Chat)
 	if err != nil {
 		return nil, err
@@ -272,11 +272,14 @@ func (a audience) editClient(ctx context.Context) error {
 	case "ban":
 		_, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET banned=$3,pending_action='' WHERE service=$1 AND chat=$2", a.ID, chat, a.Banned)
 		if e == nil && a.Banned {
-			for _, table := range []string{"franchise_login", "franchise_sessions", "franchise_store_sessions", "franchise_gifts"} {
+			for _, table := range []string{"franchise_login", "franchise_sessions", "franchise_store_sessions", "franchise_gifts", "franchise_key_confirmations"} {
 				if _, e = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE service=$1 AND chat=$2", a.ID, chat); e != nil {
 					return e
 				}
 			}
+			// Discard private commands queued before the restriction, including
+			// requests to rotate a key that have not reached the worker yet.
+			_, e = tx.ExecContext(ctx, "DELETE FROM franchise_replies WHERE service=$1 AND payload->>'Chat'=$2", a.ID, fmt.Sprint(chat))
 		}
 	case "adjust":
 		if a.Amount == 0 || a.Amount > 1e11 || a.Amount < -1e11 || len(a.Request) != 36 || strings.TrimSpace(a.Reason) == "" || len(a.Reason) > 500 {

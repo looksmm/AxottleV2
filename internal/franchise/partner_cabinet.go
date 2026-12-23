@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"regexp"
 	"strings"
 )
 
@@ -14,7 +13,7 @@ type partnerPromo struct {
 	Enabled bool
 }
 
-var telegramContact = regexp.MustCompile(`^@[a-zA-Z][a-zA-Z0-9_]{4,31}$`)
+var telegramContact = publicHandle
 
 func (b Business) rate(p Plan) int {
 	if p.PartnerRate != nil {

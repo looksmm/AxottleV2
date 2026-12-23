@@ -142,6 +142,7 @@ func checkArtwork(t *testing.T, s Service, pid, id, host, logo string, c Config)
 	r.ImageVersion = "123"
 	must(s.send(ctx, id, "test", r))
 	r.Message = 8
+	r.Current = photoSize{File: "previous"}
 	must(s.send(ctx, id, "test", r))
 	if strings.Join(methods, ",") != "sendPhoto,sendPhoto,editMessageMedia,editMessageMedia" {
 		t.Fatal(methods)

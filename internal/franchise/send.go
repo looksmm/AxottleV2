@@ -125,13 +125,15 @@ func (r reply) request(cached photoSize) (string, obj) {
 			fields[name] = r.Entities
 		}
 	}
-	editing := r.Message > 0
-	if editing {
-		body["message_id"] = r.Message
-	}
 	photo := r.Image
 	if cached.File != "" {
 		photo = cached.File
+	}
+	// A banner on a text-only callback needs a new message. Keep the
+	// original ID for a text fallback if the banner itself is rejected.
+	editing := r.Message > 0 && (photo == "" || r.Current.File != "")
+	if editing {
+		body["message_id"] = r.Message
 	}
 	if photo != "" && !(editing && cached.same(r.Current)) {
 		if editing {
@@ -273,9 +275,9 @@ func (s Service) send(ctx context.Context, id, token string, r reply) error {
 		case errors.As(err, &retry):
 			_, _ = s.DB.ExecContext(ctx, `UPDATE franchise_services SET send_after=greatest(send_after,clock_timestamp()+$2*interval '1 second') WHERE id=$1`, id, retry.Seconds)
 			return err
-		case errors.Is(err, botpoll.ErrNotModified) && r.Message > 0:
+		case errors.Is(err, botpoll.ErrNotModified) && data["message_id"] != nil:
 			return nil
-		case errors.Is(err, botpoll.ErrNotEditable) && r.Message > 0:
+		case errors.Is(err, botpoll.ErrNotEditable) && data["message_id"] != nil:
 			r.Message = 0
 		case errors.Is(err, botpoll.ErrDecorations):
 			keys := simpleKeys(r.Rows)

@@ -6,7 +6,7 @@ AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect s
 
 This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-> **[AxottleV2 1.26.0](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.0)** adds availability rules by country and source node. The panel updates Core. Upgrade a standalone Watch service from the signed archive before configuring exceptions. [Verify the archive and enable updates](docs/release-1.26.0.ru.md). Use the local installer only on a fresh host. Source builds remain on the dev channel.
+> **[AxottleV2 1.26.1](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.1)** fixes Telegram channel checks, banner delivery and referral renewals. Review your broadcast recipients before sending. [Upgrade notes and signature verification](docs/release-1.26.1.ru.md). Source builds stay on the dev channel.
 
 ## Components
 

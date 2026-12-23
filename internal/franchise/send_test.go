@@ -140,7 +140,7 @@ func checkMenus(t *testing.T, s Service, x Record, node, otherID string) {
 		t.Fatal(b)
 	}
 	act(106, "about", false)
-	if b := check("answerCallbackQuery,editMessageMedia")[1]; b["media"].(obj)["media"] != "other" {
+	if b := check("answerCallbackQuery,sendPhoto")[1]; b["photo"] != "other" || b["message_id"] != nil {
 		t.Fatal(b)
 	}
 	fail = botpoll.ErrNotModified
@@ -221,7 +221,7 @@ func checkMenus(t *testing.T, s Service, x Record, node, otherID string) {
 	if !s.flush(ctx, x.ID) || !s.flush(ctx, x.ID) || s.flush(ctx, x.ID) {
 		t.Fatal("async delivery count")
 	}
-	check("editMessageText,editMessageMedia")
+	check("editMessageText,sendPhoto")
 
 }
 
@@ -255,7 +255,7 @@ func TestPythonMessageEmoji(t *testing.T) {
 		msg         int64
 		image, file string
 	}{
-		{"sendMessage", 0, "", ""}, {"editMessageText", 1, "", ""}, {"sendPhoto", 0, "img", ""}, {"editMessageCaption", 1, "", "file"}, {"editMessageMedia", 1, "img", "file"},
+		{"sendMessage", 0, "", ""}, {"editMessageText", 1, "", ""}, {"sendPhoto", 0, "img", ""}, {"sendPhoto", 1, "img", ""}, {"editMessageCaption", 1, "", "file"}, {"editMessageMedia", 1, "img", "file"},
 	} {
 		body.Message, body.Image, body.Current.File = op.msg, op.image, op.file
 		var queued reply

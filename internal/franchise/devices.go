@@ -110,7 +110,9 @@ func (s Service) deviceReply(ctx context.Context, pid, id string, epoch, chat in
 	}
 	var remoteID int64
 	if e := s.DB.QueryRowContext(ctx, `SELECT a.remote_id FROM franchise_access a
- JOIN franchise_services f ON f.id=a.service WHERE a.service=$1 AND a.chat=$2 AND a.slot=$3
+ JOIN franchise_services f ON f.id=a.service
+ JOIN franchise_clients c USING(service,chat)
+ WHERE a.service=$1 AND a.chat=$2 AND NOT c.banned AND a.slot=$3
  AND f.project_id=$4 AND f.published=$5 AND f.running AND f.deletion IS NULL`, id, chat, slot, pid, epoch).Scan(&remoteID); e != nil {
 		return reply{}, ErrAccess
 	}
@@ -169,7 +171,7 @@ func (s Service) deviceReply(ctx context.Context, pid, id string, epoch, chat in
 		page := 0
 		if arg != "" {
 			page, e = strconv.Atoi(arg)
-			if e != nil || page < 0 || page > len(list)/6 {
+			if e != nil || page < 0 || page > (len(list)-1)/6 {
 				return stale(), nil
 			}
 		}
@@ -204,6 +206,7 @@ func (s Service) deviceReply(ctx context.Context, pid, id string, epoch, chat in
 		return keyboard(message(chat, title+"\n\n"+summary), append(rows, back)), nil
 	}
 	device := ""
+	cancel := "account"
 	text := "Заменить ссылку и ключ?\nСтарая ссылка и старый ключ перестанут работать. Понадобится заново добавить подписку на всех устройствах."
 	label := "Заменить ссылку и ключ"
 	if kind == "device" {
@@ -214,6 +217,7 @@ func (s Service) deviceReply(ctx context.Context, pid, id string, epoch, chat in
 		for _, d := range list {
 			if d.token(a)[:32] == arg {
 				device = d.token(a)
+				cancel = "devices:" + slot
 				text = "Удалить «" + d.label() + "»?\nЕсли на устройстве осталась ссылка, оно может зарегистрироваться снова. При потере ссылки замените её."
 				label = "Удалить устройство"
 				break
@@ -232,5 +236,5 @@ func (s Service) deviceReply(ctx context.Context, pid, id string, epoch, chat in
 	if e != nil {
 		return reply{}, e
 	}
-	return keyboard(message(chat, title+"\n\n"+text+"\nПодтверждение действует 5 минут."), [][]obj{{c.key(label, "confirm:"+slot+":"+nonce)}, {c.key("Отмена", "devices:"+slot)}}), nil
+	return keyboard(message(chat, title+"\n\n"+text+"\nПодтверждение действует 5 минут."), [][]obj{{c.key(label, "confirm:"+slot+":"+nonce)}, {c.key("Отмена", cancel)}}), nil
 }
