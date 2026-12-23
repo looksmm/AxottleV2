@@ -193,7 +193,7 @@ func (s Service) sendCampaign(ctx context.Context, id, token, campaign string, c
 	err := s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_clients p JOIN franchise_campaigns c USING(service)
  WHERE p.service=$1 AND p.chat=$2 AND c.id=$3 AND c.state='running' AND NOT p.banned AND NOT p.mute_mail AND NOT p.blocked)`, id, chat, campaign).Scan(&ok)
 	if err != nil {
-		return errMailUnknown
+		return err
 	}
 	if !ok {
 		return errMailSkip
@@ -247,11 +247,20 @@ func (s Service) dispatchMail(ctx context.Context) (bool, error) {
 	if e != nil {
 		return false, ignoreEmpty(e)
 	}
+	finish := func(state string, delay int) error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_, err := s.DB.ExecContext(cleanup, `WITH done AS (UPDATE franchise_recipients r SET state=CASE WHEN $3='pending' AND
+ EXISTS(SELECT FROM franchise_campaigns WHERE id=$1 AND state='stopped') THEN 'skipped' ELSE $3 END,due=now()+$4*interval '1 second'
+ WHERE campaign=$1 AND chat=$2 AND state='sending' RETURNING service,chat,state)
+ UPDATE franchise_clients p SET blocked=true FROM done d WHERE d.state='blocked' AND p.service=d.service AND p.chat=d.chat`, id, chat, state, delay)
+		return err
+	}
 	var m mailSpec
 	var name, plan string
 	var expires sql.NullTime
 	if json.Unmarshal(raw, &m) != nil {
-		return true, errMail
+		return true, errors.Join(errMail, finish("failed", 0))
 	}
 	e = s.DB.QueryRowContext(ctx, audienceRows+` SELECT name,coalesce(plan,''),expires FROM selected WHERE `+eligibleMail+` AND (NOT $4 OR expires IS NOT NULL)`, service, Encode(m.Filter), chat, strings.Contains(m.Text, "{дата}")).Scan(&name, &plan, &expires)
 	state := "skipped"
@@ -259,7 +268,7 @@ func (s Service) dispatchMail(ctx context.Context) (bool, error) {
 	if e == nil {
 		key, err := s.token(ctx, service)
 		if err != nil {
-			return true, err
+			return true, errors.Join(err, finish("pending", 10))
 		}
 		msg := m.render(chat, name, plan, expires)
 		msg.campaign = id
@@ -281,19 +290,16 @@ func (s Service) dispatchMail(ctx context.Context) (bool, error) {
 			state = "failed"
 		case errors.Is(err, errMailSkip):
 			state = "skipped"
-		default:
+		case errors.Is(err, errMailUnknown):
 			state = "unknown"
+		default:
+			// Only sendCampaign can report an ambiguous Telegram response.
+			return true, errors.Join(err, finish("pending", 10))
 		}
 	} else if !errors.Is(e, sql.ErrNoRows) {
-		return true, e
+		return true, errors.Join(e, finish("pending", 10))
 	}
-	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	defer cancel()
-	_, e = s.DB.ExecContext(finish, `WITH done AS (UPDATE franchise_recipients r SET state=CASE WHEN $3='pending' AND
- EXISTS(SELECT FROM franchise_campaigns WHERE id=$1 AND state='stopped') THEN 'skipped' ELSE $3 END,due=now()+$4*interval '1 second'
- WHERE campaign=$1 AND chat=$2 AND state='sending' RETURNING service,chat,state)
- UPDATE franchise_clients p SET blocked=true FROM done d WHERE d.state='blocked' AND p.service=d.service AND p.chat=d.chat`, id, chat, state, delay)
-	return true, e
+	return true, finish(state, delay)
 }
 func (s Service) settleMail(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, "UPDATE franchise_recipients SET state='unknown' WHERE state='sending' AND due<now()"); err != nil {

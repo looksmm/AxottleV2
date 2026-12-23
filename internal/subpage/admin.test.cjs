@@ -3373,3 +3373,41 @@ test('published transfers preserve the franchise, require TXT before activation 
   assert.deepEqual(calls.filter(c=>c.method==='POST').map(c=>c.body.action),['move','verify_txt','activate','activate','activate','cancel_transfer']);
   assert.match(slot.innerHTML,/data-pool-command="move"/);
 });
+
+test('gateway maintenance runs on the selected managed SUB and stays on its page',async()=>{
+  const { editor, state, slot, calls, click } = poolView();
+  editor.data = { ...editor.data, deploy:true };
+  editor.poolNode = 'sub2';
+  const node = editor.pool.nodes[1];
+  node.gateway_maintenance='rebind';
+  editor.renderPool();
+  assert.match(slot.innerHTML,/Rebind gateway/);
+  const updated = structuredClone(editor.pool);
+  updated.nodes[1].gateway_maintenance='ready';
+  editor.confirm = async () => true;
+  state.next = c => reply(c.method === 'POST' ? {ok:true} : updated);
+  await click('gateway_update','sub1');
+  assert.equal(calls.length,0);
+  await click('gateway_update','sub2');
+  assert.deepEqual(calls[0].body,{action:'gateway_update',domain:node.domain,node_id:'sub2',revision:editor.pool.revision});
+  assert.equal(editor.poolNode,'sub2');
+  assert.match(slot.innerHTML,/last gateway check passed/);
+  assert.equal(editor.pane,'server');
+});
+
+test('only a recognized update offers kit maintenance on the serving node', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { editor, state, calls, confirm } = fixture();
+  state.next = () => reply(roleReport('ready', { installed:true, current:'target', installation:'update' }));
+  await editor.serverStatus();
+  const slot = deliveryView(editor);
+  assert.match(slot.innerHTML, /Update kit/);
+  assert.doesNotMatch(slot.innerHTML, /data-server-action="(update|move)"/);
+  state.next = () => reply(roleReport('ready', { ...installedRole, current:'target' }));
+  await editor.serverStatus('install');
+  assert.match(confirm[0][0], /health and refresh scripts.*DNS/);
+  assert.deepEqual(calls[1].body, {action:'install',domain:'sub.example.org',revision:'v1'});
+  assert.doesNotMatch(slot.innerHTML, /Update kit/);
+  await editor.serverStatus('install');
+  assert.equal(calls.length, 2);
+});

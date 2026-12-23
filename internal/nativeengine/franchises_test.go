@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2/internal/franchise"
 )
 
 func TestMerchantScopePostgres(t *testing.T) {
@@ -193,5 +194,25 @@ func checkSavedConnections(t *testing.T, api *APIPlane, exec func(string), call 
 	if err := api.db.QueryRow(`SELECT revision=3 AND NOT running AND published IS NULL AND (SELECT count(*)=0 FROM franchise_orders)
  AND NOT EXISTS(SELECT FROM audit_log l WHERE to_jsonb(l)::text LIKE '%'||$1||'%') FROM franchise_services WHERE id='one'`, key).Scan(&ok); err != nil || !ok {
 		t.Fatal("test changed configuration or exposed secrets", err)
+	}
+}
+
+func TestBindFranchiseDomainIgnoresDeletionPostgres(t *testing.T) {
+	db, exec, api, _, _, _, _ := subscriptionFixture(t)
+	var err error
+	api.Secrets, err = secretstore.New(db, strings.Repeat("x", 36))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO franchise_services(id,project_id,revision,draft,deletion) VALUES
+ ('old','p',1,'{"Domain":"brand.example"}','{}'),('new','p',1,'{"Domain":"brand.example"}',NULL)`)
+	// The only live service is missing its external squad. Reaching that
+	// validation proves the deleting draft no longer masks the current one.
+	if err = api.BindFranchiseDomain(t.Context(), "brand.example", 1); err == nil || !strings.Contains(err.Error(), "внешний сквад") {
+		t.Fatal(err)
+	}
+	exec("UPDATE franchise_services SET deletion=NULL")
+	if err = api.BindFranchiseDomain(t.Context(), "brand.example", 1); err != franchise.ErrConflict {
+		t.Fatal(err)
 	}
 }

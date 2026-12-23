@@ -296,7 +296,7 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		return keyboard(message(chat, "Рассылки включены."), [][]obj{{c.key("Отключить рассылки", "mail_off")}}), err
 	}
 	if c.cabinet() && u.Message != nil && (u.Message.Text == "/start cabinet" || u.Message.Text == "/login") {
-		return loginCode(ctx, tx, id, chat, c)
+		action = "login"
 	}
 	if action == "reminders" || action == "reminders_off" || action == "reminders_on" {
 		var muted bool
@@ -338,6 +338,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 		if _, e = tx.ExecContext(ctx, "UPDATE franchise_clients SET pending_action='' WHERE service=$1 AND chat=$2", id, chat); e != nil {
 			return reply{}, e
 		}
+	}
+	if c.cabinet() && action == "login" {
+		return loginCode(ctx, tx, id, chat, c)
 	}
 	var used, active bool
 	var expires sql.NullTime
@@ -468,6 +471,9 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 			rows = append(rows, []obj{c.key("Купить подписку", "buy")})
 		}
 		rows = append(rows, []obj{c.key("Поддержка", "support")})
+	}
+	if home && c.cabinet() && !expires.Valid && (c.Trial == nil || used) && c.offersWeb() {
+		rows = append([][]obj{{c.url("Открыть кабинет", "account", "https://"+c.Domain+"/#renew")}}, rows...)
 	}
 	if home && partnerID(c.Business.Partner) == chat {
 		rows = append(rows, []obj{c.key("Кабинет партнёра", "partner")})

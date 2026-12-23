@@ -208,6 +208,16 @@ func TestAudienceChannel(t *testing.T) {
 	event(4, "/check_channel")
 	event(5, "/trial")
 	f.check("SELECT count(*)=1 FROM franchise_orders WHERE service=$1 AND currency='TRIAL'", f.id)
+	f.live.Cabinet = &Cabinet{Enabled: true}
+	f.exec("UPDATE franchise_services SET live=$1", Encode(f.live))
+	status = "left"
+	event(6, "/start cabinet")
+	f.check("SELECT count(*)=0 FROM franchise_login")
+	f.check("SELECT pending_action='login' FROM franchise_clients WHERE chat=12")
+	status = "member"
+	event(7, "/check_channel")
+	f.check("SELECT count(*)=1 FROM franchise_login WHERE chat=12")
+	f.check("SELECT pending_action='' FROM franchise_clients WHERE chat=12")
 }
 func TestAudienceMigration(t *testing.T) {
 	f := newNoticeTest(t)

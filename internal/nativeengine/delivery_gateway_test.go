@@ -53,6 +53,10 @@ func TestSubscriptionGatewayPostgres(t *testing.T) {
 	}
 	pool("owner", request(), 409)
 	exec(`UPDATE agents SET capabilities_json=capabilities_json||'{"subscription_gateway":true}'::jsonb`)
+	if get().domain(host).GatewayAction != "update_agent" {
+		t.Fatal("old installer accepted")
+	}
+	exec(`UPDATE agents SET capabilities_json=capabilities_json||'{"subscription_gateway_update":true}'::jsonb`)
 	if get().domain(host).GatewayAction != "install" {
 		t.Fatal("missing gateway setup action")
 	}
@@ -105,7 +109,7 @@ func TestSubscriptionGatewayPostgres(t *testing.T) {
 	}
 	report(start.ID, "running", 200)
 	poll(204)
-	exec(`UPDATE agent_tasks SET created_at=now()-interval '6 seconds' WHERE status='pending'`)
+	exec(`UPDATE agent_tasks SET created_at=created_at-interval '6 seconds'`)
 	check := poll(200)
 	var fields map[string]string
 	if check.Kind != gatewayCheck || json.Unmarshal(check.Payload, &fields) != nil || fields["Key"] != "" || fields["KeySHA256"] != fmt.Sprintf("%x", sha256.Sum256([]byte(data["Key"]))) {
@@ -134,5 +138,38 @@ func TestSubscriptionGatewayPostgres(t *testing.T) {
 	records, err := subpool.ManagedGateways(t.Context(), api.Secrets)
 	if err != nil || len(records) != 1 || !records[0].Active {
 		t.Fatal("activation missing")
+	}
+
+	// Existing gateways can be maintained without a free draft or a DNS change.
+	refresh := func() *poolRequest { return &poolRequest{"gateway_update", "n", "sub.example.org", get().Revision} }
+	if get().node("n").GatewayMaintenance != "ready" {
+		t.Fatal("missing maintenance action", get().node("n").GatewayMaintenance)
+	}
+	pool("staff", refresh(), 403)
+	pool("owner", refresh(), 200)
+	start = poll(200)
+	var update map[string]string
+	if json.Unmarshal(start.Payload, &update) != nil || update["Key"] != data["Key"] || update["PreviousSHA256"] != "" {
+		t.Fatal("update changed binding")
+	}
+	if d := get().domain(host); d.TXT != "proof2" {
+		t.Fatal("update withdrew DNS")
+	}
+	report(start.ID, "ready", 200)
+	stale := refresh()
+	exec("UPDATE agents SET enrolled_at=now()-interval '2 seconds',last_heartbeat_at=now()")
+	pool("owner", stale, 409)
+	if get().node("n").GatewayMaintenance != "rebind" {
+		t.Fatal("missing rebind action")
+	}
+	pool("owner", refresh(), 200)
+	start = poll(200)
+	var rotate map[string]string
+	if json.Unmarshal(start.Payload, &rotate) != nil || rotate["Key"] == data["Key"] || rotate["PreviousSHA256"] != fields["KeySHA256"] {
+		t.Fatal("incorrect re-registration")
+	}
+	report(start.ID, "ready", 200)
+	if d := get().domain(host); d.TXT != "proof2" {
+		t.Fatal("lost DNS after re-registration")
 	}
 }

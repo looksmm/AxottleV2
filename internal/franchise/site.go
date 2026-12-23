@@ -373,9 +373,7 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 		}
 		return false
 	}
-	if v.Cabinet && a.ID > 0 {
-		r.Header.Set("X-Key-Proof", keyProof(host, a))
-		g.serveCabinet(w, r, host, squad)
+	if v.Cabinet && a.ID > 0 && g.serveCabinet(w, r, host, squad, keyProof(host, a)) {
 		return true
 	}
 	siteHeaders(w)

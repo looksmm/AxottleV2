@@ -209,13 +209,13 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if view.Cabinet {
 			r.Header.Del("X-Key-Proof")
-			g.serveCabinet(w, r, host, squad)
+			g.serveCabinet(w, r, host, squad, "")
 			return
 		}
 	}
 	if ok && g.store != "" && (r.URL.Path == accountPath || r.URL.Path == "/" && r.Method == "POST") && r.URL.RawPath == "" {
 		r.Header.Del("X-Key-Proof")
-		g.serveCabinet(w, r, host, squad)
+		g.serveCabinet(w, r, host, squad, "")
 		return
 	}
 	// Never send the owner's session to the subscription page service.

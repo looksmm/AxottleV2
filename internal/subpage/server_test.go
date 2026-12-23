@@ -354,3 +354,35 @@ func TestServerOriginCheckLifetime(t *testing.T) {
 		}
 	}
 }
+
+func TestPageControllerStates(t *testing.T) {
+	s := sampleServer()
+	s.TargetNodeID = "n"
+	var state remoteState
+	var installs int
+	call := func(ctx context.Context, origin bool, op string) (remoteState, error) {
+		if origin {
+			return remoteState{OriginReady: true, Current: s.Target}, nil
+		}
+		if op == "install" {
+			installs++
+			return remoteState{Installation: "running"}, nil
+		}
+		return state, nil
+	}
+	for code, detail := range map[string]string{"page_stopped": "остановлен", "page_unhealthy": "не прошёл"} {
+		state = remoteState{Installed: true, Problem: code}
+		report, err := s.run(t.Context(), "check", "", "", call)
+		if err != nil || !report.Installed || report.Ready || !strings.Contains(report.Problem, detail) {
+			t.Fatal(report, err)
+		}
+		if _, err = s.run(t.Context(), "install", s.revision(s.Target), s.Domain, call); err != ErrChanged {
+			t.Fatal("unconfirmed replacement", err)
+		}
+	}
+	state = remoteState{Installed: true, Installation: "update"}
+	report, err := s.run(t.Context(), "install", s.revision(s.Target), s.Domain, call)
+	if err != nil || installs != 1 || report.Installation != "running" {
+		t.Fatal(report, err)
+	}
+}

@@ -307,8 +307,19 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 	if action != "check" && (rev != r.Revision || domain != s.Domain) {
 		return r, ErrChanged
 	}
-	if action == "move" && r.Current != s.Origin || action == "rollback" && r.Current != s.Target || action == "install" && r.Current == s.Target {
+	if action == "move" && r.Current != s.Origin || action == "rollback" && r.Current != s.Target {
 		return r, ErrChanged
+	}
+	// Only a previously recognised kit may be refreshed on an active
+	// target. Never bootstrap a new installation while it is serving DNS.
+	if action == "install" && r.Current == s.Target {
+		if s.TargetNodeID == "" {
+			return r, ErrChanged
+		}
+		before, err := call(ctx, false, "check")
+		if err != nil || before.Installation != "update" || !before.Installed || before.Problem != "" {
+			return r, ErrChanged
+		}
 	}
 	// Returning to the original host must also work during a target outage.
 	if action != "rollback" {
@@ -326,7 +337,7 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 		} else {
 			r.Installed, r.HTTPS, r.Synced, r.Pages, r.Days = dst.Installed, dst.HTTPS, dst.Synced, dst.Pages, dst.Days
 			switch dst.Installation {
-			case "staged", "running", "failed":
+			case "staged", "running", "failed", "update":
 				r.Installation = dst.Installation
 			case "":
 				// Existing target controllers report only service observations.
@@ -341,6 +352,10 @@ func (s Server) run(ctx context.Context, action, rev, domain string, call remote
 				// The panel provides a localized explanation of the current stage.
 			case dst.Problem == "busy":
 				r.Problem = "Выполняется другое действие. Повторите проверку позже."
+			case dst.Problem == "page_stopped":
+				r.Problem = "Контейнер страницы подписки остановлен. Проверьте его состояние в Docker."
+			case dst.Problem == "page_unhealthy":
+				r.Problem = "Контейнер страницы подписки запущен, но не прошёл проверку готовности."
 			case dst.Problem != "":
 				r.Problem = "Ошибка службы выдачи. Проверьте Docker и параметры подключения."
 			case !r.Installed:

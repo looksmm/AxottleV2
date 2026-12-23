@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,11 +58,11 @@ func cabinetHeaders(w http.ResponseWriter) {
 func validBrowser(r *http.Request, host string) bool {
 	return r.Method == "POST" && r.Header.Get("Origin") == "https://"+host && r.Header.Get("Content-Type") == "application/json"
 }
-func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad string) {
+func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad, proof string) bool {
 	cabinetHeaders(w)
 	if r.Method != "GET" && !validBrowser(r, host) {
 		w.WriteHeader(403)
-		return
+		return true
 	}
 	var body io.Reader
 	if r.Method == "POST" {
@@ -70,11 +71,12 @@ func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad s
 	req, e := http.NewRequestWithContext(r.Context(), r.Method, g.store+"/franchise-store/account", body)
 	if e != nil {
 		w.WriteHeader(503)
-		return
+		return true
 	}
 	req.Header.Set("X-Subscription-Host", host)
-	if r.Method == "GET" {
-		req.Header.Set("X-Key-Proof", r.Header.Get("X-Key-Proof"))
+	if proof != "" {
+		req.Header.Set("X-Subscription-View", "by-key")
+		req.Header.Set("X-Key-Proof", proof)
 	}
 	req.Header.Set("X-Subscription-Squad", squad)
 	if body != nil {
@@ -88,9 +90,12 @@ func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad s
 	res, e := g.do(req, 32*time.Second)
 	if e != nil {
 		w.WriteHeader(503)
-		return
+		return true
 	}
 	defer res.Body.Close()
+	if proof != "" && res.StatusCode == http.StatusNoContent {
+		return false
+	}
 	for _, c := range res.Cookies() {
 		if c.Name == cabinetCookie && (c.Value == "" || len(c.Value) == 64 && idRE.MatchString(c.Value)) {
 			browserCookie(w, c.Value)
@@ -98,6 +103,7 @@ func (g gate) serveCabinet(w http.ResponseWriter, r *http.Request, host, squad s
 	}
 	w.WriteHeader(res.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(res.Body, 512<<10))
+	return true
 }
 func loginCode(ctx context.Context, tx *sql.Tx, id string, chat int64, c Config) (reply, error) {
 	raw := strings.ToUpper(uid()[:20])
@@ -117,12 +123,32 @@ func (s Service) exchange(ctx context.Context, o owner, code string) (string, er
 	if len(code) != 20 || !idRE.MatchString(code) {
 		return "", errSession
 	}
-	token := uid() + uid()
 	var chat int64
-	e := s.DB.QueryRowContext(ctx, `WITH used AS (DELETE FROM franchise_login WHERE service=$1 AND digest=$2 AND expires>now() AND epoch=$3 RETURNING service,chat,epoch)
- INSERT INTO franchise_sessions(service,chat,epoch,digest) SELECT service,chat,epoch,$4 FROM used RETURNING chat`, o.Service, hash(code), o.Epoch, hash(token)).Scan(&chat)
-	if e != nil {
+	digest := hash(code)
+	if s.DB.QueryRowContext(ctx, `SELECT chat FROM franchise_login WHERE service=$1 AND digest=$2 AND epoch=$3 AND expires>now()`, o.Service, digest, o.Epoch).Scan(&chat) != nil {
 		return "", errSession
+	}
+	v, err := s.webMembership(ctx, o.Service, chat, false)
+	if err != nil {
+		return "", err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", ErrUnavailable
+	}
+	defer tx.Rollback()
+	var lock int
+	if tx.QueryRowContext(ctx, "SELECT 1 FROM franchise_services WHERE id=$1 AND running AND deletion IS NULL AND published=$2 FOR UPDATE", o.Service, o.Epoch).Scan(&lock) != nil || !v.current(ctx, tx, o.Service, chat) {
+		return "", errSession
+	}
+	token := uid() + uid()
+	err = tx.QueryRowContext(ctx, `WITH used AS (DELETE FROM franchise_login WHERE service=$1 AND digest=$2 AND expires>clock_timestamp() AND epoch=$3 AND chat=$5 RETURNING service,chat,epoch)
+ INSERT INTO franchise_sessions(service,chat,epoch,digest) SELECT service,chat,epoch,$4 FROM used RETURNING chat`, o.Service, digest, o.Epoch, hash(token), chat).Scan(&chat)
+	if err != nil {
+		return "", errSession
+	}
+	if tx.Commit() != nil {
+		return "", ErrUnavailable
 	}
 	return token, nil
 }
@@ -152,7 +178,7 @@ func (s Service) pollOwner(ctx context.Context, host, squad, token string) (owne
 		o.Session = hash(token)
 	}
 	const query = `SELECT s.id,t.chat` + cabinetSite + `
- LEFT JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published AND t.digest=$3` + sessionLifetime +
+ LEFT JOIN franchise_sessions t ON t.service=s.id AND t.epoch=s.published AND t.digest=$3 AND EXISTS(SELECT FROM franchise_clients c WHERE c.service=t.service AND c.chat=t.chat AND NOT c.banned)` + sessionLifetime +
 		cabinetScope + ` AND s.published IS NOT NULL AND s.live#>'{Cabinet,Enabled}'='true'::jsonb`
 	var chat sql.NullInt64
 	err := s.DB.QueryRowContext(ctx, query, host, squad, o.Session, idleLifetime.Seconds(), ownerLifetime.Seconds()).Scan(&o.Service, &chat)
@@ -173,7 +199,7 @@ func (s Service) session(ctx context.Context, o *owner, token, action string) er
 	o.Session = hash(token)
 	var issued time.Time
 	// Background reconciliation must not keep an abandoned browser signed in.
-	const active = ` WHERE digest=$1 AND service=$2 AND epoch=$3` + sessionLifetime
+	const active = ` WHERE digest=$1 AND service=$2 AND epoch=$3 AND EXISTS(SELECT FROM franchise_clients c WHERE c.service=franchise_sessions.service AND c.chat=franchise_sessions.chat AND NOT c.banned)` + sessionLifetime
 	args := []any{o.Session, o.Service, o.Epoch, idleLifetime.Seconds(), ownerLifetime.Seconds()}
 	if action == "poll" || action == "state" || action == "partner" {
 		// Still check the database on every view. Only the partner view
@@ -226,6 +252,25 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 	}
 	if r.Method == "GET" {
 		o.Access = r.Header.Get("X-Key-Proof")
+		// Only gateways negotiating this response understand that 204 means
+		// a standalone subscription. POST still verifies the full key proof.
+		if r.Header.Get("X-Subscription-View") == "by-key" {
+			id, _, ok := strings.Cut(o.Access, ".")
+			rid, err := strconv.ParseInt(id, 10, 64)
+			if !ok || err != nil || rid < 1 {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var linked bool
+			if err = s.DB.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_access JOIN franchise_clients USING(service,chat) WHERE service=$1 AND remote_id=$2 AND NOT banned)`, o.Service, rid).Scan(&linked); err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if !linked {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
 		io.WriteString(w, cabinetPage(o))
 		return
 	}
@@ -237,6 +282,14 @@ func (s Service) cabinetAPI(w http.ResponseWriter, r *http.Request, host, squad 
 	}
 	if q.Action == "login" {
 		t, err := s.exchange(ctx, o, q.Code)
+		if errors.Is(err, errJoinChannel) {
+			fail(403, err.Error())
+			return
+		}
+		if errors.Is(err, ErrUnavailable) {
+			fail(503, "Не удалось проверить подписку. Попробуйте ещё раз.")
+			return
+		}
 		if err != nil {
 			fail(401, "Код истёк или уже использован. Запросите новый в Telegram.")
 			return

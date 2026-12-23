@@ -92,7 +92,7 @@ func TestAdoptSubscription(t *testing.T) {
 		{"check", 0}, {"backup", 0}, {"empty-prefix", 0}, {"legacy-probe", 0}, {"wrong-probe", 91},
 		{"unknown-phase", 90}, {"truncated", 90}, {"wrong-target", 91}, {"duplicate", 91}, {"bad-json", 91},
 		{"link", 92}, {"loose-env", 92}, {"hardlink", 92}, {"unsafe-parent", 92},
-		{"controller", 93}, {"snapshot", 93}, {"override", 94}, {"bootstrap", 94},
+		{"previous-scripts", 0}, {"controller", 93}, {"refresh", 93}, {"snapshot", 93}, {"override", 94}, {"bootstrap", 94},
 		{"registered", 94}, {"drop-in", 94}, {"context", 95}, {"extra-service", 95}, {"extra-volume", 95},
 		{"busy", 96}, {"https", 97}, {"sync", 97}, {"empty", 97}, {"cannot-backup", 98},
 	} {
@@ -162,6 +162,21 @@ func TestAdoptSubscription(t *testing.T) {
 				must(os.Link(local(inventory), local("linked")))
 			case "unsafe-parent":
 				must(os.Chmod(local("opt"), 0777))
+			case "previous-scripts":
+				// Reconstruct the two original 1.24.0 scripts and exercise the real digest checks.
+				oldControl := strings.Replace(assets["control.py"], `if not state.get("Running"):
+            return dict(result, Problem="page_stopped")
+        if (state.get("Health") or {}).get("Status") != "healthy":
+            return dict(result, Problem="page_unhealthy")`, `require(state["Running"] and state["Health"]["Status"] == "healthy")`, 1)
+				oldRefresh := strings.Replace(assets["refresh.py"], `if (attempt.exists() and attempt.read_text().strip() == desired
+            and 0 <= time.time() - attempt.stat().st_mtime < 300):`, `if attempt.exists() and 0 <= time.time() - attempt.stat().st_mtime < 300:`, 1)
+				if oldControl == assets["control.py"] || oldRefresh == assets["refresh.py"] {
+					t.Fatal("missing legacy fixture")
+				}
+				write(ctl, oldControl, 0755)
+				write(lib+"refresh.py", oldRefresh, 0644)
+			case "refresh":
+				write(lib+"refresh.py", "modified", 0644)
 			case "controller":
 				write(ctl, "modified", 0755)
 			case "snapshot":

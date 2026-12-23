@@ -1580,6 +1580,7 @@ class Editor extends HTMLElement {
     const actions = {};
     const active = s.current === s.target;
     const agentReady = !s.agent || s.agent.state === 'ready';
+    if (s.agent && s.installation === 'update') return { install: agentReady };
     if (this.server.setup_node) {
       return { install: !!s.agent && agentReady && !s.installed && ['staged','failed'].includes(s.installation) };
     }
@@ -1596,6 +1597,7 @@ class Editor extends HTMLElement {
   }
   serverStatusLabel(s, view) {
     const t = this.t;
+    if (s.installation === 'update') return t('Доступно обновление комплекта', 'Kit update available');
     if (s.current === s.target)
       return view.ready ? t('Выдача активна', 'Delivery active')
         : t('Выдача активна · нужна проверка', 'Delivery active · check required');
@@ -1618,6 +1620,7 @@ class Editor extends HTMLElement {
     const later = s.installation === 'staged' || s.installation === 'running';
     const unknown = later ? t('После установки', 'After installation') : t('Нет данных', 'No data');
     const roleLabel = {
+      update: t('Доступно обновление', 'Update available'),
       staged: t('Ожидает установки', 'Awaiting install'),
       running: t('Устанавливается', 'Installing'),
       failed: t('Ошибка установки', 'Installation failed'),
@@ -1857,15 +1860,17 @@ class Editor extends HTMLElement {
     watch.read = null;
     if (!pause) this.gatewayWatch = null;
   }
-  // Only watch the selected draft. A redraw or a return from the background
+  // Only watch the selected domain or SUB. A return from the background
   // must not restart the time limit or retry an installation.
   watchGateway(row) {
-    if (this.pane !== 'agent' || this.poolMode !== 'domain' || !needsGateway(row) ||
-        row.gateway_action !== 'running' || this.poolBusy || this.poolError) {
+    const node = this.pane === 'server' && this.pool?.nodes.find(n => n.id === this.poolNode);
+    const updating = node?.gateway_maintenance === 'running';
+    const installing = this.pane === 'agent' && this.poolMode === 'domain' && needsGateway(row) && row.gateway_action === 'running';
+    if ((!updating && !installing) || this.poolBusy || this.poolError) {
       this.stopGatewayWatch();
       return;
     }
-    const scope = [this.cid,row.domain,row.node_id,row.ip].join('/');
+    const scope = (updating ? [this.cid,'server',node.id,node.ip] : [this.cid,row.domain,row.node_id,row.ip]).join('/');
     if (this.gatewayWatch?.scope !== scope) {
       this.stopGatewayWatch();
       this.gatewayWatch = { scope, started:clock(), duration:180000 };
@@ -1890,6 +1895,17 @@ class Editor extends HTMLElement {
     this.poolExpires = Math.min(this.poolExpires, result.expires);
     return result;
   }
+  gatewayMaintenance(n) {
+    const { t } = this;
+    const phase = n.gateway_maintenance;
+    if (!phase || this.data?.deploy !== true) return '';
+    if (phase === 'update_agent') return poolInfo(t('Для обновления шлюза сначала обновите агент ноды.', 'Update the node agent before updating the gateway.'));
+    if (phase === 'running') return poolInfo(t('Агент проверяет и обновляет шлюз…','Checking and updating the gateway…')) + this.poolButton('reload',t('Проверить','Check status'));
+    const label = phase === 'rebind' ? t('Перепривязать шлюз','Rebind gateway') : t('Проверить и обновить шлюз','Check and update gateway');
+    const note = phase === 'failed' ? t('Не удалось подтвердить готовность шлюза. Проверьте конфигурацию ноды.', 'Gateway readiness unconfirmed. Check the node configuration.')
+      : phase === 'ready' ? t('Последняя проверка шлюза прошла успешно.', 'The last gateway check passed.') : '';
+    return `<div class="pool-head"><small role="status">${note}</small>${this.poolButton('gateway_update',label,n.id)}</div>`;
+  }
   poolNodeDetails(n, rows, add, back) {
     const { t } = this;
     const status = this.poolNodeStatus(n);
@@ -1910,6 +1926,7 @@ class Editor extends HTMLElement {
         ${item('caddy','Caddy',status.caddy ? running : pending,status.caddy ? 'ok' : 'neutral')}
         ${item('gateway',t('Партнёрский шлюз','Partner gateway'),n.partner_gateway ? t('Настроен','Configured') : status.separate ? t('На другом сервере','On another server') : unknown,'neutral')}
       </ul>
+      ${this.gatewayMaintenance(n)}
       <div class="pool-head pool-divider"><h2>${t('Домены','Domains')}</h2>${add}</div>
       ${rows.map(d => `<div class="pool-head">${poolIdentity(d.domain,d.name || this.poolUse(d),false,domainTone(d))}
         ${this.poolButton('domain',d.state === 'dns' ? t('Проверить DNS','Check DNS') : t('Открыть','Open'),d.domain)}</div>`).join('')}
@@ -2499,6 +2516,7 @@ class Editor extends HTMLElement {
           const duplicate = listed();
           return duplicate ? this.poolGo('agent','domain',duplicate.domain) : this.changePool(pool,'add',domain(),target());
         }
+        case 'gateway_update': return this.changePool(pool,action,pool.nodes.find(n => n.id === value)?.domain,value);
         case 'move': return this.changePool(pool,'move',this.poolDomain,target());
         case 'remove':
         case 'cancel_transfer':
@@ -2618,6 +2636,13 @@ class Editor extends HTMLElement {
       }
     } else if (action === 'check') {
       if (pane !== 'agent' || !row || row.transferring || row.kind === 'legacy' || row.node_id !== nodeId || this.poolDomain !== domain || needsGateway(row)) return;
+    } else if (action === 'gateway_update') {
+      const target = source.nodes.find(n => n.id === nodeId);
+      if (pane !== 'server' || this.poolNode !== nodeId || this.data?.deploy !== true ||
+          !target?.ready || target.domain !== domain || !['update','rebind','ready','failed'].includes(target.gateway_maintenance)) return;
+      question = t('Проверить шлюз на ' + target.name + '? При необходимости агент обновит регистрацию и перезапустит только шлюз. DNS останется прежним.',
+        'Check the gateway on ' + target.name + '? If needed the agent will refresh its registration and restart only the gateway. DNS will stay unchanged.');
+      confirm = t('Проверить и обновить','Check and update');
     } else if (action === 'gateway') {
       if (pane !== 'agent' || this.poolMode !== 'domain' || this.poolDomain !== domain ||
           this.data?.deploy !== true || !canPrepareGateway(row,node)) return;
@@ -2652,6 +2677,7 @@ class Editor extends HTMLElement {
       }
     } else return;
     if (question && (!await this.confirm(question, confirm, '', true) || !current())) return;
+    if (action === 'gateway_update' && (this.poolNode !== nodeId || this.data?.deploy !== true)) return;
     if (action === 'move' && (this.poolMode !== poolMode || this.poolDomain !== poolDomain)) return;
     if (action === 'remove' && (this.poolMode !== poolMode || this.poolDomain !== poolDomain ||
         !canRemoveDomain(source,row) || row.node_id !== nodeId)) return;
@@ -2702,7 +2728,9 @@ class Editor extends HTMLElement {
       if (command && !conflict) {
         const row = result.domains.find(d => d.domain === command.domain);
         this.poolNotice = command.action === 'gateway' ? '' : command.action;
-        if (command.action === 'cancel_primary') {
+        if (command.action === 'gateway_update') {
+          this.poolNotice = '';
+        } else if (command.action === 'cancel_primary') {
           this.poolNotice = result.requested_primary ? 'unknown' : '';
           this.poolPrimary = '';
         } else if (command.action === 'primary') {
@@ -3846,12 +3874,13 @@ class Editor extends HTMLElement {
     } else if (this.server.setup_node) {
       const s = server;
       const ready = s.installed && s.synced && s.pages > 0 && s.https && s.days >= 1 && !s.problem && !s.installation && s.agent.state === 'ready';
-      const status = s.installation === 'running' ? t('Идёт установка','Installing')
+      const status = s.installation === 'update' ? t('Доступно обновление комплекта','Kit update available')
+        : s.installation === 'running' ? t('Идёт установка','Installing')
         : s.installation === 'staged' ? t('Можно установить','Ready to install')
         : ready ? t('Службы запущены','Services running') : t('Требуется проверка','Check required');
       slot.innerHTML = `<div class="row"><div class="sub-heading">${title}
         <span class="pill ${ready ? 'ok' : ''}" role="status" data-installation="${s.installation || ''}">${status}</span></div>
-        <div class="actions">${check}${this.serverActions().install ? `<button type="button" data-server-action="install">${t('Установить роль','Install role')}</button>` : ''}</div></div>
+        <div class="actions">${check}${this.serverActions().install ? `<button type="button" data-server-action="install">${s.installation === 'update' ? t('Обновить комплект','Update kit') : t('Установить роль','Install role')}</button>` : ''}</div></div>
         ${this.roleAgent(s.agent)}
         <div class="delivery-info server-facts">
           ${this.metric(t('Домен','Domain'), s.domain)}
@@ -3867,6 +3896,7 @@ class Editor extends HTMLElement {
       const agentBlocked = s.agent && s.agent.state !== 'ready';
       const stage = s.installation;
       const note = {
+        update: t('Обновите скрипты проверки и синхронизации страниц.', 'Update the page health and refresh scripts.'),
         staged: s.agent
           ? t('Агент сам подготовит файлы и запустит Subscription Page, Caddy и синхронизацию страниц на выбранной ноде. Перенос DNS подтверждается отдельно.',
               'The agent will prepare the files and start Subscription Page, Caddy and page sync on the selected node. Switching DNS requires a separate confirmation.')
@@ -3891,7 +3921,7 @@ class Editor extends HTMLElement {
       slot.innerHTML = `<div class="row"><div class="sub-heading">${title}<span data-server-status role="status" class="pill ${view.ready && s.origin_ready ? 'ok' : 'warn'}">${status}</span></div>
         <div class="actions">${check}
           ${button('update', t('Обновить службу', 'Update service'))}
-          ${button('install', stage || s.agent ? t('Установить роль', 'Install role') : t('Установить', 'Install'))}
+          ${button('install', stage === 'update' ? t('Обновить комплект','Update kit') : stage || s.agent ? t('Установить роль', 'Install role') : t('Установить', 'Install'))}
           ${button('rollback', t('Вернуть выдачу', 'Restore delivery'))}
           ${button('move', t('Перенести', 'Switch server'))}
         </div></div>
@@ -3959,7 +3989,7 @@ class Editor extends HTMLElement {
       const dns = action === 'move' || action === 'rollback';
       const prompts = {
         install: [
-          previous.agent ? t(
+          previous.installation === 'update' ? t('Обновить скрипты проверки и синхронизации страниц на ноде? DNS и настройки выдачи сохранятся.', 'Update the health and refresh scripts on this node? DNS and delivery settings will stay unchanged.') : previous.agent ? t(
             'Агент ноды «' + previous.agent.name + '» (' + previous.target + ') подготовит файлы и установит роль «Сервер подписок». DNS не изменится. Продолжить?',
             'The agent on node “' + previous.agent.name + '” (' + previous.target + ') will prepare the files and install the subscription server role. DNS will stay unchanged. Continue?',
           ) : previous.installation ? t(
@@ -4060,7 +4090,7 @@ class Editor extends HTMLElement {
             (s.agent !== undefined && (!object(s.agent) || !string(s.agent.name) ||
               !string(s.agent.state) || !Object.hasOwn(roleAgentStates, s.agent.state) ||
               (s.agent.state === 'ready' && !s.agent.name.trim()))) ||
-            (s.installation !== undefined && (!['staged', 'running', 'failed'].includes(s.installation) || s.ready)) ||
+            (s.installation !== undefined && (!['staged', 'running', 'failed', 'update'].includes(s.installation) || s.ready)) ||
             !['installed', 'ready', 'https', 'synced', 'healthy', 'origin_ready'].every(
               (k) => typeof s[k] === 'boolean',
             ))) ||

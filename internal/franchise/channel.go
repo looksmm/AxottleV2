@@ -174,9 +174,15 @@ func (s Service) preflight(ctx context.Context, pid, node, owner string, req bot
  AND f.cursor_id<=$6 AND (g.mode='entry' OR (g.mode='trial' AND $7 IN ('trial','check_channel')))`, pid, req.ID, owner, req.Epoch, node, u.ID, cmd).Scan(&v.version, &channel, &bot) != nil {
 		return membership{}
 	}
+	return s.checkMembership(ctx, req.ID, chat, bot, channel, v)
+}
+
+var errJoinChannel = errors.New("Подпишитесь на канал в Telegram и повторите попытку.")
+
+func (s Service) checkMembership(ctx context.Context, id string, chat, bot, channel int64, v membership) membership {
 	op, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	key, e := s.token(op, req.ID)
+	key, e := s.token(op, id)
 	if e == nil && admin(op, key, channel, bot) {
 		status, ok := telegramMember(op, key, channel, chat)
 		v.known = status != ""
@@ -184,6 +190,42 @@ func (s Service) preflight(ctx context.Context, pid, node, owner string, req bot
 	}
 	return v
 }
+
+// Do not hold a DB lock during Telegram calls. The service lock serializes
+// bans, rule changes and the consuming transaction. Always check the version
+// again, even if the rule did not require a membership check at preflight.
+func (s Service) webMembership(ctx context.Context, id string, chat int64, trial bool) (membership, error) {
+	var v membership
+	var mode string
+	var bot, channel int64
+	err := s.DB.QueryRowContext(ctx, `SELECT coalesce(g.version,''),coalesce(g.mode,'off'),coalesce(g.channel,0),coalesce(f.bot_id,0)
+ FROM franchise_services f JOIN franchise_clients c ON c.service=f.id LEFT JOIN franchise_channel g ON g.service=f.id
+ WHERE f.id=$1 AND f.running AND f.deletion IS NULL AND c.chat=$2 AND NOT c.banned`, id, chat).Scan(&v.version, &mode, &channel, &bot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, errSession
+	}
+	if err != nil {
+		return v, ErrUnavailable
+	}
+	if mode == "off" || mode == "trial" && !trial {
+		return v, nil
+	}
+	v = s.checkMembership(ctx, id, chat, bot, channel, v)
+	if _, err = s.DB.ExecContext(ctx, "UPDATE franchise_channel SET fault=$3 WHERE service=$1 AND version=$2 AND fault<>$3", id, v.version, !v.known); err != nil || !v.known {
+		return v, ErrUnavailable
+	}
+	if !v.member {
+		return v, errJoinChannel
+	}
+	return v, nil
+}
+
+func (v membership) current(ctx context.Context, tx *sql.Tx, id string, chat int64) bool {
+	var version string
+	return tx.QueryRowContext(ctx, `SELECT coalesce(g.version,'') FROM franchise_clients c LEFT JOIN franchise_channel g USING(service)
+ WHERE c.service=$1 AND c.chat=$2 AND NOT c.banned`, id, chat).Scan(&version) == nil && version == v.version
+}
+
 func skipChannel(action string) bool {
 	switch action {
 	case "help", "contact", "support", "paysupport", "renew", "account", "reminders", "reminders_on", "reminders_off", "mail_on", "mail_off", "partner":

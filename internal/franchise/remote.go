@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 )
@@ -130,51 +129,4 @@ func link(v account, c Config) string {
 		return ""
 	}
 	return v.SubscriptionURL
-}
-
-// Use a persisted absolute expiry. A lost response must never extend an order twice.
-func (r remote) ensure(ctx context.Context, id string, chat int64, slot string, c Config, p Plan, until time.Time) (account, error) {
-	squads, gb := p.Squads, p.GB
-	if slot == "wl" {
-		squads, gb = p.Extra, p.ExtraGB
-	}
-	v, e := r.lookup(ctx, id, chat, slot, c)
-	if e != nil && !errors.Is(e, errMissing) {
-		return v, e
-	}
-	if e == nil && v.ExpireAt.After(until) {
-		return v, errors.New("Срок в Remnawave изменён вручную. Нужна сверка.")
-	}
-	if e == nil && v.Status == "DISABLED" {
-		return v, errors.New("Пользователь отключён в Remnawave.")
-	}
-	matches := func(a account) bool {
-		if a.Status != "ACTIVE" || !a.ExpireAt.Equal(until) || a.TrafficLimitBytes != int64(gb)<<30 || a.HWIDDeviceLimit != p.Devices || len(a.ActiveInternalSquads) != len(squads) {
-			return false
-		}
-		for _, g := range a.ActiveInternalSquads {
-			if !slices.Contains(squads, g.ID) {
-				return false
-			}
-		}
-		return true
-	}
-	if e == nil && matches(v) {
-		return v, nil
-	}
-	data := map[string]any{"expireAt": until.UTC(), "telegramId": chat, "status": "ACTIVE", "trafficLimitBytes": int64(gb) << 30, "hwidDeviceLimit": p.Devices, "activeInternalSquads": squads, "externalSquadUuid": c.External}
-	method := "PATCH"
-	if e != nil {
-		method = "POST"
-		data["username"] = userName(id, chat, slot)
-	} else {
-		data["id"] = v.ID
-	}
-	var ignored account
-	_ = r.call(ctx, method, "/users", data, &ignored)
-	a, e := r.lookup(ctx, id, chat, slot, c)
-	if e != nil || !matches(a) || link(a, c) == "" {
-		return account{}, errRemote
-	}
-	return a, nil
 }

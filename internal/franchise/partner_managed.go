@@ -52,8 +52,8 @@ func managedRoutes(ctx context.Context, db domainQuery, vaults ...*secretstore.S
 	if r.byNode == nil {
 		r.byNode = make(map[string]partnerGateway)
 	}
-	// A pending or stale managed registration must never inherit a file
-	// registration by IP, key or node (even in a different project).
+	// A retired registration no longer reserves a file address. Neither a
+	// live nor a pending registration may share a route or credential.
 	keys := map[string]bool{r.primary.Key: true}
 	ips := map[string]bool{r.primary.IP: true}
 	for _, file := range r.byNode {
@@ -62,7 +62,7 @@ func managedRoutes(ctx context.Context, db domainQuery, vaults ...*secretstore.S
 	ids := make([]string, 0, len(managed))
 	byNode := make(map[string]subpool.ManagedGateway, len(managed))
 	for _, g := range managed {
-		if keys[g.Key] || ips[g.IP] || r.byNode[g.Node].Node != "" {
+		if keys[g.Key] {
 			return partnerRoutes{}, ErrConflict
 		}
 		ids = append(ids, g.Node)
@@ -84,6 +84,9 @@ func managedRoutes(ctx context.Context, db domainQuery, vaults ...*secretstore.S
 		if g.Project != v.Project || g.Connection != v.Connection || g.IP != v.IP ||
 			g.Agent != reg.agent || g.Enrollment != reg.enrollment {
 			continue
+		}
+		if ips[g.IP] || r.byNode[g.Node].Node != "" {
+			return partnerRoutes{}, ErrConflict
 		}
 		if !g.Active {
 			r.pending = append(r.pending, g.Key)

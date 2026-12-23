@@ -69,38 +69,7 @@ func (s Service) fulfil(ctx context.Context, o order) error {
 	if e = rule.checkAccess(catalog); e != nil {
 		return e
 	}
-	if o.Purchase != nil {
-		return s.fulfilPurchase(ctx, o, r)
-	}
-	if !o.Target.Valid {
-		v, e := r.lookup(ctx, o.Service, o.Chat, "main", o.Live)
-		if e != nil && !errors.Is(e, errMissing) {
-			return e
-		}
-		start := time.Now().UTC()
-		if v.ExpireAt.After(start) {
-			start = v.ExpireAt
-		}
-		end := start.AddDate(0, 0, o.Plan.Days).Truncate(time.Millisecond)
-		// Commit before calling any mutable endpoint. Never recalculate after an ambiguous response.
-		if e = s.DB.QueryRowContext(ctx, `UPDATE franchise_orders SET target=coalesce(target,$2) WHERE id=$1 AND status='paid' RETURNING target`, o.ID, end).Scan(&o.Target); e != nil {
-			return ErrUnavailable
-		}
-	}
-	for _, slot := range []string{"main", "wl"} {
-		if slot == "wl" && len(o.Plan.Extra) == 0 {
-			continue
-		}
-		v, e := r.ensure(ctx, o.Service, o.Chat, slot, o.Live, o.Plan, o.Target.Time)
-		if e != nil {
-			return e
-		}
-		if _, e = s.DB.ExecContext(ctx, `INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,$2,$3,$4,$5)
- ON CONFLICT(service,chat,slot) DO UPDATE SET remote_id=$4,expires=$5`, o.Service, o.Chat, slot, v.ID, o.Target.Time); e != nil {
-			return ErrUnavailable
-		}
-	}
-	return nil
+	return s.fulfilPurchase(ctx, o, r)
 }
 func (s Service) advance(ctx context.Context, o order, tx *sql.Tx) error {
 	switch o.Status {
@@ -144,6 +113,13 @@ func (s Service) advance(ctx context.Context, o order, tx *sql.Tx) error {
 	}
 	return nil
 }
+
+// Both queues lock the client. A committed bonus target has priority over
+// a later payment, including during backoff. Reversed awards are not work.
+const awaitingDays = `EXISTS(SELECT FROM (` + referralLedger + `) b
+ WHERE b.service=o.service AND b.recipient=o.chat AND b.paid>0 AND b.days>0
+ AND b.targets IS NOT NULL AND b.granted IS NULL)`
+
 func (s Service) next(ctx context.Context) (bool, error) {
 	tx, e := s.DB.BeginTx(ctx, nil)
 	if e != nil {
@@ -158,6 +134,7 @@ func (s Service) next(ctx context.Context) (bool, error) {
  f.first_name,coalesce((SELECT a.expires FROM franchise_access a WHERE a.service=o.service AND a.chat=o.chat AND a.slot='main'),o.target)
  FROM franchise_orders o JOIN franchise_services s ON s.id=o.service JOIN franchise_clients f ON f.service=o.service AND f.chat=o.chat
  WHERE s.running AND o.retry<=now() AND (o.status IN ('verify','paid','refund_check') OR (o.status='delivered' AND o.notice IS NULL AND o.attempt<10 AND coalesce(s.send_after,'-infinity')<=now()))
+ AND (o.status<>'paid' OR NOT `+awaitingDays+`)
  AND NOT EXISTS(SELECT FROM franchise_orders older WHERE older.service=o.service AND older.chat=o.chat AND older.status='paid'
  AND (older.paid,older.id)<(o.paid,o.id) AND o.status='paid')
  ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED FOR KEY SHARE OF s SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target, &terms, &o.Currency, &o.FirstName, &o.Expires)
@@ -166,6 +143,13 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	}
 	if e != nil {
 		return false, e
+	}
+	if o.Status == "paid" {
+		// The target may have committed between the queue snapshot and row lock.
+		var ready bool
+		if e = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM franchise_orders o WHERE o.id=$1 AND o.status='paid' AND NOT `+awaitingDays+`)`, o.ID).Scan(&ready); e != nil || !ready {
+			return false, e
+		}
 	}
 	if terms != nil && json.Unmarshal(terms, &o.Purchase) != nil {
 		return false, ErrUnavailable

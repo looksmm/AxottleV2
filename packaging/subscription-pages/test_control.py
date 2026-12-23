@@ -13,6 +13,19 @@ class ControlTest(unittest.TestCase):
                   "Zone": "1" * 32, "Record": "2" * 32, "TokenFile": "/tmp/not-used"}
         self.old, self.new = self.s["Origin"], self.s["Target"]
 
+    @patch("control.os.chdir")
+    @patch("control.run")
+    def test_installed_page_reports_stopped_and_unhealthy(self, run, _):
+        for state, problem in [
+            ({"Running": False}, "page_stopped"),
+            ({"Running": True}, "page_unhealthy"),
+            ({"Running": True, "Health": None}, "page_unhealthy"),
+            ({"Running": True, "Health": {"Status": "unhealthy"}}, "page_unhealthy"),
+        ]:
+            with self.subTest(state=state):
+                run.return_value = json.dumps(state)
+                self.assertEqual(control.target(self.s, "check"), {"Installed": True, "Problem": problem})
+
     def test_strict_commands(self):
         for action in ("", "status; reboot", "check", "update", "move new", "monitor"):
             with self.assertRaises(ValueError):

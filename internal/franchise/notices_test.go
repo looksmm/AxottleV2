@@ -270,7 +270,13 @@ func TestDeviceHookAndFallback(t *testing.T) {
 	f.inventory = []hwRecord{{HWID: "legacy", UserID: 101}, {HWID: "first", UserID: 103, DeviceModel: "Pixel"}, {HWID: "foreign", UserID: 1024}}
 	scan := func(want bool) {
 		t.Helper()
-		ok, err := f.scanDevices(f.ctx)
+		// Holding rows across reconcileDevices would deadlock this pool.
+		old := f.DB.Stats().MaxOpenConnections
+		f.DB.SetMaxOpenConns(1)
+		defer f.DB.SetMaxOpenConns(old)
+		ctx, cancel := context.WithTimeout(f.ctx, 3*time.Second)
+		defer cancel()
+		ok, err := f.scanDevices(ctx)
 		f.must(err)
 		if ok != want {
 			t.Fatalf("scan=%t want %t", ok, want)
@@ -358,6 +364,11 @@ func TestReferralCreditAndDays(t *testing.T) {
 		t.Fatal("accepted unverified extension")
 	}
 	f.check("SELECT targets IS NOT NULL AND granted IS NULL FROM franchise_referrals")
+	f.exec(`INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid)
+ VALUES('queued',$1,11,'{}',700,'RUB','paid',now())`, f.id)
+	if more, err := f.next(f.ctx); err != nil || more {
+		t.Fatal("renewal overtook an unfinished bonus", more, err)
+	}
 	f.dispatch(false)
 	f.exec("UPDATE franchise_referrals SET retry=now()")
 	more, err := f.nextReferral(f.ctx)
@@ -367,6 +378,8 @@ func TestReferralCreditAndDays(t *testing.T) {
 	}
 	f.dispatch(true)
 	f.expect(2, 11, "5 дн.")
+	f.check("SELECT NOT " + awaitingDays + " FROM franchise_orders o WHERE o.id='queued'")
+	f.exec("DELETE FROM franchise_orders WHERE id='queued'")
 	add("renew", "RUB", 10000)
 	f.check("SELECT count(*)=2 AND sum(days)=5 FROM franchise_referrals")
 	f.dispatch(true)

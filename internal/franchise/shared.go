@@ -28,7 +28,7 @@ func (s Service) authorize(ctx context.Context, o *owner, token string, q accoun
 			return ErrAccess
 		}
 		o.Gift = hash(q.Gift)
-		if e := s.DB.QueryRowContext(ctx, `SELECT chat FROM franchise_gifts WHERE service=$1 AND epoch=$2 AND digest=$3 AND expires>now()`, o.Service, o.Epoch, o.Gift).Scan(&o.Chat); e != nil {
+		if e := s.DB.QueryRowContext(ctx, `SELECT chat FROM franchise_gifts JOIN franchise_clients USING(service,chat) WHERE NOT banned AND service=$1 AND epoch=$2 AND digest=$3 AND expires>now()`, o.Service, o.Epoch, o.Gift).Scan(&o.Chat); e != nil {
 			return ErrAccess
 		}
 	} else {
@@ -37,7 +37,7 @@ func (s Service) authorize(ctx context.Context, o *owner, token string, q accoun
 		if !ok || e != nil || rid < 1 || len(proof) != 64 {
 			return ErrAccess
 		}
-		if e = s.DB.QueryRowContext(ctx, `SELECT chat,slot FROM franchise_access WHERE service=$1 AND remote_id=$2`, o.Service, rid).Scan(&o.Chat, &o.Opened); e != nil {
+		if e = s.DB.QueryRowContext(ctx, `SELECT chat,slot FROM franchise_access JOIN franchise_clients USING(service,chat) WHERE NOT banned AND service=$1 AND remote_id=$2`, o.Service, rid).Scan(&o.Chat, &o.Opened); e != nil {
 			return ErrAccess
 		}
 		api, e := s.remna(ctx, o.PID, o.Live.Connection)
@@ -162,7 +162,7 @@ func (o owner) verifyFunding(s snapshot, p Plan, k purchase) error {
 			}
 			groups, cap = p.Extra, p.ExtraGB
 		}
-		if !sameSquads(state(a).Squads, groups) || cap > 0 && (a.TrafficLimitBytes == 0 || slot == "main" && int64(cap)*gib < a.TrafficLimitBytes) {
+		if !sameSquads(state(a).Squads, groups) || cap > 0 && a.TrafficLimitBytes == 0 {
 			return errors.New("Для смены условий подписки должен войти её владелец.")
 		}
 	}

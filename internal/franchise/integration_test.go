@@ -158,7 +158,7 @@ func TestStoreAndWorker(t *testing.T) {
 		}
 		return nil
 	}
-	plan := Plan{Name: "Test", Days: 3, Stars: 30, Devices: 2, Squads: []string{primary}, Extra: []string{wl}, ExtraGB: 2}
+	plan := Plan{Name: "Test", Days: 3, Stars: 30, Devices: 2, Squads: []string{primary}, GB: 3, Extra: []string{wl}, ExtraGB: 2}
 	trial := plan
 	trial.Stars = 0
 	plan.Kopecks = 50000
@@ -294,6 +294,15 @@ func TestStoreAndWorker(t *testing.T) {
 	if !notified {
 		t.Fatal("subscription notice failed despite delivered status")
 	}
+	mu.Lock()
+	for _, slot := range []string{"main", "wl"} {
+		name := userName(x.ID, 17, slot)
+		a := users[name]
+		a.Status = "LIMITED"
+		a.UserTraffic = &trafficUsage{UsedTrafficBytes: a.TrafficLimitBytes + gib}
+		users[name] = a
+	}
+	mu.Unlock()
 	act(3, "plan:"+hash(string(Encode(plan)))[:16])
 	if invoice != "" {
 		t.Fatal("issued a new Stars invoice")
@@ -314,6 +323,9 @@ func TestStoreAndWorker(t *testing.T) {
 		t.Fatalf("report: %+v", rep.Orders)
 	}
 	mu.Lock()
+	if users[userName(x.ID, 17, "main")].TrafficLimitBytes != 7*gib || users[userName(x.ID, 17, "wl")].TrafficLimitBytes != 5*gib {
+		t.Error("renewal failed to cover usage and credit both packs")
+	}
 	if writes != 4 || len(users) != 2 || time.Until(users[userName(x.ID, 17, "main")].ExpireAt) < 143*time.Hour {
 		t.Error("unexpected writes or expiry", writes)
 	}

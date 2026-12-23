@@ -13,6 +13,7 @@ import (
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
+	"github.com/looksmm/AxottleV2-sdk/version"
 	"github.com/looksmm/AxottleV2/internal/franchise"
 	"github.com/looksmm/AxottleV2/internal/remnapage"
 	"github.com/looksmm/AxottleV2/internal/subpage"
@@ -35,12 +36,19 @@ func (p *poolView) gatewayProgress(ctx context.Context, tx *sql.Tx) error {
 			nodes = append(nodes, d.Node)
 		}
 	}
+	for _, n := range p.Nodes {
+		if n.GatewayMaintenance == "update" || n.GatewayMaintenance == "rebind" {
+			nodes = append(nodes, n.ID)
+		}
+	}
 	if len(nodes) == 0 {
 		return nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT ON (t.node_id) t.node_id,
     CASE WHEN (t.status='pending' AND t.created_at>=now()-interval '35 seconds')
-     OR (t.status='leased' AND t.lease_expires_at>now()) THEN 'running' ELSE 'failed' END
+     OR (t.status='leased' AND t.lease_expires_at>now()) THEN 'running'
+     WHEN t.status='succeeded' AND t.result_json->>'Gateway'='ready' THEN 'ready'
+     ELSE 'failed' END
   FROM agent_tasks t JOIN agents a ON a.id=t.agent_id AND a.node_id=t.node_id
   WHERE t.node_id=ANY($1::text[]) AND t.created_by='axottle-delivery'
     AND t.kind IN ('subscription.gateway.install','subscription.gateway.check')
@@ -63,8 +71,15 @@ func (p *poolView) gatewayProgress(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for i, d := range p.Domains {
-		if phase := phases[d.Node]; d.GatewayAction == subpool.GatewayInstall && phase != "" {
+		if phase := phases[d.Node]; d.GatewayAction == subpool.GatewayInstall && phase != "" && phase != "ready" {
 			p.Domains[i].GatewayAction = phase
+		}
+	}
+	for i, n := range p.Nodes {
+		if phase := phases[n.ID]; n.GatewayMaintenance == "update" || n.GatewayMaintenance == "rebind" {
+			if phase == "running" || phase == "failed" || phase == "ready" && n.PartnerGateway {
+				p.Nodes[i].GatewayMaintenance = string(phase)
+			}
 		}
 	}
 	return nil
@@ -72,6 +87,7 @@ func (p *poolView) gatewayProgress(ctx context.Context, tx *sql.Tx) error {
 
 // Store the reservation fingerprint, never the gateway key or the DNS proof.
 type gatewayJob struct {
+	Maintenance  bool   `json:"maintenance,omitempty"`
 	Binding      string `json:"binding"`
 	Enrollment   string `json:"enrollment"`
 	Setup        bool   `json:"setup_node,omitempty"`
@@ -112,9 +128,24 @@ func gatewayScope(c *subpage.Server, t roleTarget) subpool.ManagedGateway {
 	return subpool.ManagedGateway{Project: c.Project, Connection: c.Connection, Node: c.TargetNodeID, Agent: c.TargetAgentID, IP: c.Target, Enrollment: t.enrollment}
 }
 
+func (p poolView) maintenanceTarget(req poolRequest) bool {
+	n := p.node(req.Node)
+	return n.ID != "" && n.Domain == req.Domain && (n.GatewayMaintenance == "update" || n.GatewayMaintenance == "rebind")
+}
+
+func maintenanceAssignment(c *subpage.Server) string {
+	return remnapage.Hash([]string{c.Project, c.Connection, c.TargetNodeID, c.Domain, c.Target, gatewayOrigin(), version.Current()})
+}
+
 func (a *APIPlane) startGateway(ctx context.Context, r *http.Request, op *Operator, p poolView, req poolRequest) error {
 	d := p.domain(req.Domain)
-	if d.GatewayAction != subpool.GatewayInstall || d.Node != req.Node || (!d.Transferring && d.Kind != "draft" && d.Kind != "free") || !d.Move || gatewayOrigin() == "" {
+	maintenance := req.Action == "gateway_update"
+	if maintenance {
+		if !p.maintenanceTarget(req) || gatewayOrigin() == "" {
+			return subpage.ErrChanged
+		}
+		d = poolDomain{Node: req.Node, IP: p.node(req.Node).IP, Domain: req.Domain}
+	} else if d.GatewayAction != subpool.GatewayInstall || d.Node != req.Node || (!d.Transferring && d.Kind != "draft" && d.Kind != "free") || !d.Move || gatewayOrigin() == "" {
 		return subpage.ErrChanged
 	}
 	tx, err := a.db.BeginTx(ctx, nil)
@@ -146,7 +177,7 @@ func (a *APIPlane) startGateway(ctx context.Context, r *http.Request, op *Operat
 	if err != nil {
 		return err
 	}
-	if current.Revision != req.Revision || current.domain(d.Domain).GatewayAction != subpool.GatewayInstall {
+	if current.Revision != req.Revision || maintenance && !current.maintenanceTarget(req) || !maintenance && current.domain(d.Domain).GatewayAction != subpool.GatewayInstall {
 		return subpage.ErrChanged
 	}
 	c, err := setupDeliveryServer(ctx, tx, p.Project, p.Connection, d.Node)
@@ -170,22 +201,27 @@ func (a *APIPlane) startGateway(ctx context.Context, r *http.Request, op *Operat
 		return subpage.ErrChanged
 	}
 	job := gatewayJob{Domain: d.Domain, Draft: d.draftID, ManagedDraft: d.managedDraft, Revision: d.draftRevision, Transfer: d.Transferring}
-	e, err := job.reservation(ctx, tx, p.Project, p.Connection)
-	if err != nil || p.gatewayTarget(p.node(d.Node), "").Plan(e, e) != subpool.GatewayInstall {
-		return subpage.ErrChanged
+	if maintenance {
+		job.Maintenance = true
+		job.Assignment = maintenanceAssignment(c)
+	} else {
+		e, err := job.reservation(ctx, tx, p.Project, p.Connection)
+		if err != nil || p.gatewayTarget(p.node(d.Node), "").Plan(e, e) != subpool.GatewayInstall {
+			return subpage.ErrChanged
+		}
+		job.Assignment = gatewayAssignment(e)
 	}
-	g, err := subpool.PrepareGateway(ctx, tx, a.Secrets, gatewayScope(c, t))
+	g, err := subpool.ReconcileGateway(ctx, tx, a.Secrets, gatewayScope(c, t))
 	if err != nil {
 		return err
 	}
-	if g.Active {
+	if g.Active && !maintenance {
 		return subpage.ErrChanged
 	}
 	// Reject legacy conflicts before committing even a pending registration.
 	if _, err = franchise.ManagedPartnerGateways(ctx, tx, p.Project, p.Connection, a.Secrets); err != nil {
 		return subpage.ErrChanged
 	}
-	job.Assignment = gatewayAssignment(e)
 	if err = job.enqueue(ctx, tx, c, t, gatewayInstall, session); err != nil {
 		return err
 	}
@@ -228,7 +264,7 @@ func resolveGatewayJob(ctx context.Context, tx *sql.Tx, vault *secretstore.Servi
 	var raw []byte
 	var supported bool
 	var none subpool.ManagedGateway
-	err := tx.QueryRowContext(ctx, `SELECT j.payload_json, a.capabilities_json @> '{"subscription_gateway":true}'
+	err := tx.QueryRowContext(ctx, `SELECT j.payload_json, a.capabilities_json @> '{"subscription_gateway":true,"subscription_gateway_update":true}'
  FROM agent_tasks j JOIN nodes n ON n.id=j.node_id JOIN agents a ON a.id=j.agent_id AND a.node_id=n.id
  WHERE j.id=$1 AND j.kind=$2 AND j.created_by='axottle-delivery' AND j.node_id=$3 AND j.agent_id=$4
  AND n.node_type='subscription' AND n.runtime_mode='subscription_page' AND n.domain=$5 AND n.connection_id=$6
@@ -236,9 +272,15 @@ func resolveGatewayJob(ctx context.Context, tx *sql.Tx, vault *secretstore.Servi
 	if err != nil || !supported || gatewayOrigin() == "" || json.Unmarshal(raw, &job) != nil || job.Attempt < 0 || job.Attempt > 120 || !subpage.ValidServerDomain(job.Domain) || vault == nil {
 		return job, none, subpage.ErrChanged
 	}
-	e, err := job.reservation(ctx, tx, c.Project, c.Connection)
-	if err != nil || gatewayAssignment(e) != job.Assignment || e.IP != c.Target || e.Node != c.TargetNodeID || e.Project != c.Project || e.Connection != c.Connection || e.Initial || e.TXT == "" || e.Domain != job.Domain || e.Domain == c.Domain {
-		return job, none, subpage.ErrChanged
+	if job.Maintenance {
+		if job.Domain != c.Domain || job.Assignment != maintenanceAssignment(c) {
+			return job, none, subpage.ErrChanged
+		}
+	} else {
+		e, err := job.reservation(ctx, tx, c.Project, c.Connection)
+		if err != nil || gatewayAssignment(e) != job.Assignment || e.IP != c.Target || e.Node != c.TargetNodeID || e.Project != c.Project || e.Connection != c.Connection || e.Initial || e.TXT == "" || e.Domain != job.Domain || e.Domain == c.Domain {
+			return job, none, subpage.ErrChanged
+		}
 	}
 	if _, err = franchise.ManagedPartnerGateways(ctx, tx, c.Project, c.Connection, vault); err != nil {
 		return job, none, subpage.ErrChanged
@@ -249,7 +291,7 @@ func resolveGatewayJob(ctx context.Context, tx *sql.Tx, vault *secretstore.Servi
 	}
 	scope := gatewayScope(c, t)
 	for _, g := range rows {
-		if g.Project == scope.Project && g.Connection == scope.Connection && g.Agent == scope.Agent && g.Enrollment == scope.Enrollment && g.Node == scope.Node && g.IP == scope.IP && !g.Active {
+		if g.Project == scope.Project && g.Connection == scope.Connection && g.Agent == scope.Agent && g.Enrollment == scope.Enrollment && g.Node == scope.Node && g.IP == scope.IP && (job.Maintenance || !g.Active) {
 			return job, g, nil
 		}
 	}
@@ -271,8 +313,14 @@ func gatewayPayload(ctx context.Context, tx *sql.Tx, vault *secretstore.Service,
 		return nil, nil
 	}
 	out["CoreURL"] = gatewayOrigin()
+	if version.CurrentRelease() == "axottle@"+version.Current() {
+		out["Release"] = version.Current()
+	}
 	if kind == gatewayInstall {
 		out["Key"] = g.Key
+		if g.PreviousSHA256 != "" {
+			out["PreviousSHA256"] = g.PreviousSHA256
+		}
 	} else {
 		out["KeySHA256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(g.Key)))
 	}

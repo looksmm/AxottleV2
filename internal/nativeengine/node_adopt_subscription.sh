@@ -24,11 +24,16 @@ INVENTORY = BASE / "etc/axottle-subscription.json"
 UNITS = BASE / "etc/systemd/system"
 LOCK = BASE / "run/axottle-subscription.lock"
 PROBE = "/_axottle_probe_204"
+# Allow adopting unmodified 1.24 controllers before the agent updates them.
+PREVIOUS_SCRIPTS = {
+    "control.py": "e3a3cec1920c28a59dcfad69f400c83a01d8afa6dc562a776a2ddcdb44dd76da",
+    "refresh.py": "8c38e04bfb08bb48fa1ae30c4d0ed469062dbd49e36fd92783dd48a52d2033dd"
+}
 ASSETS = {
     "compose.yml": "1e02aa37f59a247adf0fd1104ad229f3e6827c7f2526ab712e55bb05f2eebce1",
-    "control.py": "e3a3cec1920c28a59dcfad69f400c83a01d8afa6dc562a776a2ddcdb44dd76da",
+    "control.py": "0136800600c0b2bbd2efb19be4599807a184a2b3dcf71b6d8c5bbe77c1c1a8f1",
     "Caddyfile": "78662f9dddeed618cec0a543366b4e9b19894230d8fc5e61ad5b71d2dd803777",
-    "refresh.py": "8c38e04bfb08bb48fa1ae30c4d0ed469062dbd49e36fd92783dd48a52d2033dd",
+    "refresh.py": "ec2d84f17a6f0acfa659aec72dc026f614d3cd370902bc1c6105743202cda6ab",
     "axottle-page-refresh.service": "6349eb971dd3881eb4ae958a6ea70391e47eb94dfa9ebf6eb0a9038307894d62",
     "axottle-page-refresh.timer": "b509a157a4be0951230b20f864a2db871e2240b5694b9ff51ba4478363212239",
     "snapshot.cjs": "0bc99ad8d5bebbf4141404d174e6d507be088d32a2f419d6e4bdc0cf0b0f1b5c",
@@ -114,7 +119,8 @@ def files(want):
             installed[path] = name
     for path, name in installed.items():
         regular(path, 0o755 if path == CONTROL else 0o644)
-        require(hashlib.sha256(path.read_bytes()).hexdigest() == ASSETS[name], 93)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        require(digest in (ASSETS[name], PREVIOUS_SCRIPTS.get(name)), 93)
     return [INVENTORY, ROLE / ".env", ROLE / "page.env", *installed]
 
 
