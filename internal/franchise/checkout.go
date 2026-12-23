@@ -300,7 +300,11 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 	m, e := s.merchant(ctx, id, provider)
 	state := ""
 	if e == nil {
-		state, e = m.check(ctx, b)
+		state, e = m.invoiceState(ctx, b)
+	}
+	declined := state == "declined" && e == nil && !closed && !cancel
+	if state == "declined" {
+		state = "failed"
 	}
 	detail := ""
 	if cancel && e == nil && state == "pending" {
@@ -339,14 +343,18 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 	if state == "paid" {
 		charge = fmt.Sprintf("%s:%s", provider, b.External)
 	}
-	_, e = s.DB.ExecContext(ctx, `UPDATE franchise_orders SET status=$2,detail=$3,checked_at=now(),poll_until=NULL,
+	_, e = s.DB.ExecContext(ctx, `WITH changed AS (UPDATE franchise_orders SET
+ status=CASE WHEN cancel_requested AND $2='failed' THEN 'cancelled' ELSE $2 END,detail=$3,checked_at=now(),poll_until=NULL,
  closed_at=CASE WHEN $2='closed' THEN coalesce(closed_at,now()) ELSE closed_at END,
  cancel_requested=cancel_requested AND NOT $7 AND $2='invoiced',
  charge=nullif($4,''),paid=CASE WHEN $2='paid' THEN now() END,attempt=CASE WHEN $2='invoiced' THEN attempt ELSE 0 END,
  retry=CASE WHEN $2='closed' THEN now()+CASE WHEN closed_at>now()-interval '30 minutes' OR closed_at IS NULL THEN interval '60 seconds' ELSE interval '30 minutes' END
  WHEN cancel_requested AND NOT $7 THEN now() WHEN $2='invoiced' THEN now()+least(120,10+attempt*3)*interval '1 second' ELSE now() END,
  invoice_url=CASE WHEN $2='invoiced' THEN invoice_url END
- WHERE id=$1 AND status IN ('invoiced','closed') AND paid IS NULL AND attempt=$5 AND external_id=$6`, b.ID, state, detail, charge, attempt, b.External, cancel)
+ WHERE id=$1 AND status IN ('invoiced','closed') AND paid IS NULL AND attempt=$5 AND external_id=$6
+ RETURNING service,chat,id,status)
+ INSERT INTO franchise_notices(service,chat,kind,source)
+ SELECT service,chat,'declined',id FROM changed WHERE $8 AND status='failed' ON CONFLICT DO NOTHING`, b.ID, state, detail, charge, attempt, b.External, cancel, declined)
 	return true, e
 }
 
@@ -382,6 +390,7 @@ func (s Service) expiryLoop(ctx context.Context) {
 				log.Print("franchises: expired link cleanup incomplete")
 			}
 		case <-cleanup.C:
+			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_notices WHERE source<>'timer' AND created<now()-interval '30 days'`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_key_confirmations WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_login WHERE expires<now()`)
 			_, _ = s.DB.ExecContext(ctx, `DELETE FROM franchise_partner_dialogs WHERE expires<now()`)

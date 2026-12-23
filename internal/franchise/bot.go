@@ -228,16 +228,18 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	var from person
 	var action string
 	var ref int64
+	var started bool
 	if m := u.Message; m != nil && m.Chat.Type == "private" && m.Chat.ID == m.From.ID {
 		from = m.From
 		if command := strings.TrimSpace(m.Text); command == "/partner" || username != "" && strings.EqualFold(command, "/partner@"+strings.TrimPrefix(username, "@")) {
 			m.Text = "/partner"
 		}
 		action = strings.TrimPrefix(m.Text, "/")
-		if strings.HasPrefix(m.Text, "/start ") {
-			ref, _ = strconv.ParseInt(strings.TrimPrefix(m.Text, "/start ref_"), 10, 64)
+		if cmd, arg, _ := strings.Cut(strings.TrimSpace(m.Text), " "); cmd == "/start" || username != "" && strings.EqualFold(cmd, "/start@"+strings.TrimPrefix(username, "@")) {
+			started = true
+			ref = partnerID(strings.TrimPrefix(strings.TrimSpace(arg), "ref_"))
 			action = "home"
-			if c.cabinet() && m.Text == "/start account" {
+			if c.cabinet() && arg == "account" {
 				action = "account"
 			}
 		}
@@ -251,7 +253,10 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if chat <= 0 || from.Bot {
 		return reply{}, nil
 	}
-	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_clients(service,chat,ref) VALUES($1,$2,(SELECT chat FROM franchise_clients WHERE service=$1 AND chat=$3 AND chat<>$2)) ON CONFLICT(service,chat) DO UPDATE SET seen=now()`, id, chat, ref)
+	_, e := tx.ExecContext(ctx, `INSERT INTO franchise_clients(service,chat,ref,started_at,first_name)
+ VALUES($1,$2,(SELECT chat FROM franchise_clients WHERE service=$1 AND chat=$3 AND chat<>$2),CASE WHEN $4 THEN now() END,$5)
+ ON CONFLICT(service,chat) DO UPDATE SET seen=now(),started_at=coalesce(franchise_clients.started_at,excluded.started_at),
+ first_name=coalesce(nullif(excluded.first_name,''),franchise_clients.first_name)`, id, chat, ref, started, noticeName(from.Name))
 	if e != nil {
 		return reply{}, e
 	}
@@ -270,6 +275,17 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	}
 	if c.cabinet() && u.Message != nil && (u.Message.Text == "/start cabinet" || u.Message.Text == "/login") {
 		return loginCode(ctx, tx, id, chat, c)
+	}
+	if action == "reminders" || action == "reminders_off" || action == "reminders_on" {
+		var muted bool
+		e := tx.QueryRowContext(ctx, `UPDATE franchise_clients SET mute_reminders=CASE $3::text
+ WHEN 'reminders_off' THEN true WHEN 'reminders_on' THEN false ELSE mute_reminders END
+ WHERE service=$1 AND chat=$2 RETURNING mute_reminders`, id, chat, action).Scan(&muted)
+		label, text, next := "Отключить", "Напоминания о пробном периоде и продлении включены.", "reminders_off"
+		if muted {
+			label, text, next = "Включить", "Напоминания отключены. Уведомления о платежах, устройствах и бонусах сохранятся.", "reminders_on"
+		}
+		return keyboard(message(chat, text), [][]obj{{c.key(label, next)}, {c.key("Главное меню", "home")}}), e
 	}
 	if action == "servers" {
 		action = "home"
@@ -324,7 +340,11 @@ func (s Service) process(ctx context.Context, tx *sql.Tx, id, username string, c
 	if action == "invite" {
 		refURL := fmt.Sprintf("https://t.me/%s?start=ref_%d", username, chat)
 		msg := message(chat, "")
-		msg.line(c, "invite", "Ваша ссылка для приглашения\n"+refURL)
+		details, err := referralSummary(ctx, tx, id, chat, c)
+		if err != nil {
+			return reply{}, err
+		}
+		msg.line(c, "invite", details+"\n\nВаша ссылка для приглашения\n"+refURL)
 		return keyboard(msg, [][]obj{{c.url("Поделиться с другом", "share", "https://t.me/share/url?url="+url.QueryEscape(refURL))}, {c.key("Назад", "home")}}), nil
 	}
 	// Old inline keyboards now refresh the menu and cannot create an invoice.

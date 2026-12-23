@@ -173,6 +173,16 @@ func (m merchant) create(ctx context.Context, b bill) (invoice, error) {
 // Match the merchant's identifier and the exact invoiced RUB amount even
 // when the actual transfer was made in a cryptocurrency.
 func (m merchant) check(ctx context.Context, b bill) (string, error) {
+	state, err := m.invoiceState(ctx, b)
+	if state == "declined" {
+		state = "failed"
+	}
+	return state, err
+}
+
+// Keep a confirmed refusal distinct from expiration and cancellation for
+// subscriber notifications. All three are terminal for billing.
+func (m merchant) invoiceState(ctx context.Context, b bill) (string, error) {
 	if b.Amount <= 0 || !idRE.MatchString(b.External) {
 		return "", errProvider
 	}
@@ -200,7 +210,7 @@ func (m merchant) check(ctx context.Context, b bill) (string, error) {
 			}
 			return "pending", nil
 		case "FAIL":
-			return "failed", nil
+			return "declined", nil
 		}
 	case "rollypay":
 		var v struct {
@@ -222,7 +232,9 @@ func (m merchant) check(ctx context.Context, b bill) (string, error) {
 			return "processing", nil
 		case "created":
 			return "pending", nil
-		case "failed", "expired", "cancelled", "canceled":
+		case "failed":
+			return "declined", nil
+		case "expired", "cancelled", "canceled":
 			return "failed", nil
 		}
 	case "cryptobot":

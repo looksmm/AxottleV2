@@ -292,6 +292,9 @@ func (s Service) purgeNext(parent context.Context) bool {
 				return false
 			}
 		}
+		if e = s.Vault.WithTx(tx).Delete(ctx, deviceHookKey(id)); e != nil {
+			return false
+		}
 		if e = s.Vault.WithTx(tx).Delete(ctx, botKey(id)); e == nil {
 			_, e = tx.ExecContext(ctx, "DELETE FROM franchise_services WHERE id=$1 AND project_id=$2 AND deletion IS NOT NULL", id, pid)
 		}

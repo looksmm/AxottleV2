@@ -175,6 +175,46 @@ CREATE TABLE IF NOT EXISTS franchise_partner_dialogs (
  FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
 );
 
+-- A historical "joined" may be an imported record or a callback, not /start.
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS started_at timestamptz;
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS first_name text NOT NULL DEFAULT '';
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS mute_reminders boolean NOT NULL DEFAULT false;
+-- NULL requires a silent initial inventory on upgrade. Newly registered users
+-- start with an empty inventory so even their first device triggers a notice.
+ALTER TABLE franchise_clients ADD COLUMN IF NOT EXISTS known_devices jsonb;
+ALTER TABLE franchise_clients ALTER COLUMN known_devices SET DEFAULT '[]';
+UPDATE franchise_clients c SET known_devices='[]' WHERE known_devices IS NULL
+ AND NOT EXISTS (SELECT FROM franchise_access a WHERE a.service=c.service AND a.chat=c.chat);
+CREATE INDEX IF NOT EXISTS franchise_invited ON franchise_clients(service,ref) WHERE ref IS NOT NULL;
+ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS devices_due timestamptz NOT NULL DEFAULT now();
+ALTER TABLE franchise_services ADD COLUMN IF NOT EXISTS device_hook boolean NOT NULL DEFAULT false;
+CREATE TABLE IF NOT EXISTS franchise_notices (
+ id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+ service text NOT NULL, chat bigint NOT NULL, kind text NOT NULL, source text NOT NULL,
+ data jsonb NOT NULL DEFAULT '{}', due timestamptz NOT NULL DEFAULT now(),
+ created timestamptz NOT NULL DEFAULT now(), attempted timestamptz, state text NOT NULL DEFAULT 'pending',
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE,
+ UNIQUE(service,chat,kind,source)
+);
+ALTER TABLE franchise_notices ADD COLUMN IF NOT EXISTS cycle timestamptz;
+CREATE INDEX IF NOT EXISTS franchise_notice_due ON franchise_notices(due,id) WHERE state='pending';
+CREATE INDEX IF NOT EXISTS franchise_notice_history ON franchise_notices(created) WHERE source<>'timer';
+
+-- One credit per delivered invoice, independent of the merchant's share.
+CREATE TABLE IF NOT EXISTS franchise_referrals (
+ order_id text PRIMARY KEY REFERENCES franchise_orders ON DELETE CASCADE,
+ service text NOT NULL, payer bigint NOT NULL, recipient bigint NOT NULL,
+ percent integer NOT NULL CHECK(percent BETWEEN 0 AND 100),
+ days integer NOT NULL CHECK(days BETWEEN 0 AND 365), targets jsonb,
+ granted timestamptz, retry timestamptz NOT NULL DEFAULT now(),
+ CHECK(payer<>recipient),
+ FOREIGN KEY(service,payer) REFERENCES franchise_clients ON DELETE CASCADE,
+ FOREIGN KEY(service,recipient) REFERENCES franchise_clients ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS franchise_ref_days ON franchise_referrals(service,payer) WHERE days>0;
+CREATE INDEX IF NOT EXISTS franchise_ref_balance ON franchise_referrals(service,recipient);
+CREATE INDEX IF NOT EXISTS franchise_ref_due ON franchise_referrals(retry) WHERE days>0 AND granted IS NULL;
+
 -- Workspace restores go to axottle_restore_<24 hex>. Never revive a login,
 -- a link or an unfinished partner confirmation from the time of the dump.
 -- Init runs before the workers start, under the schema transaction lock.
@@ -196,6 +236,7 @@ BEGIN
      DELETE FROM franchise_gifts;
      DELETE FROM franchise_key_confirmations;
      DELETE FROM franchise_partner_dialogs;
+     UPDATE franchise_notices SET state='skipped',attempted=now() WHERE state IN ('pending','sending');
    END IF;
  END IF;
 END

@@ -171,7 +171,8 @@ func paidTelegramOrder(t *testing.T, reverse bool) {
 		t.Fatal("wrong promo preview")
 	}
 	send(partner, button("callback_data", "fp:ok:"))
-	start := send(buyer, "/start")
+	send(78, "/start")
+	start := send(buyer, "/start ref_78")
 	const prefix = "https://" + host + "/shop#code="
 	q := storeInput{Code: strings.TrimPrefix(button("url", prefix), prefix), Plan: planID(plan), Provider: "cardlink", Promo: "sale10"}
 
@@ -378,12 +379,13 @@ func paidTelegramOrder(t *testing.T, reverse bool) {
 	work(worker.next, false)
 	work(worker.pollAmount, false)
 	if creates != 1 || checks != 2 || writes != 1 || sent != seq+1 || last.Chat != buyer ||
-		!strings.Contains(last.Text, "https://"+host+"/issued") {
+		!strings.Contains(last.Text, "https://"+host+"/issued") || strings.Count(last.Text, "Оплата подтверждена · 900,00 ₽") != 1 {
 		t.Fatalf("bills=%d checks=%d remote writes=%d notifications=%d", creates, checks, writes, sent-seq)
 	}
 	check(`SELECT (SELECT count(*) FROM franchise_orders)=1 AND (SELECT count(*) FROM franchise_splits)=1
  AND (SELECT count(*) FROM franchise_access)=1 AND notice IS NOT NULL AND target=$2
  FROM franchise_orders WHERE id=$1`, orderID, remoteUser.ExpireAt)
+	check(`SELECT recipient=78 AND credit=9000 AND days=5 FROM (`+referralLedger+`) l WHERE order_id=$1`, orderID)
 
 	var paid time.Time
 	must(s.DB.QueryRowContext(ctx, "SELECT paid FROM franchise_orders WHERE id=$1", orderID).Scan(&paid))
@@ -418,6 +420,9 @@ func paidTelegramOrder(t *testing.T, reverse bool) {
 			send(partner, action)
 			return last
 		}, button)
+		check(`SELECT credit=0 FROM (`+referralLedger+`) l WHERE order_id=$1`, orderID)
+		work(worker.dispatchNotice, true)
+		work(worker.dispatchNotice, false)
 		work(worker.pollAmount, false)
 		work(worker.next, false)
 		if creates != 1 || writes != 1 || sent != seq+1 {
@@ -463,6 +468,11 @@ func verifyReversals(t *testing.T, ctx context.Context, s Service, pid, id, orde
 	// The original 400 ₽ share falls proportionally to 300 ₽.
 	stale := withdraw("400,00 ₽")
 	must(change("reverse", orderID, "part", 22500))
+	var credit int64
+	must(s.DB.QueryRowContext(ctx, `SELECT credit FROM (`+referralLedger+`) l WHERE order_id=$1`, orderID).Scan(&credit))
+	if credit != 6750 {
+		t.Fatal("incorrect credit after partial reversal", credit)
+	}
 	if change("reverse", orderID, "part", 22500) == nil || change("reverse", orderID, "too-much", 67501) == nil {
 		t.Fatal("accepted replay or excessive reversal")
 	}

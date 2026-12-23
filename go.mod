@@ -8,7 +8,7 @@ require (
 	github.com/looksmm/AxottleV2-agent v0.0.0-20261222134430-c14fe35370cf
 	github.com/looksmm/AxottleV2-engine v0.0.0-20261222135401-9018f1680200
 	github.com/looksmm/AxottleV2-sdk v0.0.0-20261221115148-b1f0aeee5694
-	github.com/looksmm/AxottleV2-web v0.0.0-20261222130107-4b1928458346
+	github.com/looksmm/AxottleV2-web v0.0.0-20261223012631-90c392d0cf8e
 	github.com/quic-go/quic-go v0.66.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/net v0.60.0

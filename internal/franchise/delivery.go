@@ -9,13 +9,15 @@ import (
 )
 
 type order struct {
-	Purchase                         *purchase
-	ID, Service, PID, Status, Charge string
-	Chat                             int64
-	Amount                           int
-	Target                           sql.NullTime
-	Plan                             Plan
-	Live                             Config
+	FirstName                                  string
+	Expires                                    sql.NullTime
+	Purchase                                   *purchase
+	ID, Service, PID, Status, Charge, Currency string
+	Chat                                       int64
+	Amount                                     int
+	Target                                     sql.NullTime
+	Plan                                       Plan
+	Live                                       Config
 }
 
 func (s Service) verify(ctx context.Context, o order) error {
@@ -121,12 +123,14 @@ func (s Service) advance(ctx context.Context, o order, tx *sql.Tx) error {
 				return e
 			}
 		}
-		_, e := tx.ExecContext(ctx, `UPDATE franchise_orders SET status='delivered',delivered=now(),attempt=0,detail='',retry=now() WHERE id=$1 AND status='paid'`, o.ID)
-		return e
+		return finishDelivery(ctx, tx, o)
 	case "delivered":
 		msg, e := s.accountReply(ctx, o.PID, o.Service, o.Chat, o.Live)
 		if e != nil {
 			return e
+		}
+		if o.Amount > 0 {
+			paymentConfirmation(&msg, o)
 		}
 		key, e := s.token(ctx, o.Service)
 		if e != nil {
@@ -150,12 +154,13 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	var live, plan, terms []byte
 	// Lock a single customer's work across workers. The absolute target is
 	// persisted on a separate connection so it survives a crashed worker.
-	e = tx.QueryRowContext(ctx, `SELECT o.id,o.service,o.chat,o.status,s.project_id,o.plan,s.live,o.amount,coalesce(o.charge,''),o.target,o.purchase
+	e = tx.QueryRowContext(ctx, `SELECT o.id,o.service,o.chat,o.status,s.project_id,o.plan,s.live,o.amount,coalesce(o.charge,''),o.target,o.purchase,o.currency,
+ f.first_name,coalesce((SELECT a.expires FROM franchise_access a WHERE a.service=o.service AND a.chat=o.chat AND a.slot='main'),o.target)
  FROM franchise_orders o JOIN franchise_services s ON s.id=o.service JOIN franchise_clients f ON f.service=o.service AND f.chat=o.chat
  WHERE s.running AND o.retry<=now() AND (o.status IN ('verify','paid','refund_check') OR (o.status='delivered' AND o.notice IS NULL AND o.attempt<10 AND coalesce(s.send_after,'-infinity')<=now()))
  AND NOT EXISTS(SELECT FROM franchise_orders older WHERE older.service=o.service AND older.chat=o.chat AND older.status='paid'
  AND (older.paid,older.id)<(o.paid,o.id) AND o.status='paid')
- ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED FOR KEY SHARE OF s SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target, &terms)
+ ORDER BY o.retry LIMIT 1 FOR NO KEY UPDATE OF f SKIP LOCKED FOR KEY SHARE OF s SKIP LOCKED`).Scan(&o.ID, &o.Service, &o.Chat, &o.Status, &o.PID, &plan, &live, &o.Amount, &o.Charge, &o.Target, &terms, &o.Currency, &o.FirstName, &o.Expires)
 	if e == sql.ErrNoRows {
 		return false, nil
 	}
@@ -208,6 +213,10 @@ func (s Service) next(ctx context.Context) (bool, error) {
 	return true, tx.Commit()
 }
 func (s Service) Run(ctx context.Context) {
+	go s.noticeLoop(ctx)
+	go s.reminderLoop(ctx)
+	go s.deviceLoop(ctx)
+	go s.referralLoop(ctx)
 	go s.partnerLoop(ctx)
 	go s.billingLoop(ctx)
 	go s.expiryLoop(ctx)

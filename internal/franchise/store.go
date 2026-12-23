@@ -11,7 +11,7 @@ import (
 	"github.com/looksmm/AxottleV2-engine/runtime/subpool"
 )
 
-const columns = `id,project_id,revision,coalesce(published,0),draft,coalesce(live->>'Node',''),username,bot_id is not null,running,seen,concat_ws(' ',nullif(fault,''),nullif(media_fault,'')),deletion IS NOT NULL,
+const columns = `id,project_id,revision,coalesce(published,0),draft,coalesce(live->>'Node',''),username,bot_id is not null,running,seen,concat_ws(' ',nullif(fault,''),nullif(media_fault,'')),deletion IS NOT NULL,device_hook,
 exists(select 1 from franchise_claims h join franchise_claims x on x.service=h.service
  where h.service=franchise_services.id and h.resource='host:'||(draft->>'Domain')
  and x.resource='external:'||(draft->>'External'))`
@@ -21,7 +21,7 @@ type scanner interface{ Scan(...any) error }
 func read(row scanner) (Record, error) {
 	var v Record
 	var raw []byte
-	if e := row.Scan(&v.ID, &v.Project, &v.Revision, &v.Published, &raw, &v.LiveNode, &v.Username, &v.HasToken, &v.Running, &v.Last, &v.Fault, &v.Deleting, &v.Bound); e != nil {
+	if e := row.Scan(&v.ID, &v.Project, &v.Revision, &v.Published, &raw, &v.LiveNode, &v.Username, &v.HasToken, &v.Running, &v.Last, &v.Fault, &v.Deleting, &v.DeviceHook, &v.Bound); e != nil {
 		return v, e
 	}
 	return v, json.Unmarshal(raw, &v.Draft)

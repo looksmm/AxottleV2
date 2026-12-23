@@ -74,11 +74,12 @@ type Button struct {
 	Pair                bool
 }
 type Config struct {
-	BotAvatar                                               string   `json:",omitempty"`
-	Favicon                                                 string   `json:",omitempty"`
-	PartnerDomain                                           bool     `json:",omitempty"`
-	Privacy, Agreement                                      string   `json:",omitempty"`
-	Cabinet                                                 *Cabinet `json:",omitempty"`
+	Notifications                                           *NotificationSettings `json:",omitempty"`
+	BotAvatar                                               string                `json:",omitempty"`
+	Favicon                                                 string                `json:",omitempty"`
+	PartnerDomain                                           bool                  `json:",omitempty"`
+	Privacy, Agreement                                      string                `json:",omitempty"`
+	Cabinet                                                 *Cabinet              `json:",omitempty"`
 	Name, Node, Connection, Domain, External, Support, Logo string
 	Business                                                Business
 	Trial                                                   *Plan
@@ -87,6 +88,7 @@ type Config struct {
 	Icons                                                   map[string]string
 }
 type Record struct {
+	DeviceHook                         bool
 	LiveNode                           string
 	ID, Project, Username              string
 	Revision, Published                int64
@@ -138,6 +140,12 @@ func (c Config) offersWeb() bool {
 	return false
 }
 func (c Config) validate(publish bool) error {
+	if err := c.Notifications.validate(); err != nil {
+		return err
+	}
+	if !c.notifications().valid() {
+		return errors.New("Проверьте сроки напоминаний и условия приглашений.")
+	}
 	if err := c.validCabinet(publish); err != nil {
 		return err
 	}

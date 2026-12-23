@@ -202,6 +202,18 @@ func (s Service) BusinessChange(ctx context.Context, pid, actor, action string, 
 		return ErrConflict
 	}
 	switch action {
+	case "device-webhook":
+		if in.Enabled {
+			if len(in.Token) < 16 || len(in.Token) > 512 || strings.IndexFunc(in.Token, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+				return errors.New("Проверьте секрет вебхука Remnawave. Нужно от 16 до 512 символов без пробелов.")
+			}
+			e = s.Vault.WithTx(tx).Put(ctx, deviceHookKey(in.ID), "franchise_device_webhook", []byte(in.Token), nil)
+		} else {
+			e = s.Vault.WithTx(tx).Delete(ctx, deviceHookKey(in.ID))
+		}
+		if e == nil {
+			_, e = tx.ExecContext(ctx, "UPDATE franchise_services SET revision=revision+1,modified=now(),device_hook=$2,devices_due=now() WHERE id=$1", in.ID, in.Enabled)
+		}
 	case "merchant":
 		if !providerName(in.Provider) {
 			return ErrAccess

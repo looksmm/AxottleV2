@@ -65,6 +65,14 @@ func TestMerchantScopePostgres(t *testing.T) {
 		t.Fatal("missing configured merchant")
 	}
 	checkSavedConnections(t, api, exec, call)
+	hook := fmt.Sprintf(`{"Project":"p","ID":"one","Revision":3,"Enabled":true,"Token":"%s"}`, token)
+	call("operator", "POST", "device-webhook", hook, 403)
+	call("owner", "POST", "device-webhook", hook, 200)
+	call("owner", "POST", "device-webhook", hook, 409)
+	bots, err := api.franchises().List(t.Context(), "p")
+	if err != nil || len(bots) != 1 || !bots[0].DeviceHook || bots[0].Revision != 4 {
+		t.Fatal("webhook setting missing from project", err)
+	}
 	for _, table := range []string{"franchise_services", "audit_log", "franchise_history", "franchise_merchants", "secrets"} {
 		var found bool
 		if err := db.QueryRow("SELECT EXISTS(SELECT FROM "+table+" s WHERE to_jsonb(s)::text LIKE '%'||$1||'%')", token).Scan(&found); err != nil || found {

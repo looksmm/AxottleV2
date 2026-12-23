@@ -525,6 +525,10 @@ func (s *Server) serveRequest(w http.ResponseWriter, r, request *http.Request) {
 		return
 	}
 	if s.engine == nil && s.apiPlane != nil {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/franchise-hooks/remnawave/"); ok {
+			s.apiPlane.FranchiseDeviceHook(w, request, id)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/franchise-store/banner/") || r.URL.Path == "/franchise-store/account" || r.URL.Path == "/franchise-store/domains" || r.URL.Path == "/franchise-store/theme" || r.URL.Path == "/franchise-store/shop" {
 			s.apiPlane.FranchiseStore(w, request)
 			return
