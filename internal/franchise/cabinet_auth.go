@@ -28,9 +28,6 @@ type owner struct {
 	Access, Opened, Gift, Request string
 }
 type accountRequest struct {
-	Contact, Currency                          string
-	Percent                                    int
-	Amount                                     int64
 	Action, Code, Slot, Device, Current, Order string
 	Access, Gift, Request                      string
 	Selection                                  selection
@@ -201,17 +198,11 @@ func (s Service) session(ctx context.Context, o *owner, token, action string) er
 	// Background reconciliation must not keep an abandoned browser signed in.
 	const active = ` WHERE digest=$1 AND service=$2 AND epoch=$3 AND EXISTS(SELECT FROM franchise_clients c WHERE c.service=franchise_sessions.service AND c.chat=franchise_sessions.chat AND NOT c.banned)` + sessionLifetime
 	args := []any{o.Session, o.Service, o.Epoch, idleLifetime.Seconds(), ownerLifetime.Seconds()}
-	if action == "poll" || action == "state" || action == "partner" {
-		// Still check the database on every view. Only the partner view
-		// counts as activity, with at most a minute of idle-time rounding.
-		var refresh bool
-		const view = "SELECT chat,touched<=now()-interval '1 minute' FROM franchise_sessions" + active
-		if err := s.DB.QueryRowContext(ctx, view, args...).Scan(&o.Chat, &refresh); err != nil {
+	if action == "poll" || action == "state" {
+		if err := s.DB.QueryRowContext(ctx, "SELECT chat FROM franchise_sessions"+active, args...).Scan(&o.Chat); err != nil {
 			return errSession
 		}
-		if action != "partner" || !refresh {
-			return nil
-		}
+		return nil
 	}
 	const touch = "UPDATE franchise_sessions SET touched=now()" + active + " RETURNING chat,issued"
 	e := s.DB.QueryRowContext(ctx, touch, args...).Scan(&o.Chat, &issued)

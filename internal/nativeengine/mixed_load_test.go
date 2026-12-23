@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"runtime/metrics"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2-sdk/botpoll"
 	"github.com/looksmm/AxottleV2/internal/franchise"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -38,7 +38,7 @@ const (
 	hourBatch  = 1000
 )
 
-var mixedRoutes = [...]string{"partner", "invoice_history", "invoice_create", "agent_poll"}
+var mixedRoutes = [...]string{"partner_bot", "invoice_history", "invoice_create", "agent_poll"}
 
 type mixedSite struct {
 	service, host, squad, agentToken string
@@ -85,6 +85,9 @@ func (s *mixedSite) prepareCheckout(t *testing.T, store franchise.Service, round
 	token := randomHex(24)
 	err := store.Vault.Put(ctx, "franchise:billing:"+s.service+":cardlink", "franchise_merchant", []byte(token), nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Vault.Put(ctx, "franchise:telegram:"+s.service, "franchise_telegram", []byte("123456:"+randomHex(20)), nil); err != nil {
 		t.Fatal(err)
 	}
 	exec := func(q string, args ...any) {
@@ -180,10 +183,10 @@ func seedMixedSites(t *testing.T, exec func(string)) []mixedSite {
  VALUES ('%[1]s','p','%[1]s','192.0.2.%[5]d','active','axottle_managed');
  INSERT INTO agents(id,node_id,auth_token_hash,auth_token_prefix,status,last_heartbeat_at)
  VALUES ('%[1]s','%[1]s','%[6]s','%[7]s','online',now());
- WITH config AS (SELECT '{"Name":"%[1]s","Domain":"%[2]s","External":"%[3]s","Cabinet":{"Enabled":true},
+ WITH config AS (SELECT '{"Name":"%[1]s","Node":"%[1]s","Domain":"%[2]s","External":"%[3]s","Cabinet":{"Enabled":true},
    "Business":{"Partner":"%[4]d","Rate":5000,"Hold":7,"MaxDiscount":30}}'::jsonb AS body)
- INSERT INTO franchise_services(id,project_id,revision,draft,live,published,running)
- SELECT '%[1]s','p',1,body,body,1,true FROM config;
+ INSERT INTO franchise_services(id,project_id,revision,draft,live,published,running,owner,lease_until)
+ SELECT '%[1]s','p',1,body,body,1,true,'fixture',now()+interval '2 hours' FROM config;
  INSERT INTO franchise_claims(resource,service)
  VALUES ('host:%[2]s','%[1]s'),('external:%[3]s','%[1]s');
  INSERT INTO franchise_promos(service,beneficiary,code,percent)
@@ -192,7 +195,7 @@ func seedMixedSites(t *testing.T, exec func(string)) []mixedSite {
  SELECT '%[1]s',%[4]d+i FROM generate_series(0,4)i;
  INSERT INTO franchise_sessions(service,chat,epoch,digest)
  SELECT service,chat,1,encode(sha256(convert_to(lpad(chat::text,64,'0'),'UTF8')),'hex')
- FROM franchise_clients WHERE service='%[1]s';
+ FROM franchise_clients WHERE service='%[1]s' AND chat<>%[4]d;
  INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,provider,created_at,paid,delivered)
  SELECT chat||'-'||i,service,chat,'{"Name":"Month","Kopecks":100000}',90000,'RUB',
    CASE WHEN i=0 THEN 'invoiced' ELSE 'delivered' END,'cardlink',
@@ -259,12 +262,34 @@ func (s mixedSite) run(ctx context.Context, store franchise.Service, agents *Age
 		} else {
 			out.invoice = strings.Clone(id)
 		}
-	} else {
-		body := `{"Action":"partner"}`
-		if route == "invoice_history" {
-			body = `{"Action":"poll"}`
-			chat += 1 + max(round, 0)%4
+	} else if route == "partner_bot" {
+		// The partner report lives in Telegram. Exercise the real event
+		// transaction, then consume the queued reply locally outside the timer.
+		updateID := round + 2 // warmup is round -1
+		payload := fmt.Sprintf(`{"update_id":%d,"message":{"from":{"id":%d},"chat":{"id":%d,"type":"private"},"text":"/partner"}}`, updateID, chat, chat)
+		req := botpoll.Request{ID: s.service, Epoch: 1, Update: json.RawMessage(payload)}
+		start := time.Now()
+		out.err = store.Event(ctx, "p", s.service, "fixture", req)
+		out.latency = time.Since(start)
+		if out.err != nil {
+			return
 		}
+		var recipient int
+		var report string
+		out.err = store.DB.QueryRowContext(ctx, `DELETE FROM franchise_replies WHERE service=$1 AND update_id=$2 AND epoch=1
+ RETURNING (payload->>'Chat')::bigint,payload->>'Text'`, s.service, updateID).Scan(&recipient, &report)
+		if out.err != nil {
+			return
+		}
+		if recipient != chat || !strings.HasPrefix(report, s.service+" · Кабинет партнёра") ||
+			!strings.Contains(report, "Базовая доля · 50.00%") || !strings.Contains(report, "Срок ожидания новых начислений · 7 дн.") ||
+			!strings.Contains(report, "Новые промокоды · до 30%") ||
+			!strings.Contains(report, "Начислено · 16000,00 ₽\nОжидает · 1600,00 ₽\nВ резерве · 100,00 ₽\nВыплачено · 0,00 ₽\nБаланс · 14300,00 ₽") {
+			out.err = fmt.Errorf("incorrect Telegram partner report")
+		}
+	} else {
+		body := `{"Action":"poll"}`
+		chat += 1 + max(round, 0)%4
 		r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/franchise-store/account", strings.NewReader(body))
 		r.Header.Set("X-Subscription-Host", s.host)
 		r.Header.Set("X-Subscription-Squad", s.squad)
@@ -276,23 +301,6 @@ func (s mixedSite) run(ctx context.Context, store franchise.Service, agents *Age
 		out.latency = time.Since(start)
 		if w.Code != 200 {
 			out.err = fmt.Errorf("HTTP %d", w.Code)
-		} else if route == "partner" {
-			var data struct {
-				Balances []franchise.Balance
-				Promos   []struct {
-					Code    string
-					Percent int
-					Enabled bool
-				}
-				Hold, Rate, MaxDiscount int
-			}
-			expect := franchise.Balance{Beneficiary: strconv.Itoa(chat), Currency: "RUB",
-				Earned: 1600000, Waiting: 160000, Reserved: 10000, Available: 1430000}
-			if json.Unmarshal(w.Body.Bytes(), &data) != nil || len(data.Balances) != 1 || data.Balances[0] != expect ||
-				data.Hold != 7 || data.Rate != 5000 || data.MaxDiscount != 30 || len(data.Promos) != 1 ||
-				data.Promos[0].Code != "TEN" || data.Promos[0].Percent != 10 || !data.Promos[0].Enabled {
-				out.err = fmt.Errorf("incorrect partner balance or promo")
-			}
 		} else {
 			var bills []struct {
 				ID, Currency, Status string
@@ -393,7 +401,7 @@ func mixedLoad(t *testing.T, mixedRounds int, profile bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := franchise.Service{DB: db, Vault: vault}
+	store := franchise.Service{DB: db, Vault: vault, Replies: make(chan string)}
 	if err := store.Init(ctx); err != nil {
 		t.Fatal(err)
 	}

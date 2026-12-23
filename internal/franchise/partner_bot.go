@@ -117,8 +117,7 @@ func (m partnerMenu) callback(action string) (reply, error) {
 		if err = m.clear(); err != nil {
 			return reply{}, err
 		}
-		q := accountRequest{Action: d.Action, Code: d.Code, Percent: d.Percent, Amount: d.Amount, Currency: d.Currency, Contact: d.Contact, Request: d.Nonce}
-		err = changePartner(m.ctx, m.tx, m.id, m.from.ID, m.c.Business, q)
+		err = changePartner(m.ctx, m.tx, m.id, m.from.ID, m.c.Business, d)
 		if err == ErrUnavailable || err == ErrAccess {
 			return reply{}, err
 		}
