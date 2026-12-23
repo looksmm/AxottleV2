@@ -1,12 +1,10 @@
 package franchise
 
 import (
-	"context"
 	"database/sql"
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
@@ -49,28 +47,26 @@ func TestPartnerAccounting(t *testing.T) {
 	exec("INSERT INTO franchise_clients(service,chat) VALUES($1,123),($1,456)", id)
 	exec("INSERT INTO franchise_sessions(digest,service,chat,epoch) VALUES($1,$2,123,1)", session, id)
 	o := owner{order: order{Service: id, Chat: 123, Live: c}, Epoch: 1, Session: session}
-	call := func(o owner, q accountRequest) error { _, err := s.accountAction(ctx, o, q); return err }
-	add := accountRequest{Action: "promoAdd", Code: "test10", Percent: 10}
-	t.Run("read committed data while checkout holds the service", func(t *testing.T) {
+	// The Telegram event handler serializes draft confirmations with checkout.
+	call := func(chat int64, q partnerDraft) error {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		defer tx.Rollback()
-		if _, err = tx.ExecContext(ctx, "UPDATE franchise_services SET running=false WHERE id=$1", id); err != nil {
-			t.Fatal(err)
+		var epoch int64
+		if err = tx.QueryRowContext(ctx, "SELECT published FROM franchise_services WHERE id=$1 FOR UPDATE", id).Scan(&epoch); err != nil {
+			return err
 		}
-		read, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		if _, err = s.partnerCabinet(read, o, accountRequest{Action: "partner"}); err != nil {
-			t.Fatalf("read waited for a concurrent service change: %v", err)
+		if err = changePartner(ctx, tx, id, chat, b, q); err != nil {
+			return err
 		}
-		write, stop := context.WithTimeout(ctx, 150*time.Millisecond)
-		defer stop()
-		if _, err = s.partnerCabinet(write, o, add); err == nil || write.Err() != context.DeadlineExceeded {
-			t.Fatal("promo mutation did not wait for service lock", err)
-		}
-	})
+		return tx.Commit()
+	}
+	add := partnerDraft{Action: "promoAdd", Code: "test10", Percent: 10}
+	if err := call(456, add); err != ErrAccess {
+		t.Fatal("non-partner created a promo", err)
+	}
 	t.Run("background updates leave the session row untouched", func(t *testing.T) {
 		token := uid() + uid()
 		key := hash(token)
@@ -90,50 +86,34 @@ func TestPartnerAccounting(t *testing.T) {
 				t.Fatal(action, "must read without issuing an update", err)
 			}
 		}
-		if err := s.session(ctx, &browser, token, "partner"); err != nil || version() == start {
+		if err := s.session(ctx, &browser, token, "refresh"); err != nil || version() == start {
 			t.Fatal("active request did not update session")
-		}
-		fresh := version()
-		if err := s.session(ctx, &browser, token, "partner"); err != nil || version() != fresh {
-			t.Fatal("repeated partner view rewrote a fresh session", err)
-		}
-		exec("UPDATE franchise_sessions SET touched=now()-interval '61 seconds' WHERE digest=$1", key)
-		previous := version()
-		if err := s.session(ctx, &browser, token, "partner"); err != nil || version() == previous {
-			t.Fatal("partner activity was not refreshed after a minute", err)
 		}
 		other := browser
 		other.Epoch++
-		if err := s.session(ctx, &other, token, "partner"); err != errSession {
+		if err := s.session(ctx, &other, token, "refresh"); err != errSession {
 			t.Fatal("fresh session accepted a different publication")
 		}
 		for _, ages := range []string{"touched=now()-interval '8 days'", "touched=now(), issued=now()-interval '31 days'"} {
 			exec("UPDATE franchise_sessions SET "+ages+" WHERE digest=$1", key)
-			for _, action := range []string{"poll", "state", "partner"} {
+			for _, action := range []string{"poll", "state", "refresh"} {
 				if err := s.session(ctx, &browser, token, action); err != errSession {
 					t.Fatal(action, "accepted expired session")
 				}
 			}
 		}
 	})
-	for _, change := range []func(*owner){func(o *owner) { o.Guest = true }, func(o *owner) { o.Chat = 456 }, func(o *owner) { o.Epoch = 2 }, func(o *owner) { o.Service = uid() }, func(o *owner) { o.Session = uid() }} {
-		other := o
-		change(&other)
-		if call(other, add) == nil || call(other, accountRequest{Action: "partner"}) == nil {
-			t.Fatal("unauthorized partner action")
-		}
-	}
 	for _, n := range []int{-1, 0, 16, 99} {
 		q := add
 		q.Percent = n
-		if call(o, q) == nil {
+		if call(o.Chat, q) == nil {
 			t.Fatal("invalid promo", n)
 		}
 	}
-	if err := call(o, add); err != nil {
+	if err := call(o.Chat, add); err != nil {
 		t.Fatal(err)
 	}
-	if call(o, add) == nil {
+	if call(o.Chat, add) == nil {
 		t.Fatal("duplicate promo")
 	}
 	tx, e := db.BeginTx(ctx, nil)
@@ -189,26 +169,26 @@ func TestPartnerAccounting(t *testing.T) {
 	if v.Balances[0].Waiting != 40000 || v.Balances[0].Available != 0 || v.RUB-v.Balances[0].Earned != 50000 {
 		t.Fatal(v)
 	}
-	request := accountRequest{Action: "withdraw", Currency: "RUB", Amount: 40000, Contact: "@example_user", Request: strings.Repeat("a", 32)}
-	if call(o, request) == nil {
+	request := partnerDraft{Action: "withdraw", Currency: "RUB", Amount: 40000, Contact: "@example_user", Nonce: strings.Repeat("a", 32)}
+	if call(o.Chat, request) == nil {
 		t.Fatal("withdrawal before hold")
 	}
 	exec("UPDATE franchise_orders SET paid=now()-interval '7 days' WHERE id=$1", orderID)
 	q := request
 	q.Contact = "invalid"
-	if call(o, q) == nil {
+	if call(o.Chat, q) == nil {
 		t.Fatal("invalid contact")
 	}
 	q = request
 	q.Amount++
-	if call(o, q) == nil {
+	if call(o.Chat, q) == nil {
 		t.Fatal("client price")
 	}
 	result := make(chan error, 2)
 	for _, key := range []string{"a", "b"} {
 		q := request
-		q.Request = strings.Repeat(key, 32)
-		go func() { result <- call(o, q) }()
+		q.Nonce = strings.Repeat(key, 32)
+		go func() { result <- call(o.Chat, q) }()
 	}
 	if a, b := <-result, <-result; (a == nil) == (b == nil) {
 		t.Fatal("concurrent withdrawals", a, b)
@@ -217,17 +197,17 @@ func TestPartnerAccounting(t *testing.T) {
 	if len(v.Payouts) != 1 || v.Payouts[0].Beneficiary != "123" || v.Payouts[0].Contact != request.Contact || v.Balances[0].Reserved != 40000 || v.Balances[0].Available != 0 {
 		t.Fatal(v)
 	}
-	if call(o, accountRequest{Action: "settle"}) == nil {
+	if call(o.Chat, partnerDraft{Action: "settle"}) == nil {
 		t.Fatal("partner settled a payment")
 	}
 	in := BusinessInput{ID: id, Project: pid, Payment: v.Payouts[0].ID, Revision: 1}
 	if s.BusinessChange(ctx, pid, "admin", "settle", in) != nil || s.BusinessChange(ctx, pid, "admin", "settle", in) == nil {
 		t.Fatal("settlement")
 	}
-	if summary().Balances[0].Paid != 40000 || call(o, request) == nil {
+	if summary().Balances[0].Paid != 40000 || call(o.Chat, request) == nil {
 		t.Fatal("payment replay")
 	}
-	if err := call(o, accountRequest{Action: "promoRemove", Code: add.Code}); err != nil {
+	if err := call(o.Chat, partnerDraft{Action: "promoRemove", Code: add.Code}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -248,15 +228,15 @@ func TestPartnerAccounting(t *testing.T) {
 	exec("UPDATE franchise_orders SET delivered=now()-interval '8 days' WHERE id=$1", legacy)
 	next := request
 	next.Amount = 45000
-	next.Request = strings.Repeat("c", 32)
-	if e = call(o, next); e != nil {
+	next.Nonce = strings.Repeat("c", 32)
+	if e = call(o.Chat, next); e != nil {
 		t.Fatal(e)
 	}
 	in.Payment = summary().Payouts[0].ID
 	if s.BusinessChange(ctx, pid, "admin", "cancel", in) != nil || summary().Balances[0].Available != 45000 {
 		t.Fatal("cancel did not release funds")
 	}
-	if call(o, next) == nil {
+	if call(o.Chat, next) == nil {
 		t.Fatal("cancelled request replay")
 	}
 }

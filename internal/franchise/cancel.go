@@ -59,8 +59,8 @@ func (s Service) requestCancellation(ctx context.Context, o owner, ref string) (
 	return obj{}, nil
 }
 
-// Only invoked after matching order, provider, currency, amount and an
-// untouched payable state. Never issue a refund or retry an uncertain POST.
+// Only invoked after verifying the unpaid bill against the stored order.
+// Never issue a refund or retry an uncertain POST.
 func (m merchant) cancelPending(ctx context.Context, b bill) (string, error) {
 	var acknowledged bool
 	switch m.provider {
@@ -72,11 +72,15 @@ func (m merchant) cancelPending(ctx context.Context, b bill) (string, error) {
 		var v struct{ OK, Result bool }
 		acknowledged = m.request(ctx, "deleteInvoice", obj{"invoice_id": id}, &v) == nil && v.OK && v.Result
 	case "cardlink":
+		// Deactivation is best effort for one-time links. The toggle response
+		// can omit success and is never sufficient to confirm a payment.
 		var v struct {
-			Success, Activity json.RawMessage
-			ID, Status        string
+			cardlinkActivity
+			ID      string
+			Success json.RawMessage
 		}
-		acknowledged = m.request(ctx, "bill/toggle_activity", url.Values{"id": {b.External}, "active": {"0"}}, &v) == nil && truth(v.Success) && v.ID == b.External && v.Status == "NEW" && (string(v.Activity) == "false" || string(v.Activity) == `"false"`)
+		acknowledged = m.request(ctx, "bill/toggle_activity", url.Values{"id": {b.External}, "active": {"0"}}, &v) == nil &&
+			v.ID == b.External && v.inactive() && (len(v.Success) == 0 || truth(v.Success))
 	case "rollypay":
 		// The one-time payments API has no merchant-side stop method.
 		return "closed", nil
@@ -85,20 +89,24 @@ func (m merchant) cancelPending(ctx context.Context, b bill) (string, error) {
 	}
 	// A rejection can mean that the customer paid just before our request.
 	next, e := m.check(ctx, b)
-	if m.provider == "cryptobot" && acknowledged && errors.Is(e, errInvoiceGone) {
-		return "cancelled", nil
-	}
 	if e != nil {
+		if acknowledged && m.provider == "cryptobot" && errors.Is(e, errInvoiceGone) {
+			return "cancelled", nil
+		}
+		if acknowledged && m.provider == "cardlink" {
+			// Don't put a disabled link back on screen. Poll it as closed.
+			return "closed", nil
+		}
 		return "", e
 	}
-	if next == "paid" || next == "processing" {
+	switch next {
+	case "paid", "failed", "closed":
 		return next, nil
-	}
-	if acknowledged && m.provider == "cardlink" {
-		return "closed", nil
-	}
-	if next == "failed" {
-		return "failed", nil
+	case "pending", "processing":
+		if m.provider == "cardlink" {
+			// The link may still work. Keep reconciling late payments.
+			return "closed", nil
+		}
 	}
 	return "", errProvider
 }

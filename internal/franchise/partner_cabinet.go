@@ -40,75 +40,6 @@ func (b Business) allowsDiscount(p Plan, percent int) bool {
 	return percent > 0 && percent <= b.MaxDiscount && (b.Partner == "" || percent*100 <= b.rate(p))
 }
 
-func (o owner) isPartner() bool {
-	return !o.Guest && o.Chat > 0 && o.Session != "" && o.Chat == partnerID(o.Live.Business.Partner)
-}
-
-// Read the session, publication and ledger in one snapshot. Only mutations
-// need to serialize with checkout on the service and session rows.
-func (s Service) partnerCabinet(ctx context.Context, o owner, q accountRequest) (any, error) {
-	if !o.isPartner() {
-		return nil, ErrAccess
-	}
-	readOnly := q.Action == "partner"
-	var opts *sql.TxOptions
-	if readOnly {
-		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	}
-	tx, e := s.DB.BeginTx(ctx, opts)
-	if e != nil {
-		return nil, ErrUnavailable
-	}
-	defer tx.Rollback()
-	b := o.Live.Business
-	if readOnly {
-		var ok int
-		err := tx.QueryRowContext(ctx, registeredOwner, o.Service, o.Epoch, o.Session, o.Chat).Scan(&ok)
-		if err == sql.ErrNoRows {
-			return nil, ErrAccess
-		}
-		if err != nil {
-			return nil, ErrUnavailable
-		}
-	} else {
-		if !lockOwner(ctx, tx, o) {
-			return nil, ErrAccess
-		}
-		if err := changePartner(ctx, tx, o.Service, o.Chat, b, q); err != nil {
-			return nil, err
-		}
-		// Invalidate outstanding Telegram confirmations after a browser change.
-		if _, e = tx.ExecContext(ctx, "DELETE FROM franchise_partner_dialogs WHERE service=$1 AND chat=$2", o.Service, o.Chat); e != nil {
-			return nil, ErrUnavailable
-		}
-	}
-	list, e := balances(ctx, tx, o.Service, o.Chat)
-	if e != nil {
-		return nil, e
-	}
-	payouts, e := listPayouts(ctx, tx, o.Service, o.Chat)
-	if e != nil {
-		return nil, e
-	}
-	rows, e := tx.QueryContext(ctx, "SELECT code,percent,enabled FROM franchise_promos WHERE service=$1 AND beneficiary=$2 ORDER BY created_at DESC", o.Service, o.Chat)
-	if e != nil {
-		return nil, ErrUnavailable
-	}
-	defer rows.Close()
-	var promos []partnerPromo
-	for rows.Next() {
-		var p partnerPromo
-		if rows.Scan(&p.Code, &p.Percent, &p.Enabled) != nil {
-			return nil, ErrUnavailable
-		}
-		promos = append(promos, p)
-	}
-	if rows.Err() != nil || tx.Commit() != nil {
-		return nil, ErrUnavailable
-	}
-	return obj{"Balances": list, "Payouts": payouts, "Promos": promos, "Rate": b.Rate, "Hold": b.Hold, "MaxDiscount": b.promoLimit(), "PromoUses": b.PromoUses}, nil
-}
-
 func listPayouts(ctx context.Context, tx *sql.Tx, id string, who int64) ([]Payout, error) {
 	return recentPayouts(ctx, tx, id, who, 100)
 }
@@ -134,15 +65,13 @@ func recentPayouts(ctx context.Context, tx *sql.Tx, id string, who int64, limit 
 	return list, nil
 }
 
-// Both callers hold the service row lock and verify their respective identity
-// and publication before changing codes or reserving funds.
-func changePartner(ctx context.Context, tx *sql.Tx, service string, chat int64, b Business, q accountRequest) error {
+// Telegram confirms the draft under the service row lock for this publication.
+func changePartner(ctx context.Context, tx *sql.Tx, service string, chat int64, b Business, q partnerDraft) error {
 	if chat <= 0 || chat != partnerID(b.Partner) {
 		return ErrAccess
 	}
 	var e error
 	switch q.Action {
-	case "partner":
 	case "promoAdd", "promoRemove", "promoEdit", "promoPause", "promoResume":
 		code := strings.ToUpper(strings.TrimSpace(q.Code))
 		if len(code) > 32 || !idRE.MatchString(code) {
@@ -176,7 +105,7 @@ func changePartner(ctx context.Context, tx *sql.Tx, service string, chat int64, 
 		}
 	case "withdraw":
 		contact := strings.TrimSpace(q.Contact)
-		if !telegramContact.MatchString(contact) || (q.Currency != "RUB" && q.Currency != "XTR") || len(q.Request) != 32 || !idRE.MatchString(q.Request) {
+		if !telegramContact.MatchString(contact) || (q.Currency != "RUB" && q.Currency != "XTR") || len(q.Nonce) != 32 || !idRE.MatchString(q.Nonce) {
 			return errors.New("Укажите валюту и контакт Telegram в формате @username.")
 		}
 		list, err := balances(ctx, tx, service, chat)
@@ -195,7 +124,7 @@ func changePartner(ctx context.Context, tx *sql.Tx, service string, chat int64, 
 		r, err := tx.ExecContext(ctx, `INSERT INTO franchise_payouts(id,service,beneficiary,currency,reference,amount,actor,state,contact)
    SELECT $1,$2,$3,$4,$5,$6,$7,'reserved',$8 WHERE NOT EXISTS(
    SELECT FROM franchise_payouts WHERE service=$2 AND beneficiary=$3 AND currency=$4 AND state='reserved')
-   ON CONFLICT DO NOTHING`, uid(), service, chat, q.Currency, "tg-"+q.Request, amount, "telegram:"+b.Partner, contact)
+   ON CONFLICT DO NOTHING`, uid(), service, chat, q.Currency, "tg-"+q.Nonce, amount, "telegram:"+b.Partner, contact)
 		if err != nil {
 			return ErrUnavailable
 		}

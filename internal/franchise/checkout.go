@@ -316,7 +316,8 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 		state = "failed"
 	}
 	detail := ""
-	if cancel && e == nil && state == "pending" {
+	canCloseLocally := provider == "cardlink" || provider == "rollypay"
+	if cancel && e == nil && (state == "pending" || state == "processing" && canCloseLocally) {
 		state, e = m.cancelPending(ctx, b)
 	}
 	switch {

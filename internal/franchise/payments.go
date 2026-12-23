@@ -114,6 +114,24 @@ func (m merchant) request(ctx context.Context, path string, body any, dst any) e
 	return nil
 }
 func truth(v json.RawMessage) bool { return string(v) == "true" || string(v) == `"true"` }
+
+// Cardlink calls the flag active in its schema and activity in example
+// responses. Missing or contradictory flags do not confirm deactivation.
+type cardlinkActivity struct {
+	Active, Activity json.RawMessage
+}
+
+func (v cardlinkActivity) inactive() bool {
+	for _, field := range []json.RawMessage{v.Active, v.Activity} {
+		switch string(field) {
+		case "", "false", `"false"`, "0", `"0"`:
+		default:
+			return false
+		}
+	}
+	return len(v.Active) != 0 || len(v.Activity) != 0
+}
+
 func (m merchant) create(ctx context.Context, b bill) (invoice, error) {
 	amt := fmt.Sprintf("%d.%02d", b.Amount/100, b.Amount%100)
 	var in invoice
@@ -189,9 +207,9 @@ func (m merchant) invoiceState(ctx context.Context, b bill) (string, error) {
 	switch m.provider {
 	case "cardlink":
 		var v struct {
+			cardlinkActivity
 			Success          json.RawMessage
 			ID, Status, Type string
-			Activity         json.RawMessage
 			Amount           json.Number
 			Currency         string `json:"currency_in"`
 			Order            string `json:"order_id"`
@@ -205,7 +223,7 @@ func (m merchant) invoiceState(ctx context.Context, b bill) (string, error) {
 		case "PROCESS", "UNDERPAID":
 			return "processing", nil
 		case "NEW":
-			if string(v.Activity) == "false" || string(v.Activity) == `"false"` {
+			if v.inactive() {
 				return "closed", nil
 			}
 			return "pending", nil

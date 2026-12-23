@@ -62,6 +62,93 @@ func TestCabinetLimits(t *testing.T) {
 		t.Fatal("shortened other key", e)
 	}
 }
+func testCabinetLinkPromo(t *testing.T, s Service, o owner, a account) {
+	ctx := t.Context()
+	c := o.Live
+	save := func(live Config) {
+		t.Helper()
+		if _, err := s.DB.ExecContext(ctx, "UPDATE franchise_services SET live=$1 WHERE id=$2", Encode(live), o.Service); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A link can be forwarded. Its price must not reveal a personal offer
+	// even when that offer is better than the public code.
+	c.Business.Personal = []PersonalDiscount{{Chat: "45", Until: "2099-12-31", Percent: 15}}
+	save(c)
+	defer save(o.Live)
+	share, err := s.share(ctx, o, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.share(ctx, o, true)
+	gift := strings.Split(share.(obj)["URL"].(string), "#gift=")[1]
+	previous := billingHTTP
+	defer func() { billingHTTP = previous }()
+	for _, q := range []accountRequest{{Access: keyProof(c.Domain, a)}, {Gift: gift}} {
+		post := func(action string, status int, dst any) {
+			t.Helper()
+			q.Action = action
+			r := httptest.NewRequestWithContext(ctx, "POST", "/", bytes.NewReader(Encode(q)))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Origin", "https://"+c.Domain)
+			w := httptest.NewRecorder()
+			s.cabinetAPI(w, r, c.Domain, c.External)
+			if w.Code != status || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("%s without cookie (gift=%t): HTTP %d", action, q.Gift != "", w.Code)
+			}
+			if dst != nil {
+				if err := json.Unmarshal(w.Body.Bytes(), dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		var view struct {
+			Guest bool
+			Site  site
+			Trial any
+		}
+		post("state", 200, &view)
+		if !view.Guest || !view.Site.Promos || view.Trial != nil {
+			t.Error("expected guest checkout with promo field and no trial")
+		}
+		calls := 0
+		billingHTTP = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.Method != "POST" || r.URL.Path != "/api/v1/bill/create" || r.FormValue("amount") != "179.10" {
+				t.Error("unexpected invoice request")
+			}
+			return response(`{"success":true,"bill_id":"promo1","link_page_url":"https://cardlink.link/pay"}`)
+		})}
+		var result checkout
+		q.Selection = selection{Kind: renew, Product: c.Plans[0].Product, Request: uid(), Revision: o.Epoch, Provider: "cardlink"}
+		post("quote", 200, &result)
+		if result.Amount != 19900 {
+			t.Fatal("personal discount leaked to guest")
+		}
+		q.Selection.Promo = "unknown"
+		post("quote", 400, nil)
+		q.Selection.Promo = "summer"
+		post("quote", 200, &result)
+		if result.Amount != 17910 || result.Status != "quote" || calls != 0 {
+			t.Fatal("wrong promo quote", result)
+		}
+		q.Selection.Amount = result.Amount - 1
+		post("invoice", 409, nil)
+		q.Selection.Amount = result.Amount
+		post("invoice", 200, &result)
+		var reserved bool
+		err := s.DB.QueryRowContext(ctx, `SELECT o.chat=45 AND o.amount=17910 AND x.used_promo AND x.promo_code='SUMMER'
+ AND x.gross=19900 AND x.discount=1990 AND x.share=1990 FROM franchise_orders o
+ JOIN franchise_splits x ON x.order_id=o.id WHERE o.service=$1 AND o.id=$2`, o.Service, result.Order).Scan(&reserved)
+		if err != nil || !reserved || result.Status != "invoiced" || result.Amount != 17910 || calls != 1 {
+			t.Fatal("wrong reservation for link payment", err, result)
+		}
+		if _, err := s.DB.ExecContext(ctx, "DELETE FROM franchise_orders WHERE id=$1", result.Order); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCabinetOwnerAndDelivery(t *testing.T) {
 	dsn := os.Getenv("TEST_FRANCHISE_DATABASE_URL")
 	if dsn == "" {
@@ -227,6 +314,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	key := uid()
 	must(vault.Put(ctx, merchantKey(id, "cardlink"), "franchise_billing", []byte(key), nil))
 	run("INSERT INTO franchise_merchants(service,provider,shop,token_digest,enabled) VALUES($1,'cardlink',$2,$3,true)", id, id, hash(key))
+	run("INSERT INTO franchise_promos(service,beneficiary,code,percent) VALUES($1,45,'SUMMER',10)", id)
 	tx, e := db.BeginTx(ctx, nil)
 	must(e)
 	defer tx.Rollback()
@@ -268,22 +356,9 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 			t.Fatalf("%v %s", err, out)
 		}
 		run("INSERT INTO franchise_access(service,chat,slot,remote_id,expires) VALUES($1,45,'wl',12,$2)", id, start)
-		earnedOrder := uid()
-		run("INSERT INTO franchise_clients(service,chat) VALUES($1,456)", id)
-		run(`INSERT INTO franchise_orders(id,service,chat,plan,amount,currency,status,paid,delivered) VALUES($1,$2,456,$3,90000,'RUB','delivered',now()-interval '8 days',now())`, earnedOrder, id, Encode(p))
-		run(`INSERT INTO franchise_splits(order_id,service,beneficiary,basis_points,gross,discount,share,delay_days,partner_funded) VALUES($1,$2,45,5000,100000,10000,40000,7,true)`, earnedOrder, id)
 		if out, err := exec.CommandContext(ctx, "node", "cabinet_browser.cjs", server.URL, host, code).CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
-		report, err := s.Summary(ctx, pid, id)
-		must(err)
-		if len(report.Payouts) != 1 || report.Payouts[0].Contact != "@example_user" || report.Payouts[0].Amount != 40000 || report.Payouts[0].State != "reserved" {
-			t.Fatal("missing partner request", report.Payouts)
-		}
-		must(s.BusinessChange(ctx, pid, "admin", "settle", BusinessInput{Project: pid, ID: id, Revision: 1, Payment: report.Payouts[0].ID}))
-		run("DELETE FROM franchise_payouts WHERE service=$1", id)
-		run("DELETE FROM franchise_orders WHERE id=$1", earnedOrder)
-		run("DELETE FROM franchise_clients WHERE service=$1 AND chat=456", id)
 		code = uid()[:20]
 		run("INSERT INTO franchise_login(service,chat,digest,epoch,expires) VALUES($1,45,$2,1,now()+interval '2 minutes') ON CONFLICT(service,chat) DO UPDATE SET digest=$2", id, hash(strings.ToUpper(code)))
 	}
@@ -296,6 +371,25 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 	if o.Chat != 45 {
 		t.Fatal("wrong user")
 	}
+	t.Run("partner has only subscriber actions on the web", func(t *testing.T) {
+		for _, action := range []string{"state", "refresh"} {
+			v, err := s.accountAction(ctx, o, accountRequest{Action: action})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, present := v.(obj)["Partner"]; present {
+				t.Errorf("%s exposed partner status", action)
+			}
+		}
+		for _, action := range []string{"partner", "promoAdd", "promoRemove", "promoPause", "promoResume", "promoEdit", "withdraw"} {
+			if _, err := s.accountAction(ctx, o, accountRequest{Action: action}); !errors.Is(err, ErrAccess) {
+				t.Errorf("web action %s returned %v", action, err)
+			}
+		}
+	})
+	t.Run("promo without a session", func(t *testing.T) {
+		testCabinetLinkPromo(t, s, o, a)
+	})
 	t.Run("shared subscription and revoked gift", func(t *testing.T) {
 		guest, e := s.identify(ctx, host, external)
 		must(e)
@@ -346,7 +440,7 @@ func TestCabinetOwnerAndDelivery(t *testing.T) {
 		must(s.authorize(ctx, &tmp, token, gift))
 		state, e = s.accountAction(ctx, tmp, gift)
 		must(e)
-		if !tmp.Guest || tmp.isPartner() || strings.Contains(string(Encode(state)), "short") {
+		if !tmp.Guest || strings.Contains(string(Encode(state)), "short") {
 			t.Fatal("gift exposed key")
 		}
 		if s.authorize(ctx, &tmp, "", accountRequest{Gift: gift.Gift, Action: "devices", Slot: "main"}) == nil {

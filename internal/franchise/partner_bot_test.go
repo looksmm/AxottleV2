@@ -247,25 +247,10 @@ func TestPartnerTelegramJourney(t *testing.T) {
 	has(send("@manual", false), "Telegram · @manual")
 	username = "partner123"
 	pay = key(press("fp:withdraw:RUB"), "fp:ok:")
-	// A browser confirmation can race the Telegram button. Both see the
-	// same available amount, and exactly one must reserve it.
-	session := uid()
-	exec("INSERT INTO franchise_sessions(digest,service,chat,epoch) VALUES($1,$2,123,1)", session, id)
-	o := owner{order: order{Service: id, Chat: 123, Live: c}, Epoch: 1, Session: session}
-	web := make(chan error, 1)
-	go func() {
-		_, err := s.accountAction(ctx, o, accountRequest{Action: "withdraw", Currency: "RUB", Amount: 40000, Contact: "@partner123", Request: uid()})
-		web <- err
-	}()
-	sent := strings.Contains(press(pay).Text, "отправлена")
-	if err := <-web; (err == nil) == sent {
-		t.Fatal("expected one successful submission", sent, err)
-	}
-	if sent {
-		has(press(pay), "на рассмотрении")
-	} else {
-		has(press(pay), "истёк")
-	}
+	// Only the confirmed Telegram draft can reserve the balance. A repeated
+	// callback must show the pending request without creating a second one.
+	has(press(pay), "отправлена")
+	has(press(pay), "на рассмотрении")
 	reserved, err := s.ProjectPayouts(ctx, pid, "reserved", 0)
 	must(err)
 	if len(reserved.Items) != 1 {
