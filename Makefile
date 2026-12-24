@@ -4,7 +4,7 @@ GO_BUILD = go build -mod=readonly -trimpath -buildvcs=false
 VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 FLOW_PKG = github.com/looksmm/AxottleV2/internal/flowtools
 PAIRED_AGENT = -X $(FLOW_PKG).agentBuild=229 -X $(FLOW_PKG).agentCommit=391911a7c1b0d347cc82393686d273e30e1d4171
-RELEASE_AGENT = -X $(FLOW_PKG).agentBuild=238 -X $(FLOW_PKG).agentCommit=e00d6b385cb0172c7f3b60314a2e5ab9b0f8c98e
+RELEASE_AGENT = -X $(FLOW_PKG).agentBuild=239 -X $(FLOW_PKG).agentCommit=eef6e0f753c76218ced065dbcbe141ee5fe801bf
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 BUILD_AGENT = python3 -I scripts/open-core/package_agent.py build
 ENGINE = github.com/looksmm/AxottleV2-engine
