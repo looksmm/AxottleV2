@@ -6,7 +6,7 @@ AxottleV2 — панель управления инфраструктурой R
 
 Это открытый форк [Axottle/axottle](https://github.com/Axottle/axottle). Он продолжает историю [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). Сохранены [авторство и лицензия MIT](LICENSE).
 
-> **[AxottleV2 1.26.8](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.8)** включает [Agent flow-240](https://github.com/looksmm/AxottleV2/releases/tag/flow-240) с поддержкой старых публичных и локальных сайтов SelfSteal. Core проверяет транзитные сайты при сборке плана. Закрытие старого порта 8443 требует отдельной команды. [Обновление и проверка подписей](docs/release-1.26.8.ru.md). Сборки из исходников остаются на канале dev.
+> **[AxottleV2 1.26.9](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.9)** включает [Agent flow-241](https://github.com/looksmm/AxottleV2/releases/tag/flow-241). Перед изменением сайта SelfSteal агент ищет упоминания порта 8443 в других файлах Nginx. После перезагрузки конфигурации и при откате он проверяет смену рабочих процессов, слушатели и HTTPS. [Обновление и проверка подписей](docs/release-1.26.9.ru.md). Сборки из исходников остаются на канале dev.
 
 ## Компоненты
 
