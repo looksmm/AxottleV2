@@ -755,6 +755,21 @@ func (a *APIPlane) handleGetNodeTask(w http.ResponseWriter, r *http.Request, nod
 	writeJSON(w, http.StatusOK, item)
 }
 
+// Normalizing a registered site can retire its public TLS listener. It
+// requires the site and node grants even when requested outside a Flow.
+func canRunWebConfig(ctx context.Context, op *Operator, action string) bool {
+	switch {
+	case action == "site_rebind":
+		return false
+	case action == "normalize_local":
+		return op.Can("selfsteal.manage") && op.Can("nodes.edit")
+	case strings.HasPrefix(action, "flow_"):
+		return agenttasks.IsFlowSite(ctx) && op.Can("selfsteal.manage") && op.Can("nodes.edit")
+	default:
+		return true
+	}
+}
+
 func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, nodeID string, syncWait bool) {
 	op, ok := a.requireOperator(w, r)
 	if !ok {
@@ -789,8 +804,8 @@ func (a *APIPlane) handleCreateNodeTask(w http.ResponseWriter, r *http.Request, 
 	}
 	if kind == "webserver.config" {
 		var reqWeb struct{ Action string }
-		if json.Unmarshal(req.Payload, &reqWeb) != nil || reqWeb.Action == "site_rebind" || strings.HasPrefix(reqWeb.Action, "flow_") && (!agenttasks.IsFlowSite(r.Context()) || !op.Can("selfsteal.manage") || !op.Can("nodes.edit")) {
-			writeJSON(w, 403, map[string]string{"error": "Flow-only site operation"})
+		if json.Unmarshal(req.Payload, &reqWeb) != nil || !canRunWebConfig(r.Context(), op, reqWeb.Action) {
+			writeJSON(w, 403, map[string]string{"error": "site operation not permitted"})
 			return
 		}
 	}

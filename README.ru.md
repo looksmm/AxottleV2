@@ -6,7 +6,7 @@ AxottleV2 — панель управления инфраструктурой R
 
 Это открытый форк [Axottle/axottle](https://github.com/Axottle/axottle). Он продолжает историю [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). Сохранены [авторство и лицензия MIT](LICENSE).
 
-> **[AxottleV2 1.26.6](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.6)** исправляет выдачу TCP и gRPC, проверку маршрутов с TLS и предпросмотр SelfSteal. После обновления Core с 1.26.5 пересоберите и примените затронутые Flow. [Обновление и проверка подписей](docs/release-1.26.6.ru.md). Сборки из исходников остаются на канале dev.
+> **[AxottleV2 1.26.7](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.7)** включает [Agent flow-239](https://github.com/looksmm/AxottleV2/releases/tag/flow-239) с поддержкой старых сайтов SelfSteal. Перед закрытием внешнего порта проверьте локальный HTTPS во всех затронутых Flow. [Обновление и проверка подписей](docs/release-1.26.7.ru.md). Сборки из исходников остаются на канале dev.
 
 ## Компоненты
 
