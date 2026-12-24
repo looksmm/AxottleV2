@@ -433,6 +433,10 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 						issue("flow.first_entry_conflict", "error", n.Name+" · "+e.Error())
 						continue
 					}
+					if x.Site.LegacyPublic {
+						issue("flow.first_entry_conflict", "error", n.Name+" · сначала приведите старый публичный сайт к штатной конфигурации и пересоберите план.")
+						continue
+					}
 					msg = "Flow заменит тестовый Shadowsocks на 1234 входом " + firstListenerLabel(in) + ". Профиль Primary сохранится. Для SelfSteal останутся HTTP на 80 и локальный HTTPS на 127.0.0.1:8443."
 				}
 				if p.FirstEntries == nil {
@@ -460,15 +464,26 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				} else if move != nil {
 					doc["site_return"] = move
 					issue("flow.site_return", "warning", fmt.Sprintf("%s · XHTTP перейдёт с TCP/443 на TCP/%d. Nginx снова примет HTTPS для %s. Обновите подписки в клиентах.", n.Name, move.Port, n.Domain))
-				} else if n.siteVersion != "" && n.ownsSiteTarget(in) {
-					n.localSite, err = s.checkLocalSite(r, read, n)
-					if err != nil {
-						issue("flow.profile_conflict", "error", err.Error())
-						continue
-					}
-					nodes[id] = n
 				}
 			}
 		}
 	}
+	if rw != nil && doc["status"] == "compiled" {
+		s.previewLocalSites(r, read, nodes, doc, p)
+	}
+}
+
+func (s *LocalReality) previewLocalSites(r *http.Request, read Reader, nodes map[string]nodeMeta, doc map[string]any, p *compiledPlanDoc) {
+	guards := make(map[string]*profileGuard, len(p.FirstEntries))
+	for id, x := range p.FirstEntries {
+		guards[id] = &profileGuard{starter: &x}
+	}
+	var profiles []*compiledProfile
+	for i := range p.Profiles {
+		if role := p.Profiles[i].Role; role == "entry" || role == "transit" {
+			profiles = append(profiles, &p.Profiles[i])
+		}
+	}
+	// Preview records every failed check on its own block.
+	s.visitLocalSites(r, read, nodes, guards, doc, profiles...)
 }

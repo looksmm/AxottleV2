@@ -242,6 +242,8 @@ func (s *LocalReality) nodeTask(r *http.Request, read Reader, g cascadeGrant, ki
 		case "failed":
 			// Only expose recognized diagnostics. Agent errors can contain command output.
 			switch t.ErrorMessage {
+			case "unrecognized site configuration":
+				return fmt.Errorf("%s: конфигурация Nginx отличается от поддерживаемых шаблонов сайта. Проверьте vhost до применения Flow (%s)", g.Name, id)
 			case "UFW status unavailable or incomplete":
 				return fmt.Errorf("%s: агент не смог прочитать полную таблицу UFW (%s)", g.Name, id)
 			case "UFW policy changed while reading", "inconsistent UFW rule list", "incomplete UFW rule list":

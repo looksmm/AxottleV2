@@ -14,8 +14,9 @@ import (
 )
 
 type flowSiteState struct {
-	Mode     string `json:"flow_mode"`
-	Revision string `json:"revision"`
+	Mode         string `json:"flow_mode"`
+	Revision     string `json:"revision"`
+	LegacyPublic bool   `json:"legacy_public,omitempty"`
 }
 
 func (s *LocalReality) siteOperation(r *http.Request, read Reader, n nodeMeta, version string, previous flowSiteState, action string) (flowSiteState, error) {
@@ -33,6 +34,9 @@ func (s *LocalReality) siteOperation(r *http.Request, read Reader, n nodeMeta, v
 	}
 	if out.Path != path || len(out.Revision) != 64 || !out.Valid || action != "flow_check" && !out.Applied {
 		return flowSiteState{}, errors.New("не удалось подтвердить конфигурацию сайта")
+	}
+	if out.LegacyPublic && (action != "flow_check" || out.Mode != "public" && out.Mode != "staged") {
+		return flowSiteState{}, errors.New("противоречивый режим публичного сайта")
 	}
 	switch out.Mode {
 	case "public", "local", "staged", "plain":

@@ -763,7 +763,7 @@ func canRunWebConfig(ctx context.Context, op *Operator, action string) bool {
 		return false
 	case action == "normalize_local":
 		return op.Can("selfsteal.manage") && op.Can("nodes.edit")
-	case strings.HasPrefix(action, "flow_"):
+	case action == "normalize_public", strings.HasPrefix(action, "flow_"):
 		return agenttasks.IsFlowSite(ctx) && op.Can("selfsteal.manage") && op.Can("nodes.edit")
 	default:
 		return true

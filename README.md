@@ -6,7 +6,7 @@ AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect s
 
 This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-> **[AxottleV2 1.26.7](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.7)** ships with [Agent flow-239](https://github.com/looksmm/AxottleV2/releases/tag/flow-239) for legacy SelfSteal sites. Verify the local HTTPS target on every affected Flow before retiring the old public listener. [Upgrade notes and signature verification](docs/release-1.26.7.ru.md). Source builds stay on the dev channel.
+> **[AxottleV2 1.26.8](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.8)** ships with [Agent flow-240](https://github.com/looksmm/AxottleV2/releases/tag/flow-240) for legacy public and local SelfSteal sites. Compile checks transit sites before Apply. Retiring an old 8443 listener requires a separate operation. [Upgrade notes and signature verification](docs/release-1.26.8.ru.md). Source builds stay on the dev channel.
 
 ## Components
 
