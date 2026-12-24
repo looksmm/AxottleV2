@@ -5,7 +5,7 @@ go 1.26.12
 require (
 	filippo.io/age v1.3.2
 	github.com/jackc/pgx/v5 v5.9.2
-	github.com/looksmm/AxottleV2-agent v0.0.0-20261224043529-9c900ac666f6
+	github.com/looksmm/AxottleV2-agent v0.0.0-20261224082159-813d1392ac82
 	github.com/looksmm/AxottleV2-engine v0.0.0-20261224043646-f0938fc4e3d7
 	github.com/looksmm/AxottleV2-sdk v0.0.0-20261224043023-d7c43e0c8a45
 	github.com/looksmm/AxottleV2-web v0.0.0-20261224044144-1aa29a7e5c37
