@@ -219,11 +219,17 @@ func (s *LocalReality) checkLocalSite(r *http.Request, read Reader, n nodeMeta) 
 	if err != nil {
 		return false, fmt.Errorf("%s · не удалось проверить локальный HTTPS сайта: %w", n.Name, err)
 	}
-	return st.Mode == "local" || st.Mode == "staged", nil
+	// Legacy staged sites still terminate REALITY on their public 443.
+	// Their extra 8443 can be retired independently of the Flow.
+	return st.Mode == "local" || st.Mode == "staged" && !st.LegacyPublic, nil
 }
 
-// Check once per relevant node before any profile writes.
+// Use the same terminal hops for the explicit preview and the final pre-write check.
 func (s *LocalReality) confirmLocalSites(r *http.Request, read Reader, nodes map[string]nodeMeta, guards map[string]*profileGuard, profiles ...*compiledProfile) error {
+	return s.visitLocalSites(r, read, nodes, guards, nil, profiles...)
+}
+
+func (s *LocalReality) visitLocalSites(r *http.Request, read Reader, nodes map[string]nodeMeta, guards map[string]*profileGuard, preview map[string]any, profiles ...*compiledProfile) error {
 	checked := map[string]bool{}
 	for _, p := range profiles {
 		if p == nil {
@@ -231,7 +237,8 @@ func (s *LocalReality) confirmLocalSites(r *http.Request, read Reader, nodes map
 		}
 		for _, raw := range sliceAny(p.Body["inbounds"]) {
 			in, _ := raw.(map[string]any)
-			for _, id := range p.InboundNodeIDs[stringVal(in["tag"])] {
+			tag := stringVal(in["tag"])
+			for _, id := range p.InboundNodeIDs[tag] {
 				n := nodes[id]
 				if checked[id] || n.siteVersion == "" || !n.ownsSiteTarget(in) {
 					continue
@@ -242,6 +249,10 @@ func (s *LocalReality) confirmLocalSites(r *http.Request, read Reader, nodes map
 				}
 				local, err := s.checkLocalSite(r, read, n)
 				if err != nil {
+					if preview != nil {
+						bindingIssue(preview, n, p.InboundBlockIDs[tag], "flow.profile_conflict", "error", err.Error())
+						continue
+					}
 					return err
 				}
 				n.localSite = local

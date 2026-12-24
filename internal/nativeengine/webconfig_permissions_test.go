@@ -23,7 +23,7 @@ func TestManagedSiteTaskPermissions(t *testing.T) {
 			canRunWebConfig(ctx, op, "normalize_local") != tc.manage {
 			t.Errorf("unexpected site permissions for %v", op.Permissions)
 		}
-		for _, action := range []string{"flow_check", "flow_stage", "flow_release", "flow_restore"} {
+		for _, action := range []string{"normalize_public", "flow_check", "flow_stage", "flow_release", "flow_restore"} {
 			if canRunWebConfig(ctx, op, action) || canRunWebConfig(flow, op, action) != tc.manage {
 				t.Errorf("unexpected %s permissions for %v", action, op.Permissions)
 			}

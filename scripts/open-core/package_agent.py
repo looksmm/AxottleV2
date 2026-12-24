@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "github.com/looksmm/AxottleV2-sdk/version"
-SEQUENCE = 239
+SEQUENCE = 240
 
 
 AGENT = "github.com/looksmm/AxottleV2-agent"
