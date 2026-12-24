@@ -6,7 +6,7 @@ AxottleV2 — панель управления инфраструктурой R
 
 Это открытый форк [Axottle/axottle](https://github.com/Axottle/axottle). Он продолжает историю [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). Сохранены [авторство и лицензия MIT](LICENSE).
 
-> **[AxottleV2 1.26.5](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.5)** исправляет выбор доменов в Flow Studio, сборку каскадов, мониторинг Relay и обновление статуса нод. Обновите Core, Watch и Agent на нужных нодах. [Обновление и проверка подписей](docs/release-1.26.5.ru.md). Сборки из исходников остаются на канале dev.
+> **[AxottleV2 1.26.6](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.6)** исправляет выдачу TCP и gRPC, проверку маршрутов с TLS и предпросмотр SelfSteal. После обновления Core с 1.26.5 пересоберите и примените затронутые Flow. [Обновление и проверка подписей](docs/release-1.26.6.ru.md). Сборки из исходников остаются на канале dev.
 
 ## Компоненты
 

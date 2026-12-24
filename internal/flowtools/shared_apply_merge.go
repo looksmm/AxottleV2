@@ -722,18 +722,32 @@ func filterRulesForInbound(rules []any, inboundTag string) []any {
 	return out
 }
 
+// Ignore settings left by a previous transport in a saved profile.
+func entrySettingsKeys(network string) []string {
+	switch network {
+	case "xhttp", "splithttp":
+		return []string{"xhttpSettings", "splithttpSettings"}
+	case "grpc", "ws", "httpupgrade":
+		return []string{network + "Settings"}
+	}
+	return nil
+}
+
 func entryPath(in map[string]any) string {
-	ss, ws := wsStream(in)
-	if ws {
-		return firstNonEmpty(wsSettings(ss).Path, "/")
-	}
-	for _, key := range []string{"xhttpSettings", "splithttpSettings"} {
-		xs, _ := ss[key].(map[string]any)
-		if p := stringVal(xs["path"]); p != "" {
-			return p
+	ss, _ := in["streamSettings"].(map[string]any)
+	network := transportName(ss, "network")
+	switch network {
+	case "ws", "httpupgrade", "xhttp", "splithttp":
+		for _, key := range entrySettingsKeys(network) {
+			opts, _ := ss[key].(map[string]any)
+			if path := stringVal(opts["path"]); path != "" {
+				return path
+			}
 		}
+		return "/"
+	default:
+		return ""
 	}
-	return "/"
 }
 
 func shortIDPrefix(id string) string {

@@ -460,6 +460,13 @@ func (s *LocalReality) planBindings(r *http.Request, read Reader, project string
 				} else if move != nil {
 					doc["site_return"] = move
 					issue("flow.site_return", "warning", fmt.Sprintf("%s · XHTTP перейдёт с TCP/443 на TCP/%d. Nginx снова примет HTTPS для %s. Обновите подписки в клиентах.", n.Name, move.Port, n.Domain))
+				} else if n.siteVersion != "" && n.ownsSiteTarget(in) {
+					n.localSite, err = s.checkLocalSite(r, read, n)
+					if err != nil {
+						issue("flow.profile_conflict", "error", err.Error())
+						continue
+					}
+					nodes[id] = n
 				}
 			}
 		}

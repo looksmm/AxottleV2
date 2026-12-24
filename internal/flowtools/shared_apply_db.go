@@ -241,6 +241,7 @@ type pushedEntry struct {
 	HostAddress   string
 	ClientHost    string
 	HostPort      int
+	Network       string
 	TransportPath string
 	WSHost        string
 	FragmentJSON  []byte

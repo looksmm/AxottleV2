@@ -173,7 +173,7 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 			continue
 		}
 		s := in.StreamSettings
-		r, x := s.RealitySettings, s.XHTTPSettings
+		r := s.RealitySettings
 		id := routeUser(c.user, h.VlessRouteID)
 		if in.Protocol == "hysteria" {
 			if id == "" || h.VlessRouteID != 0 || h.Port < 1 || h.Port > 65535 || in.Port != h.Port || s.Network != "hysteria" || s.Security != "tls" || s.HysteriaSettings.Version != 2 || in.Settings.Version != 2 || !slices.Contains(s.TLSSettings.ALPN, "h3") || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress || !strings.EqualFold(h.Address, s.TLSSettings.ServerName) || !strings.EqualFold(h.Address, first(h.SNI, s.TLSSettings.ServerName)) {
@@ -193,45 +193,35 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		if s.Network == "ws" {
 			return wsRoute(id, iid, name, h, s)
 		}
-		if s.Security == "tls" && s.Network == "xhttp" {
-			minTLS := s.TLSSettings.MinVersion
-			if minTLS == "" {
-				minTLS = flowconfig.DirectXHTTPMinTLS
-			}
-			if minTLS != "1.2" && minTLS != "1.3" {
-				return skip("entry_changed")
-			}
-			if h.AllowInsecure || (h.VerifyPeerCertByName != "" && !strings.EqualFold(h.VerifyPeerCertByName, h.Address)) {
-				return skip("entry_changed")
-			}
-			if in.Port != h.Port || !strings.EqualFold(s.TLSSettings.ServerName, h.Address) || !slices.Contains(s.TLSSettings.ALPN, "h2") || !strings.EqualFold(x.Host, h.Address) || (h.Path != "" && h.Path != x.Path) || !flowconfig.DirectXHTTP(h.Address, h.Host, h.SNI, x.Path, x.Mode) {
-				return skip("entry_changed")
-			}
-			return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
-				"protocol":       "vless",
-				"settings":       map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
-				"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "xhttpSettings": probeXHTTP(h, s), "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "minVersion": minTLS, "fingerprint": first(h.Fingerprint, "firefox")}},
-			}}
-		}
-		if s.Security != "reality" || !slices.Contains([]string{"xhttp", "raw", "tcp", "grpc"}, s.Network) {
+		if !slices.Contains([]string{"xhttp", "raw", "tcp", "grpc"}, s.Network) {
 			return skip("unsupported")
 		}
-		raw, err := base64.RawURLEncoding.DecodeString(r.PrivateKey)
-		if err != nil {
-			return skip("reality")
-		}
-		key, err := ecdh.X25519().NewPrivateKey(raw)
-		if err != nil || len(r.ShortIDs) == 0 || len(r.ServerNames) == 0 {
-			return skip("reality")
-		}
-		sid := r.ShortIDs[0]
-		if b, err := hex.DecodeString(sid); err != nil || len(b) > 8 {
-			return skip("reality")
-		}
-		public := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
 		user := map[string]any{"id": id, "encryption": "none"}
-		ss := map[string]any{"network": s.Network, "security": "reality",
-			"realitySettings": map[string]string{"serverName": first(h.SNI, r.ServerNames[0]), "fingerprint": first(h.Fingerprint, "chrome"), "publicKey": public, "shortId": sid},
+		ss := map[string]any{"network": s.Network, "security": s.Security}
+		switch s.Security {
+		case "tls":
+			tls, ok := directTLSSettings(h, s, in.Port)
+			if !ok {
+				return skip("entry_changed")
+			}
+			ss["tlsSettings"] = tls
+		case "reality":
+			raw, err := base64.RawURLEncoding.DecodeString(r.PrivateKey)
+			if err != nil {
+				return skip("reality")
+			}
+			key, err := ecdh.X25519().NewPrivateKey(raw)
+			if err != nil || len(r.ShortIDs) == 0 || len(r.ServerNames) == 0 {
+				return skip("reality")
+			}
+			sid := r.ShortIDs[0]
+			if b, err := hex.DecodeString(sid); err != nil || len(b) > 8 {
+				return skip("reality")
+			}
+			public := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+			ss["realitySettings"] = map[string]string{"serverName": first(h.SNI, r.ServerNames[0]), "fingerprint": first(h.Fingerprint, "chrome"), "publicKey": public, "shortId": sid}
+		default:
+			return skip("unsupported")
 		}
 		switch s.Network {
 		case "raw", "tcp":
@@ -243,6 +233,9 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 				return skip("unsupported")
 			}
 		case "grpc":
+			if flow := in.Settings.Flow; flow != nil && *flow != "" {
+				return skip("unsupported")
+			}
 			g := s.GRPCSettings
 			ss["grpcSettings"] = map[string]any{"serviceName": g.ServiceName, "authority": g.Authority, "multiMode": g.MultiMode}
 		case "xhttp":
@@ -255,6 +248,31 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		}}
 	}
 	return skip("inbound_missing")
+}
+
+// Direct TLS terminates on the managed entry. Bind the probe to the
+// published address and port and keep certificate verification enabled.
+func directTLSSettings(h host, s stream, port int) (map[string]any, bool) {
+	tls := s.TLSSettings
+	if port != h.Port || !flowconfig.WebDomain(strings.ToLower(h.Address)) ||
+		!strings.EqualFold(tls.ServerName, h.Address) || !slices.Contains(tls.ALPN, "h2") ||
+		(h.SNI != "" && !strings.EqualFold(h.SNI, h.Address)) || h.AllowInsecure ||
+		(h.VerifyPeerCertByName != "" && !strings.EqualFold(h.VerifyPeerCertByName, h.Address)) {
+		return nil, false
+	}
+	minTLS, fingerprint := first(tls.MinVersion, "1.2"), "chrome"
+	if s.Network == "xhttp" {
+		x := s.XHTTPSettings
+		if !strings.EqualFold(x.Host, h.Address) || (h.Path != "" && h.Path != x.Path) ||
+			!flowconfig.DirectXHTTP(h.Address, h.Host, h.SNI, x.Path, x.Mode) {
+			return nil, false
+		}
+		minTLS, fingerprint = first(tls.MinVersion, flowconfig.DirectXHTTPMinTLS), "firefox"
+	}
+	if minTLS != "1.2" && minTLS != "1.3" {
+		return nil, false
+	}
+	return map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "minVersion": minTLS, "fingerprint": first(h.Fingerprint, fingerprint)}, true
 }
 
 func probeXHTTP(h host, s stream) map[string]any {
@@ -279,9 +297,9 @@ func probeXHTTP(h host, s stream) map[string]any {
 	return xs
 }
 
-func (r route) directXHTTPTLS() bool {
+func (r route) directVLESSTLS() bool {
 	ss, _ := r.outbound["streamSettings"].(map[string]any)
-	return r.cdnPath == "" && ss["network"] == "xhttp" && ss["security"] == "tls"
+	return r.cdnPath == "" && r.ws == nil && r.outbound["protocol"] == "vless" && ss["security"] == "tls"
 }
 
 func (c *catalog) relay(ctx context.Context, f flow, main, h host, name string) route {
@@ -405,7 +423,7 @@ func (c *catalog) selectRoutes(ctx context.Context, f flow) plan {
 				// Do not count the public host twice when it is also injected.
 				sameWS := carrier.ws != nil && relay.ws != nil && *relay.ws == *carrier.ws
 				sameCDN := carrier.cdnPath != "" && carrier.cdnPath == relay.cdnPath && reflect.DeepEqual(carrier.outbound, relay.outbound)
-				sameTLS := carrier.directXHTTPTLS() && relay.directXHTTPTLS() && reflect.DeepEqual(carrier.outbound, relay.outbound)
+				sameTLS := carrier.directVLESSTLS() && relay.directVLESSTLS() && reflect.DeepEqual(carrier.outbound, relay.outbound)
 				if (sameWS || sameCDN || sameTLS) && h.Inbound == main.Inbound &&
 					h.VlessRouteID == main.VlessRouteID && relay.address == carrier.address &&
 					result.routes[0].name == "entry" {
