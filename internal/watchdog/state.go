@@ -95,6 +95,9 @@ func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (
 	}
 	for _, p := range probes {
 		expected["probe."+p.Kind] = true
+		if p.Kind == "relay.inspect" && p.RelaySite {
+			expected["probe.relay.site"] = true
+		}
 		if p.Kind == "listener.inspect" {
 			expected["listeners"] = true
 		}

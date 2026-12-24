@@ -21,8 +21,16 @@ func yandexRoute(id, iid, name string, h host, s stream, protocol, decryption st
 	// Compare only with the installed preset, never run arbitrary host options.
 	var expected, observed map[string]any
 	raw, _ := json.Marshal(extra)
-	if json.Unmarshal(raw, &expected) != nil || json.Unmarshal(h.XHTTPExtra, &observed) != nil || !reflect.DeepEqual(expected, observed) {
+	if json.Unmarshal(raw, &expected) != nil || json.Unmarshal(h.XHTTPExtra, &observed) != nil {
 		return bad
+	}
+	if !reflect.DeepEqual(expected, observed) {
+		// Previously issued profiles keep the old upload limits until reapplied.
+		expected["uplinkChunkSize"], expected["scMaxEachPostBytes"] = float64(16384), float64(32768)
+		if !reflect.DeepEqual(expected, observed) {
+			return bad
+		}
+		extra = expected
 	}
 	return route{cdnPath: x.Path, inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 		"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"port": 443, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},

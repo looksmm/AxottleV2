@@ -381,3 +381,44 @@ func TestNodeAgentModeInFlightPostgres(t *testing.T) {
 	}
 	f.check(`SELECT status='pending' AND finished_at IS NULL FROM agent_tasks WHERE id='late'`)
 }
+
+func TestPartialServiceUpdatesPostgres(t *testing.T) {
+	f := newAgentModeFixture(t)
+	f.exec("CREATE TABLE node_services (LIKE public.node_services INCLUDING ALL)")
+	f.agentPost("services", `{"timestamp":"2020-01-02T00:00:00Z","services":[{"name":"nginx.service","state":"active"},{"name":"ufw.service","state":"inactive"}]}`, 200)
+	f.agentPost("services", `{"timestamp":"2020-01-03T00:00:00Z","services":[{"name":"ufw.service","state":"active"}]}`, 200)
+	f.agentPost("services", `{"timestamp":"2020-01-01T00:00:00Z","services":[{"name":"nginx.service","state":"failed"},{"name":"caddy.service","state":"inactive"}]}`, 200)
+	f.check(`SELECT services_json='{"nginx.service":"active","ufw.service":"active","caddy.service":"inactive"}'::jsonb FROM node_current_status WHERE node_id='n' `)
+}
+
+func TestConnectionAgentRegistrationPostgres(t *testing.T) {
+	f := newAgentModeFixture(t)
+	f.exec("UPDATE agents SET node_id=NULL,role='remnawave',remnawave_connection_id='conn' WHERE id='a'")
+	const sample = "sample-connection-agent"
+	f.agents.authCache[sha256.Sum256([]byte(sample))] = AgentIdentity{ID: "a", Role: "remnawave", RemnawaveConnectionID: "conn", credentialHash: "hash", VerifiedAt: time.Now()}
+	r := httptest.NewRequest("POST", "/agent/v1/identity", nil)
+	r.Header.Set("Authorization", "Bearer "+sample)
+	if _, ok := f.agents.authenticate(r); !ok {
+		t.Fatal("current registration rejected")
+	}
+	f.exec("DELETE FROM agents WHERE id='a'")
+	if _, ok := f.agents.authenticate(r); ok {
+		t.Fatal("deleted registration retained")
+	}
+}
+
+func TestPasswordChangeQuotaAcrossRequestsPostgres(t *testing.T) {
+	f := newAgentModeFixture(t)
+	for i := 0; i < 6; i++ {
+		req := httptest.NewRequest("POST", "/api/v1/auth/change-password", strings.NewReader(`{"old_password":"unused","new_password":"changed-password-fixture"}`))
+		req.Header.Set(nativeSessionHeader, "mode-session")
+		w := httptest.NewRecorder()
+		want := 400
+		if i == 5 {
+			want = 429
+		}
+		if !f.Handle(w, req) || w.Code != want {
+			t.Fatalf("step %d: %d", i, w.Code)
+		}
+	}
+}

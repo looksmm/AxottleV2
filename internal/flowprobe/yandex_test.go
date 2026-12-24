@@ -2,6 +2,7 @@ package flowprobe
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -46,6 +47,13 @@ func TestYandexRoute(t *testing.T) {
 	if plan := c.selectRoutes(t.Context(), f); len(plan.routes) != 2 {
 		t.Fatal("different route IDs collapsed")
 	}
+	x["uplinkChunkSize"], x["scMaxEachPostBytes"] = 16384, 32768
+	h.XHTTPExtra, _ = json.Marshal(x)
+	r = c.dial(t.Context(), h, "old")
+	raw, _ = json.Marshal(r.outbound)
+	if r.problem != "" || !strings.Contains(string(raw), `"uplinkChunkSize":16384`) {
+		t.Fatal("previous managed preset no longer monitored")
+	}
 	x["downloadSettings"] = map[string]any{"address": "localhost"}
 	h.XHTTPExtra, _ = json.Marshal(x)
 	if r = c.dial(t.Context(), h, "test"); r.problem != "cdn_identity" || r.outbound != nil {
@@ -71,7 +79,7 @@ func TestCDNTunnelDiagnosis(t *testing.T) {
 			prev := ""
 			rt := testCDNRT(func(req *http.Request) (*http.Response, error) {
 				nonce := req.URL.Query().Get("probe")
-				if nonce == "" || nonce == prev || req.URL.Path != y.Path+"/health" || req.URL.Host != y.Address || req.URL.Scheme != "https" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || len(req.Header.Get("X-Axottle-Check")) != calls*16384 {
+				if nonce == "" || nonce == prev || req.URL.Path != y.Path+"/health" || req.URL.Host != y.Address || req.URL.Scheme != "https" || req.Header.Get("Authorization") != "" || req.Header.Get("Cookie") != "" || len(req.Header.Get("X-Axottle-Check")) != calls*base64.RawURLEncoding.EncodedLen(flowconfig.YandexUploadBytes) {
 					t.Fatal("invalid health request")
 				}
 				prev = nonce

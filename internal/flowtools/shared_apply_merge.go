@@ -103,8 +103,8 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		}
 	}
 
-	if hasExitOnNewPort && isXHTTPTLS(requested) {
-		return nil, "", errors.New("Для XHTTP + TLS нужен свободный порт. На выбранном порту уже работает транзитный вход.")
+	if ss, ws := wsStream(requested); hasExitOnNewPort && !ws && ss["security"] == "tls" {
+		return nil, "", errors.New("Для " + transportLabel(requested) + " нужен свободный порт. На выбранном порту уже работает транзитный вход.")
 	}
 	if hasExitOnNewPort && cdnInbound(requested) {
 		return nil, "", errors.New("Порт CDN занят транзитным входом.")
@@ -160,7 +160,7 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 				sharedInbound = m
 				// Restore clean 0.0.0.0 wildcard and non-loopback target if previously chained.
 				m["listen"] = "0.0.0.0"
-				if _, tgtLoop := parseLoopbackAddrPort(realityTargetOf(m)); tgtLoop && nodeDomain != "" && !(newPort == 443 && realityTargetOf(m) == localSiteTarget) {
+				if _, tgtLoop := parseLoopbackAddrPort(realityTargetOf(m)); tgtLoop && nodeDomain != "" && realityTargetOf(m) != localSiteTarget {
 					if newPort == 443 {
 						setRealityTarget(m, nodeDomain+":8443")
 					} else {
@@ -181,6 +181,9 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		if !compatibleTCP(requested, sharedInbound) {
 			return nil, "", fmt.Errorf("На TCP/%d уже работает %s. В блоке выбран %s. Для общего входа выберите %s или укажите свободный порт.", newPort, transportLabel(sharedInbound), transportLabel(requested), transportLabel(sharedInbound))
 		}
+		if err := checkSharedTransport(requested, sharedInbound); err != nil {
+			return nil, "", err
+		}
 		if err := checkSharedWS(requested, sharedInbound); err != nil {
 			return nil, "", err
 		}
@@ -189,7 +192,8 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		}
 		// guardBinding verifies profile ownership. Only replace the exact prior
 		// generated TLS policy or its current equivalent, on the merged copy.
-		if isXHTTPTLS(requested) {
+		ss, ws := wsStream(requested)
+		if !ws && ss["security"] == "tls" && ss["tlsSettings"] != nil {
 			sharedInbound["streamSettings"].(map[string]any)["tlsSettings"] = cloneMap(requested["streamSettings"].(map[string]any)["tlsSettings"])
 		}
 		activeTag = stringVal(sharedInbound["tag"])
@@ -711,6 +715,7 @@ func filterRulesForInbound(rules []any, inboundTag string) []any {
 		}
 		tags := sliceStrings(rm["inboundTag"])
 		if len(tags) > 0 && slices.Contains(tags, inboundTag) {
+			rm["inboundTag"] = []any{inboundTag}
 			out = append(out, rm)
 		}
 	}
@@ -774,6 +779,9 @@ func sliceAny(v any) []any {
 }
 
 func sliceStrings(v any) []string {
+	if typed, ok := v.([]string); ok {
+		return append([]string(nil), typed...)
+	}
 	raw, _ := v.([]any)
 	out := make([]string, 0, len(raw))
 	for _, x := range raw {

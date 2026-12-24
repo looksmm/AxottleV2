@@ -237,8 +237,8 @@ func restoreFlowDNS(doc object, inject bool) {
 	hosts["dns.google"] = []any{"8.8.8.8", "8.8.4.4"}
 	dns["hosts"] = hosts
 	dns["servers"] = []any{
-		object{"tag": "cloudflare-dns", "address": resolvers["cloudflare"].url(), "timeoutMs": 1000},
-		object{"tag": "google-dns", "address": resolvers["google"].url(), "timeoutMs": 1000},
+		object{"tag": "axo-dns", "address": resolvers["cloudflare"].url(), "timeoutMs": 3500},
+		object{"tag": "axo-dns", "address": resolvers["google"].url(), "timeoutMs": 3500},
 	}
 	rt["domainStrategy"] = "AsIs"
 }

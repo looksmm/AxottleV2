@@ -273,6 +273,14 @@ func (p *AgentPlane) authenticateStatus(r *http.Request) (AgentIdentity, int) {
 			if removed {
 				return AgentIdentity{}, http.StatusGone
 			}
+		} else {
+			// A connection agent has no node row. Keep its enrollment and scope
+			// current even when the expensive credential check is cached.
+			var current bool
+			if err := p.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT FROM agents WHERE id=$1 AND auth_token_hash=$2 AND coalesce(node_id,'')=''
+ AND role=$3 AND coalesce(remnawave_connection_id,'')=$4)`, cached.ID, cached.credentialHash, cached.Role, cached.RemnawaveConnectionID).Scan(&current); err != nil || !current {
+				return AgentIdentity{}, http.StatusUnauthorized
+			}
 		}
 		return cached, http.StatusOK
 	}
@@ -1598,7 +1606,7 @@ func (p *AgentPlane) handleServices(w http.ResponseWriter, r *http.Request) {
 				INSERT INTO node_current_status (node_id, services_json, updated_at)
 				VALUES ($1, $2::jsonb, now())
 				ON CONFLICT (node_id) DO UPDATE SET
-					services_json = EXCLUDED.services_json,
+					services_json = coalesce(node_current_status.services_json,'{}'::jsonb) || EXCLUDED.services_json,
 					updated_at = now()`,
 				ident.NodeID, string(b),
 			)

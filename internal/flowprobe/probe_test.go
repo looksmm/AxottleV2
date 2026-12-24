@@ -235,3 +235,54 @@ func TestProbeHistoryContext(t *testing.T) {
 		t.Fatal(string(raw))
 	}
 }
+
+func TestManagedRealityTransports(t *testing.T) {
+	const id = "12345678-4321-1234-abcd-0123456789ab"
+	h := host{Address: "entry.example.org", Port: 443, SecurityLayer: "DEFAULT", VlessRouteID: 8}
+	h.Inbound.ConfigProfileUUID, h.Inbound.ConfigProfileInboundUUID = id, id
+	c := catalog{user: id, allowed: map[string]bool{id: true}, profiles: map[string]profile{}}
+	for _, tc := range []struct {
+		net    string
+		flow   *string
+		want   string
+		reject bool
+	}{
+		{"tcp", nil, "xtls-rprx-vision", false}, {"raw", new(""), "", false}, {"raw", new("xtls-rprx-vision"), "xtls-rprx-vision", false},
+		{"grpc", nil, "", false}, {"raw", new("other"), "", true}, {"unknown", nil, "", true},
+	} {
+		p := profile{UUID: id, Inbounds: []ref{{UUID: id, Tag: "in"}}}
+		raw, _ := json.Marshal(map[string]any{"inbounds": []any{map[string]any{"tag": "in", "protocol": "vless", "settings": map[string]any{"decryption": "none", "flow": tc.flow},
+			"streamSettings": map[string]any{"security": "reality", "network": tc.net,
+				"realitySettings": map[string]any{"privateKey": base64.RawURLEncoding.EncodeToString(make([]byte, 32)), "serverNames": []string{h.Address}, "shortIds": []string{"76"}},
+				"grpcSettings":    map[string]any{"authority": "test.example.org", "serviceName": "Test", "multiMode": true, "other": "not-copied"},
+			}}}})
+		if err := json.Unmarshal(raw, &p.Config); err != nil {
+			t.Fatal(err)
+		}
+		c.profiles[id] = p
+		r := c.dial(t.Context(), h, "entry")
+		if tc.reject {
+			if r.problem != "unsupported" || r.outbound != nil {
+				t.Fatal("unexpected transport accepted", tc.net)
+			}
+			continue
+		}
+		if r.problem != "" {
+			t.Fatal(tc.net, r.problem)
+		}
+		ss := r.outbound["streamSettings"].(map[string]any)
+		u := r.outbound["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)["users"].([]any)[0].(map[string]any)
+		flow, _ := u["flow"].(string)
+		if flow != tc.want || u["id"] != routeUser(id, 8) || ss["xhttpSettings"] != nil {
+			t.Fatal("wrong probe settings", tc.net)
+		}
+		if tc.net == "grpc" {
+			g := ss["grpcSettings"].(map[string]any)
+			if len(g) != 3 || g["serviceName"] != "Test" || g["authority"] != "test.example.org" || g["multiMode"] != true {
+				t.Fatal(g)
+			}
+		} else if ss["network"] != "raw" || ss["grpcSettings"] != nil {
+			t.Fatal("not raw")
+		}
+	}
+}

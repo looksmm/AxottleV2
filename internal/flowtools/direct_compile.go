@@ -28,7 +28,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
 
-const directDeliveryVersion = 20
+const directDeliveryVersion = 21
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -157,6 +157,7 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 		Paths           flowconfig.RelayPaths       `json:"tcp_relay_paths"`
 		Relays          map[string]tcprelay.Binding `json:"tcp_relay_endpoints"`
 		PoolVersions    map[string]string           `json:"pool_versions"`
+		NodeDomains     map[string]string           `json:"node_domains"`
 		SiteChecks      map[string]bool             `json:"site_checks"`
 		GeoDirect       *geoassets.Policy           `json:"geo_direct"`
 		DeliveryVersion int                         `json:"delivery_version"`
@@ -212,6 +213,12 @@ func readCompilePlan(ctx context.Context, db *sql.DB, project, flow string) ([]b
 				if roles[id] != role {
 					return nil, false, nil
 				}
+			}
+		}
+		if len(cached.NodeDomains) > 0 {
+			nodes, e := loadProjectNodes(ctx, db, project)
+			if e != nil || !domainsMatch(cached.NodeDomains, nodes) {
+				return nil, false, e
 			}
 		}
 		if len(cached.SiteChecks) > 0 {
@@ -793,7 +800,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			issues = append(issues, map[string]any{"code": "flow.node_role", "severity": "warning", "message": in.Nodes[id].Name + " · " + msg, "block_id": block, "params": map[string]any{"node_id": id, "role": role}})
 		}
 	}
-	if in.Bundle.Mode == "balanced" && len(entryBlocks) == 1 {
+	if in.Bundle.Mode == "balanced" && len(entryBlocks) == 1 && len(sliceStrings(entryBlocks[0].Data["assigned_node_ids"])) == 1 {
 		issues = append(issues, map[string]any{
 			"code":     "balanced.single_entry",
 			"severity": "info",
@@ -822,7 +829,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	entryXHTTP := map[string]flowconfig.XHTTP{}
 	siteChecks := map[string]bool{}
 	var wsEntries []map[string]any
-	entryBlockTag := map[string]string{}
+	entryBlockTag := map[string][]string{}
 	entryDomainStrategy := "IPIfNonMatch"
 
 	for _, eb := range entryBlocks {
@@ -893,7 +900,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 					continue
 				}
 			}
-			if ss, ws := wsStream(inb); !ws && ss["security"] == "tls" && (isXHTTPTLS(inb) || singleEntryToInternet(in, len(entryBlocks), eb.ID)) {
+			if ss, ws := wsStream(inb); !ws && ss["security"] == "tls" {
 				id := activeNids[0]
 				if e := configurePublicTLS(inb, eb.Data, in.Nodes[id], len(nids), len(palette.plan.Fronts[id])); e != nil {
 					issues = append(issues, protocolIssue(eb.ID, e.Error()))
@@ -948,16 +955,6 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 				wsEntries = append(wsEntries, row)
 			}
 		}
-		for _, id := range activeNids {
-			if b, ok := in.Relays[id]; ok && !validRelayEntry(inb, b, in.Nodes[id]) {
-				issues = append(issues, protocolIssue(eb.ID, "Для TCP-ретранслятора нужен действующий вход моста VLESS XHTTP + REALITY на 443."))
-			}
-		}
-		entryBlockTag[eb.ID] = tag
-		entryInboundNodeIDs[tag] = activeNids
-		entryInboundBlockIDs[tag] = eb.ID
-
-		issues = append(issues, entrySiteChecks(in, activeNids, eb.ID, inb, siteChecks)...)
 		if ts, ok := eb.Data["transport_settings"].(map[string]any); ok && !cdn {
 			if extra, present := ts["extra"]; present && transportName(eb.Data, "transport") == "xhttp" {
 				var opt flowconfig.XHTTP
@@ -984,9 +981,43 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			}
 		}
 		flowconfig.ConfigureXHTTPPing(inb, in.Configurator.DisableXHTTPPing)
-		entryInbounds = append(entryInbounds, inb)
-		if fp != "" {
-			entryFingerprints[tag] = fp
+		// One REALITY listener per node. Preserve the old tag for the first
+		// listener and keep every generated tag tied to the same graph block.
+		for i, id := range activeNids {
+			current, currentTag := inb, tag
+			if i > 0 {
+				currentTag = tag + "-" + dcShortHash(id)
+				current = cloneMap(inb)
+				current["tag"] = currentTag
+				ss, _ := current["streamSettings"].(map[string]any)
+				if ss["security"] == "reality" {
+					data := eb.Data
+					if data["node_domain"] == nil && data["manual_reality"] == nil {
+						data = cloneMap(data)
+						data["node_domain"] = in.Nodes[activeNids[0]].Domain
+					}
+					names, dest := realityEndpoint(data, in.Nodes[id])
+					r := ss["realitySettings"].(map[string]any)
+					r["serverNames"], r["target"] = names, dest
+				}
+				if x, ok := entryXHTTP[tag]; ok {
+					entryXHTTP[currentTag] = x
+				}
+			}
+			if b, ok := in.Relays[id]; ok && !validRelayEntry(current, b, in.Nodes[id]) {
+				issues = append(issues, protocolIssue(eb.ID, "Для TCP-ретранслятора нужен действующий вход моста VLESS XHTTP + REALITY на выбранном порту моста."))
+			}
+			issues = append(issues, entrySiteChecks(in, []string{id}, eb.ID, current, siteChecks)...)
+			if ss, _ := wsStream(current); ss["security"] == "reality" && realityTargetOf(current) == "" {
+				issues = append(issues, protocolIssue(eb.ID, in.Nodes[id].Name+" · укажите домен ноды или задайте цель REALITY и SNI вручную."))
+			}
+			entryBlockTag[eb.ID] = append(entryBlockTag[eb.ID], currentTag)
+			entryInboundNodeIDs[currentTag] = []string{id}
+			entryInboundBlockIDs[currentTag] = eb.ID
+			entryInbounds = append(entryInbounds, current)
+			if fp != "" {
+				entryFingerprints[currentTag] = fp
+			}
 		}
 	}
 
@@ -1187,8 +1218,8 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		warpAdded := map[string]bool{}
 
 		for _, ex := range expanded {
-			if wantsHysteria(ex.data) || validateVLESS(ex.data) != nil {
-				issues = append(issues, protocolIssue(ex.compositeID, "Для транзита выберите поддерживаемый транспорт VLESS. Hysteria2 доступен для прямого входа."))
+			if !validTransit(ex.data) {
+				issues = append(issues, protocolIssue(ex.compositeID, "Для транзита выберите VLESS + REALITY и TCP, XHTTP или gRPC. Hysteria2 доступен для прямого входа."))
 				continue
 			}
 			node := in.Nodes[ex.nodeID]
@@ -1235,7 +1266,22 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			if moved {
 				issues = append(issues, map[string]any{"code": "flow.site_moved", "severity": "warning", "field": "reality.dest", "block_id": blk.ID, "message": fmt.Sprintf("%s · сайт перенесён с %s на %s. В плане используются новое имя сервера и цель %s:443.", node.Name, node.formerSite, node.Domain, node.Domain), "params": map[string]any{"node_id": node.ID, "block_ids": []string{ex.compositeID}}})
 			}
+			if effective["node_domain"] == nil && effective["manual_reality"] == nil {
+				if ids := sliceStrings(effective["assigned_node_ids"]); len(ids) > 1 {
+					effective = cloneMap(effective)
+					effective["node_domain"] = in.Nodes[ids[0]].Domain
+				}
+			}
 			outObj, inbObj, fp := buildTransitPair(memberOutTag, transitInTag, effective, node, in.Configurator.Fingerprint, dial)
+			if realityTargetOf(inbObj) == "" {
+				issues = append(issues, protocolIssue(ex.compositeID, node.Name+" · укажите домен выхода или цель REALITY и SNI."))
+			}
+			if err := configureTransitXHTTP(outObj, inbObj, effective, in.Configurator.XHTTP); err != nil {
+				issues = append(issues, protocolIssue(ex.compositeID, "XHTTP · "+err.Error()))
+			}
+			if ex.warpBlock != nil {
+				issues = append(issues, validateWarp(*ex.warpBlock)...)
+			}
 			if cdnRoutes != nil {
 				// Never reuse another entry's source address, even for an IPv4-only pool.
 				delete(outObj, "sendThrough")
@@ -1367,8 +1413,13 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 	entryRules := make([]map[string]any, 0, len(entryEdges))
 	defaults := map[string]int{}
 	for _, e := range entryEdges {
-		inTag := entryBlockTag[e.SourceBlockID]
+		inTags := entryBlockTag[e.SourceBlockID]
+		if len(inTags) == 0 {
+			continue
+		}
+		inTag := inTags[0]
 		if w, ok := palette.webWarps[e.SourceBlockID]; ok {
+			issues = append(issues, validateWarp(w)...)
 			outs, rules, req := webWarpPolicy(in.Bundle.ID, entryInboundNodeIDs[inTag][0], inTag, w)
 			entryOutbounds = append(entryOutbounds, outs...)
 			entryRules = append(entryRules, rules...)
@@ -1377,7 +1428,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		}
 		rule := map[string]any{
 			"type":       "field",
-			"inboundTag": []string{inTag},
+			"inboundTag": inTags,
 		}
 		if balTag, ok := blockToBalancerTag[e.TargetBlockID]; ok {
 			rule["balancerTag"] = balTag
@@ -1391,6 +1442,10 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 
 		mode := strings.TrimSpace(stringVal(e.Condition["route_mode"]))
 		appliedConds := applyEdgeConditions(rule, e.Condition)
+		if mode == "conditions" && !appliedConds {
+			issues = append(issues, protocolIssue(e.SourceBlockID, "Укажите значения условий маршрута."))
+			continue
+		}
 		if len(detached) > 0 && !conditional(e) && !appliedConds {
 			defaults[e.SourceBlockID]++
 		}
@@ -1526,8 +1581,13 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 
 	delivery := webDeliveryFor(wsEntries, palette.plan.WebPools)
 	poolVersions := poolDigests(in.Pools)
+	domains := map[string]string{}
+	for id := range usedRoles {
+		domains[id] = in.Nodes[id].Domain
+	}
 	revData := map[string]any{
 		"delivery_version": directDeliveryVersion,
+		"node_domains":     domains,
 		"pool_versions":    poolVersions,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"bundle_id":         in.Bundle.ID,
@@ -1571,6 +1631,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		"id":               dcRandomHex16(),
 		"compiler":         "direct-go",
 		"delivery_version": directDeliveryVersion,
+		"node_domains":     domains,
 		"pool_versions":    poolVersions,
 		"node_roles":       usedRoles, "configurator": in.Configurator,
 		"tcp_relay_endpoints":    in.Relays,
@@ -1668,11 +1729,9 @@ func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override 
 			listen = l
 		}
 	}
-	flow := strings.TrimSpace(stringVal(data["flow"]))
 	network := normalizeCompileNetwork(stringVal(data["transport"]))
-	if network != "raw" {
-		flow = ""
-	}
+	security := firstNonEmpty(transportName(data, "security"), "reality")
+	flow := compileFlow(data, network, security)
 	client := map[string]any{
 		"id":    "<auto>",
 		"email": "<entry>@axottle",
@@ -1681,10 +1740,6 @@ func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override 
 		client["flow"] = flow
 	}
 
-	security := strings.ToLower(strings.TrimSpace(stringVal(data["security"])))
-	if security == "" {
-		security = "reality"
-	}
 	stream := buildStreamSettings(network, data["transport_settings"])
 	stream["security"] = security
 	fp := "chrome"
@@ -1693,21 +1748,7 @@ func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override 
 	}
 	if security == "reality" {
 		realityMap, _ := data["reality"].(map[string]any)
-		sni := firstNonEmpty(
-			firstSliceString(realityMap["serverNames"]),
-			strings.TrimSpace(stringVal(data["node_domain"])),
-			strings.TrimSpace(stringVal(data["serverName"])),
-			strings.TrimSpace(stringVal(data["sni"])),
-			strings.TrimSpace(node.Domain),
-		)
-		serverNames := sliceStrings(realityMap["serverNames"])
-		if len(serverNames) == 0 && sni != "" {
-			serverNames = []string{sni}
-		}
-		target := strings.TrimSpace(stringVal(realityMap["dest"]))
-		if target == "" && sni != "" {
-			target = sni + ":443"
-		}
+		serverNames, target := realityEndpoint(data, node)
 		shortIDs := sliceStrings(realityMap["shortIds"])
 		if shortIDs == nil {
 			shortIDs = []string{}
@@ -1724,14 +1765,11 @@ func buildEntryInbound(tag string, data map[string]any, node nodeMeta, override 
 	}
 
 	return map[string]any{
-		"tag":      tag,
-		"port":     port,
-		"listen":   listen,
-		"protocol": protocol,
-		"settings": map[string]any{
-			"clients":    []map[string]any{client},
-			"decryption": "none",
-		},
+		"tag":            tag,
+		"port":           port,
+		"listen":         listen,
+		"protocol":       protocol,
+		"settings":       vlessSettings(client, network, security),
 		"sniffing":       entrySniffing(data),
 		"streamSettings": stream,
 	}, firstNonEmpty(override, fp)
@@ -1778,27 +1816,12 @@ func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, no
 	}
 
 	network := normalizeCompileNetwork(stringVal(data["transport"]))
-	flow := strings.TrimSpace(stringVal(data["flow"]))
-	if flow == "" && network == "raw" {
-		flow = "xtls-rprx-vision"
-	}
-	if network != "raw" {
-		flow = ""
-	}
-
+	flow := compileFlow(data, network, "reality")
 	realityMap, _ := data["reality"].(map[string]any)
-	sni := firstNonEmpty(
-		firstSliceString(realityMap["serverNames"]),
-		strings.TrimSpace(stringVal(data["node_domain"])),
-		strings.TrimSpace(node.Domain),
-	)
-	serverNames := sliceStrings(realityMap["serverNames"])
-	if len(serverNames) == 0 && sni != "" {
-		serverNames = []string{sni}
-	}
-	target := strings.TrimSpace(stringVal(realityMap["dest"]))
-	if target == "" && sni != "" {
-		target = sni + ":443"
+	serverNames, target := realityEndpoint(data, node)
+	sni := ""
+	if len(serverNames) > 0 {
+		sni = serverNames[0]
 	}
 	shortIDs := sliceStrings(realityMap["shortIds"])
 	if shortIDs == nil {
@@ -1834,14 +1857,11 @@ func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, no
 		"port":     port,
 		"listen":   listen,
 		"protocol": "vless",
-		"settings": map[string]any{
-			"clients":    []map[string]any{inClient},
-			"decryption": "none",
-		},
+		"settings": vlessSettings(inClient, network, "reality"),
 		"sniffing": map[string]any{
 			"enabled":      true,
 			"routeOnly":    false,
-			"destOverride": []string{"http", "tls"},
+			"destOverride": []string{"http", "tls", "quic"},
 			"metadataOnly": false,
 		},
 		"streamSettings": inStream,
@@ -1891,11 +1911,8 @@ func buildWarpArtifacts(warpBase, warpBlockID, nodeID string, data map[string]an
 	if iface == "" {
 		iface = "warp"
 	}
-	backend := strings.TrimSpace(stringVal(data["backend"]))
-	if backend == "" {
-		backend = "native_wireguard"
-	}
-	withPsiphon, _ := data["with_psiphon"].(bool)
+	backend := warpMode(data)
+	withPsiphon := backend == "hybrid" || backend == "psiphon"
 	psiphonHost := strings.TrimSpace(stringVal(data["psiphon_host"]))
 	if psiphonHost == "" {
 		psiphonHost = "127.0.0.1"
@@ -1915,6 +1932,9 @@ func buildWarpArtifacts(warpBase, warpBlockID, nodeID string, data map[string]an
 		"with_psiphon": withPsiphon,
 	}
 
+	if backend == "psiphon" {
+		return []map[string]any{{"tag": warpBase, "protocol": "socks", "settings": map[string]any{"servers": []map[string]any{{"address": psiphonHost, "port": psiphonPort}}}}}, nil, req
+	}
 	if !withPsiphon {
 		out := []map[string]any{
 			{

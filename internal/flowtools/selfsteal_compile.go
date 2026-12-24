@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/http"
 	"strings"
+
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 // Use the same domain as the entry builder. An enabled binding to a previous
@@ -15,7 +18,7 @@ func projectSites(ctx context.Context, db *sql.DB, project string) (map[string]b
 		return nil, err
 	}
 	query := `SELECT n.id FROM nodes n WHERE n.status<>'removed' AND n.project_id=$1 AND (
- EXISTS(SELECT 1 FROM decoy_site_deployments d WHERE d.node_id=n.id AND d.enabled AND lower(d.domain)=lower(n.domain)
+ EXISTS(SELECT 1 FROM decoy_site_deployments d WHERE d.node_id=n.id AND d.enabled AND (lower(d.domain)=lower(n.domain) OR coalesce(trim(n.domain),'')='')
  AND d.deploy_status IN ('installed','deployed','verified','verification_limited') AND (d.last_deployed_at IS NOT NULL OR coalesce(d.metadata_json->>'active_version','')<>''))`
 	if existing {
 		query += ` OR EXISTS(SELECT 1 FROM node_existing_selfsteal e WHERE e.node_id=n.id AND e.valid AND e.checked_revision=e.revision AND e.revision<>'')`
@@ -150,4 +153,102 @@ func pendingExitConfig(g *profileGuard, n nodeMeta) map[string]any {
 		}
 	}
 	return cfg
+}
+
+// A primary domain always wins. With an empty primary, accept a single
+// confirmed deployment only. Never choose by row order across different sites.
+func loadManagedSites(ctx context.Context, db *sql.DB, project string, nodes map[string]nodeMeta) error {
+	var present bool
+	if err := db.QueryRowContext(ctx, "SELECT to_regclass('decoy_site_deployments') IS NOT NULL").Scan(&present); err != nil || !present {
+		return err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT n.id,min(lower(d.domain)),CASE WHEN count(*)=1 THEN coalesce(max(d.metadata_json->>'active_version'),'') ELSE '' END
+ FROM nodes n JOIN decoy_site_deployments d ON d.node_id=n.id
+ WHERE n.project_id=$1 AND n.status<>'removed' AND d.enabled
+ AND (coalesce(trim(n.domain),'')='' OR lower(n.domain)=lower(d.domain))
+ AND d.deploy_status IN ('installed','deployed','verified','verification_limited')
+ AND (d.last_deployed_at IS NOT NULL OR coalesce(d.metadata_json->>'active_version','')<>'')
+ GROUP BY n.id HAVING count(DISTINCT lower(d.domain))=1`, project)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, domain, version string
+		if err := rows.Scan(&id, &domain, &version); err != nil {
+			return err
+		}
+		n, ok := nodes[id]
+		if !ok || !flowconfig.WebDomain(domain) {
+			continue
+		}
+		if strings.TrimSpace(n.Domain) == "" {
+			n.Domain = domain
+		}
+		n.siteVersion = version
+		nodes[id] = n
+	}
+	return rows.Err()
+}
+
+func (n nodeMeta) ownsSiteTarget(in map[string]any) bool {
+	target := realityTargetOf(in)
+	return n.Domain != "" && (strings.EqualFold(target, n.Domain+":443") || strings.EqualFold(target, n.Domain+":8443"))
+}
+
+// Only rewrite the terminal site hop. Intermediate loopback destinations
+// are other REALITY listeners, not aliases for the public site.
+func (n nodeMeta) resolveSiteTarget(in map[string]any, port int) {
+	if !n.ownsSiteTarget(in) {
+		return
+	}
+	switch {
+	case n.localSite:
+		setRealityTarget(in, localSiteTarget)
+	case port == 443:
+		fixSelfLoopTarget(in, n.Domain)
+	default:
+		setRealityTarget(in, n.Domain+":443")
+	}
+}
+
+// Look up the actual Nginx mode once per relevant node before any profile
+// writes. A successful deployment by itself does not imply a local socket.
+func (s *LocalReality) confirmLocalSites(r *http.Request, read Reader, nodes map[string]nodeMeta, guards map[string]*profileGuard, profiles ...*compiledProfile) error {
+	checked := map[string]bool{}
+	for _, p := range profiles {
+		if p == nil {
+			continue
+		}
+		for _, raw := range sliceAny(p.Body["inbounds"]) {
+			in, _ := raw.(map[string]any)
+			for _, id := range p.InboundNodeIDs[stringVal(in["tag"])] {
+				n := nodes[id]
+				if checked[id] || n.siteVersion == "" || !n.ownsSiteTarget(in) {
+					continue
+				}
+				checked[id] = true
+				if g := guards[id]; g != nil && g.starter != nil && g.starter.movesSite(in) {
+					continue
+				}
+				st, err := s.siteOperation(r, read, n, n.siteVersion, flowSiteState{}, "flow_check")
+				if err != nil {
+					return fmt.Errorf("%s · не удалось проверить локальный HTTPS сайта: %w", n.Name, err)
+				}
+				n.localSite = st.Mode == "local" || st.Mode == "staged"
+				nodes[id] = n
+			}
+		}
+	}
+	return nil
+}
+
+func domainsMatch(expected map[string]string, nodes map[string]nodeMeta) bool {
+	for id, domain := range expected {
+		n, ok := nodes[id]
+		if !ok || !strings.EqualFold(n.Domain, domain) {
+			return false
+		}
+	}
+	return true
 }

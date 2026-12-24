@@ -129,6 +129,9 @@ func loadProjectNodes(ctx context.Context, db *sql.DB, project string) (map[stri
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := loadManagedSites(ctx, db, project, out); err != nil {
+		return nil, err
+	}
 	return out, loadSiteMoves(ctx, db, project, out)
 }
 
@@ -212,7 +215,7 @@ func loadPreviousFlowHosts(ctx context.Context, db *sql.DB, flow, connection str
 func validRelayEntry(in map[string]any, b tcprelay.Binding, n nodeMeta) bool {
 	stream, _ := in["streamSettings"].(map[string]any)
 	return b.Valid() && b.TargetIP == n.IP && strings.EqualFold(b.ServerName, n.Domain) &&
-		in["protocol"] == "vless" && intVal(in["port"]) == 443 && stream["network"] == "xhttp" && stream["security"] == "reality"
+		in["protocol"] == "vless" && intVal(in["port"]) == b.BridgePort() && stream["network"] == "xhttp" && stream["security"] == "reality"
 }
 func (p *pushedEntry) setRelay(b tcprelay.Binding) {
 	p.RelayID = b.ID
