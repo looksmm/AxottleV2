@@ -64,3 +64,30 @@ func TestRelaySiteAlertsIndependent(t *testing.T) {
 		}
 	}
 }
+
+func TestRelaySiteStateConfirmation(t *testing.T) {
+	now := time.Now()
+	n := node{ID: "r", AgentID: "ag", Online: true, Collect: true, Heartbeat: now, Inbounds: []inbound{{Network: "tcp_relay"}}}
+	p := probe{Kind: "relay.inspect", RelaySite: true}
+	var s State
+	tick := func(sample string, failed bool) (Snapshot, []notice) {
+		checks := []check{{Key: "agent_offline"}, {Key: "queue"}, {Key: "inventory"}, {Key: "services"}, {Key: "telemetry"}, {Key: "probe.relay.inspect"}}
+		if p.RelaySite {
+			checks = append(checks, check{"probe.relay.site", "site", sample, failed})
+		}
+		return s.observe(now, n, checks, []probe{p})
+	}
+	if got, _ := tick("ok", false); got.Health != "healthy" {
+		t.Fatal(got)
+	}
+	if _, alerts := tick("one", true); len(alerts) != 0 {
+		t.Fatal(alerts)
+	}
+	if got, alerts := tick("two", true); got.Health != "degraded" || len(alerts) != 1 || len(got.Incidents) != 1 {
+		t.Fatal(got, alerts)
+	}
+	p.RelaySite = false
+	if got, alerts := tick("removed", false); got.Health != "healthy" || len(alerts) != 0 {
+		t.Fatal(got, alerts)
+	}
+}

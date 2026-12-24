@@ -9,7 +9,7 @@ import (
 
 func TestCascadeIPv6SharedPoolBindsEachEntry(t *testing.T) {
 	in := balancedPoolInput()
-	in.Nodes["second"] = nodeMeta{ID: "second", Name: "Entry 2", IPv6: "2001:db8:6::1"}
+	in.Nodes["second"] = nodeMeta{ID: "second", Name: "Entry 2", Domain: "entry2.example", IPv6: "2001:db8:6::1"}
 	in.Blocks[1].Data["assigned_node_ids"] = []any{"node-ru5", "second"}
 	// Explicit destination without a source pin, after enabling IPv6 in the editor.
 	for _, block := range in.Pools["grp-eu"].Blocks {

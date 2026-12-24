@@ -60,7 +60,7 @@ func TestRelaySettingsPostgres(t *testing.T) {
  INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,status,body_fragment_json) VALUES('contrib','bridge','flow','v','entry','active','{"inbounds":[{"port":443,"protocol":"vless","streamSettings":{"network":"xhttp","security":"reality","realitySettings":{"serverNames":["bridge.example.org"]}}}]}');
  INSERT INTO core_tcp_relays VALUES('n','bridge','1.2.3.4',8443,'5.6.7.8','bridge.example.org',256,'verified',now());`)
 	ctx := t.Context()
-	if _, err := resolveRelay(ctx, db, "p", "c", "1.2.3.4", 8443, 256, "bridge"); err != tcprelay.ErrBinding {
+	if _, err := resolveRelay(ctx, db, "p", "c", "1.2.3.4", 8443, 256, "bridge", 443); err != tcprelay.ErrBinding {
 		t.Fatalf("entry without a live agent accepted: %v", err)
 	}
 	exec(`INSERT INTO agents(id,node_id,auth_token_hash,status,last_heartbeat_at)
@@ -69,12 +69,23 @@ func TestRelaySettingsPostgres(t *testing.T) {
 		t.Fatalf("stale bridge still offered: %v %v", pairs, err)
 	}
 	exec(`UPDATE agents SET last_heartbeat_at=now() WHERE node_id='bridge'`)
-	cfg, err := resolveRelay(ctx, db, "p", "c", "1.2.3.4", 8443, 256, "bridge")
+	cfg, err := resolveRelay(ctx, db, "p", "c", "1.2.3.4", 8443, 256, "bridge", 443)
 	if err != nil || !cfg.Valid() {
 		t.Fatal(cfg, err)
 	}
+	if _, err = resolveRelay(ctx, db, "p", "c", "1.2.3.4", 8443, 256, "bridge", 9443); err != tcprelay.ErrBinding {
+		t.Fatal("unreviewed port", err)
+	}
+	exec("UPDATE node_config_contributions SET body_fragment_json=jsonb_set(body_fragment_json,'{inbounds,0,port}','9443')")
+	if c, err := resolveRelay(ctx, db, "p", "c", "1.2.3.4", 8443, 256, "bridge", 9443); err != nil || c.TargetPort != 9443 {
+		t.Fatal(c, err)
+	}
+	if pairs, err := tcprelaystore.Available(ctx, db, "p"); err != nil || len(pairs) != 0 {
+		t.Fatal("stale port", pairs, err)
+	}
+	exec("UPDATE node_config_contributions SET body_fragment_json=jsonb_set(body_fragment_json,'{inbounds,0,port}','443')")
 	for _, scope := range [][2]string{{"other", "c"}, {"p", "other"}} {
-		if _, err = resolveRelay(ctx, db, scope[0], scope[1], "1.2.3.4", 8443, 256, "bridge"); err == nil {
+		if _, err = resolveRelay(ctx, db, scope[0], scope[1], "1.2.3.4", 8443, 256, "bridge", 443); err == nil {
 			t.Fatal("cross-scope relay permitted")
 		}
 	}

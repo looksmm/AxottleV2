@@ -220,10 +220,12 @@ func (a *APIPlane) handleChangePassword(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	token, _ := extractOperatorToken(r)
-	service := auth.NewService(&db.DB{DB: a.db}, nil)
-	if err := service.ChangePassword(r.Context(), op.ID, req.OldPassword, req.NewPassword, token); err != nil {
+	a.passwordOnce.Do(func() { a.passwords = auth.NewService(&db.DB{DB: a.db}, nil) })
+	if err := a.passwords.ChangePassword(r.Context(), op.ID, req.OldPassword, req.NewPassword, token); err != nil {
 		code := http.StatusInternalServerError
-		if errors.Is(err, auth.ErrWrongPassword) || errors.Is(err, auth.ErrPasswordUnchanged) {
+		if errors.Is(err, auth.ErrRateLimited) {
+			code = http.StatusTooManyRequests
+		} else if errors.Is(err, auth.ErrWrongPassword) || errors.Is(err, auth.ErrPasswordUnchanged) {
 			code = http.StatusBadRequest
 		}
 		writeJSON(w, code, map[string]string{"error": "password change refused"})

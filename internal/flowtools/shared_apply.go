@@ -119,6 +119,7 @@ func flowAccess(r *http.Request, read Reader, flow, project string) int {
 }
 
 type compiledPlanDoc struct {
+	NodeDomains  map[string]string           `json:"node_domains,omitempty"`
 	WebDelivery  *wsDelivery                 `json:"websocket_delivery,omitempty"`
 	WebEntries   []json.RawMessage           `json:"websocket_entries,omitempty"`
 	Palette      palettePlan                 `json:"palette"`
@@ -245,6 +246,8 @@ type nodeMeta struct {
 	IPv6            string
 	otherIPv6       []string
 	formerSite      string
+	siteVersion     string
+	localSite       bool
 	Domain          string
 	RemnawaveNodeID string
 }
@@ -614,6 +617,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if err != nil {
 		return true, fmt.Errorf("load nodes: %w", err)
 	}
+	if !domainsMatch(plan.NodeDomains, nodesByID) {
+		return true, errors.New("Домен ноды изменился. Пересоберите план Flow.")
+	}
 	if len(plan.WebEntries) > 0 && plan.WebDelivery == nil {
 		return true, errors.New("Пересоберите план WebSocket для проверки маршрутов.")
 	}
@@ -746,6 +752,9 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 	if err != nil {
 		return true, err
 	}
+	if err := s.confirmLocalSites(r, read, nodesByID, rw.bindings, entryProfile, transitProfile); err != nil {
+		return true, err
+	}
 	draftPorts := draftGraphPorts(draftGraphRaw)
 	reviewedPorts := make(map[string]int)
 	udpPorts := make(map[string]int)
@@ -774,7 +783,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				return true, err
 			}
 		}
-		if b, ok := approved[node]; ok && (port != 443 || !validRelayEntry(inbound, b, nodesByID[node]) || rw.bindings[node].starter != nil) {
+		if b, ok := approved[node]; ok && (port != b.BridgePort() || !validRelayEntry(inbound, b, nodesByID[node]) || rw.bindings[node].starter != nil) {
 			return true, tcprelay.ErrBinding
 		}
 		candidates := append([]int{port}, alternateEntryPorts[:]...)
@@ -870,7 +879,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			return true, nil
 		}
 		reviewedPorts[node] = chosen
-		if _, ok := approved[node]; ok && chosen != 443 {
+		if b, ok := approved[node]; ok && chosen != b.BridgePort() {
 			return true, tcprelay.ErrBinding
 		}
 		if isXHTTPTLS(inbound) && chosen != port {
@@ -1017,11 +1026,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 				return true, errors.New("Изменился локальный вход CDN.")
 			}
 		}
-		if entryPort == 443 {
-			fixSelfLoopTarget(rawInbound, nm.Domain)
-		} else if nm.Domain != "" && strings.EqualFold(realityTargetOf(rawInbound), nm.Domain+":8443") {
-			setRealityTarget(rawInbound, nm.Domain+":443")
-		}
+		nm.resolveSiteTarget(rawInbound, entryPort)
 		ensureEntryInboundCredentials(rawInbound, prevEntryKeys[entryNodeID])
 
 		// Avoid Remnawave HTTP 409 A113 if another (e.g. orphaned) Config Profile already
@@ -1082,6 +1087,15 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		merged, activeTag, err := mergeEntryWithPing(base, nodeFragment, nm.Domain, tag, entryPort, routeIDStr, cfg.DisableXHTTPPing)
 		if err != nil {
 			return true, fmt.Errorf("merge entry on %s: %w", nm.Name, err)
+		}
+		// A reused listener may still carry the previous public hostname.
+		if nm.localSite {
+			for _, raw := range sliceAny(merged["inbounds"]) {
+				m, _ := raw.(map[string]any)
+				if m["tag"] == activeTag {
+					nm.resolveSiteTarget(m, entryPort)
+				}
+			}
 		}
 		if err := validateNoPlaceholders(merged); err != nil {
 			return true, fmt.Errorf("конфиг для %s содержит незаполненный плейсхолдер: %w", nm.Name, err)

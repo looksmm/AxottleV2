@@ -378,11 +378,25 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		}
 		wantWarp := inboundUsesWarp(oldTag, planRules)
 		policy := policySuffix(oldTag, planRules)
+		reuse := func(prior map[string]any) error {
+			if err := checkSharedTransport(m, prior); err != nil {
+				return fmt.Errorf("%s · TCP/%d. %w", nm.Name, port, err)
+			}
+			// Upgrade the exact former managed sniffing defaults only.
+			sn, _ := prior["sniffing"].(map[string]any)
+			if sn["enabled"] == true && slices.Equal(sliceStrings(sn["destOverride"]), []string{"http", "tls"}) {
+				sn["destOverride"] = []any{"http", "tls", "quic"}
+			}
+			selected[stringVal(prior["tag"])] = true
+			return nil
+		}
 		if policy != "" {
 			for _, prior := range finalInbounds {
 				t := stringVal(prior["tag"])
 				if matchesPolicy(t, policy) && externalPortOfExitInbound(prior) == port {
-					selected[t] = true
+					if err := reuse(prior); err != nil {
+						return nil, nil, nil, nil, err
+					}
 					replacePolicy[t] = true
 					addedTagMap[oldTag] = t
 					break
@@ -395,12 +409,16 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		sids := inboundShortIDs(m)
 		if policy == "" && len(sids) > 0 {
 			if prior, ok := existingByPortShort[fmt.Sprintf("%d|%s", port, sids[0])]; ok && matchesPolicy(stringVal(prior["tag"]), "") && inboundUsesWarp(stringVal(prior["tag"]), existingRules) == wantWarp {
-				selected[stringVal(prior["tag"])] = true
+				if err := reuse(prior); err != nil {
+					return nil, nil, nil, nil, err
+				}
 				continue
 			}
 		}
 		if prior, ok := existingByPortWarp[fmt.Sprintf("%d|%v", port, wantWarp)]; ok && policy == "" {
-			selected[stringVal(prior["tag"])] = true
+			if err := reuse(prior); err != nil {
+				return nil, nil, nil, nil, err
+			}
 			continue
 		}
 
@@ -636,7 +654,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 				in["listen"] = "::"
 				in["port"] = extPort
 				clearV6Only(in)
-				if _, tgtLoop := parseLoopbackAddrPort(realityTargetOf(in)); tgtLoop && nm.Domain != "" {
+				if _, tgtLoop := parseLoopbackAddrPort(realityTargetOf(in)); tgtLoop && nm.Domain != "" && realityTargetOf(in) != localSiteTarget {
 					setRealityTarget(in, nm.Domain+":443")
 				}
 			}
@@ -766,8 +784,15 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 			addOut(planOutByTag[tag])
 		}
 	}
+	// A mode/port change replaces the entire set of managed WARP
+	// outbounds for this prefix. Other flows on this exit keep theirs.
+	replacingWarp := func(pref string) bool {
+		return strings.HasPrefix(pref, "warp-") && neededWarpPrefixes[pref] && planOutByTag[pref] != nil
+	}
 	for _, om := range existingOutbounds {
-		addOut(om)
+		if !replacingWarp(warpPrefix(stringVal(om["tag"]))) {
+			addOut(om)
+		}
 	}
 	if outByTag["DIRECT"] == nil {
 		if d := planOutByTag["DIRECT"]; d != nil {
@@ -804,7 +829,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 				if !neededWarpPrefixes[pref] {
 					continue
 				}
-				if onlyUncovered && coveredDispatchPrefix[pref] {
+				if onlyUncovered && (coveredDispatchPrefix[pref] || replacingWarp(pref)) {
 					break
 				}
 				rc := cloneMap(r)
@@ -892,6 +917,9 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		tag := stringVal(in["tag"])
 		if preservedEntryTagSet[tag] {
 			continue
+		}
+		if nm.localSite || selected[tag] {
+			nm.resolveSiteTarget(in, externalPortOfExitInbound(in))
 		}
 		if selected[tag] {
 			flowconfig.ConfigureXHTTPPing(in, clientTransport.DisableXHTTPPing)

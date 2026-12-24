@@ -94,7 +94,7 @@ func (j *setupJob) preparePanel(ctx context.Context) error {
 	}
 	if q.Mode == "relay" {
 		var err error
-		j.relay, err = resolveRelay(ctx, j.api.db, j.project, q.Conn, q.IP, q.NodePort, q.RelayLimit, q.RelayTarget)
+		j.relay, err = resolveRelay(ctx, j.api.db, j.project, q.Conn, q.IP, q.NodePort, q.RelayLimit, q.RelayTarget, q.RelayTargetPort)
 		j.relay.Backend = q.RelayBackend.Effective()
 		return err
 	}

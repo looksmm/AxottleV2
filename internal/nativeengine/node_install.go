@@ -100,18 +100,19 @@ func (a *APIPlane) expireInstalls(ctx context.Context) {
 }
 
 type setupRequest struct {
-	adopt        *subscriptionAdoption // Only populated from verified Core inventory, never from a wizard payload.
-	CDNSite      string                `json:"cdn_site,omitempty"`
-	CDN          string                `json:"yandex_cdn,omitempty"`
-	RelayBackend tcprelay.Backend      `json:"relay_backend,omitempty"`
-	RelayTarget  string                `json:"relay_target_id"`
-	RelayLimit   int                   `json:"relay_limit"`
-	Primary      bool                  `json:"use_primary"`
-	Standby      bool                  `json:"standby"`
-	SSHFrom      []netip.Addr          `json:"ssh_sources"`
-	APIFrom      []netip.Addr          `json:"api_sources"`
-	UFW          bool                  `json:"setup_ufw"`
-	Inkdown      bool                  `json:"publish_inkdown"`
+	adopt           *subscriptionAdoption // Only populated from verified Core inventory, never from a wizard payload.
+	CDNSite         string                `json:"cdn_site,omitempty"`
+	CDN             string                `json:"yandex_cdn,omitempty"`
+	RelayBackend    tcprelay.Backend      `json:"relay_backend,omitempty"`
+	RelayTargetPort int                   `json:"relay_target_port,omitempty"`
+	RelayTarget     string                `json:"relay_target_id"`
+	RelayLimit      int                   `json:"relay_limit"`
+	Primary         bool                  `json:"use_primary"`
+	Standby         bool                  `json:"standby"`
+	SSHFrom         []netip.Addr          `json:"ssh_sources"`
+	APIFrom         []netip.Addr          `json:"api_sources"`
+	UFW             bool                  `json:"setup_ufw"`
+	Inkdown         bool                  `json:"publish_inkdown"`
 	setupSSH
 	Notes    string            `json:"notes"`
 	Name     string            `json:"name"`
@@ -184,7 +185,7 @@ func (q setupRequest) valid() bool {
 	if q.Standby && !q.Primary || q.Primary && (q.Mode != "create_new" || q.Profile != "" || len(q.Inbounds) > 0 || q.NodePort == 1234 || q.Port == 1234) {
 		return false
 	}
-	if q.Mode != "relay" && (q.RelayTarget != "" || q.RelayLimit != 0 || q.RelayBackend != "") {
+	if q.Mode != "relay" && (q.RelayTargetPort != 0 || q.RelayTarget != "" || q.RelayLimit != 0 || q.RelayBackend != "") {
 		return false
 	}
 	switch q.Mode {
@@ -193,7 +194,7 @@ func (q setupRequest) valid() bool {
 	case "bot_runner":
 		return q.Conn == "" && q.Node == "" && q.NodePort == 0 && q.Domain == "" && q.DNS == "manual" && q.Cert == "none" && q.Profile == "" && len(q.Inbounds) == 0 && q.CDN == "" && !q.Primary && !q.Standby
 	case "relay":
-		return q.RelayBackend.Valid() && agentIDPattern.MatchString(q.RelayTarget) && q.Node == "" && q.Profile == "" && len(q.Inbounds) == 0 && q.Cert == "none" && q.DNS == "manual" && !q.Primary && !q.Standby && q.NodePort != q.Port && tcprelay.Public(q.IP) && (q.NodePort == 443 || q.NodePort >= 1024 && q.NodePort <= 65535) && q.RelayLimit >= 16 && q.RelayLimit <= 4096
+		return q.RelayBackend.Valid() && agentIDPattern.MatchString(q.RelayTarget) && q.Node == "" && q.Profile == "" && len(q.Inbounds) == 0 && q.Cert == "none" && q.DNS == "manual" && !q.Primary && !q.Standby && q.NodePort != q.Port && tcprelay.RelayIP(q.IP) && (q.RelayTargetPort == 0 || q.RelayTargetPort == 443 || q.RelayTargetPort >= 1024 && q.RelayTargetPort <= 65535) && (q.NodePort == 443 || q.NodePort >= 1024 && q.NodePort <= 65535) && q.RelayLimit >= 16 && q.RelayLimit <= 4096
 	case "create_new":
 		return q.Node == "" && (q.Primary || agentIDPattern.MatchString(q.Profile)) && q.NodePort > 0 && q.NodePort <= 65535 && q.NodePort != q.Port && len(q.Inbounds) <= 256
 	case "attach_existing":

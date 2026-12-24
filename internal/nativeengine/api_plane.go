@@ -95,8 +95,10 @@ type APIPlane struct {
 	agents    *AgentPlane
 	install   *nodeInstaller
 
-	journalOnce sync.Once
-	journalUTF8 bool
+	passwordOnce sync.Once
+	passwords    *auth.Service
+	journalOnce  sync.Once
+	journalUTF8  bool
 
 	remnawave     remnaCache
 	delivery      deliveryWorker

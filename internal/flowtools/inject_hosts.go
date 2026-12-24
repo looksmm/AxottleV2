@@ -570,11 +570,11 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 		map[string]any{"type": "field", "network": "tcp,udp", "balancerTag": "axo-primary"},
 	)
 
-	servers := []any{map[string]any{"tag": "cloudflare-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 1000}}
+	servers := []any{map[string]any{"tag": "axo-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 3500}}
 	if len(localDNS) > 0 {
 		servers = append(servers, map[string]any{"tag": "local-dns", "address": "localhost", "domains": localDNS, "skipFallback": true})
 	}
-	servers = append(servers, map[string]any{"tag": "google-dns", "address": "https://dns.google/dns-query", "timeoutMs": 1000})
+	servers = append(servers, map[string]any{"tag": "axo-dns", "address": "https://dns.google/dns-query", "timeoutMs": 3500})
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
 		"dns": map[string]any{
@@ -621,9 +621,9 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 	if len(balCfg.PingConfig) > 0 || stringVal(strategy["type"]) == "leastLoad" {
 		pc := map[string]any{
 			"destination": "https://connectivitycheck.gstatic.com/generate_204",
-			"interval":    "30s",
-			"timeout":     "5s",
-			"sampling":    3,
+			"interval":    "60s",
+			"timeout":     "3s",
+			"sampling":    2,
 			"httpMethod":  "GET",
 		}
 		for k, v := range balCfg.PingConfig {
@@ -642,7 +642,7 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 	} else {
 		doc["observatory"] = map[string]any{
 			"probeURL":          "https://connectivitycheck.gstatic.com/generate_204",
-			"probeInterval":     "10s",
+			"probeInterval":     "60s",
 			"enableConcurrency": true,
 			"subjectSelector":   obsSelectors,
 		}

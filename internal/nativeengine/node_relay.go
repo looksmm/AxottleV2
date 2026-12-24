@@ -35,16 +35,22 @@ const relayObservation = `
     ELSE 'fresh' END AS state
  ) obs `
 
-func resolveRelay(ctx context.Context, db tcprelaystore.Rows, project, conn, ip string, port, limit int, target string) (tcprelay.Config, error) {
+func resolveRelay(ctx context.Context, db tcprelaystore.Rows, project, conn, ip string, port, limit int, target string, bridgePort int) (tcprelay.Config, error) {
+	if bridgePort == 0 {
+		bridgePort = 443
+	}
 	options, err := tcprelaystore.Targets(ctx, db, project, conn)
 	if err != nil {
 		return tcprelay.Config{}, errors.New("Не удалось проверить действующие входы")
 	}
 	for _, opt := range options {
-		if opt.ID != target {
+		if opt.ID != target || opt.Port != bridgePort {
 			continue
 		}
 		cfg := tcprelay.Config{ListenIP: ip, Port: port, TargetIP: opt.IP, ServerName: opt.Domain, Limit: limit}
+		if bridgePort != 443 {
+			cfg.TargetPort = bridgePort
+		}
 		if cfg.Valid() {
 			return cfg, nil
 		}
@@ -53,10 +59,10 @@ func resolveRelay(ctx context.Context, db tcprelaystore.Rows, project, conn, ip 
 }
 
 func saveRelay(ctx context.Context, tx *sql.Tx, id, target string, c tcprelay.Config) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO core_tcp_relays(node_id,target_id,listen_ip,port,target_ip,server_name,max_connections,state,backend)
- VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8) ON CONFLICT(node_id) DO UPDATE SET
- target_id=$2,listen_ip=$3,port=$4,target_ip=$5,server_name=$6,max_connections=$7,backend=$8,state='pending',updated_at=now()`,
-		id, target, c.ListenIP, c.Port, c.TargetIP, c.ServerName, c.Limit, c.Backend.Effective())
+	_, err := tx.ExecContext(ctx, `INSERT INTO core_tcp_relays(node_id,target_id,listen_ip,port,target_ip,server_name,max_connections,state,backend,target_port)
+ VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9) ON CONFLICT(node_id) DO UPDATE SET
+ target_id=$2,listen_ip=$3,port=$4,target_ip=$5,server_name=$6,max_connections=$7,backend=$8,target_port=$9,state='pending',updated_at=now()`,
+		id, target, c.ListenIP, c.Port, c.TargetIP, c.ServerName, c.Limit, c.Backend.Effective(), c.BridgePort())
 	return err
 }
 
@@ -84,12 +90,12 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 	var c tcprelay.Config
 	var target, state string
 	var ssh int
-	err = tx.QueryRowContext(ctx, `SELECT r.target_id,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.state,n.connection_id,n.ip,n.ssh_port,a.id
+	err = tx.QueryRowContext(ctx, `SELECT r.target_id,r.listen_ip,r.port,r.target_ip,CASE WHEN r.target_port=443 THEN 0 ELSE r.target_port END,r.server_name,r.max_connections,r.backend,r.state,n.connection_id,n.ip,n.ssh_port,a.id
  FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
  JOIN agents a ON a.node_id=n.id AND a.role='node' AND a.status='online' AND a.last_heartbeat_at>now()-interval '2 minutes'
  WHERE n.id=$1 AND n.project_id=$2 AND n.status='active' AND n.management_mode='axottle_managed' AND n.node_type='relay'
  AND n.runtime_mode='systemd_relay' AND coalesce(n.remnawave_node_id,'')='' AND ($3='' OR a.id=$3)
- ORDER BY a.last_heartbeat_at DESC LIMIT 1 FOR UPDATE OF r`, j.node, j.project, j.agent).Scan(&target, &c.ListenIP, &c.Port, &c.TargetIP, &c.ServerName, &c.Limit, &c.Backend, &state, &j.q.Conn, &j.q.IP, &ssh, &j.agent)
+ ORDER BY a.last_heartbeat_at DESC LIMIT 1 FOR UPDATE OF r`, j.node, j.project, j.agent).Scan(&target, &c.ListenIP, &c.Port, &c.TargetIP, &c.TargetPort, &c.ServerName, &c.Limit, &c.Backend, &state, &j.q.Conn, &j.q.IP, &ssh, &j.agent)
 	if err != nil {
 		return errors.New("Для управления Relay нужен зарегистрированный агент в сети")
 	}
@@ -110,7 +116,7 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 		if state != "verified" || c.Backend != tcprelay.Nginx || c.Port != 443 || ssh == 80 || ssh == 443 || j.q.IP != c.ListenIP {
 			return errors.New("Страница требует подтверждённый Nginx Stream на 443 и свободный порт 80")
 		}
-		expected, e := resolveRelay(ctx, tx, j.project, j.q.Conn, j.q.IP, c.Port, c.Limit, target)
+		expected, e := resolveRelay(ctx, tx, j.project, j.q.Conn, j.q.IP, c.Port, c.Limit, target, c.BridgePort())
 		if e != nil {
 			return e
 		}
@@ -148,12 +154,13 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 			return errors.New("Завершите отключение Relay")
 		}
 		if state != "disabled" {
+			j.q.RelayTargetPort = c.BridgePort()
 			j.q.NodePort, j.q.RelayLimit, j.q.RelayTarget = c.Port, c.Limit, target
 		}
 		if ssh == j.q.NodePort {
 			return errors.New("Порт занят SSH")
 		}
-		next, e := resolveRelay(ctx, tx, j.project, j.q.Conn, j.q.IP, j.q.NodePort, j.q.RelayLimit, j.q.RelayTarget)
+		next, e := resolveRelay(ctx, tx, j.project, j.q.Conn, j.q.IP, j.q.NodePort, j.q.RelayLimit, j.q.RelayTarget, j.q.RelayTargetPort)
 		if e != nil {
 			return e
 		}
@@ -199,6 +206,9 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 	defer stop()
 	perform := func(cfg tcprelay.Config, task, expect string) error {
 		payload := map[string]any{"listen_ip": cfg.ListenIP, "port": cfg.Port, "target_ip": cfg.TargetIP, "server_name": cfg.ServerName, "limit": cfg.Limit}
+		if cfg.TargetPort != 0 {
+			payload["target_port"] = cfg.TargetPort
+		}
 		// Older agents reject unknown fields on their strict task decoder.
 		if cfg.Backend == tcprelay.Nginx {
 			payload["backend"] = string(cfg.Backend)
@@ -245,14 +255,15 @@ func (j *setupJob) changeRelay(ctx context.Context, action string) error {
 
 func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Operator, pid, action string) {
 	var q struct {
-		Expected *time.Time        `json:"expected_updated_at"`
-		Page     *relaySiteRequest `json:"page"`
-		ID       string            `json:"node_id"`
-		Conn     string            `json:"connection_id"`
-		Target   string            `json:"target_id"`
-		Port     int               `json:"port"`
-		Limit    int               `json:"limit"`
-		Backend  tcprelay.Backend  `json:"backend"`
+		Expected   *time.Time        `json:"expected_updated_at"`
+		Page       *relaySiteRequest `json:"page"`
+		ID         string            `json:"node_id"`
+		Conn       string            `json:"connection_id"`
+		TargetPort int               `json:"target_port"`
+		Target     string            `json:"target_id"`
+		Port       int               `json:"port"`
+		Limit      int               `json:"limit"`
+		Backend    tcprelay.Backend  `json:"backend"`
 	}
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
 	if decodeJSONLimit(r, &q, 2048) != nil || !q.Backend.Valid() {
@@ -293,12 +304,12 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 		}
 		var primary string
 		var page []byte
-		err := a.db.QueryRowContext(ctx, `SELECT coalesce(n.domain,''),r.site,r.site_pending IS NOT NULL,CASE WHEN obs.state='fresh' AND w.status='succeeded' THEN w.result_json->'site_ok'='true'::jsonb END,r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,r.server_name,r.max_connections,r.backend,r.updated_at,
+		err := a.db.QueryRowContext(ctx, `SELECT coalesce(n.domain,''),r.site,r.site_pending IS NOT NULL,CASE WHEN obs.state='fresh' AND w.status='succeeded' THEN w.result_json->'site_ok'='true'::jsonb END,r.target_id,n.connection_id,r.state,r.listen_ip,r.port,r.target_ip,CASE WHEN r.target_port=443 THEN 0 ELSE r.target_port END,r.server_name,r.max_connections,r.backend,r.updated_at,
   w.finished_at,CASE WHEN obs.state='fresh' THEN w.status='succeeded' AND coalesce(w.result_json->>'verified','false')='true' END,
  obs.state,w.last_success,CASE WHEN obs.state='fresh' THEN greatest(0,floor(extract(epoch from (least(w.finished_at+interval '11 minutes',a.last_heartbeat_at+interval '2 minutes')-now()))))::int ELSE 0 END
  FROM core_tcp_relays r JOIN nodes n ON n.id=r.node_id
  LEFT JOIN agents a ON a.node_id=n.id AND a.role='node' `+relayObservation+`
-  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&primary, &page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy, &item.Observation, &item.LastSuccess, &item.ValidFor)
+  WHERE n.project_id=$1 AND n.id=$2 AND n.node_type='relay' AND n.status='active'`, pid, q.ID).Scan(&primary, &page, &item.Pending, &item.SiteHealthy, &item.Target, &item.Conn, &item.State, &item.ListenIP, &item.Port, &item.TargetIP, &item.TargetPort, &item.ServerName, &item.Limit, &item.Backend, &item.Updated, &item.Checked, &item.Healthy, &item.Observation, &item.LastSuccess, &item.ValidFor)
 		if errors.Is(err, sql.ErrNoRows) {
 			fail(404, "Ретранслятор не найден")
 			return
@@ -335,7 +346,7 @@ func (a *APIPlane) handleRelay(w http.ResponseWriter, r *http.Request, op *Opera
 		fail(400, "Неизвестная операция")
 		return
 	}
-	job := setupJob{relayExpected: q.Expected, api: a, project: pid, node: q.ID, op: op, q: setupRequest{RelayBackend: q.Backend, NodePort: q.Port, RelayLimit: q.Limit, RelayTarget: q.Target}}
+	job := setupJob{relayExpected: q.Expected, api: a, project: pid, node: q.ID, op: op, q: setupRequest{RelayBackend: q.Backend, NodePort: q.Port, RelayLimit: q.Limit, RelayTarget: q.Target, RelayTargetPort: q.TargetPort}}
 	if action == "relay-site" {
 		job.relayPage = q.Page
 	}

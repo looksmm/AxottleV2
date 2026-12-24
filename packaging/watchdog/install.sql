@@ -55,7 +55,7 @@ SELECT n.*,
     WHERE t.node_id=n.id AND t.status='succeeded' AND t.kind='remnanode.install'
       AND coalesce(t.payload_json->>'check_only','false')='false') AS required,
   coalesce((SELECT jsonb_build_array(jsonb_build_object('port',r.port::text,'listen',r.listen_ip,'network','tcp_relay',
-      'relay',jsonb_build_object('listen_ip',r.listen_ip,'port',r.port,'target_ip',r.target_ip,'server_name',r.server_name,'limit',r.max_connections,'site',r.site,'backend',nullif(r.backend,'systemd'))))
+      'relay',jsonb_build_object('listen_ip',r.listen_ip,'port',r.port,'target_ip',r.target_ip,'target_port',nullif((to_jsonb(r)->>'target_port')::int,443),'server_name',r.server_name,'limit',r.max_connections,'site',r.site,'backend',nullif(r.backend,'systemd'))))
     FROM public.core_tcp_relays r JOIN public.nodes m ON m.id=r.node_id
     WHERE r.node_id=n.id AND m.node_type='relay' AND r.state='verified'),
   (SELECT jsonb_agg(DISTINCT jsonb_build_object('port',i->>'port','listen',i->>'listen','network',i->'streamSettings'->>'network'))

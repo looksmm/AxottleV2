@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 type getFunc func(context.Context, string, any) error
@@ -47,6 +47,10 @@ type stream struct {
 		ALPN       []string
 	}
 	XHTTPSettings struct{ Mode, Path, Host string }
+	GRPCSettings  struct {
+		ServiceName, Authority string
+		MultiMode              bool
+	}
 }
 type profile struct {
 	UUID     string
@@ -58,6 +62,7 @@ type profile struct {
 			Port                  int
 			Settings              struct {
 				Decryption string
+				Flow       *string
 				Version    int
 			}
 		}
@@ -208,7 +213,7 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 				"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "xhttpSettings": probeXHTTP(h, s), "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "minVersion": minTLS, "fingerprint": first(h.Fingerprint, "firefox")}},
 			}}
 		}
-		if s.Security != "reality" || s.Network != "xhttp" {
+		if s.Security != "reality" || !slices.Contains([]string{"xhttp", "raw", "tcp", "grpc"}, s.Network) {
 			return skip("unsupported")
 		}
 		raw, err := base64.RawURLEncoding.DecodeString(r.PrivateKey)
@@ -224,12 +229,29 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 			return skip("reality")
 		}
 		public := base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes())
+		user := map[string]any{"id": id, "encryption": "none"}
+		ss := map[string]any{"network": s.Network, "security": "reality",
+			"realitySettings": map[string]string{"serverName": first(h.SNI, r.ServerNames[0]), "fingerprint": first(h.Fingerprint, "chrome"), "publicKey": public, "shortId": sid},
+		}
+		switch s.Network {
+		case "raw", "tcp":
+			ss["network"] = "raw"
+			switch flow := in.Settings.Flow; {
+			case flow == nil || *flow == "xtls-rprx-vision":
+				user["flow"] = "xtls-rprx-vision"
+			case *flow != "":
+				return skip("unsupported")
+			}
+		case "grpc":
+			g := s.GRPCSettings
+			ss["grpcSettings"] = map[string]any{"serviceName": g.ServiceName, "authority": g.Authority, "multiMode": g.MultiMode}
+		case "xhttp":
+			ss["xhttpSettings"] = probeXHTTP(h, s)
+		}
 		return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
-			"protocol": "vless",
-			"settings": map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
-			"streamSettings": map[string]any{"network": "xhttp", "security": "reality",
-				"realitySettings": map[string]string{"serverName": first(h.SNI, r.ServerNames[0]), "fingerprint": first(h.Fingerprint, "chrome"), "publicKey": public, "shortId": sid},
-				"xhttpSettings":   probeXHTTP(h, s)},
+			"protocol":       "vless",
+			"settings":       map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{user}}}},
+			"streamSettings": ss,
 		}}
 	}
 	return skip("inbound_missing")
