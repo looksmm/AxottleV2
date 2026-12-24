@@ -10,6 +10,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 PROGRAMS = ('axottle', 'axottle-agent', 'axottle-engine')
 MACHINES = {'amd64': 62, 'arm64': 183}
+# install.sql includes the adjacent SQL files with psql's relative include.
+# Keep the stable upgrade self-contained, without globbing local files.
+WATCH_KIT = (
+    'axottle-watch.service', 'install.sql', 'policy.sql', 'abuse.sql', 'probes.sql',
+    'telegram.sql', 'availability.sql', 'notification_filters.sql', 'sites.sql',
+)
 DELIVERY_KIT = (
     'bootstrap.py', 'role.py', 'control.py', 'refresh.py', 'snapshot.cjs', 'compose.yml', 'Caddyfile',
     'axottle-subscription-bootstrap.service', 'axottle-page-refresh.service', 'axottle-page-refresh.timer',
@@ -76,11 +82,13 @@ def build(folder, arch, commit, *, version='dev', binaries=None):
                 programs += ('axottle-watch',)
                 for name in ('packaging/security/axottlev2-update.socket',
                              'packaging/security/axottlev2-update@.service',
-                             'docs/regional-notifications.ru.md', 'packaging/watchdog/notification_filters.sql',
-                             'docs/agent-monitoring.ru.md', 'packaging/watchdog/sites.sql',
+                             'docs/regional-notifications.ru.md', 'docs/agent-monitoring.ru.md',
                              'docs/subscription-page.md', 'docs/subscription-bootstrap.ru.md',
                              'docs/subscription-lifecycle.ru.md', 'docs/partner-edge.ru.md',
                              'internal/releasechannel/release-v1.pub'):
+                    sums += add(archive, name, (ROOT / name).read_bytes())
+                for relative in WATCH_KIT:
+                    name = 'packaging/watchdog/' + relative
                     sums += add(archive, name, (ROOT / name).read_bytes())
                 for relative in DELIVERY_KIT:
                     name = 'packaging/subscription-pages/' + relative
