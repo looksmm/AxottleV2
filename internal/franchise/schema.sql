@@ -237,6 +237,15 @@ CREATE TABLE IF NOT EXISTS franchise_opening (
  retry timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(service,chat),
  FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
 );
+-- The original reward, money and saved dates are immutable during review.
+-- Version each decision so a retry that goes back to review invalidates old forms.
+CREATE TABLE IF NOT EXISTS franchise_day_reviews (
+ service text, chat bigint, reward text, revision integer CHECK(revision>0),
+ action text NOT NULL CHECK(action IN ('confirmDays','cancelDays','retryDays')),
+ actor text NOT NULL, reason text NOT NULL, at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(service,chat,reward,revision),
+ FOREIGN KEY(service,chat) REFERENCES franchise_clients ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS franchise_channel (
  service text PRIMARY KEY REFERENCES franchise_services ON DELETE CASCADE,
  version text NOT NULL, mode text NOT NULL, channel bigint NOT NULL, handle text NOT NULL,

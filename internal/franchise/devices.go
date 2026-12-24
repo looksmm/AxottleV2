@@ -33,18 +33,20 @@ func (d hwRecord) label() string {
 func (r remote) devices(ctx context.Context, a account) ([]hwRecord, error) {
 	var data struct {
 		Devices []hwRecord
-		Total   int
+		Total   *int
 	}
 	if e := r.call(ctx, "GET", fmt.Sprintf("/hwid/devices/%d", a.ID), nil, &data); e != nil {
 		return nil, e
 	}
-	if data.Total != len(data.Devices) || data.Devices == nil {
+	if data.Total == nil || *data.Total != len(data.Devices) || data.Devices == nil {
 		return nil, errRemote
 	}
+	seen := make(map[string]bool, len(data.Devices))
 	for _, d := range data.Devices {
-		if d.UserID != a.ID || d.HWID == "" {
+		if d.UserID != a.ID || d.HWID == "" || seen[d.HWID] {
 			return nil, errRemote
 		}
+		seen[d.HWID] = true
 	}
 	return data.Devices, nil
 }

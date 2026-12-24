@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"slices"
 	"strings"
@@ -67,7 +68,7 @@ func (s Service) DeviceWebhook(w http.ResponseWriter, r *http.Request, id string
 
 // Offset pages can overlap or shrink as devices connect and disconnect.
 // Additions can still be verified, but a missing row is not a disconnect
-// until a stable pass. Never persist raw HWIDs or subscription links.
+// until a stable pass or an individual check of both keys.
 type inventory struct {
 	devices  map[int64][]hwRecord
 	unstable bool
@@ -126,36 +127,77 @@ type deviceOwner struct {
 
 type deviceInfo struct{ Device, Slot string }
 
-func (s Service) reconcileDevices(ctx context.Context, r remote, c Config, epoch int64, u deviceOwner, all inventory) error {
-	if all.unstable && u.known == nil {
-		// A partial initial baseline would later announce existing devices.
-		return nil
-	}
-	var old []string
-	if u.known != nil && json.Unmarshal(u.known, &old) != nil {
-		return ErrUnavailable
-	}
+func (u deviceOwner) collect(devices map[int64][]hwRecord) map[string]deviceInfo {
 	current := map[string]deviceInfo{}
-	keys := []string{}
 	for _, item := range []struct {
 		slot string
 		id   int64
 	}{{"main", u.main}, {"wl", u.wl}} {
-		for _, d := range all.devices[item.id] {
+		for _, d := range devices[item.id] {
 			key := hash(fmt.Sprintf("%s/%d/%s", u.service, u.chat, d.HWID))
 			if _, ok := current[key]; ok {
 				continue
 			}
 			current[key] = deviceInfo{d.label(), item.slot}
-			keys = append(keys, key)
 		}
 	}
-	if all.unstable {
-		for _, key := range old {
-			if _, found := current[key]; !found {
-				keys = append(keys, key)
+	return current
+}
+
+// Bound extra reads across the entire connection. Never use a partial pair
+// to establish a silent baseline or to forget a previously seen device.
+type deviceChecks struct {
+	remaining int
+	deadline  time.Time
+}
+
+func (b *deviceChecks) read(ctx context.Context, r remote, u deviceOwner) (map[string]deviceInfo, bool) {
+	if b.remaining == 0 || time.Now().After(b.deadline) {
+		return nil, false
+	}
+	b.remaining--
+	ctx, cancel := context.WithDeadline(ctx, b.deadline)
+	defer cancel()
+	devices := map[int64][]hwRecord{}
+	for _, id := range []int64{u.main, u.wl} {
+		if id == 0 {
+			continue
+		}
+		list, err := r.devices(ctx, account{ID: id})
+		if err != nil {
+			return nil, false
+		}
+		devices[id] = list
+	}
+	return u.collect(devices), true
+}
+
+func (s Service) reconcileDevices(ctx context.Context, r remote, c Config, epoch int64, u deviceOwner, all inventory, checks *deviceChecks) error {
+	var old []string
+	if u.known != nil && json.Unmarshal(u.known, &old) != nil {
+		return ErrUnavailable
+	}
+	current := u.collect(all.devices)
+	if all.unstable && (u.known == nil || slices.ContainsFunc(old, func(key string) bool {
+		_, found := current[key]
+		return !found
+	})) {
+		if exact, ok := checks.read(ctx, r, u); ok {
+			current = exact
+		} else if u.known == nil {
+			return nil
+		} else {
+			// Still deliver verified additions if a removal cannot be confirmed.
+			for _, key := range old {
+				if _, found := current[key]; !found {
+					current[key] = deviceInfo{}
+				}
 			}
 		}
+	}
+	keys := make([]string, 0, len(current))
+	for key := range current {
+		keys = append(keys, key)
 	}
 	slices.Sort(keys)
 	if u.known != nil && slices.Equal(old, keys) {
@@ -250,6 +292,12 @@ func (s Service) scanDevices(ctx context.Context) (bool, error) {
 	if err != nil {
 		return true, err
 	}
+	// Rotate candidates so one group of unavailable accounts cannot take
+	// every check on a busy connection.
+	checks := deviceChecks{remaining: 32, deadline: time.Now().Add(10 * time.Second)}
+	if all.unstable {
+		rand.Shuffle(len(bots), func(i, j int) { bots[i], bots[j] = bots[j], bots[i] })
+	}
 	var last error
 	for _, b := range bots {
 		clients, err := s.DB.QueryContext(ctx, `SELECT c.chat,c.known_devices,a.remote_id,coalesce(w.remote_id,0)
@@ -275,8 +323,11 @@ func (s Service) scanDevices(ctx context.Context) (bool, error) {
 			return true, err
 		}
 		// Release the connection before remote lookups and per-client writes.
+		if all.unstable {
+			rand.Shuffle(len(owners), func(i, j int) { owners[i], owners[j] = owners[j], owners[i] })
+		}
 		for _, u := range owners {
-			if err = s.reconcileDevices(ctx, r, b.c, b.epoch, u, all); err != nil {
+			if err = s.reconcileDevices(ctx, r, b.c, b.epoch, u, all, &checks); err != nil {
 				last = err
 			}
 		}

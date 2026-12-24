@@ -318,6 +318,10 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 	}
 	detail := ""
 	canCloseLocally := provider == "cardlink" || provider == "rollypay"
+	// Only the initial status read can prove natural expiry. A requested
+	// cancellation may cross the TTL while waiting for the worker. A toggle
+	// (even an acknowledged one) still needs late settlement checks.
+	expiredInactive := e == nil && provider == "cardlink" && expired && state == "closed"
 	if cancel && e == nil && (state == "pending" || state == "processing" && canCloseLocally) {
 		state, e = m.cancelPending(ctx, b)
 	}
@@ -337,8 +341,7 @@ func (s Service) pollAmount(ctx context.Context) (bool, error) {
 				detail = "Проверьте закрытый счёт в кассе."
 			}
 		}
-	case e == nil && state == "closed" && provider == "cardlink" && expired && !cancel:
-		// Inactive NEW after the provider TTL is not a manual close.
+	case expiredInactive:
 		state = "cancelled"
 		detail = "Срок действия счёта истёк."
 	case e == nil && state == "closed":

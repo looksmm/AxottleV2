@@ -387,9 +387,8 @@ func (g gate) branded(w http.ResponseWriter, r *http.Request, host, squad string
 		sub.UsedBytes = a.UserTraffic.UsedTrafficBytes
 		sub.Used = fmt.Sprintf("%.2f ГБ", float64(sub.UsedBytes)/(1<<30))
 	}
-	if v.Cabinet {
-		sub.Cabinet = true
-	}
+	// A cached theme cannot grant cabinet access. A 204 above means this
+	// subscription must stay read-only, including its navigation.
 	if !v.Cabinet && v.OffersRenewal && a.ID > 0 {
 		sub.Proof = fmt.Sprintf("%d.%s", a.ID, hash("renew/"+host+"/"+a.ShortUUID))
 	}
