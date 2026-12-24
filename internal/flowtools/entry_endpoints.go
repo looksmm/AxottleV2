@@ -3,7 +3,6 @@ package flowtools
 import (
 	"context"
 	"database/sql"
-	"strings"
 )
 
 // Only project operator-visible endpoint fields. Inbound stream settings
@@ -46,15 +45,13 @@ func plannedEntries(plan *compiledPlanDoc, nodes map[string]nodeMeta) []entryEnd
 				continue
 			}
 			n := nodes[id]
-			row := entryEndpointFor(in, n, block)
-			// Match the site's approved transition on a first entry.
+			// pickEntryInbound returns a copy. Apply will confirm the site's
+			// current mode again before writing any profile.
 			if x, ok := plan.FirstEntries[id]; ok && !x.CDN && !x.Direct.present() {
-				row.Target = localSiteTarget
-			} else if row.XrayPort == 443 && strings.EqualFold(row.Target, n.Domain+":443") && n.Domain != "" {
-				row.Target = n.Domain + ":8443"
-			} else if row.XrayPort != 443 && strings.EqualFold(row.Target, n.Domain+":8443") && n.Domain != "" {
-				row.Target = n.Domain + ":443"
+				n.localSite = true
 			}
+			n.resolveSiteTarget(in, intVal(in["port"]))
+			row := entryEndpointFor(in, n, block)
 			if b, ok := plan.Relays[id]; ok {
 				row.ClientAddress, row.ClientPort, row.SNI = b.Address(), b.Port, b.ServerName
 			}

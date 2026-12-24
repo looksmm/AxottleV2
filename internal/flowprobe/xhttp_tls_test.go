@@ -21,7 +21,7 @@ func TestDirectXHTTPTLSProbe(t *testing.T) {
 	p.Inbounds = []ref{{UUID: id, Tag: "entry-se"}}
 	c := catalog{user: user, profiles: map[string]profile{id: p}, allowed: map[string]bool{id: true}}
 	r := c.dial(t.Context(), h, "entry")
-	if r.problem != "" || !r.directXHTTPTLS() {
+	if r.problem != "" || !r.directVLESSTLS() {
 		t.Fatal("missing XHTTP TLS", r.problem)
 	}
 	data, e := xrayConfig(r, "192.0.2.1", 1080, "random")

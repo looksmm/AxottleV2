@@ -59,6 +59,18 @@ func TestEntryEndpointPlan(t *testing.T) {
 		t.Fatal(row)
 	}
 	plan.FirstEntries = nil
+	n.localSite = true
+	for _, port := range []int{443, 9443} {
+		in["port"] = port
+		if row := get(); row.Target != localSiteTarget || row.SNI != n.Domain || row.ClientPort != port {
+			t.Errorf("repeat plan on %d: %+v", port, row)
+		}
+		if realityTargetOf(in) != "a.example:8443" {
+			t.Fatal("preview edited the compiled listener")
+		}
+	}
+	n.localSite = false
+	in["port"] = 443
 	plan.Palette.Fronts = map[string][]frontDoor{"a": {{Address: "public.example", Port: 9443}}}
 	if row := get(); row.ClientPort != 9443 || row.XrayPort != 443 || row.ClientAddress != "public.example" || row.SNI != "a.example" {
 		t.Fatal(row)
@@ -73,6 +85,31 @@ func TestEntryEndpointPlan(t *testing.T) {
 	row := entryEndpointFor(manual, n, "entry")
 	if row.Host != "transport.example" || row.SNI != "sni.example" || row.ClientAddress != "a.example" || row.Target != "sni.example:9443" {
 		t.Fatal(row)
+	}
+}
+
+func TestEntryHTTPPathByNetwork(t *testing.T) {
+	for _, tc := range []struct{ network, key, path, want string }{
+		{"raw", "xhttpSettings", "/stale", ""},
+		{"tcp", "splithttpSettings", "/stale", ""},
+		{"grpc", "grpcSettings", "/ignored", ""},
+		{"hysteria", "hysteriaSettings", "", ""},
+		{"unknown", "xhttpSettings", "/", ""},
+		{"ws", "wsSettings", "/ws", "/ws"},
+		{"ws", "wsSettings", "", "/"},
+		{"httpupgrade", "httpupgradeSettings", "/up", "/up"},
+		{"httpupgrade", "httpupgradeSettings", "", "/"},
+		{"xhttp", "xhttpSettings", "", "/"},
+		{"xhttp", "splithttpSettings", "/old", "/old"},
+		{"splithttp", "xhttpSettings", "/x", "/x"},
+		{"splithttp", "splithttpSettings", "/split", "/split"},
+	} {
+		ss := map[string]any{"network": tc.network, tc.key: map[string]any{"path": tc.path}}
+		in := map[string]any{"streamSettings": ss}
+		profile := &compiledProfile{Body: map[string]any{"inbounds": []any{in}}}
+		if got, client := entryPath(in), extractEntryClientTransport(profile).Path; got != tc.want || client != tc.want {
+			t.Errorf("%s: entry=%q client=%q, want %q", tc.network, got, client, tc.want)
+		}
 	}
 }
 
@@ -174,6 +211,75 @@ func TestManagedDeliverySwitchTransport(t *testing.T) {
 			hosts[1].Host = "old.example"
 			if client.verifyDelivery(t.Context()) == nil || patches != 4 || reads != 3 {
 				t.Fatal("readback must fail without retries", reads, patches)
+			}
+		})
+	}
+}
+
+func TestHostHTTPOverridesFollowInbound(t *testing.T) {
+	for _, network := range []string{"tcp", "raw", "grpc", "xhttp", "splithttp", "httpupgrade"} {
+		t.Run(network, func(t *testing.T) {
+			xhttp := network == "xhttp" || network == "splithttp"
+			httpPath := xhttp || network == "httpupgrade"
+			var body map[string]any
+			rw := remnawaveClient{base: "https://fixture.test", transport: flowconfig.XHTTP{Managed: true, Padding: "100-800"},
+				http: &http.Client{Transport: deliveryFixture(func(r *http.Request) (*http.Response, error) {
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Fatal(err)
+					}
+					if r.URL.Path != "/api/hosts" || (r.Method == "POST") != (body["uuid"] == nil) {
+						t.Fatal(r.Method, r.URL.Path)
+					}
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"response":{"uuid":"host"}}`))}, nil
+				})}}
+			for _, hidden := range []bool{false, true} {
+				// Even an obsolete path in the input cannot opt TCP or gRPC into XHTTP.
+				p := hostUpsertParams{ProfileUUID: "profile", InboundUUID: "in", Network: network, Path: "/old", Port: 9443, IsHidden: hidden}
+				if hidden {
+					r := injectRelayTarget{ProfileUUID: p.ProfileUUID, InboundUUID: p.InboundUUID, Network: network, Path: p.Path, Port: p.Port}
+					p = r.hostParams("chrome", 61001)
+					p.IsHidden = true
+				}
+				for _, old := range []bool{false, true} {
+					id := ""
+					var before []remnaHostSummary
+					if old {
+						id = "host"
+						before = []remnaHostSummary{{UUID: id, Path: "/", Extra: map[string]any{"xPaddingBytes": "500"}}}
+					}
+					body = nil
+					rw.delivery = newHostDelivery(before)
+					if _, err := rw.writeHost(t.Context(), id, p); err != nil {
+						t.Fatal(err)
+					}
+					path, hasPath := body["path"]
+					extra, hasExtra := body["xhttpExtraParams"]
+					if hasPath != (httpPath || old) || hasExtra != (xhttp || old) {
+						t.Fatalf("wrong fields on old=%t hidden=%t: %v", old, hidden, body)
+					}
+					if (httpPath && path != p.Path) || (!httpPath && path != nil) || (xhttp && cloneMap(extra)["xPaddingBytes"] != "100-800") || (!xhttp && extra != nil) {
+						t.Fatalf("wrong overrides on old=%t hidden=%t: %v", old, hidden, body)
+					}
+					var saved remnaHostSummary
+					raw, _ := json.Marshal(body)
+					if err := json.Unmarshal(raw, &saved); err != nil {
+						t.Fatal(err)
+					}
+					saved.UUID = "host"
+					if err := rw.delivery.verify([]remnaHostSummary{saved}); err != nil {
+						t.Fatal(err)
+					}
+					if !httpPath {
+						saved.Path = "/"
+						if rw.delivery.verify([]remnaHostSummary{saved}) == nil {
+							t.Fatal("stale path accepted")
+						}
+						saved.Path, saved.Extra = "", map[string]any{"xmux": true}
+						if rw.delivery.verify([]remnaHostSummary{saved}) == nil {
+							t.Fatal("stale XHTTP options accepted")
+						}
+					}
+				}
 			}
 		})
 	}

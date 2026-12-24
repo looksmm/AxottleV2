@@ -20,6 +20,7 @@ type hostExpectation struct {
 	profile, inbound, address, sni, host, template, remark string
 	port                                                   int
 	hidden                                                 bool
+	pathless                                               bool
 }
 
 func newHostDelivery(hosts []remnaHostSummary) *hostDelivery {
@@ -46,9 +47,10 @@ func entrySNI(in map[string]any, fallback string) string {
 
 func entryTransportHost(in map[string]any) string {
 	ss, _ := in["streamSettings"].(map[string]any)
-	switch transportName(ss, "network") {
+	network := transportName(ss, "network")
+	switch network {
 	case "xhttp", "splithttp", "httpupgrade":
-		for _, k := range []string{"xhttpSettings", "splithttpSettings", "httpupgradeSettings"} {
+		for _, k := range entrySettingsKeys(network) {
 			opts, _ := ss[k].(map[string]any)
 			if host := strings.TrimSpace(stringVal(opts["host"])); host != "" {
 				return host
@@ -63,6 +65,14 @@ func (d *hostDelivery) setTransport(id string, p hostUpsertParams, payload map[s
 		return // WS, direct TLS, CDN and Hysteria own these fields.
 	}
 	old := d.before[id]
+	// PATCH retains omitted fields. Clear old HTTP overrides on reused
+	// hosts, leaving a new TCP or gRPC host free of both fields.
+	if p.pathless() && old.Path != "" {
+		payload["path"] = nil
+	}
+	if (p.pathless() || p.Network == "httpupgrade") && old.Extra != nil {
+		payload["xhttpExtraParams"] = nil
+	}
 	// WS always mirrors SNI, and TLS/CDN mirror the address. A distinct
 	// operator override is left untouched unless the graph specifies a Host.
 	managed := old.Host != "" && (strings.EqualFold(old.Host, old.SNI) || strings.EqualFold(old.Host, old.Address))
@@ -74,6 +84,10 @@ func (d *hostDelivery) setTransport(id string, p hostUpsertParams, payload map[s
 	if managed && (string(old.ALPN) == `"http/1.1"` || string(old.ALPN) == `"h2"`) {
 		payload["alpn"] = nil
 	}
+}
+
+func (p hostUpsertParams) pathless() bool {
+	return p.Network == "raw" || p.Network == "tcp" || p.Network == "grpc"
 }
 
 func (c *remnawaveClient) trackDelivery(id string, p hostUpsertParams, payload map[string]any) (string, error) {
@@ -90,7 +104,7 @@ func (c *remnawaveClient) trackDelivery(id string, p hostUpsertParams, payload m
 	}
 	c.delivery.expected[id] = hostExpectation{
 		profile: p.ProfileUUID, inbound: p.InboundUUID, address: p.Address, port: p.Port,
-		sni: stringVal(payload["sni"]), host: host, hidden: p.IsHidden, template: p.XrayJSONTemplateUUID, remark: p.Remark,
+		sni: stringVal(payload["sni"]), host: host, hidden: p.IsHidden, template: p.XrayJSONTemplateUUID, remark: p.Remark, pathless: p.pathless(),
 	}
 	return id, nil
 }
@@ -131,6 +145,10 @@ func (d *hostDelivery) verify(hosts []remnaHostSummary) error {
 			field = "sni"
 		case h.Host != want.host:
 			field = "host"
+		case want.pathless && h.Path != "":
+			field = "path"
+		case want.pathless && len(h.Extra) != 0:
+			field = "xhttpExtraParams"
 		case !want.hidden && h.TemplateUUID != want.template:
 			field = "xrayJsonTemplateUuid"
 		case want.hidden && h.Remark != want.remark:

@@ -203,6 +203,7 @@ type hostUpsertParams struct {
 	Address              string
 	Port                 int
 	SNI                  string
+	Network              string
 	Path                 string
 	WSHost               string
 	Fingerprint          string
@@ -301,7 +302,14 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 		payload["xhttpExtraParams"] = nil
 		payload["overrideSniFromAddress"] = false
 		payload["keepSniBlank"] = false
-	} else if !p.Hysteria && p.Path != "" {
+	} else if p.Hysteria {
+		payload["path"] = nil
+		payload["host"] = nil
+		payload["fingerprint"] = nil
+		payload["alpn"] = "h3"
+		p.VlessRouteID = 0
+	} else if p.Network == "xhttp" || p.Network == "splithttp" || p.XHTTPTLS {
+		payload["path"] = firstNonEmpty(p.Path, "/")
 		x, override := c.inboundXHTTP[p.InboundUUID]
 		if !override {
 			x = c.transport
@@ -309,15 +317,8 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 		if x.Managed {
 			payload["xhttpExtraParams"] = x.Extra(c.extras[existingHostUUID])
 		}
-	}
-	if p.Hysteria {
-		payload["path"] = nil
-		payload["host"] = nil
-		payload["fingerprint"] = nil
-		payload["alpn"] = "h3"
-		p.VlessRouteID = 0
-	} else if p.WSHost == "" && p.Path != "" {
-		payload["path"] = p.Path
+	} else if p.Network == "httpupgrade" {
+		payload["path"] = firstNonEmpty(p.Path, "/")
 	}
 	if c.delivery != nil {
 		c.delivery.setTransport(existingHostUUID, p, payload)

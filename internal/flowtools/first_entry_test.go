@@ -361,3 +361,77 @@ func TestWizardEntryAfterReserveRegistration(t *testing.T) {
 		t.Fatal("unconfirmed second registration accepted")
 	}
 }
+
+func TestPlanExistingSiteMode(t *testing.T) {
+	db := swedenDB(t)
+	_, _, remote, _, cfg := starterFixture()
+	const id = "node-ru5"
+	remote.ConfigProfile.ActiveConfigProfileUUID = "managed"
+	remote.ConfigProfile.ActiveInbounds = []remnaInboundRef{{"one", "entry-test"}}
+	profile := remnaConfigProfile{UUID: "managed", Name: "axottle-entry-test", Config: cfg, Inbounds: remote.ConfigProfile.ActiveInbounds}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			t.Error("mutation during preview")
+		}
+		var v any
+		switch r.URL.Path {
+		case "/api/nodes/remote":
+			v = remote
+		case "/api/config-profiles/managed":
+			v = profile
+		default:
+			t.Error(r.URL.Path)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"response": v})
+	}))
+	defer srv.Close()
+	fixtureSQL(t, db, `INSERT INTO remnawave_connections(id,name,api_url,api_token_encrypted,project_id) VALUES('conn','local',$1,'fixture','project')`, srv.URL)
+	fixtureSQL(t, db, `INSERT INTO connection_bundles(id,name,project_id,active_version_id) VALUES('owner','Existing','project','ver');
+ INSERT INTO flow_generated_resources(id,bundle_id,version_id,resource_type,resource_id,ownership,metadata_json) VALUES('r','owner','ver','remnawave_config_profile','managed','managed_by_flow_builder','{"node_id":"node-ru5","connection_id":"conn"}');
+ INSERT INTO decoy_site_deployments(id,template_id,node_id,domain,deploy_status,metadata_json) VALUES('site','inkdown','node-ru5','se.example.org','deployed','{"active_version":"v1"}')`)
+	s := LocalReality{Database: db}
+	for _, tc := range []struct {
+		flow, method, mode, target, want string
+		port, checks                     int
+	}{
+		{"owner", "POST", "local", "se.example.org:8443", localSiteTarget, 443, 1},
+		{"second", "POST", "staged", "se.example.org:443", localSiteTarget, 9443, 1},
+		{"second", "POST", "public", "se.example.org:8443", "se.example.org:443", 9443, 1},
+		{"second", "POST", "local", "other.example.org:443", "other.example.org:443", 9443, 0},
+		{"second", "POST", "local", "127.0.0.1:14333", "127.0.0.1:14333", 9443, 0},
+		{"second", "GET", "local", "se.example.org:443", "se.example.org:443", 9443, 0},
+		{"second", "POST", "invalid", "se.example.org:443", "", 9443, 1},
+	} {
+		nodes, err := loadProjectNodes(t.Context(), db, "project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks := 0
+		s.PostTask = func(r *http.Request, path string, body, out any) int {
+			checks++
+			task := body.(map[string]any)
+			payload := task["payload"].(map[string]any)
+			if path != "/api/v1/nodes/"+id+"/agent/tasks" || !agenttasks.IsFlowSite(r.Context()) || task["kind"] != "webserver.config" || payload["action"] != "flow_check" || payload["version"] != "v1" {
+				t.Fatal("wrong preview task")
+			}
+			raw, _ := json.Marshal(map[string]any{"path": payload["path"], "revision": strings.Repeat("a", 64), "flow_mode": tc.mode, "valid": true})
+			*out.(*firewallTask) = firewallTask{ID: "tk_test", Node: id, Kind: "webserver.config", Status: "succeeded", Result: raw}
+			return 200
+		}
+		in, _ := buildEntryInbound("entry-next", map[string]any{"transport": "xhttp", "security": "reality", "advanced": map[string]any{"port": tc.port}}, nodes[id], "")
+		setRealityTarget(in, tc.target)
+		p := compiledPlanDoc{BundleID: tc.flow, Profiles: []compiledProfile{{Role: "entry", NodeIDs: []string{id}, InboundNodeIDs: map[string][]string{"entry-next": {id}}, Body: map[string]any{"inbounds": []any{in}}}}}
+		doc := map[string]any{"status": "compiled"}
+		s.planBindings(fixtureRequest(tc.method, "connection-units/"+tc.flow+"/compile", "{}"), nil, "project", nodes, doc, &p)
+		if checks != tc.checks || len(p.FirstEntries) != 0 || (doc["status"] == "failed") != (tc.mode == "invalid") {
+			t.Fatalf("%v: %d checks, %v", tc, checks, doc)
+		}
+		if tc.mode == "invalid" {
+			continue
+		}
+		rows := plannedEntries(&p, nodes)
+		if len(rows) != 1 || rows[0].Target != tc.want || realityTargetOf(in) != tc.target {
+			t.Fatalf("%v: preview=%+v", tc, rows)
+		}
+	}
+}

@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 )
 
 // A pending Apply can leave the new host in Remnawave while the committed
@@ -107,6 +109,9 @@ func TestInjectFingerprintForAllHiddenHosts(t *testing.T) {
 					var p struct {
 						Fingerprint    string
 						IsHidden       bool
+						Path           json.RawMessage
+						Extra          json.RawMessage `json:"xhttpExtraParams"`
+						Inbound        struct{ ConfigProfileInboundUUID string }
 						InternalSquads struct {
 							Mode   string
 							Squads []string
@@ -117,6 +122,18 @@ func TestInjectFingerprintForAllHiddenHosts(t *testing.T) {
 					}
 					if p.InternalSquads.Mode != "ALLOW_ONLY" || !reflect.DeepEqual(p.InternalSquads.Squads, []string{"selected"}) {
 						t.Error("hidden host must allow only the assigned squad")
+					}
+					switch p.Inbound.ConfigProfileInboundUUID {
+					case "i1", "i2", "i3":
+						if p.Path != nil || p.Extra != nil {
+							t.Error("HTTP fields leaked into TCP or gRPC")
+						}
+					case "i4":
+						if string(p.Path) != `"/events"` || string(p.Extra) != `{"xPaddingBytes":"100-800"}` {
+							t.Error("lost XHTTP settings in mixed profile")
+						}
+					default:
+						t.Error("unknown inbound")
 					}
 					writes++
 					response = map[string]any{"uuid": "hidden"}
@@ -129,17 +146,20 @@ func TestInjectFingerprintForAllHiddenHosts(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"response": response})
 			}))
 			defer server.Close()
-			rw := remnawaveClient{base: server.URL, http: server.Client()}
+			rw := remnawaveClient{base: server.URL, http: server.Client(), transport: flowconfig.XHTTP{Managed: true, Padding: "100-800"}}
 			topo := injectTopology{
-				PrimaryExits: []injectExitTarget{{NodeName: "exit1", Fingerprint: "chrome", RelayVlessRoute: 55101, InboundUUID: "i1", ProfileUUID: "p1"}},
-				AIExits:      []injectExitTarget{{NodeName: "exit2", Fingerprint: "firefox", RelayVlessRoute: 55102, InboundUUID: "i2", ProfileUUID: "p2"}},
+				PrimaryExits: []injectExitTarget{{NodeName: "exit1", Network: "tcp", Path: "/", Fingerprint: "chrome", RelayVlessRoute: 55101, InboundUUID: "i1", ProfileUUID: "p1"}},
+				AIExits:      []injectExitTarget{{NodeName: "exit2", Network: "grpc", Path: "/", Fingerprint: "firefox", RelayVlessRoute: 55102, InboundUUID: "i2", ProfileUUID: "p2"}},
 				AIDomains:    []string{"example.org"},
-				Relays:       []injectRelayTarget{{NodeName: "relay", InboundUUID: "i3", ProfileUUID: "p3"}},
+				Relays: []injectRelayTarget{
+					{NodeName: "relay", Network: "grpc", Path: "/", InboundUUID: "i3", ProfileUUID: "p3"},
+					{NodeName: "other", Network: "xhttp", Path: "/events", InboundUUID: "i4", ProfileUUID: "p4"},
+				},
 			}
 			_, n, err := reconcileConfiguratorClientDelivery(t.Context(), &rw, nil, "flow-123456", mode, bundleMeta{InternalSquadID: "selected"}, nil, topo, clientTransportSpec{Fingerprint: "edge"})
-			want := 2
+			want := 4
 			if mode == ConfiguratorModeInjectHosts {
-				want = 4
+				want = 6
 			}
 			if err != nil || n != want || writes != want {
 				t.Fatalf("expected %d, got %d writes=%d err=%v", want, n, writes, err)

@@ -212,8 +212,17 @@ func (n nodeMeta) resolveSiteTarget(in map[string]any, port int) {
 	}
 }
 
-// Look up the actual Nginx mode once per relevant node before any profile
-// writes. A successful deployment by itself does not imply a local socket.
+// Both explicit compilation and Apply check Nginx. A successful deployment
+// by itself does not imply a local socket.
+func (s *LocalReality) checkLocalSite(r *http.Request, read Reader, n nodeMeta) (bool, error) {
+	st, err := s.siteOperation(r, read, n, n.siteVersion, flowSiteState{}, "flow_check")
+	if err != nil {
+		return false, fmt.Errorf("%s · не удалось проверить локальный HTTPS сайта: %w", n.Name, err)
+	}
+	return st.Mode == "local" || st.Mode == "staged", nil
+}
+
+// Check once per relevant node before any profile writes.
 func (s *LocalReality) confirmLocalSites(r *http.Request, read Reader, nodes map[string]nodeMeta, guards map[string]*profileGuard, profiles ...*compiledProfile) error {
 	checked := map[string]bool{}
 	for _, p := range profiles {
@@ -231,11 +240,11 @@ func (s *LocalReality) confirmLocalSites(r *http.Request, read Reader, nodes map
 				if g := guards[id]; g != nil && g.starter != nil && g.starter.movesSite(in) {
 					continue
 				}
-				st, err := s.siteOperation(r, read, n, n.siteVersion, flowSiteState{}, "flow_check")
+				local, err := s.checkLocalSite(r, read, n)
 				if err != nil {
-					return fmt.Errorf("%s · не удалось проверить локальный HTTPS сайта: %w", n.Name, err)
+					return err
 				}
-				n.localSite = st.Mode == "local" || st.Mode == "staged"
+				n.localSite = local
 				nodes[id] = n
 			}
 		}

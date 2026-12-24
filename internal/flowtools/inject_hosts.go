@@ -13,6 +13,7 @@ import (
 )
 
 type injectExitTarget struct {
+	Network          string
 	NodeID           string
 	NodeName         string
 	Address          string
@@ -29,6 +30,7 @@ type injectExitTarget struct {
 }
 
 type injectRelayTarget struct {
+	Network      string
 	CDN          bool
 	XHTTPTLS     bool
 	NodeID       string
@@ -41,6 +43,14 @@ type injectRelayTarget struct {
 	ProfileUUID  string
 	InboundUUID  string
 	VlessRouteID int
+}
+
+func (r injectRelayTarget) hostParams(fingerprint string, route int) hostUpsertParams {
+	return hostUpsertParams{
+		Address: r.Address, Port: r.Port, SNI: r.SNI, Network: r.Network, Path: r.Path,
+		WSHost: r.WSHost, CDN: r.CDN, XHTTPTLS: r.XHTTPTLS, Fingerprint: fingerprint,
+		ProfileUUID: r.ProfileUUID, InboundUUID: r.InboundUUID, VlessRouteID: route,
+	}
 }
 
 type injectTopology struct {
@@ -56,6 +66,7 @@ type injectTopology struct {
 type remnaHostSummary struct {
 	SNI          string          `json:"sni"`
 	Host         string          `json:"host"`
+	Path         string          `json:"path"`
 	ALPN         json.RawMessage `json:"alpn,omitempty"`
 	Extra        map[string]any  `json:"xhttpExtraParams"`
 	Address      string          `json:"address"`
@@ -301,6 +312,7 @@ func extractInjectTopology(
 			Address:          addr,
 			Port:             clientChoice.Port,
 			SNI:              sni,
+			Network:          clientChoice.Network,
 			Path:             clientTransport.Path,
 			Fingerprint:      fp,
 			ProfileUUID:      clientChoice.ProfileUUID,
@@ -778,6 +790,7 @@ func reconcileConfiguratorClientDelivery(
 					Address:     ex.Address,
 					Port:        ex.Port,
 					SNI:         ex.SNI,
+					Network:     ex.Network,
 					Path:        ex.Path,
 					Fingerprint: fp,
 					ProfileUUID: ex.ProfileUUID,
@@ -797,6 +810,7 @@ func reconcileConfiguratorClientDelivery(
 						Address:     ex.Address,
 						Port:        ex.Port,
 						SNI:         ex.SNI,
+						Network:     ex.Network,
 						Path:        ex.Path,
 						Fingerprint: fp,
 						ProfileUUID: ex.ProfileUUID,
@@ -824,38 +838,14 @@ func reconcileConfiguratorClientDelivery(
 				}
 				exSlug := strings.ToLower(sanitizeProfileSuffix(ex.NodeName, ex.NodeID))
 				rem := prefix + "r_" + rSlug + "_" + exSlug
-				if err := upsertHidden(rem, hostUpsertParams{
-					Address:      r.Address,
-					Port:         r.Port,
-					SNI:          r.SNI,
-					Path:         r.Path,
-					WSHost:       r.WSHost,
-					CDN:          r.CDN,
-					XHTTPTLS:     r.XHTTPTLS,
-					Fingerprint:  relayFP,
-					ProfileUUID:  r.ProfileUUID,
-					InboundUUID:  r.InboundUUID,
-					VlessRouteID: ex.RelayVlessRoute,
-				}); err != nil {
+				if err := upsertHidden(rem, r.hostParams(relayFP, ex.RelayVlessRoute)); err != nil {
 					return "", 0, fmt.Errorf("hidden relay cascade host %s: %w", rem, err)
 				}
 				emittedPrimaryRelay = true
 			}
 			if !emittedPrimaryRelay {
 				rem := prefix + "r_" + rSlug
-				if err := upsertHidden(rem, hostUpsertParams{
-					Address:      r.Address,
-					Port:         r.Port,
-					SNI:          r.SNI,
-					Path:         r.Path,
-					WSHost:       r.WSHost,
-					CDN:          r.CDN,
-					XHTTPTLS:     r.XHTTPTLS,
-					Fingerprint:  relayFP,
-					ProfileUUID:  r.ProfileUUID,
-					InboundUUID:  r.InboundUUID,
-					VlessRouteID: r.VlessRouteID,
-				}); err != nil {
+				if err := upsertHidden(rem, r.hostParams(relayFP, r.VlessRouteID)); err != nil {
 					return "", 0, fmt.Errorf("hidden relay host %s: %w", rem, err)
 				}
 			}
@@ -867,38 +857,14 @@ func reconcileConfiguratorClientDelivery(
 					}
 					exSlug := strings.ToLower(sanitizeProfileSuffix(ex.NodeName, ex.NodeID))
 					aiRem := prefix + "ai_r_" + rSlug + "_" + exSlug
-					if err := upsertHidden(aiRem, hostUpsertParams{
-						Address:      r.Address,
-						Port:         r.Port,
-						SNI:          r.SNI,
-						Path:         r.Path,
-						WSHost:       r.WSHost,
-						CDN:          r.CDN,
-						XHTTPTLS:     r.XHTTPTLS,
-						Fingerprint:  relayFP,
-						ProfileUUID:  r.ProfileUUID,
-						InboundUUID:  r.InboundUUID,
-						VlessRouteID: ex.RelayVlessRoute,
-					}); err != nil {
+					if err := upsertHidden(aiRem, r.hostParams(relayFP, ex.RelayVlessRoute)); err != nil {
 						return "", 0, fmt.Errorf("hidden ai relay cascade host %s: %w", aiRem, err)
 					}
 					emittedAIRelay = true
 				}
 				if !emittedAIRelay {
 					aiRem := prefix + "ai_r_" + rSlug
-					if err := upsertHidden(aiRem, hostUpsertParams{
-						Address:      r.Address,
-						Port:         r.Port,
-						SNI:          r.SNI,
-						Path:         r.Path,
-						WSHost:       r.WSHost,
-						CDN:          r.CDN,
-						XHTTPTLS:     r.XHTTPTLS,
-						Fingerprint:  relayFP,
-						ProfileUUID:  r.ProfileUUID,
-						InboundUUID:  r.InboundUUID,
-						VlessRouteID: r.VlessRouteID,
-					}); err != nil {
+					if err := upsertHidden(aiRem, r.hostParams(relayFP, r.VlessRouteID)); err != nil {
 						return "", 0, fmt.Errorf("hidden ai relay host %s: %w", aiRem, err)
 					}
 				}
@@ -907,7 +873,7 @@ func reconcileConfiguratorClientDelivery(
 
 		for _, r := range topo.AIRelays {
 			rem := prefix + "ai_r_" + strings.ToLower(sanitizeProfileSuffix(r.NodeName, r.NodeID))
-			if err := upsertHidden(rem, hostUpsertParams{Address: r.Address, Port: r.Port, SNI: r.SNI, Path: r.Path, WSHost: r.WSHost, CDN: r.CDN, XHTTPTLS: r.XHTTPTLS, Fingerprint: relayFP, ProfileUUID: r.ProfileUUID, InboundUUID: r.InboundUUID, VlessRouteID: r.VlessRouteID}); err != nil {
+			if err := upsertHidden(rem, r.hostParams(relayFP, r.VlessRouteID)); err != nil {
 				return "", 0, fmt.Errorf("hidden filtered host %s: %w", rem, err)
 			}
 		}

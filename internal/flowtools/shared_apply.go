@@ -204,7 +204,8 @@ func extractEntryClientTransport(entryProfile *compiledProfile) clientTransportS
 			netw = "raw"
 		}
 		spec.Network = netw
-		for _, k := range []string{"xhttpSettings", "splithttpSettings", "grpcSettings", "wsSettings", "httpupgradeSettings"} {
+		spec.Path = entryPath(m)
+		for _, k := range entrySettingsKeys(netw) {
 			if sv, ok := ss[k].(map[string]any); ok && len(sv) > 0 {
 				spec.SettingsKey = k
 				spec.SettingsValue = cloneMap(sv)
@@ -214,14 +215,8 @@ func extractEntryClientTransport(entryProfile *compiledProfile) clientTransportS
 						delete(extra, "h2Params")
 					}
 				}
-				if p := stringVal(sv["path"]); p != "" {
-					spec.Path = p
-				}
 				break
 			}
-		}
-		if netw == "xhttp" && spec.Path == "" {
-			spec.Path = "/"
 		}
 		if rs, ok := ss["realitySettings"].(map[string]any); ok {
 			if fp := stringVal(rs["fingerprint"]); fp != "" {
@@ -737,9 +732,8 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		return true, fmt.Errorf("remnawave list hosts: %w", err)
 	}
 	rw.delivery = newHostDelivery(hostsBefore)
-	if cfg.XHTTP.Managed && clientTransport.Network == "xhttp" {
-		rw.transport = cfg.XHTTP
-	}
+	// Each host selects its own transport, including mixed entry profiles.
+	rw.transport = cfg.XHTTP
 	if rw.transport.Managed || len(entryProfile.ClientXHTTP) > 0 {
 		rw.inboundXHTTP = make(map[string]flowconfig.XHTTP)
 		rw.extras = map[string]map[string]any{}
@@ -1109,7 +1103,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 		inboundUUID := findInboundUUID(saved.Inbounds, activeTag)
 		// Inbound UUIDs are authoritative after Remnawave reuses a listener.
 		// Both visible and injected hosts of this entry use the same override.
-		if x, ok := entryProfile.ClientXHTTP[stringVal(rawInbound["tag"])]; ok && inboundUUID != "" {
+		if x, ok := entryProfile.ClientXHTTP[origTag]; ok && inboundUUID != "" {
 			rw.inboundXHTTP[inboundUUID] = x
 		}
 		if inboundUUID == "" || !slices.Contains(inboundIDs(guard.node), inboundUUID) {
@@ -1204,6 +1198,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			HostAddress:   hostAddr,
 			SNI:           entrySNI(rawInbound, hostAddr),
 			HostPort:      entryPort,
+			Network:       transportName(ss, "network"),
 			TransportPath: entryPath(rawInbound),
 			XHTTPTLS:      isXHTTPTLS(rawInbound),
 			FragmentJSON:  fragBytes,
@@ -1258,6 +1253,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			Address:      pe.HostAddress,
 			Port:         pe.HostPort,
 			SNI:          pe.SNI,
+			Network:      pe.Network,
 			Path:         pe.TransportPath,
 			WSHost:       pe.WSHost,
 			CDN:          pe.CDN,
@@ -1272,7 +1268,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			if i == 0 {
 				continue
 			}
-			relays = append(relays, injectRelayTarget{NodeID: pe.NodeID, NodeName: fmt.Sprintf("%s-ha-%d", pe.NodeName, i+1), Address: front.Address, Port: front.Port, SNI: pe.SNI, Path: pe.TransportPath, WSHost: pe.WSHost, ProfileUUID: pe.ProfileUUID, InboundUUID: pe.InboundUUID, VlessRouteID: routeID})
+			relays = append(relays, injectRelayTarget{NodeID: pe.NodeID, NodeName: fmt.Sprintf("%s-ha-%d", pe.NodeName, i+1), Address: front.Address, Port: front.Port, SNI: pe.SNI, Network: pe.Network, Path: pe.TransportPath, WSHost: pe.WSHost, ProfileUUID: pe.ProfileUUID, InboundUUID: pe.InboundUUID, VlessRouteID: routeID})
 		}
 	}
 	topo := extractInjectTopology(entryProfile, entryOutbounds, entryRules, entryBalancers, activeTransit, nodesByID, relays, clientTransport, exitRouteByTag, access.selected)
@@ -1314,6 +1310,7 @@ func (s *LocalReality) trySharedTransitApply(r *http.Request, read Reader, w htt
 			Address:              pe.HostAddress,
 			Port:                 pe.HostPort,
 			SNI:                  pe.SNI,
+			Network:              pe.Network,
 			Path:                 pe.TransportPath,
 			WSHost:               pe.WSHost,
 			CDN:                  pe.CDN,
