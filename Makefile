@@ -21,7 +21,7 @@ web:
 
 test: web
 	python3 -m unittest discover -s scripts/open-core -p test_web_source.py
-	python3 -B -m unittest discover -s scripts/open-core -p test_agent_kit.py
+	python3 -B -m unittest discover -s scripts/open-core -p 'test_*_kit.py'
 	python3 -I scripts/open-core/test_rehearsal.py
 	python3 -I scripts/open-core/test_release_host.py
 	python3 -I scripts/open-core/test_ledger_totals.py
