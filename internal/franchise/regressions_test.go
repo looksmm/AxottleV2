@@ -42,7 +42,7 @@ func TestSubscriptionWithCabinet(t *testing.T) {
 		return rec.Body.String()
 	}
 	html := page()
-	if !strings.Contains(html, `id="account-data">`) || !strings.Contains(html, "EXPIRED") || strings.Contains(html, "data-access=") {
+	if !strings.Contains(html, `id="account-data">`) || !strings.Contains(html, "EXPIRED") || strings.Contains(html, "data-access=") || !strings.Contains(html, `"Cabinet":false`) {
 		t.Fatal("probe or standalone account entered the cabinet")
 	}
 	f.access(11, 101, "main", a.ExpireAt)
@@ -50,7 +50,7 @@ func TestSubscriptionWithCabinet(t *testing.T) {
 		t.Fatal("bound key lost guest access")
 	}
 	f.exec("UPDATE franchise_clients SET banned=true")
-	if !strings.Contains(page(), `id="account-data">`) {
+	if html := page(); !strings.Contains(html, `id="account-data">`) || !strings.Contains(html, `"Cabinet":false`) {
 		t.Fatal("ban should leave the paid subscription readable")
 	}
 }

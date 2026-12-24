@@ -6,7 +6,7 @@ AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect s
 
 This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-> **[AxottleV2 1.26.3](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.3)** keeps subscription links available during pauses, handles invoice reviews and preserves device entitlements across plan changes. Update Core, Agent flow-237 and the subscription gateway separately. [Upgrade notes and signature verification](docs/release-1.26.3.ru.md). Source builds stay on the dev channel.
+> **[AxottleV2 1.26.4](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.4)** adds bonus day reconciliation to client profiles and fixes device tracking, invoice checks and subscription pages. Update Core and the subscription gateway. [Upgrade notes and signature verification](docs/release-1.26.4.ru.md). Source builds stay on the dev channel.
 
 ## Components
 

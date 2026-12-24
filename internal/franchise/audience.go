@@ -21,6 +21,8 @@ type AudienceInput struct {
 	Page                  int
 	Chat, Amount          int64
 	Slot, Request, Reason string
+	Reward                string
+	ReviewVersion         *int
 	Rate                  *int
 	Banned                bool
 	Mail                  mailSpec
@@ -63,6 +65,8 @@ func (s Service) Audience(ctx context.Context, actor string, in AudienceInput) (
 		out, err = a.syncVPN(ctx)
 	case "rate", "ban", "adjust":
 		err = a.editClient(ctx)
+	case "confirmDays", "cancelDays", "retryDays":
+		err = a.reviewDays(ctx)
 	case "report", "import":
 		out, err = a.migrate(ctx)
 	case "channel", "check", "saveChannel":
@@ -73,7 +77,7 @@ func (s Service) Audience(ctx context.Context, actor string, in AudienceInput) (
 		return nil, errAudience
 	}
 	if err != nil {
-		if errors.Is(err, errAudience) || errors.Is(err, errStale) || errors.Is(err, errChannel) || errors.Is(err, errFunds) || errors.Is(err, errMail) || errors.Is(err, errMigration) {
+		if errors.Is(err, errAudience) || errors.Is(err, errStale) || errors.Is(err, errChannel) || errors.Is(err, errFunds) || errors.Is(err, errMail) || errors.Is(err, errMigration) || errors.Is(err, errDayRetry) {
 			return nil, err
 		}
 		return nil, ErrUnavailable
@@ -108,6 +112,7 @@ const audienceRows = `WITH filters AS (SELECT $2::jsonb f),
  WHEN '' THEN true WHEN 'active' THEN expires>now() WHEN 'expired' THEN expires<=now() WHEN 'none' THEN expires IS NULL
  WHEN 'trial' THEN trial AND first_paid IS NULL WHEN 'online' THEN online WHEN 'invited' THEN ref IS NOT NULL
  WHEN 'parents' THEN invites>0 WHEN 'banned' THEN banned OR blocked WHEN 'paid' THEN first_paid IS NOT NULL
+ WHEN 'dayReview' THEN EXISTS(SELECT FROM (` + reviewedDays + `) d WHERE d.service=$1 AND d.recipient=p.chat AND d.review)
  WHEN 'ending' THEN expires>now() AND expires<=now()+interval '72 hours'
  WHEN 'new' THEN joined>=(((now() AT TIME ZONE 'Europe/Moscow')::date-(f->>'Days')::int+1)::timestamp AT TIME ZONE 'Europe/Moscow')
  WHEN 'buyers' THEN first_paid>=(((now() AT TIME ZONE 'Europe/Moscow')::date-(f->>'Days')::int+1)::timestamp AT TIME ZONE 'Europe/Moscow')
@@ -128,15 +133,21 @@ func (a audience) profile(ctx context.Context) (any, error) {
 	if a.Chat <= 0 {
 		return nil, errAudience
 	}
-	info, err := a.query(ctx, audienceRows+` SELECT json_build_object('person',p,
+	info, err := a.query(ctx, audienceRows+`, rewards AS (
+ SELECT d.*,CASE WHEN d.review THEN json_build_object(
+ 'main',json_build_object('before',d.targets#>>'{main,Before}','until',d.targets#>>'{main,Until}'),
+ 'wl',CASE WHEN d.targets ? 'wl' THEN json_build_object('before',d.targets#>>'{wl,Before}','until',d.targets#>>'{wl,Until}') END) END AS dates
+ FROM (`+reviewedDays+`) d WHERE d.service=$1 AND d.recipient=$3)
+ SELECT json_build_object('person',p,
  'balance',`+balanceSQL+`,
  'orders',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT o.id,o.plan->>'Name' AS name,o.purchase->>'Kind' AS kind,o.status,o.paid,o.amount,o.currency,o.created_at,
  coalesce((SELECT sum(amount) FROM franchise_reversals WHERE order_id=o.id),0) AS refunded
  FROM franchise_orders o WHERE o.service=$1 AND o.chat=$3 ORDER BY created_at DESC LIMIT 100)t),
- 'credits',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT l.payer,l.percent,l.days,l.granted,(l.granted IS NULL AND l.paid>0 AND l.retry='infinity') AS review,l.paid,l.credit,o.amount,o.delivered,o.id
- FROM (`+referralLedger+`) l JOIN franchise_orders o ON o.id=l.order_id WHERE l.service=$1 AND l.recipient=$3 ORDER BY o.delivered DESC LIMIT 100)t),
+ 'credits',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT l.payer,l.percent,l.days,l.granted,l.review,l.version,l.decision,l.dates,l.paid,l.credit,o.amount,o.delivered,o.id
+ FROM rewards l JOIN franchise_orders o ON o.id=l.order_id WHERE l.payer IS NOT NULL ORDER BY l.review DESC,o.delivered DESC,o.id LIMIT 100)t),
  'adjustments',(SELECT coalesce(json_agg(t),'[]') FROM (SELECT amount,actor,reason,at FROM franchise_adjustments WHERE service=$1 AND chat=$3 ORDER BY at DESC LIMIT 100)t),
- 'opening',(SELECT json_build_object('days',days,'granted',granted,'review',granted IS NULL AND retry='infinity','cutoff',cutoff) FROM franchise_opening WHERE service=$1 AND chat=$3))
+ 'opening',(SELECT json_build_object('id',o.id,'days',l.days,'granted',l.granted,'review',l.review,'version',l.version,'decision',l.decision,'dates',l.dates,'cutoff',o.cutoff)
+ FROM rewards l JOIN franchise_opening o ON o.id=l.order_id WHERE l.payer IS NULL))
  FROM selected p`, a.ID, Encode(audienceFilter{}), a.Chat)
 	if err != nil {
 		return nil, err

@@ -137,13 +137,11 @@ func (s Service) grantDays(ctx context.Context, tx *sql.Tx, o order, days int, r
 	if json.Unmarshal(raw, &targets) != nil || targets["main"].ID == 0 {
 		return ErrConflict
 	}
-	for _, slot := range []string{"main", "wl"} {
-		goal, ok := targets[slot]
-		if !ok {
-			continue
-		}
+	// Refuse a stale pair before patching either key. A manual retry uses
+	// exactly the same absolute targets as the interrupted worker.
+	for slot, goal := range targets {
 		a := snap.Keys[slot]
-		if a.ID != goal.ID || !usable(a) || !goal.Until.After(time.Now()) {
+		if goal.ID <= 0 || a.ID != goal.ID || !usable(a) || !goal.Until.After(time.Now()) {
 			return ErrConflict
 		}
 		// Only the saved expiry is evidence of this grant. A newer date
@@ -151,6 +149,13 @@ func (s Service) grantDays(ctx context.Context, tx *sql.Tx, o order, days int, r
 		if !a.ExpireAt.Equal(goal.Until) && !a.ExpireAt.Equal(goal.Before) {
 			return ErrConflict
 		}
+	}
+	for _, slot := range []string{"main", "wl"} {
+		goal, ok := targets[slot]
+		if !ok {
+			continue
+		}
+		a := snap.Keys[slot]
 		if !a.ExpireAt.Equal(goal.Until) || a.Status == "EXPIRED" {
 			change := obj{"id": goal.ID, "expireAt": goal.Until}
 			// Extending time must not lift a traffic limit.
@@ -183,13 +188,16 @@ func (s Service) grantDays(ctx context.Context, tx *sql.Tx, o order, days int, r
 const maxDayAttempts = 6
 
 func deferDays(ctx context.Context, tx *sql.Tx, id string, conflict bool) error {
-	table, key := "franchise_referrals", "order_id"
+	table, key, recipient := "franchise_referrals", "order_id", "recipient"
 	if strings.HasPrefix(id, "opening-") {
-		table, key = "franchise_opening", "id"
+		table, key, recipient = "franchise_opening", "id", "chat"
 	}
 	const attempts = "coalesce((targets#>>'{main,Failures}')::int,0)+1"
-	_, err := tx.ExecContext(ctx, `UPDATE `+table+` SET
- retry=CASE WHEN targets IS NOT NULL AND ($2 OR `+attempts+` >= $3) THEN 'infinity'::timestamptz ELSE now()+interval '5 minutes' END,
+	// A manual retry authorizes one attempt, not a new backoff cycle.
+	_, err := tx.ExecContext(ctx, `UPDATE `+table+` r SET
+ retry=CASE WHEN targets IS NOT NULL AND ($2 OR `+attempts+` >= $3 OR EXISTS (
+ SELECT FROM franchise_day_reviews v WHERE v.service=r.service AND v.chat=r.`+recipient+` AND v.reward=$1 AND v.action='retryDays'
+ )) THEN 'infinity'::timestamptz ELSE now()+interval '5 minutes' END,
  targets=jsonb_set(targets,'{main,Failures}',to_jsonb(`+attempts+`))
  WHERE `+key+`=$1 AND granted IS NULL`, id, conflict, maxDayAttempts)
 	return err

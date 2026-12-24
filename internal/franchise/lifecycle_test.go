@@ -76,7 +76,7 @@ func TestPausedCabinetUsesHorizon(t *testing.T) {
 		if !cached {
 			g.themes = &themeCache{}
 		}
-		if html := page(); !strings.Contains(html, `id="account-data">`) || strings.Contains(html, "data-access=") || strings.Contains(html, keyProof(o.Live.Domain, a)) {
+		if html := page(); !strings.Contains(html, `id="account-data">`) || strings.Contains(html, "data-access=") || strings.Contains(html, keyProof(o.Live.Domain, a)) || !strings.Contains(html, `"Cabinet":false`) {
 			t.Fatal("paused subscription not read-only", cached)
 		}
 	}
@@ -205,7 +205,30 @@ func TestCardlinkExpiryAndLateOverpayment(t *testing.T) {
 	if ok, err := f.pollAmount(f.ctx); err != nil || ok {
 		t.Fatal("polled expiry", err)
 	}
-	f.exec("UPDATE franchise_orders SET status='closed',closed_at=now(),retry=now()")
+	// Cancellation was requested before the deadline. The worker first sees
+	// an already inactive NEW bill after the deadline, without a toggle.
+	f.exec("UPDATE franchise_orders SET status='invoiced',cancel_requested=true,retry=now()")
+	poll()
+	f.check("SELECT status='cancelled' AND closed_at IS NULL AND NOT cancel_requested FROM franchise_orders")
+	if ok, err := f.pollAmount(f.ctx); err != nil || ok {
+		t.Fatal("queued cancellation kept polling after expiry", err)
+	}
+	// A processing bill is different. Closing it manually after the same
+	// deadline still needs late settlement checks even if the toggle worked.
+	state = "PROCESS"
+	status := billingHTTP.Transport
+	billingHTTP = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" {
+			r.Body.Close()
+			return response(`{"id":"abc","activity":false}`)
+		}
+		return status.RoundTrip(r)
+	})}
+	f.exec("UPDATE franchise_orders SET status='invoiced',cancel_requested=true,retry=now()")
+	poll()
+	f.check("SELECT status='closed' AND closed_at IS NOT NULL AND paid IS NULL FROM franchise_orders")
+	billingHTTP.Transport = status
+	f.exec("UPDATE franchise_orders SET retry=now()")
 	checkDiscount(0)
 	state, amount = "OVERPAID", "100.00"
 	poll()
@@ -225,6 +248,10 @@ func TestMovingDevicePages(t *testing.T) {
 	base := remoteClient.Transport
 	total := 502
 	remoteClient = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/api/hwid/devices/101" {
+			// An incomplete individual response cannot confirm a removal.
+			return response(`{"response":{"devices":[],"total":1}}`)
+		}
 		if r.URL.Path != "/api/hwid/devices" {
 			return base.RoundTrip(r)
 		}
@@ -265,4 +292,73 @@ func TestMovingDevicePages(t *testing.T) {
 	_, err := f.scanDevices(f.ctx)
 	f.must(err)
 	f.check("SELECT jsonb_array_length(known_devices)=1 FROM franchise_clients WHERE chat=11")
+}
+
+func TestDeviceChecksDuringContinuousChurn(t *testing.T) {
+	f, _ := cabinetFixture(t)
+	f.access(11, 101, "main", time.Now().Add(time.Hour))
+	f.access(11, 102, "wl", time.Now().Add(time.Hour))
+	f.exec("UPDATE franchise_clients SET known_devices=NULL")
+	base := remoteClient.Transport
+	main := []hwRecord{{UserID: 101, HWID: "legacy"}}
+	wl := []hwRecord{{UserID: 102, HWID: "legacy"}}
+	invalid, checks := true, 0
+	remoteClient = &http.Client{Transport: payTransport(func(r *http.Request) (*http.Response, error) {
+		var rows []hwRecord
+		switch r.URL.Path {
+		case "/api/hwid/devices":
+			// Every global scan loses an unrelated row between pages.
+			if r.URL.Query().Get("start") == "0" {
+				for i := range 500 {
+					rows = append(rows, hwRecord{UserID: 99, HWID: fmt.Sprint(i)})
+				}
+				return response(string(Encode(obj{"response": obj{"total": 501, "devices": rows}})))
+			}
+			return response(`{"response":{"total":500,"devices":[]}}`)
+		case "/api/hwid/devices/101":
+			checks++
+			rows = main
+		case "/api/hwid/devices/102":
+			checks++
+			if invalid {
+				return response(`{"response":{"devices":[]}}`)
+			}
+			rows = wl
+		default:
+			return base.RoundTrip(r)
+		}
+		return response(string(Encode(obj{"response": obj{"total": len(rows), "devices": rows}})))
+	})}
+	scan := func() {
+		t.Helper()
+		f.exec("UPDATE franchise_services SET devices_due=now()")
+		ok, err := f.scanDevices(f.ctx)
+		f.must(err)
+		if !ok {
+			t.Fatal("no scan")
+		}
+	}
+	scan()
+	f.check("SELECT known_devices IS NULL FROM franchise_clients")
+	invalid = false
+	scan()
+	f.check("SELECT jsonb_array_length(known_devices)=1 FROM franchise_clients")
+	f.check("SELECT count(*)=0 FROM franchise_notices")
+	main = []hwRecord{{UserID: 101, HWID: "new", DeviceModel: "Tablet"}}
+	wl = []hwRecord{{UserID: 102, HWID: "new"}}
+	scan()
+	scan()
+	f.check("SELECT jsonb_array_length(known_devices)=1 AND known_devices ? $1 FROM franchise_clients", hash(f.id+"/11/new"))
+	f.check("SELECT count(*)=1 AND min(data->>'Device')='Tablet' FROM franchise_notices")
+	main, wl = []hwRecord{}, []hwRecord{}
+	invalid = true
+	scan()
+	f.check("SELECT jsonb_array_length(known_devices)=1 FROM franchise_clients")
+	invalid = false
+	scan()
+	f.check("SELECT jsonb_array_length(known_devices)=0 FROM franchise_clients")
+	scan()
+	if checks != 12 {
+		t.Fatalf("unexpected individual checks: %d", checks)
+	}
 }
