@@ -13,6 +13,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/sitehealth"
 )
 
+const siteBatchTimeout = 2*sitehealth.Timeout + time.Second
 const siteKey = "site_https"
 
 type siteSample struct {
@@ -89,7 +90,7 @@ func (s *State) measureSites(ctx context.Context, db *sql.DB, dry bool, probe fu
 	})
 	results := make([]siteSample, len(pending))
 	if len(pending) > 0 {
-		batch, stop := context.WithTimeout(ctx, 2*sitehealth.Timeout+time.Second)
+		batch, stop := context.WithTimeout(ctx, siteBatchTimeout)
 		defer stop()
 		if probe == nil {
 			probe = sitehealth.Check

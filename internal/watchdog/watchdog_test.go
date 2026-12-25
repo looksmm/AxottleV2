@@ -204,3 +204,43 @@ func TestNewStalledJobWhileAnotherIsOpen(t *testing.T) {
 		t.Fatal("old task masked second failure")
 	}
 }
+
+func TestWARPAndPsiphonRequireConsecutiveDistinctResults(t *testing.T) {
+	now := time.Now()
+	n := online(now)
+	p := probe{Kind: "warp.status", Warp: true, Psiphon: true}
+	var s State
+	tick := func(id, status string, warp, psiphon bool, want int) {
+		t.Helper()
+		state := "unverified"
+		if warp {
+			state = "connected"
+		}
+		raw, _ := json.Marshal(map[string]any{"installed": true, "status": state, "psiphon": map[string]bool{"installed": true, "connected": psiphon}})
+		checks := p.evaluate(now, job{}, job{ID: id, Status: status, Created: now, Finished: now, Result: raw})
+		report, events := s.observe(now, n, checks, []probe{p})
+		if len(report.Incidents) != want || want == 0 && (len(events) > 0 || report.Health == "degraded" || report.Warp == "degraded") {
+			t.Fatalf("%s: %+v, notices %d", id, report, len(events))
+		}
+	}
+	tick("one", "succeeded", false, false, 0)
+	tick("one", "succeeded", false, false, 0)
+	tick("absent", "failed", false, false, 0)
+	tick("two", "succeeded", false, false, 0)
+	tick("three", "succeeded", true, true, 0)
+	tick("four", "succeeded", true, false, 0)
+	tick("five", "succeeded", false, false, 1)
+	tick("six", "succeeded", false, false, 2)
+	tick("absent2", "failed", false, false, 2)
+	tick("seven", "succeeded", true, true, 0)
+}
+
+func TestOverdueProbeRequiresAnotherObservation(t *testing.T) {
+	now := time.Now()
+	p := probe{Kind: "listener.inspect"}
+	last := job{ID: "one", Created: now.Add(-4 * time.Minute)}
+	check := func(d time.Duration) string { return p.evaluate(now.Add(d), last, job{})[0].Sample }
+	if check(0) != check(30*time.Second) || check(0) == check(probeInterval) {
+		t.Fatal("overdue confirmation must use probe intervals")
+	}
+}

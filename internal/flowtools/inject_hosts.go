@@ -171,48 +171,6 @@ func (c *remnawaveClient) deleteHost(ctx context.Context, uuid string) error {
 	return c.call(ctx, http.MethodDelete, "/hosts/"+url.PathEscape(uuid), nil, nil)
 }
 
-func (c *remnawaveClient) upsertTemplate(ctx context.Context, name string, doc map[string]any) (string, error) {
-	var listResp struct {
-		Templates []struct {
-			UUID string `json:"uuid"`
-			Name string `json:"name"`
-			Type string `json:"templateType"`
-		} `json:"templates"`
-	}
-	if err := c.call(ctx, http.MethodGet, "/subscription-templates", nil, &listResp); err != nil {
-		return "", err
-	}
-	tplUUID := ""
-	for _, t := range listResp.Templates {
-		if t.Type == "XRAY_JSON" && t.Name == name && t.UUID != "" {
-			tplUUID = t.UUID
-			break
-		}
-	}
-	if tplUUID == "" {
-		var created struct {
-			UUID string `json:"uuid"`
-		}
-		if err := c.call(ctx, http.MethodPost, "/subscription-templates", map[string]any{
-			"name":         name,
-			"templateType": "XRAY_JSON",
-		}, &created); err != nil {
-			return "", err
-		}
-		tplUUID = created.UUID
-	}
-	if tplUUID == "" {
-		return "", fmt.Errorf("Remnawave не вернул UUID шаблона %s", name)
-	}
-	if err := c.call(ctx, http.MethodPatch, "/subscription-templates", map[string]any{
-		"uuid":         tplUUID,
-		"templateJson": doc,
-	}, nil); err != nil {
-		return "", err
-	}
-	return tplUUID, nil
-}
-
 // extractInjectTopology analyzes the compiled entry profile, live exit inbounds,
 // and pushed entry relays to determine which direct EU exits belong to the default
 // primary pool, which belong to domain-specific (AI/WARP) pools, and which RU
@@ -450,7 +408,7 @@ func buildInjectHostsTemplate(flowID string, mode string, topo injectTopology, b
 	return buildInjectTemplate(flowID, mode, topo, balCfg, nil)
 }
 
-func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg bundleBalancerSettings, geo *geoassets.Policy) map[string]any {
+func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg bundleBalancerSettings, geo *geoassets.Policy, custom ...any) map[string]any {
 	prefix := injectHostPrefix(flowID)
 	hasDirect := mode == ConfiguratorModeInjectHosts && len(topo.PrimaryExits) > 0
 	hasRelays := len(topo.Relays) > 0
@@ -567,6 +525,7 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 		map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
 		map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
 	)
+	rules = append(rules, custom...)
 	if hasAI && len(topo.AIDomains) > 0 {
 		rules = append(rules, map[string]any{
 			"type":        "field",
@@ -666,12 +625,12 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 }
 
 func buildServerBalancerTemplate() map[string]any { return buildServerTemplate(nil) }
-func buildServerTemplate(geo *geoassets.Policy) map[string]any {
+func buildServerTemplate(geo *geoassets.Policy, custom ...any) map[string]any {
 	if geo == nil {
 		defaults := geoassets.Recommended()
 		geo = &defaults
 	}
-	rules := geo.Rules()
+	rules := append(slices.Clone(custom), geo.Rules()...)
 	rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "proxy"})
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
@@ -730,7 +689,8 @@ func reconcileConfiguratorClientDelivery(
 ) (templateUUID string, hiddenCount int, err error) {
 	// A partial set of injected hosts invalidates the client's selectors.
 	// Reject it before changing hosts, templates or pinned overrides.
-	if mode == ConfiguratorModeInjectHosts || mode == ConfiguratorModeInjectHostsRelays {
+	inject := mode == ConfiguratorModeInjectHosts || mode == ConfiguratorModeInjectHostsRelays
+	if inject {
 		if bundle.GeoDirect == nil || bundle.GeoDirect.Inline() {
 			if e := geoassets.CheckClientSelectors(clientAIDomains(topo.AIDomains)); e != nil {
 				return "", 0, e
@@ -757,6 +717,34 @@ func reconcileConfiguratorClientDelivery(
 		}
 	}
 
+	// Validate the existing template before publishing any hidden Host. The
+	// policy comes from the same reviewed plan as the regenerated topology.
+	tpl, err := rw.clientTemplate(ctx, clientTemplateName(flowID, mode))
+	if err != nil {
+		return "", 0, err
+	}
+	var custom []any
+	if tpl.id != "" {
+		custom, err = geoassets.CustomFlowRules(tpl.before, inject, strings.ToUpper(shortIDPrefix(flowID)))
+		if err != nil {
+			return "", 0, fmt.Errorf("%s: %w", tpl.name, err)
+		}
+	}
+	var doc map[string]any
+	if inject {
+		doc = buildInjectTemplate(flowID, mode, topo, bundle.BalancerSettings, bundle.GeoDirect, custom...)
+	} else {
+		doc = buildServerTemplate(bundle.GeoDirect, custom...)
+	}
+	if err = checkCustomDestinations(doc, custom, inject); err != nil {
+		return "", 0, err
+	}
+	if bundle.GeoDirect == nil || bundle.GeoDirect.Inline() {
+		if err = geoassets.CheckClientSelectors(custom); err != nil {
+			return "", 0, err
+		}
+	}
+
 	desiredRemarks := map[string]bool{}
 	upsertHidden := func(remark string, p hostUpsertParams) error {
 		if desiredRemarks[remark] {
@@ -778,7 +766,7 @@ func reconcileConfiguratorClientDelivery(
 		return nil
 	}
 
-	if mode == ConfiguratorModeInjectHosts || mode == ConfiguratorModeInjectHostsRelays {
+	if inject {
 		if mode == ConfiguratorModeInjectHosts {
 			for _, ex := range topo.PrimaryExits {
 				rem := prefix + "d_" + strings.ToLower(sanitizeProfileSuffix(ex.NodeName, ex.NodeID))
@@ -877,20 +865,10 @@ func reconcileConfiguratorClientDelivery(
 				return "", 0, fmt.Errorf("hidden filtered host %s: %w", rem, err)
 			}
 		}
-		tplName := clientTemplateName(flowID, mode)
-		tplDoc := buildInjectTemplate(flowID, mode, topo, bundle.BalancerSettings, bundle.GeoDirect)
-		templateUUID, err = rw.upsertTemplate(ctx, tplName, tplDoc)
-		if err != nil {
-			return "", 0, fmt.Errorf("upsert injectHosts template %s: %w", tplName, err)
-		}
-	} else {
-		// Server-side RU-5 burstObservatory mode: clean single-outbound client template.
-		tplName := clientTemplateName(flowID, mode)
-		tplDoc := buildServerTemplate(bundle.GeoDirect)
-		templateUUID, err = rw.upsertTemplate(ctx, tplName, tplDoc)
-		if err != nil {
-			return "", 0, fmt.Errorf("upsert server-balancer template %s: %w", tplName, err)
-		}
+	}
+	templateUUID, err = rw.upsertTemplate(ctx, tpl, doc)
+	if err != nil {
+		return "", 0, fmt.Errorf("обновление шаблона %s: %w", tpl.name, err)
 	}
 
 	// Clean up stale hidden hosts belonging to this Flow (e.g., when switching modes or removing a node).

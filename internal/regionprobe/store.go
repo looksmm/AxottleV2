@@ -307,7 +307,7 @@ func (s Service) Update(ctx context.Context, pid, actor string, in Update) error
 			if t == prev && p.Policy.Enabled && v.Enabled {
 				r = p.Readings[k]
 				if r.At > 0 {
-					r.Next = r.At + int64(v.Interval*60)
+					r.Next = r.nextCheck(v.Interval)
 				}
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestPublishedPage(t *testing.T) {
@@ -36,7 +37,8 @@ func TestPublishedPage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var requests atomic.Int32
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if requests.Add(1) != 1 || r.Method != "GET" || r.URL.RequestURI() != "/" || r.Host != "example.com" || r.TLS.ServerName != "example.com" {
+				requests.Add(1)
+				if r.Method != "GET" || r.URL.RequestURI() != "/" || r.Host != "example.com" || r.TLS.ServerName != "example.com" {
 					t.Error("unexpected request")
 				}
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -67,7 +69,17 @@ func TestPublishedPage(t *testing.T) {
 				}
 				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
 			}
-			err := check(t.Context(), target, lookup, connect, roots)
+			err := check(t.Context(), target, lookup, connect, roots, 2)
+			want := int32(1)
+			if tt.status == 503 {
+				want = 2
+			}
+			if tt.name == "untrusted" {
+				want = 0
+			}
+			if n := requests.Load(); n != want {
+				t.Fatalf("requests %d, want %d", n, want)
+			}
 			if (err == nil) != (tt.failure == "") || err != nil && !strings.Contains(err.Error(), tt.failure) {
 				t.Fatal(err)
 			}
@@ -83,9 +95,62 @@ func TestRejectInvalidSiteBeforeDial(t *testing.T) {
 	} {
 		err := check(t.Context(), target, func(context.Context, string, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
-		}, nil, nil)
+		}, nil, nil, 2)
 		if err == nil {
 			t.Fatal("accepted invalid or moved site")
 		}
+	}
+}
+
+func TestSiteRetryPinnedAndBounded(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<html></html>")
+	}))
+	defer srv.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	target := Target{Host: "example.com", IP: "8.8.8.8"}
+	for _, mode := range []string{"recover", "timeout", "cancel", "switch", "single"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			resolves, calls := 0, 0
+			resolve := func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+				resolves++
+				if until, ok := ctx.Deadline(); !ok || time.Until(until) > 10*time.Second || time.Until(until) < 7*time.Second {
+					t.Fatal("unexpected request budget")
+				}
+				if mode == "switch" && resolves > 1 {
+					return []netip.Addr{netip.MustParseAddr("1.1.1.1")}, nil
+				}
+				return []netip.Addr{netip.MustParseAddr(target.IP)}, nil
+			}
+			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+				calls++
+				if addr != "8.8.8.8:443" {
+					t.Errorf("untrusted dial: %s", addr)
+				}
+				if mode == "cancel" {
+					cancel()
+				}
+				if calls == 1 || mode == "timeout" {
+					return nil, context.DeadlineExceeded
+				}
+				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+			}
+			count := 2
+			if mode == "single" {
+				count = 1
+			}
+			err := check(ctx, target, resolve, dial, pool, count)
+			want := 2
+			if mode == "single" || mode == "switch" || mode == "cancel" {
+				want = 1
+			}
+			if (mode == "recover") != (err == nil) || calls != want || mode == "switch" && resolves != 2 {
+				t.Fatalf("calls=%d resolves=%d error=%v", calls, resolves, err)
+			}
+		})
 	}
 }

@@ -250,7 +250,16 @@ func (p probe) evaluateWithin(now time.Time, last, finished job, ttl time.Durati
 		if !stalled && finished.ID == "" {
 			return nil
 		}
-		return []check{{key, "Нет свежего результата " + p.Kind, now.String(), true}}
+		// Several ticks seeing the same overdue task are one observation.
+		// Confirm on a different task or another full service interval
+		// without results, so a permanently stuck queue still alerts.
+		id, overdueFor := finished.ID, now.Sub(finished.Created)-ttl
+		if stalled {
+			id, overdueFor = last.ID, now.Sub(last.Created)-3*time.Minute
+		}
+		interval := max((ttl-time.Minute)/2, time.Second)
+		sample := fmt.Sprintf("stale/%s/%d", id, overdueFor/interval)
+		return []check{{key, "Нет свежего результата " + p.Kind, sample, true}}
 	}
 	c := check{key, "Ошибка диагностики " + p.Kind, finished.ID, true}
 	if p.Kind == "relay.inspect" {

@@ -120,15 +120,15 @@ func TestEndpointNotices(t *testing.T) {
 	})
 	m := Monitor{DB: db, StateFile: filepath.Join(t.TempDir(), "state"), Token: "123:dummy", Chat: "100"}
 	for _, step := range []struct {
-		code  string
-		alert bool
-		want  int
+		code           string
+		alert          bool
+		failures, want int
 	}{
-		{"partial", false, 1}, {"closed", true, 2}, {"closed", true, 2}, {"cached", true, 2}, {"provider_error", true, 2}, {"ok", false, 3}, {"ok", false, 3},
+		{"partial", true, 1, 0}, {"partial", true, 2, 1}, {"closed", true, 3, 2}, {"closed", true, 4, 2}, {"cached", true, 0, 2}, {"provider_error", true, 0, 2}, {"ok", false, 0, 3}, {"ok", false, 0, 3},
 	} {
 		_, e = db.Exec(`UPDATE external_probe_providers SET metadata_json=jsonb_set(metadata_json,'{readings,node:443}',
- jsonb_build_object('status',$1::text,'alert',$2::boolean,'fresh',extract(epoch from now())::bigint,
- 'ok',CASE $1 WHEN 'partial' THEN 1 WHEN 'ok' THEN 3 ELSE 0 END,'total',3)) WHERE type='iwtsy' AND metadata_json->>'project'='project'`, step.code, step.alert)
+ jsonb_build_object('status',$1::text,'alert',$2::boolean,'failures',$3::int,'fresh',extract(epoch from now())::bigint,
+ 'ok',CASE $1 WHEN 'partial' THEN 1 WHEN 'ok' THEN 3 ELSE 0 END,'total',3)) WHERE type='iwtsy' AND metadata_json->>'project'='project'`, step.code, step.alert, step.failures)
 		if e != nil {
 			t.Fatal(e)
 		}

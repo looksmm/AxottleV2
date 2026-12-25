@@ -133,7 +133,7 @@ func TestIncidents(t *testing.T) {
 	}{
 		{"partial", false}, {"cached", false}, {"closed", false}, {"unreachable", true}, {"provider_error", true}, {"cached", true}, {"ok", false},
 	} {
-		r = r.update(10000+int64(i*300), 5, Lab, issue(step.code))
+		r = r.update(10000+int64(i*300), 5, issue(step.code))
 		if r.Alert != step.alert {
 			t.Fatal(step.code, r)
 		}
@@ -144,19 +144,43 @@ func TestIncidents(t *testing.T) {
 		}
 	}
 }
-func TestIWTSYFirstFreshIncident(t *testing.T) {
+func TestTwoFreshMeasurements(t *testing.T) {
 	var r Reading
 	for i, step := range []struct {
 		status string
 		alert  bool
 	}{
-		{"cached", false}, {"partial", true}, {"provider_error", true}, {"cached", true},
-		{"ok", false}, {"closed", true}, {"ok", false}, {"unreachable", true},
+		{"cached", false}, {"partial", false}, {"provider_error", false}, {"cached", false},
+		{"closed", false}, {"ok", false}, {"closed", false}, {"unreachable", true}, {"ok", false},
 	} {
 		at := int64(100000 + i*21600)
-		r = r.update(at, 360, IW, issue(step.status))
-		if r.Alert != step.alert || r.Next != at+21600 {
+		r = r.update(at, 360, issue(step.status))
+		if replay := r.update(at, 360, issue(step.status)); replay.Failures != r.Failures || replay.Alert != r.Alert {
+			t.Fatal("duplicate observation")
+		}
+		if r.Alert != step.alert {
 			t.Fatal(step, r)
+		}
+	}
+	r = r.update(r.At, 360, issue("closed"))
+	if r.Status != "closed" || r.Failures != 1 || r.Alert {
+		t.Fatal("lost a distinct result in the same second", r)
+	}
+}
+
+func TestConfirmationSchedule(t *testing.T) {
+	for _, interval := range []int{360, 120, 5} {
+		for _, status := range []string{"partial", "closed", "unreachable"} {
+			first := Reading{}.update(100000, interval, issue(status))
+			if first.Failures != 1 || first.Alert || first.Next != first.At+240 {
+				t.Fatal("first failure should schedule a four-minute confirmation", first)
+			}
+			for _, result := range []string{"ok", status, "cached", "rate_limit", "incomplete", "daily_limit"} {
+				second := first.update(first.Next, interval, issue(result))
+				if second.Next != second.At+int64(interval)*60 || second.Alert != (result == status) {
+					t.Fatal("confirmation must return to regular cadence", second)
+				}
+			}
 		}
 	}
 }
@@ -327,6 +351,24 @@ func TestStorageAndSchedule(t *testing.T) {
 	p, e = load(ctx, db, "a", Lab, false)
 	if e != nil || p.Revision == before || !p.Policy.Telegram || p.Readings["n:443"].Status != "closed" {
 		t.Fatal("lost measurement")
+	}
+	first := p.Readings["n:443"]
+	u.Revision, u.Key, u.Policy.Interval = p.Revision, "", 360
+	if e := svc.Update(ctx, "a", "test", u); e != nil {
+		t.Fatal(e)
+	}
+	p, e = load(ctx, db, "a", Lab, false)
+	if e != nil || first.Next != first.At+240 || p.Readings["n:443"].Next != first.Next {
+		t.Fatal("pending confirmation changed on policy save", e)
+	}
+	tick(false)
+	exec(`UPDATE external_probe_providers SET metadata_json=jsonb_set(jsonb_set(metadata_json,'{readings,n:443,next}','0'),
+	'{blocked_until}',to_jsonb(extract(epoch from now())::bigint+3600))`)
+	tick(false)
+	due()
+	tick(true)
+	if calls != 2 {
+		t.Fatal("confirmation bypassed daily quota")
 	}
 	due()
 	j, e = svc.claim(ctx, Lab)

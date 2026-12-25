@@ -95,7 +95,7 @@ func iwtsyNotice(p *problem, label string, v iwtsySample) (notice, bool) {
 			return notice{}, false
 		}
 	case "closed", "partial", "unreachable":
-		// IWTSY reports the first fresh failure even with an older Core.
+		// Only confirmed failures reach delivery. Keep per-chat change thresholds.
 	default:
 		// Cached results and provider failures cannot advance the baseline.
 		return notice{}, false
@@ -258,6 +258,11 @@ func (v probeInput) notification(p *problem) (notice, bool) {
 			}
 		}
 	} else if r.Status == "ok" && len(p.Failures) > 0 {
+		return notice{}, false
+	}
+	// Core counts consecutive fresh provider results, not Monitor ticks.
+	// Keep recovery independent of alert, which is cleared on success.
+	if r.Status != "ok" && !v.alert {
 		return notice{}, false
 	}
 	if v.provider == "IWTSY" {

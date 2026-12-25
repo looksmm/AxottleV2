@@ -137,7 +137,9 @@ func TestInjectFingerprintForAllHiddenHosts(t *testing.T) {
 					}
 					writes++
 					response = map[string]any{"uuid": "hidden"}
-				case "GET /api/subscription-templates", "POST /api/subscription-templates", "PATCH /api/subscription-templates":
+				case "GET /api/subscription-templates":
+					response = map[string]any{"templates": []any{}}
+				case "POST /api/subscription-templates", "PATCH /api/subscription-templates":
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(400)

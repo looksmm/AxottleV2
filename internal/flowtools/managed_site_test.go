@@ -97,6 +97,44 @@ func TestSitePortDependencies(t *testing.T) {
 	}
 }
 
+func TestSiteTaskConflictLocation(t *testing.T) {
+	const prefix = "Nginx port 8443 conflict in "
+	const location = "/etc/nginx/conf.d/independent-8443.conf:6"
+	n := nodeMeta{ID: "node", Name: "NE-1", Domain: "site.example.org"}
+	r := fixtureRequest("POST", "flow-tools/managed-sites/node", "{}")
+	task := firewallTask{ID: "tk_test", Node: n.ID, Kind: "webserver.config", Status: "failed"}
+	s := LocalReality{PostTask: func(_ *http.Request, _ string, body, out any) int {
+		*out.(*firewallTask) = task
+		return http.StatusCreated
+	}}
+	for _, step := range []string{"", "normalize local step 1: ", "normalize public step 2: ", "normalize staged step 3: "} {
+		task.ErrorMessage = step + prefix + location
+		_, err := s.siteOperation(r, nil, n, "v1", flowSiteState{}, "normalize_public")
+		if err == nil || !strings.Contains(err.Error(), location) || !strings.Contains(err.Error(), n.Name) ||
+			!strings.Contains(err.Error(), task.ID) || strings.Contains(err.Error(), prefix) {
+			t.Errorf("missing localized file and line for %q: %v", step, err)
+		}
+	}
+	for _, msg := range []string{
+		prefix + "/etc/nginx/../private/file:6", prefix + "/etc/nginx//other:6",
+		prefix + "/etc/other.conf:1", prefix + "/etc/nginx/<html>:6",
+		prefix + "/etc/nginx/site.conf:0", prefix + "/etc/nginx/site.conf:-1",
+		prefix + location + " proxy_pass https://private", prefix + location + "\nrollback failed",
+		"stdout: " + prefix + location, "normalize local step 4: " + prefix + location,
+	} {
+		task.ErrorMessage = msg
+		_, err := s.siteOperation(r, nil, n, "v1", flowSiteState{}, "normalize_public")
+		if err == nil || !strings.Contains(err.Error(), "статусом failed") || strings.Contains(err.Error(), "/etc/") {
+			t.Errorf("expected a redacted diagnostic for %q, got %v", msg, err)
+		}
+	}
+	task.ErrorMessage = prefix + location
+	task.Kind = "ufw.status"
+	if err := s.ufwTask(r, nil, cascadeGrant{Node: n.ID}, "status", nil, nil); err == nil || strings.Contains(err.Error(), location) {
+		t.Errorf("another task exposed a filename: %v", err)
+	}
+}
+
 func TestManagedSiteRequiresScopeAndReviewedRevision(t *testing.T) {
 	for _, tc := range []struct {
 		body          string
@@ -144,12 +182,33 @@ func TestManagedPublicSiteTransaction(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/nodes/remote":
 			v = map[string]any{"uuid": "remote", "configProfile": map[string]any{"activeInbounds": []any{}, "activeConfigProfileUuid": "profile"}}
+		case "/api/nodes":
+			peer := func(id, profile string, disabled bool) any {
+				return map[string]any{"uuid": id, "isDisabled": disabled, "isConnected": false, "configProfile": map[string]any{"activeConfigProfileUuid": profile}}
+			}
+			list := []any{peer("remote", "profile", false)}
+			switch mode {
+			case "disabled", "offline":
+				list = append(list, peer("peer", "historical", mode == "disabled"))
+			case "incomplete":
+				list = append(list, peer("peer", "missing", false))
+			case "drift":
+				list[0] = peer("remote", "new", false)
+			case "duplicate":
+				list = append(list, list[0])
+			case "no nodes":
+				list = nil
+			}
+			v = list
 		case "/api/config-profiles":
 			target := "se.example.org:443"
 			if mode == "depends" {
 				target = localSiteTarget
 			}
-			v = map[string]any{"configProfiles": []any{map[string]any{"uuid": "profile", "config": map[string]any{"inbounds": []any{map[string]any{"target": target}}}}}}
+			v = map[string]any{"configProfiles": []any{
+				map[string]any{"uuid": "profile", "config": map[string]any{"inbounds": []any{map[string]any{"target": target}}}},
+				map[string]any{"uuid": "historical", "config": map[string]any{"target": "se.example.org:8443"}},
+			}}
 			if mode == "missing" {
 				v = map[string]any{"configProfiles": []any{}}
 			}
@@ -180,7 +239,7 @@ func TestManagedPublicSiteTransaction(t *testing.T) {
 		return 200
 	}
 	before, after := strings.Repeat("a", 64), strings.Repeat("b", 64)
-	for _, tc := range []string{"stale", "missing", "host", "depends", "locked", "ok"} {
+	for _, tc := range []string{"stale", "missing", "host", "depends", "locked", "offline", "incomplete", "drift", "duplicate", "no nodes", "conflict", "disabled", "ok"} {
 		mode = tc
 		writes := 0
 		s := LocalReality{Database: db, PostTask: func(r *http.Request, path string, body, out any) int {
@@ -194,6 +253,11 @@ func TestManagedPublicSiteTransaction(t *testing.T) {
 					t.Fatal("unexpected write")
 				}
 				writes++
+				if mode == "conflict" {
+					*out.(*firewallTask) = firewallTask{ID: "tk_site", Node: id, Kind: "webserver.config", Status: "failed",
+						ErrorMessage: "Nginx port 8443 conflict in /etc/nginx/sites-enabled/second:3"}
+					return http.StatusCreated
+				}
 				a = map[string]any{"path": p["path"], "flow_mode": "public", "valid": true, "applied": true, "revision": after}
 			}
 			raw, _ := json.Marshal(a)
@@ -220,9 +284,13 @@ func TestManagedPublicSiteTransaction(t *testing.T) {
 		} else {
 			s.ManagedSite(w, r, read)
 		}
-		if mode == "ok" {
+		if mode == "ok" || mode == "disabled" {
 			if writes != 1 || w.Code != 200 || !strings.Contains(w.Body.String(), after) {
 				t.Fatalf("normalization %d %d %s", writes, w.Code, w.Body)
+			}
+		} else if mode == "conflict" {
+			if writes != 1 || w.Code != 409 || !strings.Contains(w.Body.String(), "/etc/nginx/sites-enabled/second:3") {
+				t.Fatalf("missing Nginx diagnostic: %d %d %s", writes, w.Code, w.Body)
 			}
 		} else if writes != 0 || w.Code != 409 {
 			t.Fatalf("unsafe %s: %d %d", mode, writes, w.Code)

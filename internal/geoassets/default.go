@@ -112,15 +112,15 @@ func (p Policy) ConfigureXray(doc object, inject bool) {
 	routing := doc["routing"].(object)
 	old := routing["rules"].([]any)
 	var service, custom, ai []any
-	// Partitioning sets the precedence of routing rules. The direct resolver
-	// still needs the full domain list, including enabled GeoSite groups.
+	// Partitioning sets the precedence of routing rules. Both direct and
+	// proxy resolvers need the full lists, including enabled GeoSite groups.
 	dnsPolicy := p
 	var groups Policy
 	if p.Layered {
 		p, groups = p.partition()
 	}
 	managedDNS := false
-	forced := slices.Clone(p.ProxyDomains)
+	forced := slices.Clone(dnsPolicy.ProxyDomains)
 	for _, raw := range old[:len(old)-1] {
 		r := raw.(object)
 		switch {
@@ -142,7 +142,7 @@ func (p Policy) ConfigureXray(doc object, inject bool) {
 			}
 		case r["inboundTag"] != nil:
 			service = append(service, r)
-		case r["outboundTag"] == "axo-dns-out" && r["port"] == "53" && len(r) == 4:
+		case r["outboundTag"] == "axo-dns-out" && r["port"] == "53" && r["network"] == "tcp,udp" && len(r) == 4:
 		default:
 			custom = append(custom, r)
 		}

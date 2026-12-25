@@ -56,10 +56,18 @@ func TestNotificationFilterViews(t *testing.T) {
  INSERT INTO external_probe_providers(id,type,name,metadata_json)
  VALUES ('probe-v1-iwtsy-test','iwtsy','IWTSY',jsonb_build_object('project','proj',
  'policy','{"enabled":true,"consent":true,"telegram":true,"interval":60,"targets":[{"node_id":"node","address":"192.0.2.1","port":443}]}'::jsonb,
- 'readings',jsonb_build_object('node:443',jsonb_build_object('status','unreachable','ok',0,'total',2,'alert',true,'complete',true,
+ 'readings',jsonb_build_object('node:443',jsonb_build_object('status','unreachable','ok',0,'total',2,'alert',true,'failures',1,'complete',true,
  'fresh',extract(epoch from now())::bigint,'at',extract(epoch from now())::bigint,
  'sites','[{"id":"east","name":"East","ok":false},{"id":"west","name":"West","ok":false}]'::jsonb))))`)
 	s := State{}
+	// Older Core sets alert=true on the first IWTSY failure. Multiple Watch
+	// ticks reading that same measurement must not generate a message.
+	for range 2 {
+		if events, ready := s.probeNotices(ctx, tx); !ready || len(events) != 0 {
+			t.Fatalf("premature notification: %+v", events)
+		}
+	}
+	exec(`UPDATE external_probe_providers SET metadata_json=jsonb_set(metadata_json,'{readings,node:443,failures}','2'::jsonb) WHERE id='probe-v1-iwtsy-test'`)
 	check := func(detailed bool, active bool) {
 		t.Helper()
 		paths, ready, err := loadAvailability(ctx, tx)
