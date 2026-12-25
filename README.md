@@ -6,7 +6,7 @@ AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect s
 
 This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-> **[AxottleV2 1.26.9](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.9)** ships with [Agent flow-241](https://github.com/looksmm/AxottleV2/releases/tag/flow-241). Before changing a SelfSteal site, the agent checks whether other Nginx files reference port 8443. It verifies worker turnover, listeners and HTTPS after a reload or rollback. [Upgrade notes and signature verification](docs/release-1.26.9.ru.md). Source builds stay on the dev channel.
+> **[AxottleV2 1.26.10](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.10)** keeps enabled Direct GeoSite groups in the client DNS configuration. You can preview and refresh the Xray templates for selected Flows without rebinding hosts. [Upgrade notes and verification](docs/release-1.26.10.ru.md). Source builds stay on the dev channel.
 
 ## Components
 

@@ -107,6 +107,14 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 		problem(w, 403, "Недостаточно прав GeoAssets.")
 		return
 	}
+	if action == "templates" {
+		if !assign || !canPublish(can) || !can("connection_units.view") {
+			problem(w, 403, "Недостаточно прав для синхронизации шаблонов Flow.")
+			return
+		}
+		routing.syncSelected(w, r, db, project)
+		return
+	}
 	if action == "clients" {
 		routing.serveClients(w, r, db, project, can)
 		return
@@ -349,7 +357,7 @@ func Serve(w http.ResponseWriter, r *http.Request, db *sql.DB, project, actor, a
 			return
 		}
 		defer lock.Rollback()
-		plan, e = routing.templatePlan(ctx, lock, res.state)
+		plan, e = routing.templatePlan(ctx, lock, res.state, nil)
 		if e != nil {
 			problem(w, 409, e.Error())
 			return

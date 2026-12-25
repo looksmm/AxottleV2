@@ -112,6 +112,9 @@ func (p Policy) ConfigureXray(doc object, inject bool) {
 	routing := doc["routing"].(object)
 	old := routing["rules"].([]any)
 	var service, custom, ai []any
+	// Partitioning sets the precedence of routing rules. The direct resolver
+	// still needs the full domain list, including enabled GeoSite groups.
+	dnsPolicy := p
 	var groups Policy
 	if p.Layered {
 		p, groups = p.partition()
@@ -167,7 +170,7 @@ func (p Policy) ConfigureXray(doc object, inject bool) {
 		routing["rules"] = append(rules, field("network", "tcp,udp", dest, via))
 		return
 	}
-	if p.dns(doc, forced) {
+	if dnsPolicy.dns(doc, forced) {
 		service = append(service, field("inboundTag", []any{"local-dns"}, "outboundTag", "direct"))
 	}
 	addService := func(tag string, src []string, key, value string) {
