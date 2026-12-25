@@ -2,9 +2,55 @@ package geoassets
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestLayeredDirectDNS(t *testing.T) {
+	p := Policy{
+		Default: true, Layered: true, Tag: "202612230136", Strategy: "IPIfNonMatch",
+		DirectDNS: "yandex", ProxyDNS: "cloudflare", FallbackDNS: "google",
+		Domains: []string{"domain:localhost", RussianZones, "domain:example.org", "geosite:category-ru"},
+		IPs:     []string{"geoip:ru"}, ProxyDomains: []string{"domain:proxy.example.org"},
+		BlockDomains: []string{"geosite:ads"},
+	}
+	doc := object{
+		"outbounds": []any{object{"tag": "direct", "protocol": "freedom"}, object{"tag": "block", "protocol": "blackhole"}},
+		"dns":       object{}, "routing": object{"rules": []any{field("network", "tcp,udp", "outboundTag", "proxy")}},
+	}
+	for _, step := range []struct {
+		domains, want []string
+	}{
+		{p.Domains, []string{RussianZones, "domain:example.org", "geosite:category-ru"}},
+		{[]string{"geosite:category-ru"}, []string{"geosite:category-ru"}},
+		{[]string{"domain:example.org"}, []string{"domain:example.org"}},
+	} {
+		p.Domains = step.domains
+		p.ConfigureXray(doc, false)
+		before := digest(doc)
+		p.ConfigureXray(doc, false)
+		if digest(doc) != before {
+			t.Fatal("second synchronization changed the document")
+		}
+		var direct int
+		for _, raw := range doc["dns"].(object)["servers"].([]any) {
+			s := raw.(object)
+			domains, _ := s["domains"].([]string)
+			if s["tag"] == "axo-geo-direct-dns" {
+				direct++
+				if !slices.Equal(domains, step.want) || s["skipFallback"] != true {
+					t.Fatalf("wrong direct DNS selectors: %v", s)
+				}
+			} else if slices.Contains(domains, "geosite:category-ru") {
+				t.Fatal("direct group assigned to another resolver")
+			}
+		}
+		if direct != 1 {
+			t.Fatal("expected a single direct resolver")
+		}
+	}
+}
 
 func TestRoutingSettings(t *testing.T) {
 	rel := &Release{Tag: "202612121847", Site: File{SHA256: "site", Codes: []string{"category-ru", "ads"}}, IP: File{SHA256: "ip", Codes: []string{"ru"}}}

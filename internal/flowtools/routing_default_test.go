@@ -56,13 +56,18 @@ func TestDefaultProjectSync(t *testing.T) {
 		return c, mock.URL, "fixture", nil
 	}}
 	deny := ""
-	call := func(method, kind, data string, want int) {
+	call := func(method, kind, data string, want int) map[string]any {
 		t.Helper()
 		w := httptest.NewRecorder()
 		geoassets.Serve(w, fixtureRequest(method, "geo-assets/direct", data), db, "project", "operator", kind, func(s string) bool { return s != deny }, router)
 		if w.Code != want || strings.Contains(w.Body.String(), `"failed":true`) {
 			t.Fatalf("%d: %.300s", w.Code, w.Body.String())
 		}
+		var result map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
 	}
 	call("GET", "direct", "", 200)
 	fixtureSQL(t, db, `INSERT INTO core_geo_direct(project_id,version,release,policy,flows,edited_by) VALUES ('project',1,'{"tag":"202612121847","site":{"sha256":"site","codes":["private"]},"ip":{"sha256":"ip","codes":["ru"]}}','{"tag":"202612121847"}','[]','operator')`)
@@ -99,9 +104,50 @@ func TestDefaultProjectSync(t *testing.T) {
 		t.Fatal("changed draft", err)
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	data, _ := json.Marshal(doc)
 	if writes != 1 || strings.Contains(string(data), "bittorrent") || strings.Count(string(data), "AXO-GEO-DOMAINS") != 1 {
 		t.Fatal("non-idempotent migration", writes)
+	}
+
+	// A second active Flow has a different template. The mock rejects even
+	// reading that template. Neither its binding nor the policy may change.
+	delete(doc["dns"].(map[string]any), "servers")
+	mu.Unlock()
+	fixtureSQL(t, db, `UPDATE connection_bundles SET active_version_id='v2', id='ef123456-flow' WHERE id='new';
+ INSERT INTO flow_generated_resources(id,bundle_id,version_id,resource_type,resource_id,metadata_json) VALUES('outside','ef123456-flow','v2','remnawave_host','foreign','{"connection_id":"connection"}')`)
+	const preview = `{"action":"preview","version":3,"flows":["cd123456-flow"]}`
+	deny = "connection_units.edit"
+	call("POST", "templates", preview, 403)
+	deny = ""
+	call("POST", "templates", strings.Replace(preview, "cd123456-flow", "missing-flow", 1), 409)
+	call("POST", "templates", strings.Replace(preview, `"cd123456-flow"`, `"cd123456-flow","cd123456-flow"`, 1), 400)
+	call("POST", "templates", strings.Replace(preview, `"cd123456-flow"`, "", 1), 400)
+	call("POST", "templates", strings.Replace(preview, `"version":3`, `"version":2`, 1), 409)
+	inspect := func() string {
+		t.Helper()
+		v := call("POST", "templates", preview, 200)
+		items := v["templates"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["flow"] != "cd123456-flow" {
+			t.Fatal(v)
+		}
+		return `{"action":"sync","version":3,"flows":["cd123456-flow"],"revision":"` + v["revision"].(string) + `"}`
+	}
+	intent := inspect()
+	mu.Lock()
+	doc["operator"] = "parallel edit"
+	mu.Unlock()
+	call("POST", "templates", intent, 409)
+	intent = inspect()
+	call("POST", "templates", intent, 200)
+	call("POST", "templates", intent, 409)
+	call("POST", "templates", inspect(), 200)
+	mu.Lock()
+	defer mu.Unlock()
+	if writes != 2 || doc["operator"] != "parallel edit" || doc["dns"].(map[string]any)["servers"] == nil {
+		t.Fatal("unexpected template update", writes)
+	}
+	var version int
+	if err := db.QueryRow("SELECT version FROM core_geo_direct WHERE project_id='project'").Scan(&version); err != nil || version != 3 {
+		t.Fatal("sync changed policy", version, err)
 	}
 }
