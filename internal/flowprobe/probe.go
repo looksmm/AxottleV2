@@ -59,7 +59,7 @@ func check(ctx context.Context, binary string, r route, sites *siteChecks) (out 
 		return skip(r.problem)
 	}
 	parent := ctx
-	ctx, cancel := context.WithTimeout(ctx, 17*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 21*time.Second)
 	defer cancel()
 	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip", r.address)
 	if err != nil || len(addresses) == 0 {
@@ -110,37 +110,73 @@ func check(ctx context.Context, binary string, r route, sites *siteChecks) (out 
 	transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Timeout: 12 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	trace := &requestTrace{}
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(), trace.client()))
-	trace.start = time.Now()
-	resp, err := client.Do(req)
-	end := time.Now()
-	timing := trace.snapshot(ip.Is6(), end, err == nil)
-	defer func() { out.Timing = timing }()
-	elapsed := max(1, int(end.Sub(trace.start).Milliseconds()))
-	if err != nil {
+	out = probeHTTPS(ctx, client, done, ip.Is6())
+	out.Name = r.name
+	if out.Status != "failed" || out.Code == "unexpected_response" || parent.Err() != nil {
+		return out
+	}
+	// The more expensive site diagnostics are useful only after the
+	// tunnel has failed both requests.
+	if r.cdnPath != "" {
+		diagnosis := r.diagnoseCDN(parent, ip.String())
+		diagnosis.Timing = out.Timing
+		return diagnosis
+	}
+	if r.ws != nil {
+		out.Code, out.SiteHTTP = r.ws.diagnose(parent, ip.String(), sites)
+	}
+	return out
+}
+
+// Retry on a fresh SOCKS connection through the same Xray process. Report
+// the last request's timing, excluding the previous attempt and backoff.
+func probeHTTPS(ctx context.Context, client *http.Client, done <-chan struct{}, ipv6 bool) result {
+	var out result
+	for attempt := 0; attempt < 2; attempt++ {
+		budget := 12 * time.Second
+		if attempt != 0 {
+			budget = 4 * time.Second
+			select {
+			case <-ctx.Done():
+				return result{Status: "unknown", Code: "timeout"}
+			case <-done:
+				return result{Status: "unknown", Code: "xray_exit"}
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+		if ctx.Err() != nil {
+			return result{Status: "unknown", Code: "timeout"}
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, budget)
+		trace := &requestTrace{start: time.Now()}
+		req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(reqCtx, trace.client()), http.MethodGet, target, nil)
+		resp, err := client.Do(req)
+		end := time.Now()
+		out = result{Status: "failed", Timing: trace.snapshot(ipv6, end, err == nil)}
+		if err == nil {
+			resp.Body.Close()
+			cancel()
+			if resp.StatusCode != http.StatusNoContent {
+				out.Code = "unexpected_response"
+			} else {
+				out.Status = "ok"
+				out.Latency = max(1, int(end.Sub(trace.start).Milliseconds()))
+			}
+			return out
+		}
+		cancel()
 		select {
 		case <-done:
-			return skip("xray_exit")
+			return result{Status: "unknown", Code: "xray_exit"}
 		default:
 		}
-		code := "https"
+		out.Code = "https"
 		if e, ok := err.(net.Error); ok && e.Timeout() {
-			code = "timeout"
+			out.Code = "timeout"
 		}
-		if r.cdnPath != "" && parent.Err() == nil {
-			return r.diagnoseCDN(parent, ip.String())
-		}
-		if r.ws != nil && parent.Err() == nil {
-			reason, site := r.ws.diagnose(parent, ip.String(), sites)
-			return result{Name: r.name, Status: "failed", Code: reason, SiteHTTP: site}
-		}
-		return result{Name: r.name, Status: "failed", Code: code}
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return result{Name: r.name, Status: "failed", Code: "unexpected_response"}
+	if ctx.Err() != nil {
+		out.Status = "unknown"
 	}
-	return result{Name: r.name, Status: "ok", Latency: elapsed}
+	return out
 }

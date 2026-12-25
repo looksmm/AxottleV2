@@ -6,7 +6,7 @@ AxottleV2 — панель управления инфраструктурой R
 
 Это открытый форк [Axottle/axottle](https://github.com/Axottle/axottle). Он продолжает историю [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). Сохранены [авторство и лицензия MIT](LICENSE).
 
-> **[AxottleV2 1.26.10](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.10)** учитывает группы GeoSite для Direct при выборе DNS. Можно проверить и обновить шаблоны Xray для выбранных Flow с сохранением привязок Host. [Обновление и проверка подписей](docs/release-1.26.10.ru.md). Сборки из исходников остаются на канале dev.
+> **[AxottleV2 1.26.11](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.11)** сохраняет ручные правила Xray при обновлении Flow и передаёт группы GeoSite обоим DNS для Proxy. Watch ждёт подтверждения сбоя. [Обновление Core, Agent и Watch](docs/release-1.26.11.ru.md). Сборки из исходников остаются на канале dev.
 
 ## Компоненты
 

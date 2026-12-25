@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"path"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,6 +21,18 @@ type flowSiteState struct {
 	LegacyPublic bool   `json:"legacy_public,omitempty"`
 }
 
+// Only the location of an explicit conflict belongs in the managed-site
+// response. Never forward a directive, command output or joined rollback error.
+var nginxConflictMessage = regexp.MustCompile(`^(?:normalize (?:local step 1|(?:public|staged) step [1-3]): )?Nginx port 8443 conflict in (/(?:etc/nginx|usr/share/nginx|etc/letsencrypt)/[a-zA-Z0-9_@.+/-]{1,384}):([1-9][0-9]{0,6})$`)
+
+func nginxConflictLocation(msg string) string {
+	m := nginxConflictMessage.FindStringSubmatch(msg)
+	if m == nil || path.Clean(m[1]) != m[1] {
+		return ""
+	}
+	return m[1] + ":" + m[2]
+}
+
 func (s *LocalReality) siteOperation(r *http.Request, read Reader, n nodeMeta, version string, previous flowSiteState, action string) (flowSiteState, error) {
 	path := "/etc/nginx/conf.d/axottle-decoy-domain-" + strings.ReplaceAll(n.Domain, ".", "-") + ".conf"
 	payload := map[string]any{"service": "nginx.service", "path": path, "version": version, "action": action, "revision": previous.Revision, "deadline": time.Now().Add(45 * time.Second).Unix()}
@@ -30,7 +44,7 @@ func (s *LocalReality) siteOperation(r *http.Request, read Reader, n nodeMeta, v
 	req := r.WithContext(agenttasks.WithFlowSite(r.Context()))
 	err := s.nodeTask(req, read, cascadeGrant{Node: n.ID, Name: n.Name}, "webserver.config", payload, &out)
 	if err != nil {
-		return flowSiteState{}, fmt.Errorf("проверьте версию агента и конфигурацию SelfSteal. %w", err)
+		return flowSiteState{}, fmt.Errorf("Операция с сайтом SelfSteal не выполнена. %w", err)
 	}
 	if out.Path != path || len(out.Revision) != 64 || !out.Valid || action != "flow_check" && !out.Applied {
 		return flowSiteState{}, errors.New("не удалось подтвердить конфигурацию сайта")
@@ -258,7 +272,7 @@ func (s *LocalReality) saveEntryProfile(r *http.Request, read Reader, rw *remnaw
 func (s *LocalReality) confirmSite(ctx context.Context, n nodeMeta, digest string) error {
 	probe := s.checkSite
 	if probe == nil {
-		probe = sitehealth.Check
+		probe = sitehealth.CheckOnce
 	}
 	target := sitehealth.Target{Host: strings.ToLower(n.Domain), IP: n.IP, Digest: digest}
 	var err error

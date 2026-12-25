@@ -179,6 +179,33 @@ func (c *remnawaveClient) checkSitePortUnused(ctx context.Context, n nodeMeta, a
 		return errSiteInventory
 	}
 	active := node.ConfigProfile.ActiveConfigProfileUUID
+	// Remnawave retains old profiles after a reassignment. A disconnected
+	// node can come back with its current profile, so exclude only explicitly
+	// disabled nodes. Missing assignments must not authorize a reload.
+	var nodes []struct {
+		remnaNode
+		Disabled bool `json:"isDisabled"`
+	}
+	if c.call(ctx, http.MethodGet, "/nodes", nil, &nodes) != nil {
+		return errSiteInventory
+	}
+	assigned, members := map[string]bool{}, map[string]bool{}
+	for _, peer := range nodes {
+		id := peer.ConfigProfile.ActiveConfigProfileUUID
+		if peer.UUID == "" || members[peer.UUID] || peer.UUID == node.UUID && (peer.Disabled || id != active) {
+			return errSiteInventory
+		}
+		members[peer.UUID] = true
+		if !peer.Disabled {
+			if id == "" {
+				return errSiteInventory
+			}
+			assigned[id] = true
+		}
+	}
+	if !members[node.UUID] {
+		return errSiteInventory
+	}
 	var catalog struct {
 		Profiles []remnaConfigProfile `json:"configProfiles"`
 		Total    *int                 `json:"total"`
@@ -188,16 +215,26 @@ func (c *remnawaveClient) checkSitePortUnused(ctx context.Context, n nodeMeta, a
 	}
 	seen := map[string]bool{}
 	for _, p := range catalog.Profiles {
-		if p.UUID == "" || seen[p.UUID] || p.Config == nil {
+		if p.UUID == "" || seen[p.UUID] {
 			return errSiteInventory
 		}
 		seen[p.UUID] = true
+		if !assigned[p.UUID] {
+			continue
+		}
+		if p.Config == nil {
+			return errSiteInventory
+		}
 		if a.uses8443(p.Config, p.UUID == active) {
 			return errSitePort
 		}
+		delete(assigned, p.UUID)
+	}
+	if len(assigned) != 0 {
+		return errSiteInventory
 	}
 	hosts, err := c.listHosts(ctx)
-	if err != nil || hosts == nil || !seen[active] {
+	if err != nil || hosts == nil {
 		return errSiteInventory
 	}
 	for _, h := range hosts {

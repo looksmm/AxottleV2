@@ -195,10 +195,24 @@ func (s Service) execute(ctx context.Context, j *job) Result {
 	}
 	return s.http.lab(ctx, string(key), ip, j.Port, func(w window) string { return s.reserve(ctx, j, w) })
 }
-func (r Reading) update(at int64, interval int, kind string, res Result) Reading {
+
+// Only the affected target becomes due early. It still goes through claim
+// and execute, including the provider backoff, leases and quota checks.
+func (r Reading) nextCheck(interval int) int64 {
+	if r.Failures == 1 && r.Fresh == r.At {
+		interval = min(interval, 4)
+	}
+	return r.At + int64(interval)*60
+}
+
+func (r Reading) update(at int64, interval int, res Result) Reading {
+	// Count measurements at their source. A duplicated result or Watch
+	// rereading the same row must not confirm an incident.
+	if at < r.At {
+		return r
+	}
 	r.Result = res
 	r.At = at
-	r.Next = at + int64(interval)*60
 	switch res.Status {
 	case "ok":
 		r.Failures = 0
@@ -207,15 +221,21 @@ func (r Reading) update(at int64, interval int, kind string, res Result) Reading
 		if at-r.Fresh > int64(interval)*2*60+120 {
 			r.Failures = 0
 		}
-		r.Failures++
-		r.Alert = kind == IW || r.Alert || r.Failures >= 2
+		// At has second precision. A newer lease may finish in that
+		// second. Keep its verdict without confirming a failure twice.
+		if r.Failures == 0 || at > r.Fresh {
+			r.Failures++
+		}
+		r.Alert = r.Failures >= 2
 	default:
 		// Unavailable provider data cannot confirm either downtime or recovery.
 		r.Failures = 0
+		r.Next = r.nextCheck(interval)
 		return r
 	}
 	r.Fresh = at
 	r.Last = res.Status
+	r.Next = r.nextCheck(interval)
 	return r
 }
 func (s Service) finish(ctx context.Context, j *job, result Result) error {
@@ -235,7 +255,7 @@ func (s Service) finish(ctx context.Context, j *job, result Result) error {
 	if p.Revision == j.Revision || leaseRevision == j.Revision {
 		now := time.Now().UTC()
 		at := now.Unix()
-		r := p.Readings[j.key()].update(at, p.Policy.Interval, p.Kind, result)
+		r := p.Readings[j.key()].update(at, p.Policy.Interval, result)
 		p.Account = j.Account
 		p.AccountAt = j.AccountAt
 		p.Reason = ""

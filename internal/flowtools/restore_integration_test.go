@@ -114,7 +114,9 @@ func TestRestoreCompileAndApply(t *testing.T) {
 			assigned.Store(&copy)
 		case "GET /api/config-profiles/profile":
 			result = saved
-		case "GET /api/config-profiles", "GET /api/subscription-templates", "PATCH /api/subscription-templates":
+		case "GET /api/subscription-templates":
+			result = map[string]any{"templates": []any{}}
+		case "GET /api/config-profiles", "PATCH /api/subscription-templates":
 		case "POST /api/subscription-templates":
 			result = map[string]any{"uuid": "template"}
 		case "POST /api/config-profiles", "PATCH /api/config-profiles":

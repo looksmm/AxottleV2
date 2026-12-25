@@ -52,6 +52,49 @@ func TestLayeredDirectDNS(t *testing.T) {
 	}
 }
 
+func TestLayeredProxyDNS(t *testing.T) {
+	p := Policy{
+		Default: true, Layered: true, Strategy: "IPIfNonMatch",
+		DirectDNS: "yandex", ProxyDNS: "cloudflare", FallbackDNS: "google",
+		Domains: []string{"geosite:category-ru"}, BlockDomains: []string{"geosite:ads"},
+	}
+	for _, inject := range []bool{false, true} {
+		doc := object{
+			"outbounds": []any{}, "dns": object{},
+			"routing": object{"rules": []any{
+				object{"ruleTag": "AXO-CLIENT-AI", "domain": []any{"domain:ai.example.org"}},
+				field("network", "tcp,udp", "outboundTag", "proxy"),
+			}},
+		}
+		for _, domains := range [][]string{{"geosite:google"}, {"domain:test.org", "geosite:google"}, {}} {
+			p.ProxyDomains = domains
+			p.ConfigureXray(doc, inject)
+			before := digest(doc)
+			p.ConfigureXray(doc, inject)
+			if digest(doc) != before {
+				t.Fatal("proxy DNS changed on repeated sync")
+			}
+			want := append(slices.Clone(domains), "domain:ai.example.org")
+			var addresses []string
+			for _, raw := range doc["dns"].(object)["servers"].([]any) {
+				server := raw.(object)
+				got, _ := server["domains"].([]string)
+				if server["tag"] == "axo-dns" {
+					addresses = append(addresses, server["address"].(string))
+					if !slices.Equal(got, want) {
+						t.Fatalf("wrong proxy selectors %v, want %v", got, want)
+					}
+				} else if slices.Contains(got, "geosite:google") {
+					t.Fatal("proxy group assigned to a non-proxy resolver")
+				}
+			}
+			if !slices.Equal(addresses, []string{resolvers[p.ProxyDNS].url(), resolvers[p.FallbackDNS].url()}) {
+				t.Fatalf("wrong resolvers: %v", addresses)
+			}
+		}
+	}
+}
+
 func TestRoutingSettings(t *testing.T) {
 	rel := &Release{Tag: "202612121847", Site: File{SHA256: "site", Codes: []string{"category-ru", "ads"}}, IP: File{SHA256: "ip", Codes: []string{"ru"}}}
 	prev := state{Policy: Policy{Tag: InlineTag, Default: true}, Catalog: rel}

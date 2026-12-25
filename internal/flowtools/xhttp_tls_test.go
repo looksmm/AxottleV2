@@ -380,7 +380,9 @@ func testSwedenApply(t *testing.T, interrupted bool) {
 			res = primary
 		case "GET /api/config-profiles/profile":
 			res = saved
-		case "GET /api/config-profiles", "GET /api/subscription-templates", "PATCH /api/subscription-templates":
+		case "GET /api/subscription-templates":
+			res = map[string]any{"templates": []any{}}
+		case "GET /api/config-profiles", "PATCH /api/subscription-templates":
 		case "POST /api/subscription-templates":
 			res = map[string]any{"uuid": "template"}
 		case "POST /api/config-profiles", "PATCH /api/config-profiles":

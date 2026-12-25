@@ -241,6 +241,11 @@ func (s *LocalReality) nodeTask(r *http.Request, read Reader, g cascadeGrant, ki
 		case "queued", "leased", "running", "pending", "sent", "dispatched", "in_progress", "assigned", "processing", "claimed":
 		case "failed":
 			// Only expose recognized diagnostics. Agent errors can contain command output.
+			if kind == "webserver.config" {
+				if location := nginxConflictLocation(t.ErrorMessage); location != "" {
+					return fmt.Errorf("%s · Nginx использует порт 8443 в %s (задача %s)", g.Name, location, id)
+				}
+			}
 			switch t.ErrorMessage {
 			case "unrecognized site configuration":
 				return fmt.Errorf("%s: конфигурация Nginx отличается от поддерживаемых шаблонов сайта. Проверьте vhost до применения Flow (%s)", g.Name, id)

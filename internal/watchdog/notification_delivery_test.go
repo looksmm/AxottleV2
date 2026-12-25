@@ -244,7 +244,7 @@ func TestProbeReplacedFailure(t *testing.T) {
 func TestProbeFilterAmbiguity(t *testing.T) {
 	for _, name := range []string{"missing", "duplicate", "same label", "provider incomplete", "wrong total", "wrong number of successes"} {
 		t.Run(name, func(t *testing.T) {
-			v := probeInput{provider: "IWTSY", source: "iwtsy", recent: true, port: 443, rules: []muteRule{{Source: "iwtsy", Port: 443, Site: "a"}}, result: regionprobe.Result{Status: "unreachable", Total: 2, Complete: true, Sites: []regionprobe.Site{{ID: "a", Name: "One"}, {ID: "b", Name: "Two"}}}}
+			v := probeInput{provider: "IWTSY", source: "iwtsy", recent: true, alert: true, port: 443, rules: []muteRule{{Source: "iwtsy", Port: 443, Site: "a"}}, result: regionprobe.Result{Status: "unreachable", Total: 2, Complete: true, Sites: []regionprobe.Site{{ID: "a", Name: "One"}, {ID: "b", Name: "Two"}}}}
 			switch name {
 			case "missing":
 				v.result.Sites[1].ID = ""
@@ -268,5 +268,21 @@ func TestProbeFilterAmbiguity(t *testing.T) {
 				t.Fatal("whole-endpoint mute ignored")
 			}
 		})
+	}
+}
+
+func TestProviderAlertNeedsConfirmation(t *testing.T) {
+	for _, name := range []string{"IWTSY", "LatencyLab"} {
+		var s State
+		v := probeInput{id: "endpoint", name: "test", provider: name, port: 443, recent: true, result: regionprobe.Result{Status: "partial", Total: 3, OK: 1}}
+		for range 4 {
+			if len(s.endpointNotices([]probeInput{v})) != 0 {
+				t.Fatal(name, "reused a single failure")
+			}
+		}
+		v.alert = true
+		if len(s.endpointNotices([]probeInput{v})) != 1 {
+			t.Fatal(name, "lost confirmed failure")
+		}
 	}
 }

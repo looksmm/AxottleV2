@@ -263,7 +263,7 @@ func (m *Monitor) Tick(ctx context.Context, dry bool) (Summary, error) {
 		return Summary{}, err
 	}
 	// Slow HTTPS responses must not consume the timeout for agent checks.
-	sites, stop := context.WithTimeout(ctx, 11*time.Second)
+	sites, stop := context.WithTimeout(ctx, siteBatchTimeout+2*time.Second)
 	siteErr := s.measureSites(sites, m.DB, dry, m.checkSite)
 	stop()
 	scanCtx, cancel := context.WithTimeout(ctx, 18*time.Second)

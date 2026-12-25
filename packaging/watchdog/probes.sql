@@ -6,7 +6,8 @@ CREATE OR REPLACE VIEW axottle_watch.probe_alerts WITH (security_barrier=true) A
  SELECT p.id || '/' || n.id || ':' || (t->>'port') AS id,
  n.name,p.name AS provider,t->>'port' AS port,
  r->>'status' AS status, (r->>'ok')::int AS passed, (r->>'total')::int AS total,
- (r->>'alert')::boolean AS alert,
+ -- Older Core versions raised the IWTSY alert on the first failure.
+ ((r->>'alert')::boolean AND coalesce((r->>'failures')::int,0)>=2) AS alert,
  (r->>'fresh')::bigint >= extract(epoch from now()) - (p.metadata_json->'policy'->>'interval')::int*60 - 120 AS recent,
  EXISTS(SELECT FROM public.node_suppressions s WHERE s.node_id=n.id AND s.state='active'
  AND s.revoked_at IS NULL AND (s.expires_at IS NULL OR s.expires_at>now())

@@ -118,6 +118,16 @@ func (s *State) observe(now time.Time, n node, checks []check, probes []probe) (
 	}
 	healthy := map[string]bool{}
 	for _, c := range checks {
+		// A failed diagnostic is not a second tunnel measurement. Break
+		// pending streaks without closing confirmed incidents or sending
+		// recoveries on missing data.
+		if c.Key == "probe.warp.status" && c.Failed {
+			for _, key := range []string{"warp", "psiphon"} {
+				if pending := entries[key]; pending != nil && !pending.Confirmed && !pending.notified() {
+					delete(entries, key)
+				}
+			}
+		}
 		p := entries[c.Key]
 		if s.SkipReach && c.Key == "agent_offline" {
 			if !c.Failed && p == nil {
