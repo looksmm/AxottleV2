@@ -359,6 +359,11 @@ func TestDeliveryCacheRequiresCurrentBalancer(t *testing.T) {
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
 		t.Fatal("reused a plan whose injected fallback depends on outbound order")
 	}
+	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}','23'::jsonb) WHERE id='id'`)
+	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
+		t.Fatal("reused a plan with legacy Google suffixes in the AI group")
+	}
+
 	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}',to_jsonb($1::int)) WHERE id='id'`, directDeliveryVersion)
 	fixtureSQL(t, db, `UPDATE connection_bundles SET balancer_settings_json='{"strategy":{"type":"leastPing"}}' WHERE id='flow'`)
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
@@ -460,5 +465,48 @@ func TestStockClientProbe(t *testing.T) {
 	}
 	if c := buildInjectTemplate("a110a110", ConfiguratorModeInjectHosts, topo, bundleBalancerSettings{}, nil)["observatory"].(map[string]any); c["probeInterval"] != "60s" || c["probeURL"] != stock || c["enableConcurrency"] != false {
 		t.Fatal(c)
+	}
+}
+
+func TestClientGeminiLegacyFlow(t *testing.T) {
+	input := []string{"domain:www.google.com", "domain:google.com", "domain:accounts.google.com", "domain:consent.google.com", "domain:waa-pa.clients6.google.com", "domain:ogs.google.com", "domain:www.gstatic.com", "domain:accounts.gstatic.com", "domain:elevenlabs.io"}
+	want := append([]string{"domain:elevenlabs.io"}, geoassets.ClientGeminiDomains()...)
+	before := slices.Clone(input)
+	if got := clientAIDomains(input); !slices.Equal(got, want) || !slices.Equal(input, before) {
+		t.Fatalf("generated AI group: %v", got)
+	}
+	custom := map[string]any{"ruleTag": "manual", "type": "field", "outboundTag": "direct", "domain": []any{"domain:accounts.google.com", "domain:waa-pa.clients6.google.com"}}
+	topo := injectTopology{Relays: []injectRelayTarget{{}}, AIDomains: input}
+	p := geoassets.Recommended()
+	compiled := cloneMap(buildInjectTemplate(clientFlow, ConfiguratorModeInjectHosts, topo, bundleBalancerSettings{}, &p))
+	live := cloneMap(buildInjectTemplate(clientFlow, ConfiguratorModeInjectHosts, topo, bundleBalancerSettings{}, &p, custom))
+	for _, r := range sliceAny(live["routing"].(map[string]any)["rules"]) {
+		rule := r.(map[string]any)
+		if rule["ruleTag"] == "AXO-CLIENT-AI" {
+			rule["domain"] = input
+		}
+	}
+	updated, err := clientDocument(clientFlow, live, compiled, &p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, r := range sliceAny(updated["routing"].(map[string]any)["rules"]) {
+		rule := r.(map[string]any)
+		switch rule["ruleTag"] {
+		case "AXO-CLIENT-AI":
+			if !slices.Equal(sliceStrings(rule["domain"]), want) {
+				t.Fatal("wrong client selectors")
+			}
+			found++
+		case "manual":
+			if !reflect.DeepEqual(rule, custom) {
+				t.Fatal("manual rule modified")
+			}
+			found++
+		}
+	}
+	if found != 2 {
+		t.Fatal("missing AI or manual rule")
 	}
 }
