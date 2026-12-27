@@ -780,13 +780,13 @@ func TestExtractInjectTopologyAndBuildTemplates(t *testing.T) {
 			"interval":     "1m",
 			"timeout":      "3s",
 			"httpMethod":   "HEAD",
-			"destination":  "http://www.gstatic.com/generate_204",
+			"destination":  "https://probe.example.org/generate_204",
 			"connectivity": "https://connectivitycheck.gstatic.com/generate_204",
 		},
 	}
 	customTpl := buildInjectHostsTemplate("7d71cb19e2525212273b902f0638925a", ConfiguratorModeInjectHosts, topo, customBal)
 	if _, hasOldObs := customTpl["observatory"]; hasOldObs {
-		t.Fatalf("expected burstObservatory instead of legacy observatory when pingConfig is set")
+		t.Fatal("leastLoad must use only burstObservatory")
 	}
 	bo := customTpl["burstObservatory"].(map[string]any)
 	pc := bo["pingConfig"].(map[string]any)

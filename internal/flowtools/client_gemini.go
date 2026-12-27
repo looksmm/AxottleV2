@@ -1,31 +1,33 @@
 package flowtools
 
-import "strings"
+import (
+	"slices"
+	"strings"
 
-// Clients may ship a different geosite.dat than the server. Expand both
-// explicit and automatically added Gemini references only in the client rule.
-func clientAIDomains(domains []string) []any {
-	if hasGoogleOrGeminiDomain(domains) {
-		domains = sliceStrings(expandGoogleGeminiDomains(domains))
-	}
-	out := make([]any, 0, len(domains))
-	seen := make(map[string]bool)
-	add := func(d string) {
-		if d != "" && !seen[d] {
-			seen[d] = true
-			out = append(out, d)
+	"github.com/looksmm/AxottleV2/internal/geoassets"
+)
+
+// The legacy Flow preset used google.com as its Gemini trigger. Never copy
+// the server's broad Google/Psiphon dispatch selectors into the AI pool.
+func clientAIDomains(domains []string) []string {
+	var expanded []string
+	gemini := false
+	for _, raw := range domains {
+		d := strings.TrimSpace(raw)
+		key := strings.ToLower(d)
+		if key == "geosite:google-gemini" {
+			gemini = true
+			continue
 		}
-	}
-	for _, d := range domains {
-		if strings.EqualFold(strings.TrimSpace(d), "geosite:google-gemini") {
-			for _, matcher := range clientGeminiDomains {
-				add(matcher)
-			}
-		} else {
-			add(d)
+		if key == "domain:google.com" || slices.Contains(clientGeminiDomains, key) {
+			gemini = true
 		}
+		expanded = append(expanded, d)
 	}
-	return out
+	if gemini {
+		expanded = append(expanded, clientGeminiDomains...)
+	}
+	return geoassets.ClientAISelectors(expanded)
 }
 
 // GOOGLE-GEMINI from runetfreedom/russia-v2ray-rules-dat, release 202612121847.
@@ -41,6 +43,7 @@ var clientGeminiDomains = []string{
 	"full:webchannel-alkalimakersuite-pa.clients6.google.com",
 	"full:geminiweb-pa.clients.google.com",
 	"full:geminiweb-pa.clients6.google.com",
+	"full:waa-pa.clients6.google.com", // Gemini Web BotGuard
 	"full:appsgenaiserver-pa.clients.google.com",
 	"full:appsgenaiserver-pa.clients6.google.com",
 	"full:appsgenaiserver-pa.googleapis.com",

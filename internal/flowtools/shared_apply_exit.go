@@ -834,7 +834,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 				}
 				rc := cloneMap(r)
 				if doms := sliceStrings(rc["domain"]); len(doms) > 0 {
-					rc["domain"] = expandGoogleGeminiDomains(doms)
+					rc["domain"] = serverGoogleGeminiDomains(doms)
 				}
 				if !containsRuleJSON(dispatchRules, rc) {
 					dispatchRules = append(dispatchRules, rc)
@@ -866,7 +866,7 @@ func buildPerExitNodeConfig(nodeID string, nm nodeMeta, transitProfile *compiled
 		}
 		dispTag := pref + "_dispatch"
 		if outByTag[pref+"_psiphon"] != nil {
-			expanded := expandGoogleGeminiDomains(nil)
+			expanded := serverGoogleGeminiDomains(nil)
 			if outByTag[pref+"_udp_block"] != nil {
 				dispatchRules = append(dispatchRules, map[string]any{
 					"type":        "field",
@@ -1166,7 +1166,9 @@ func hasGoogleOrGeminiDomain(domains []string) bool {
 	return false
 }
 
-func expandGoogleGeminiDomains(existing []string) []any {
+// Server dispatch keeps the existing Google routing for WARP/Psiphon.
+// Client selectors are deliberately narrower, see clientAIDomains.
+func serverGoogleGeminiDomains(existing []string) []any {
 	extra := []string{
 		"geosite:google-gemini",
 		"domain:google.com",

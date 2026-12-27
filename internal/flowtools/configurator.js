@@ -145,7 +145,7 @@ function transportEditor(advanced,save,say) {
     ['mode','Режим нового входа'],['xPaddingBytes','Padding, байт','100-1000'],
     ['maxConnections','Соединений','2-6'],['maxConcurrency','Потоков на соединение','16-32'],
     ['cMaxReuseTimes','Повторных использований','300-600'],['hMaxRequestTimes','Запросов','1000-2000'],
-    ['hMaxReusableSecs','Время использования, с','1200-2400'],['hKeepAlivePeriod','Keepalive, с','600']
+    ['hMaxReusableSecs','Время использования, с','180-300'],['hKeepAlivePeriod','Keepalive, с','30']
   ];
   for(const [key,title,placeholder] of inputs){
     const l=element('label','','xj-field');
@@ -158,7 +158,7 @@ function transportEditor(advanced,save,say) {
     fields[key]=field;l.append(element('span',title),field);transport.append(l);
   }
   function fill(settings){for(const [k,f] of Object.entries(fields))f.value=settings[k]||'';}
-  example.addEventListener('click',()=>fill({mode:'stream-one',xPaddingBytes:'100-1000',maxConnections:'2-6',cMaxReuseTimes:'300-600',hMaxRequestTimes:'1000-2000',hMaxReusableSecs:'1200-2400',hKeepAlivePeriod:600}));
+  example.addEventListener('click',()=>fill({mode:'stream-one',xPaddingBytes:'100-1000',maxConnections:'2-6',cMaxReuseTimes:'300-600',hMaxRequestTimes:'1000-2000',hMaxReusableSecs:'180-300',hKeepAlivePeriod:30}));
   reset.addEventListener('click',()=>fill({}));
   applyTransport.addEventListener('click',()=>{
     const xhttp={managed:true};

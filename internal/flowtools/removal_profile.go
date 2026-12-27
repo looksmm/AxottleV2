@@ -160,7 +160,7 @@ func pruneEntry(cfg map[string]any, flow, vless string) (map[string]any, error) 
 	return next, nil
 }
 
-func (p *removalPlan) inspectProfiles(ctx context.Context, idx removalIndex, vless string) error {
+func (p *removalPlan) inspectProfiles(ctx context.Context, idx flowResourceIndex, vless string) error {
 	m := &p.manifest
 	p.edits = map[string]map[string]any{}
 	for id, active := range idx.entry {

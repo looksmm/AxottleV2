@@ -511,20 +511,10 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 	addGroup("axo-primary", "axo-reserve", tagD, tagR, "axo-to-reserve", "axo-reserve-in", hasDirect, hasRelays, len(topo.PrimaryExits))
 	addGroup("axo-ai", "axo-ai-reserve", tagAID, tagAIR, "axo-ai-to-reserve", "axo-ai-reserve-in", hasAIDirect, hasAIRelays, len(topo.AIExits))
 
-	// Pair each local resolver with its route. No domestic DNS override
-	// should survive after a project removes a Direct rule.
 	if geo == nil {
 		defaults := geoassets.Recommended()
 		geo = &defaults
 	}
-	localDNS := geo.LocalDomains()
-	if len(localDNS) > 0 {
-		rules = append(rules, map[string]any{"type": "field", "inboundTag": []any{"local-dns"}, "outboundTag": "direct"})
-	}
-	rules = append(rules,
-		map[string]any{"type": "field", "inboundTag": []any{"axo-dns"}, "balancerTag": "axo-primary"},
-		map[string]any{"type": "field", "ip": []any{"::/0"}, "outboundTag": "axo-block"},
-	)
 	rules = append(rules, custom...)
 	if hasAI && len(topo.AIDomains) > 0 {
 		rules = append(rules, map[string]any{
@@ -534,29 +524,10 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 			"balancerTag": "axo-ai",
 		})
 	}
-	// Keep the Flow's AI and fallback selectors ahead of project-wide Direct rules.
-	rules = append(rules, geo.Rules()...)
-	rules = append(rules,
-		map[string]any{"type": "field", "network": "tcp,udp", "port": "53", "outboundTag": "axo-dns-out"},
-		map[string]any{"type": "field", "network": "tcp,udp", "balancerTag": "axo-primary"},
-	)
-
-	servers := []any{map[string]any{"tag": "axo-dns", "address": "https://cloudflare-dns.com/dns-query", "timeoutMs": 3500}}
-	if len(localDNS) > 0 {
-		servers = append(servers, map[string]any{"tag": "local-dns", "address": "localhost", "domains": localDNS, "skipFallback": true})
-	}
-	servers = append(servers, map[string]any{"tag": "axo-dns", "address": "https://dns.google/dns-query", "timeoutMs": 3500})
+	rules = append(rules, map[string]any{"type": "field", "network": "tcp,udp", "balancerTag": "axo-primary"})
 	doc := map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
-		"dns": map[string]any{
-			"tag":           "axo-dns",
-			"queryStrategy": "UseIPv4",
-			"hosts": map[string]any{
-				"cloudflare-dns.com": []any{"1.1.1.1", "1.0.0.1"},
-				"dns.google":         []any{"8.8.8.8", "8.8.4.4"},
-			},
-			"servers": servers,
-		},
+		"dns": map[string]any{"queryStrategy": "UseIPv4"},
 		"inbounds": []any{
 			map[string]any{
 				"tag":      "socks",
@@ -585,43 +556,61 @@ func buildInjectTemplate(flowID string, mode string, topo injectTopology, balCfg
 		},
 	}
 
-	// Propagate Flow's balancer pingConfig (sampling, interval, timeout, httpMethod,
-	// destination) into burstObservatory when explicitly configured or when leastLoad
-	// is selected; strip direct `connectivity` probes on clients so throttled direct
-	// probes from RF never stall client burstObservatory.
-	if len(balCfg.PingConfig) > 0 || stringVal(strategy["type"]) == "leastLoad" {
-		pc := map[string]any{
-			"destination": "https://connectivitycheck.gstatic.com/generate_204",
-			"interval":    "60s",
-			"timeout":     "3s",
-			"sampling":    2,
-			"httpMethod":  "GET",
-		}
-		for k, v := range balCfg.PingConfig {
-			if k == "connectivity" {
-				continue
-			}
-			if s, isStr := v.(string); isStr && strings.TrimSpace(s) == "" {
-				continue
-			}
-			pc[k] = v
-		}
+	// The panel stores pingConfig for every strategy, including leastPing.
+	// Only leastLoad needs burst samples. Probe other client pools serially
+	// to bound the number of simultaneous connections on mobile devices.
+	if stringVal(strategy["type"]) == "leastLoad" {
 		doc["burstObservatory"] = map[string]any{
-			"pingConfig":      pc,
+			"pingConfig":      clientPingConfig(balCfg.PingConfig),
 			"subjectSelector": obsSelectors,
 		}
 	} else {
 		doc["observatory"] = map[string]any{
-			"probeURL":          "https://connectivitycheck.gstatic.com/generate_204",
+			"probeURL":          clientProbeDestination(balCfg.PingConfig),
 			"probeInterval":     "60s",
-			"enableConcurrency": true,
+			"enableConcurrency": false,
 			"subjectSelector":   obsSelectors,
 		}
 	}
-	if geo.Default {
-		geo.ConfigureXray(doc, true)
-	}
+	geo.ConfigureXray(doc, true)
 	return doc
+}
+
+const clientProbeURL = "https://www.gstatic.com/generate_204"
+
+func clientProbeDestination(saved map[string]any) string {
+	url := strings.TrimSpace(stringVal(saved["destination"]))
+	switch url {
+	case "", "http://www.gstatic.com/generate_204",
+		"http://connectivitycheck.gstatic.com/generate_204", "https://connectivitycheck.gstatic.com/generate_204":
+		return clientProbeURL
+	}
+	return url
+}
+
+// Only upgrade the stock probe. Keep the saved Flow and the server's probe
+// unchanged, and never run a separate direct connectivity check on clients.
+func clientPingConfig(saved map[string]any) map[string]any {
+	pc := map[string]any{
+		"destination": clientProbeDestination(saved), "httpMethod": "GET",
+		"interval": "15s", "timeout": "3s", "sampling": 2,
+	}
+	for k, v := range saved {
+		if k == "connectivity" || k == "destination" {
+			continue
+		}
+		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
+			continue
+		}
+		pc[k] = v
+	}
+	if pc["destination"] == clientProbeURL && pc["httpMethod"] == "HEAD" {
+		pc["httpMethod"] = "GET"
+	}
+	if pc["destination"] == clientProbeURL && pc["httpMethod"] == "GET" && pc["interval"] == "60s" && pc["timeout"] == "3s" && intVal(pc["sampling"]) == 2 {
+		pc["interval"] = "15s"
+	}
+	return pc
 }
 
 func buildServerBalancerTemplate() map[string]any { return buildServerTemplate(nil) }

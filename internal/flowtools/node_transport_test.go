@@ -276,21 +276,21 @@ func TestTransportClientDefaults(t *testing.T) {
 	for _, geo := range []*geoassets.Policy{nil, {}} {
 		doc := buildInjectTemplate("flow", ConfiguratorModeInjectHostsRelays, topo, cfg, geo)
 		pc := doc["burstObservatory"].(map[string]any)["pingConfig"].(map[string]any)
-		if pc["interval"] != "60s" || pc["sampling"] != 2 || pc["timeout"] != "3s" {
+		if pc["interval"] != "15s" || pc["sampling"] != 2 || pc["timeout"] != "3s" || pc["httpMethod"] != "GET" || pc["destination"] != "https://www.gstatic.com/generate_204" {
 			t.Fatal(pc)
 		}
-		var proxy int
+		var proxy []string
 		for _, v := range sliceAny(doc["dns"].(map[string]any)["servers"]) {
 			s := v.(map[string]any)
 			if s["tag"] == "local-dns" {
 				continue
 			}
-			if s["tag"] != "axo-dns" || intVal(s["timeoutMs"]) < 3000 {
+			if intVal(s["timeoutMs"]) != 3500 {
 				t.Fatal("unrouted resolver", s)
 			}
-			proxy++
+			proxy = append(proxy, stringVal(s["tag"]))
 		}
-		if proxy < 2 {
+		if !slices.Equal(proxy, []string{"axo-dns-primary", "axo-dns-fallback"}) {
 			t.Fatal("missing proxy resolvers")
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/looksmm/AxottleV2-engine/runtime/flowstore"
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
 )
@@ -27,13 +28,8 @@ func TestLeastPingAcrossDelivery(t *testing.T) {
 		if err := json.Unmarshal(raw, &plan); err != nil {
 			t.Fatal(err)
 		}
-		check := func(body map[string]any, count int) {
+		check := func(body map[string]any, count int, probes []string) {
 			t.Helper()
-			obs := body["burstObservatory"].(map[string]any)
-			probes := sliceStrings(obs["subjectSelector"])
-			if obs["pingConfig"].(map[string]any)["timeout"] != "3s" {
-				t.Fatal("probe timeout changed")
-			}
 			bals := sliceAny(body["routing"].(map[string]any)["balancers"])
 			if len(bals) != count {
 				t.Fatal(mode, "balancers", len(bals))
@@ -50,13 +46,23 @@ func TestLeastPingAcrossDelivery(t *testing.T) {
 				}
 			}
 		}
-		check(plan.Profiles[0].Body, 2)
+		server := plan.Profiles[0].Body
+		burst := server["burstObservatory"].(map[string]any)
+		if burst["pingConfig"].(map[string]any)["timeout"] != "3s" || server["observatory"] != nil {
+			t.Fatal("server probe changed")
+		}
+		check(server, 2, sliceStrings(burst["subjectSelector"]))
 		if mode != ConfiguratorModeServerBalancer {
 			count := 2
 			if mode == ConfiguratorModeInjectHosts {
 				count = 4
 			}
-			check(doc["balancer_template"].(map[string]any)["body"].(map[string]any), count)
+			client := doc["balancer_template"].(map[string]any)["body"].(map[string]any)
+			obs := client["observatory"].(map[string]any)
+			if client["burstObservatory"] != nil || obs["probeInterval"] != "60s" || obs["enableConcurrency"] != false {
+				t.Fatal("expected serial client probes", obs)
+			}
+			check(client, count, sliceStrings(obs["subjectSelector"]))
 		}
 	}
 }
@@ -83,7 +89,7 @@ func TestClientGeminiMatchers(t *testing.T) {
 			}
 			seen[d] = true
 		}
-		for _, d := range []string{"domain:example.org", "geosite:private", "domain:gemma.ai", "domain:gemini.google.com", "domain:notebooklm.google", "full:cloudcode-pa.googleapis.com"} {
+		for _, d := range []string{"domain:example.org", "geosite:private", "domain:gemma.ai", "domain:gemini.google.com", "domain:notebooklm.google", "full:cloudcode-pa.googleapis.com", "full:waa-pa.clients6.google.com"} {
 			if !seen[d] {
 				t.Fatalf("missing matcher %q for %q", d, input)
 			}
@@ -349,6 +355,11 @@ func TestDeliveryCacheRequiresCurrentBalancer(t *testing.T) {
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); !ok {
 		t.Fatal("valid plan not returned")
 	}
+	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}','22'::jsonb) WHERE id='id'`)
+	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
+		t.Fatal("reused a plan whose injected fallback depends on outbound order")
+	}
+	fixtureSQL(t, db, `UPDATE flow_compile_plans SET summary_json=jsonb_set(summary_json,'{delivery_version}',to_jsonb($1::int)) WHERE id='id'`, directDeliveryVersion)
 	fixtureSQL(t, db, `UPDATE connection_bundles SET balancer_settings_json='{"strategy":{"type":"leastPing"}}' WHERE id='flow'`)
 	if _, ok := loadLatestCompilePlanJSON(t.Context(), db, "project", "flow"); ok {
 		t.Fatal("old strategy displayed after settings change")
@@ -367,5 +378,87 @@ func TestPresetWriteRollsBackOnBalancerError(t *testing.T) {
 	cfg, at, err := flowstore.Load(t.Context(), db, "flow")
 	if err != nil || !at.IsZero() || cfg.Fingerprint != "" {
 		t.Fatal("partial recommendation persisted", err)
+	}
+}
+
+func TestClientAIIsSeparateFromServerDispatch(t *testing.T) {
+	broad := []string{"domain:google.com", "domain:gstatic.com", "domain:googleapis.com", "domain:googleusercontent.com", "domain:ggpht.com"}
+	server := sliceStrings(serverGoogleGeminiDomains(nil))
+	client := sliceStrings(clientAIDomains(server))
+	for _, d := range broad {
+		if !slices.Contains(server, d) || slices.Contains(client, d) {
+			t.Fatalf("Google routing leaked between server and client: %s", d)
+		}
+	}
+	for _, d := range []string{"domain:gemini.google.com", "domain:gemini.gstatic.com", "domain:generativelanguage.googleapis.com", "full:appsgenaiserver-pa.clients.google.com"} {
+		if !slices.Contains(client, d) {
+			t.Fatalf("missing AI service %s", d)
+		}
+	}
+	for _, d := range []string{"full:ai.google.dev", "full:proactivebackend-pa.googleapis.com"} {
+		if slices.Contains(client, d) {
+			t.Fatalf("matcher already covered: %s", d)
+		}
+	}
+	manual := []string{"domain:google.example.org", "full:maps.googleapis.com", "full:example.com", "domain:sub.example.com"}
+	if !slices.Equal(sliceStrings(clientAIDomains(manual)), manual) {
+		t.Fatal("unrelated explicit rule expanded")
+	}
+}
+
+func TestStockClientProbe(t *testing.T) {
+	var saved bundleBalancerSettings
+	if err := json.Unmarshal(flowconfig.RecommendedPreset().Balancer, &saved); err != nil {
+		t.Fatal(err)
+	}
+	before := cloneMap(saved.PingConfig)
+	topo := injectTopology{PrimaryExits: []injectExitTarget{{}, {}}}
+	const stock = "https://www.gstatic.com/generate_204"
+	const customURL = "https://probe.example.org/204?region=eu"
+	for _, test := range []struct {
+		strategy, destination, want string
+	}{
+		{"", "", stock},
+		{"leastPing", stock, stock},
+		{"leastPing", "https://connectivitycheck.gstatic.com/generate_204", stock},
+		{"leastPing", customURL, customURL},
+		{"random", customURL, customURL},
+		{"roundRobin", "  ", stock},
+	} {
+		cfg := bundleBalancerSettings{PingConfig: cloneMap(before)}
+		if test.strategy != "" {
+			cfg.Strategy = map[string]any{"type": test.strategy}
+		}
+		cfg.PingConfig["destination"], cfg.PingConfig["interval"] = test.destination, "5s"
+		input := cloneMap(cfg.PingConfig)
+		doc := buildInjectTemplate("a110a110", ConfiguratorModeInjectHosts, topo, cfg, nil)
+		obs := doc["observatory"].(map[string]any)
+		if doc["burstObservatory"] != nil || obs["probeInterval"] != "60s" || obs["enableConcurrency"] != false ||
+			obs["probeURL"] != test.want || !reflect.DeepEqual(input, cfg.PingConfig) {
+			t.Fatalf("client probe for %q: %v", test.strategy, obs)
+		}
+	}
+	saved.Strategy = map[string]any{"type": "leastLoad"}
+	body := buildInjectTemplate("a110a110", ConfiguratorModeInjectHosts, topo, saved, nil)
+	got := body["burstObservatory"].(map[string]any)["pingConfig"].(map[string]any)
+	if body["observatory"] != nil || got["destination"] != stock || got["httpMethod"] != "GET" || got["interval"] != "15s" || got["timeout"] != "3s" || intVal(got["sampling"]) != 2 {
+		t.Fatal(got)
+	}
+	if !reflect.DeepEqual(before, saved.PingConfig) {
+		t.Fatal("mutated server settings")
+	}
+	legacy := cloneMap(before)
+	legacy["interval"], legacy["sampling"] = "45s", 4
+	pc := clientPingConfig(legacy)
+	if pc["destination"] != got["destination"] || pc["httpMethod"] != "GET" || pc["interval"] != "45s" || pc["sampling"] != 4 {
+		t.Fatal("lost custom timing during probe upgrade", pc)
+	}
+	custom := cloneMap(before)
+	custom["destination"] = "https://example.org/custom"
+	if !reflect.DeepEqual(clientPingConfig(custom), custom) {
+		t.Fatal("operator destination changed")
+	}
+	if c := buildInjectTemplate("a110a110", ConfiguratorModeInjectHosts, topo, bundleBalancerSettings{}, nil)["observatory"].(map[string]any); c["probeInterval"] != "60s" || c["probeURL"] != stock || c["enableConcurrency"] != false {
+		t.Fatal(c)
 	}
 }

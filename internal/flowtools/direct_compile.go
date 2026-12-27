@@ -28,7 +28,7 @@ import (
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
 
-const directDeliveryVersion = 22
+const directDeliveryVersion = 23
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -1999,7 +1999,7 @@ func buildWarpArtifacts(warpBase, warpBlockID, nodeID string, data map[string]an
 		},
 	}
 
-	googleDomains := expandGoogleGeminiDomains(nil)
+	googleDomains := serverGoogleGeminiDomains(nil)
 	rules := []map[string]any{
 		{
 			"type":        "field",

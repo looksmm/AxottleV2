@@ -45,7 +45,7 @@ func TestGeoDirectPlan(t *testing.T) {
 					t.Fatal("extra Direct rule", forbidden)
 				}
 			}
-			if strings.Count(string(raw), "AXO-GEO-") != 2 || !strings.Contains(string(raw), "domain:example.org") || !strings.Contains(string(raw), "192.0.2.0/24") {
+			if strings.Count(string(raw), "AXO-GEO-DOMAINS") != 1 || strings.Count(string(raw), "AXO-GEO-IPS") != 1 || !strings.Contains(string(raw), "domain:example.org") || !strings.Contains(string(raw), "192.0.2.0/24") {
 				t.Fatal("Direct rules missing")
 			}
 			if mode == ConfiguratorModeServerBalancer {
@@ -54,7 +54,7 @@ func TestGeoDirectPlan(t *testing.T) {
 				}
 			} else {
 				old := legacy["balancer_template"].(map[string]any)["body"].(map[string]any)
-				if !reflect.DeepEqual(old["routing"].(map[string]any)["balancers"], routing["balancers"]) || strings.Index(string(raw), "AXO-CLIENT-AI") > strings.Index(string(raw), "AXO-GEO-") {
+				if !reflect.DeepEqual(old["routing"].(map[string]any)["balancers"], routing["balancers"]) || strings.Index(string(raw), "AXO-CLIENT-AI") > strings.Index(string(raw), "AXO-GEO-DOMAINS") {
 					t.Fatal("balancer or priority changed")
 				}
 			}
@@ -183,8 +183,12 @@ func TestGeoClientRoutesNoImplicitRegions(t *testing.T) {
 				if strings.Count(string(raw), "local-dns") != map[bool]int{true: 2, false: 0}[c.local] {
 					t.Fatal("local DNS server and route must be paired")
 				}
-				if last["balancerTag"] != "axo-primary" || rules[len(rules)-2].(map[string]any)["outboundTag"] != "axo-dns-out" {
-					t.Fatal("DNS or default pool changed")
+				first := 0
+				for first < len(rules) && rules[first].(map[string]any)["inboundTag"] != nil {
+					first++
+				}
+				if first == len(rules) || rules[first].(map[string]any)["outboundTag"] != "axo-dns-out" || last["balancerTag"] != "axo-primary" {
+					t.Fatal("DNS must follow service rules and precede the default pool")
 				}
 			})
 		}

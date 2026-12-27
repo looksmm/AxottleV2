@@ -170,3 +170,24 @@ test('XHTTP PING defaults on and restores the previous selection when a save fai
   assert.equal(select.value,'on');
   assert.deepEqual(writes,[{disable_xhttp_ping:true},{disable_xhttp_ping:false},{disable_xhttp_ping:false}]);
 });
+
+test('the mobile XHTTP example saves the advertised reuse and keepalive values',()=>{
+  let saved;
+  const element=(tag,text='')=>({tag,text,children:[],
+    set value(v){this.textValue=String(v)},get value(){return this.textValue??''},
+    append(...items){this.children.push(...items)},
+    addEventListener(event,fn){this[event]=fn}
+  });
+  const ui=vm.createContext({element,flowButton:text=>element('button',text)});
+  vm.runInContext(readFileSync(join(__dirname,'configurator.js'),'utf8'),ui);
+  const root=element('div');
+  ui.transportEditor(root,data=>{saved=data.xhttp},assert.fail);
+  const inputs=root.children.at(-2).children.map(label=>label.children[1]);
+  const [example,,save]=root.children.at(-1).children;
+  example.click();
+  save.click();
+  assert.equal(saved.hKeepAlivePeriod,30);
+  assert.equal(saved.hMaxReusableSecs,'180-300');
+  assert.equal(inputs.at(-1).placeholder,'30');
+  assert.equal(inputs.at(-2).placeholder,'180-300');
+});

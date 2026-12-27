@@ -315,6 +315,11 @@ func (c *remnawaveClient) writeHost(ctx context.Context, existingHostUUID string
 			x = c.transport
 		}
 		if x.Managed {
+			// A saved copy of the old Flow Studio preset can arrive from
+			// either UI. Only migrate the stock pair on client Hosts.
+			if x.KeepAlive == oldKeepAlive && x.Lifetime == oldLifetime {
+				x.KeepAlive, x.Lifetime = mobileKeepAlive, mobileLifetime
+			}
 			payload["xhttpExtraParams"] = x.Extra(c.extras[existingHostUUID])
 		}
 	} else if p.Network == "httpupgrade" {

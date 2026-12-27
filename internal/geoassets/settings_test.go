@@ -74,12 +74,12 @@ func TestLayeredProxyDNS(t *testing.T) {
 			if digest(doc) != before {
 				t.Fatal("proxy DNS changed on repeated sync")
 			}
-			want := append(slices.Clone(domains), "domain:ai.example.org")
+			want := domains
 			var addresses []string
 			for _, raw := range doc["dns"].(object)["servers"].([]any) {
 				server := raw.(object)
 				got, _ := server["domains"].([]string)
-				if server["tag"] == "axo-dns" {
+				if server["tag"] == "axo-dns-primary" || server["tag"] == "axo-dns-fallback" {
 					addresses = append(addresses, server["address"].(string))
 					if !slices.Equal(got, want) {
 						t.Fatalf("wrong proxy selectors %v, want %v", got, want)

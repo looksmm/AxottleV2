@@ -30,7 +30,10 @@ func generatedInjectRule(r object) bool {
 	if len(r) == 4 && r["outboundTag"] == "axo-dns-out" && r["network"] == "tcp,udp" && r["port"] == "53" {
 		return true
 	}
-	return len(r) == 3 && (r["outboundTag"] == "axo-block" && singleton(r, "ip", "::/0") ||
-		r["balancerTag"] == "axo-reserve" && singleton(r, "inboundTag", "axo-reserve-in") ||
+	return legacyIPv6Block(r) || len(r) == 3 && (r["balancerTag"] == "axo-reserve" && singleton(r, "inboundTag", "axo-reserve-in") ||
 		r["balancerTag"] == "axo-ai-reserve" && singleton(r, "inboundTag", "axo-ai-reserve-in"))
+}
+
+func legacyIPv6Block(r object) bool {
+	return len(r) == 3 && r["type"] == "field" && r["outboundTag"] == "axo-block" && singleton(r, "ip", "::/0")
 }
