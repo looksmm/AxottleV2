@@ -52,6 +52,7 @@ func hasParent(name string, suffixes map[string]bool) bool {
 // template sync. Never remove the only selector from a custom domain pool.
 func ClientAISelectors(domains []string) []string {
 	if slices.Contains(domains, "domain:gemini.google.com") {
+		domains = restoreGeminiPreset(domains)
 		domains = slices.DeleteFunc(slices.Clone(domains), func(d string) bool {
 			switch strings.ToLower(d) {
 			case "domain:google.com", "domain:gstatic.com", "domain:googleapis.com", "domain:googleusercontent.com", "domain:ggpht.com":

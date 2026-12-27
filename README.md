@@ -6,7 +6,7 @@ AxottleV2 is a self-hosted control panel for Remnawave infrastructure. Connect s
 
 This open-source fork of [Axottle/axottle](https://github.com/Axottle/axottle) continues the history of [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). The fork retains the original [copyright notice and MIT license](LICENSE).
 
-> **[AxottleV2 1.26.12](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.12)** uses sequential client probes and supports updating an existing client template and XMUX without writing node profiles. [Upgrade instructions](docs/release-1.26.12.ru.md). Source builds stay on the dev channel.
+> **[AxottleV2 1.26.13](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.13)** restores exact BotGuard matching in legacy Gemini client rules and keeps general Google services off the AI route. [Upgrade instructions](docs/release-1.26.13.ru.md). Source builds stay on the dev channel.
 
 ## Components
 
