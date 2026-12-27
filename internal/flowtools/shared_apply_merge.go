@@ -368,7 +368,7 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 		}
 		rm["inboundTag"] = []any{activeTag}
 		if doms := sliceStrings(rm["domain"]); len(doms) > 0 && hasGoogleOrGeminiDomain(doms) {
-			rm["domain"] = expandGoogleGeminiDomains(doms)
+			rm["domain"] = serverGoogleGeminiDomains(doms)
 		}
 		if stringVal(rm["vlessRoute"]) == "" && vlessRoute != "" {
 			rm["vlessRoute"] = vlessRoute

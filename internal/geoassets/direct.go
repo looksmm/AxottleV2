@@ -154,7 +154,9 @@ func (p *Policy) Normalize(rel *Release) error {
 
 // Rules is used by both the UI preview and the Xray template builder.
 // Domain and IP matchers must be separate so either one suffices.
-func (p Policy) Rules() []any {
+func (p Policy) Rules() []any { return p.directRules(false) }
+
+func (p Policy) directRules(blockIPv6 bool) []any {
 	rules := []any{}
 	add := func(key, tag string, values []string) {
 		if len(values) == 0 {
@@ -168,6 +170,11 @@ func (p Policy) Rules() []any {
 	}
 	add("domain", "DOMAINS", p.Domains)
 	add("ip", "IPS", p.IPs)
+	if blockIPv6 {
+		// Native client policy permits private IPv6 before the public block,
+		// even when the subsequent BitTorrent exception is enabled.
+		rules = append(rules, object{"type": "field", "ruleTag": "AXO-GEO-IPV6-BLOCK", "ip": []any{"::/0"}, "outboundTag": "axo-block"})
+	}
 	if p.Torrent {
 		add("protocol", "BT", []string{"bittorrent"})
 	}

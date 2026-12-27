@@ -238,75 +238,6 @@ func finishRemoval(ctx context.Context, tx *sql.Tx, p *removalPlan, actor string
 	return err
 }
 
-type removalBinding struct{ Profile, Inbound string }
-type removalIndex struct {
-	public       map[string]removalBinding
-	entry, other map[string]bool
-	slugs        map[string]string
-}
-
-func indexRemoval(ctx context.Context, tx *sql.Tx, m *removalManifest) (removalIndex, error) {
-	idx := removalIndex{public: map[string]removalBinding{}, entry: map[string]bool{}, other: map[string]bool{}, slugs: map[string]string{}}
-	var conflict bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM connection_bundles
- WHERE id<>$1 AND lower(left(id,8))=lower(left($1,8)))`, m.Flow).Scan(&conflict); err != nil {
-		return idx, err
-	}
-	if conflict {
-		return idx, errUnsafeRemoval
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT bundle_id,resource_id,resource_type,ownership,version_id=$2,
- coalesce(metadata_json->>'connection_id',''),coalesce(metadata_json->>'role',''),
- coalesce(metadata_json->>'profile_uuid',''),coalesce(metadata_json->>'inbound_uuid',''),
- coalesce(metadata_json->>'name',''),coalesce(metadata_json->>'node_id',''),
- coalesce((SELECT name FROM nodes n WHERE n.id=r.metadata_json->>'node_id' AND n.project_id=$3),'')
- FROM flow_generated_resources r WHERE external_system='remnawave' AND
- (bundle_id=$1 OR resource_type IN ('remnawave_host','remnawave_transit_host'))`, m.Flow, m.Active, m.Project)
-	if err != nil {
-		return idx, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var f, id, kind, owner, conn, role, profile, inbound, name, node, nodeName string
-		var active bool
-		if e := rows.Scan(&f, &id, &kind, &owner, &active, &conn, &role, &profile, &inbound, &name, &node, &nodeName); e != nil {
-			return idx, e
-		}
-		if f != m.Flow {
-			idx.other[id] = true
-			continue
-		}
-		if owner != "managed_by_flow_builder" || !remnaUUID.MatchString(id) || conn != "" && conn != m.Connection {
-			if active {
-				return idx, errUnsafeRemoval
-			}
-			continue
-		}
-		switch kind {
-		case "remnawave_host":
-			if active && role == "standard" && conn == m.Connection && remnaUUID.MatchString(profile) && remnaUUID.MatchString(inbound) {
-				idx.public[id] = removalBinding{profile, inbound}
-			}
-		case "remnawave_config_profile":
-			if active {
-				if nodeName != "" {
-					idx.slugs[id] = strings.ToLower(sanitizeProfileSuffix(nodeName, node))
-				}
-			}
-			if role == "entry" && isAxottleEntryProfileName(name) && conn == m.Connection {
-				idx.entry[id] = active || idx.entry[id]
-			}
-		}
-	}
-	if err = rows.Err(); err != nil {
-		return idx, err
-	}
-	if len(idx.public) == 0 {
-		return idx, errUnsafeRemoval
-	}
-	return idx, nil
-}
-
 func (s *LocalReality) inspectRemoval(ctx context.Context, tx *sql.Tx, p *removalPlan) error {
 	m := &p.manifest
 	id, base, token, err := s.loadRemnawaveConnection(ctx, s.Database, m.Project)
@@ -318,7 +249,7 @@ func (s *LocalReality) inspectRemoval(ctx context.Context, tx *sql.Tx, p *remova
 	}
 	m.Connection = id
 	p.client = &remnawaveClient{base: base, token: token, http: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	idx, err := indexRemoval(ctx, tx, m)
+	idx, err := indexFlowResources(ctx, tx, m.Project, m.Flow, m.Active, m.Connection)
 	if err != nil {
 		return err
 	}
@@ -398,38 +329,7 @@ func (s *LocalReality) inspectRemoval(ctx context.Context, tx *sql.Tx, p *remova
 	return p.inspectProfiles(ctx, idx, vless)
 }
 
-// Match the exact name that Apply constructs for this profile and exit.
-// A common prefix alone could also select manually created hosts.
-func (idx removalIndex) generatedHost(h remnaHostSummary, selectors map[string]bool) bool {
-	id := h.Inbound.ProfileUUID
-	slug := idx.slugs[id]
-	if slug == "" || !remnaUUID.MatchString(h.Inbound.InboundUUID) || h.TemplateUUID != "" {
-		return false
-	}
-	for selector := range selectors {
-		if !strings.HasPrefix(h.Remark, selector) {
-			continue
-		}
-		name := strings.TrimPrefix(h.Remark, selector)
-		if strings.HasSuffix(selector, "d_") {
-			return !idx.entry[id] && name == slug
-		}
-		if !idx.entry[id] {
-			return false
-		}
-		if name == slug {
-			return true
-		}
-		for out, exit := range idx.slugs {
-			if !idx.entry[out] && name == slug+"_"+exit {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (p *removalPlan) inspectDelivery(ctx context.Context, idx removalIndex) error {
+func (p *removalPlan) inspectDelivery(ctx context.Context, idx flowResourceIndex) error {
 	m := &p.manifest
 	hosts, err := p.client.listHosts(ctx)
 	if err != nil || hosts == nil {

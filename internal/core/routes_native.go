@@ -159,6 +159,10 @@ func (s *Server) serveAgentPolicyRoutes(w http.ResponseWriter, r, request *http.
 }
 
 func (s *Server) serveFlowToolsRoute(w http.ResponseWriter, r, request *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/flow-tools/client-delivery/") {
+		s.localReality.ClientDelivery(w, request, s.readJSON)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/v1/flow-tools/managed-sites/") {
 		s.localReality.ManagedSite(w, request, s.readJSON)
 		return

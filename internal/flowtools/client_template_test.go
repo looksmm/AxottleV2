@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
 
@@ -172,5 +173,40 @@ func TestClientRoutingRefusesAmbiguousCatalogAndUntrustedDocument(t *testing.T) 
 				t.Fatal("untrusted template accepted")
 			}
 		})
+	}
+}
+
+func TestManagedXHTTPClientPreset(t *testing.T) {
+	sent := make(chan remnaHostSummary, 1)
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var h remnaHostSummary
+		if err := json.NewDecoder(r.Body).Decode(&h); err != nil {
+			t.Error(err)
+		}
+		sent <- h
+		json.NewEncoder(w).Encode(map[string]any{"response": map[string]string{"uuid": "test"}})
+	}))
+	defer mock.Close()
+	base := flowconfig.XHTTP{Managed: true, Mode: "stream-one", Padding: "100-1000", Connections: "2-6", Reuse: "300-600", Requests: "1000-2000", KeepAlive: 600, Lifetime: "1200-2400"}
+	rw := remnawaveClient{base: mock.URL, http: mock.Client(), transport: base, extras: map[string]map[string]any{"test": {"other": true}}}
+	for _, tc := range []struct {
+		inbound  string
+		keep     int
+		secs     string
+		wantKeep int
+		wantSecs string
+	}{{"global", 600, "1200-2400", 30, "180-300"}, {"override", 600, "1200-2400", 30, "180-300"}, {"override", 45, "1200-2400", 45, "1200-2400"}, {"override", 600, "900", 600, "900"}} {
+		x := base
+		x.KeepAlive, x.Lifetime = tc.keep, tc.secs
+		rw.inboundXHTTP = map[string]flowconfig.XHTTP{"override": x}
+		_, err := rw.writeHost(t.Context(), "test", hostUpsertParams{IsHidden: true, InboundUUID: tc.inbound, Network: "xhttp", Address: "example.org", Port: 443})
+		if err != nil {
+			t.Fatal(err)
+		}
+		extra := (<-sent).Extra
+		mux, _ := extra["xmux"].(map[string]any)
+		if intVal(mux["hKeepAlivePeriod"]) != tc.wantKeep || mux["hMaxReusableSecs"] != tc.wantSecs || mux["maxConnections"] != "2-6" || extra["other"] != true || rw.transport != base || rw.inboundXHTTP["override"] != x {
+			t.Fatal(extra)
+		}
 	}
 }

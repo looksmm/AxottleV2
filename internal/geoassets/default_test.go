@@ -159,12 +159,12 @@ func TestDefaultOrderAndStrategyChanges(t *testing.T) {
 				t.Fatal(rule)
 			}
 		case "AXO-GEO-DEFAULT":
-			if rule["ip"] == nil || rule["balancerTag"] != "axo-primary" {
+			if rule["ip"] != nil || rule["network"] != "tcp,udp" || rule["balancerTag"] != "axo-primary" {
 				t.Fatal(rule)
 			}
 		}
 	}
-	if !strings.Contains(strings.Join(tags, ","), "AXO-GEO-BLOCK-DOMAIN,AXO-GEO-BLOCK-IP,AXO-CLIENT-AI,AXO-GEO-PROXY-DOMAIN,AXO-GEO-DOMAINS,AXO-GEO-IPS,AXO-GEO-BT,AXO-GEO-DEFAULT") {
+	if !strings.Contains(strings.Join(tags, ","), "AXO-GEO-DNS-DIRECT,AXO-GEO-DNS-PROXY,AXO-GEO-DNS-OUT,AXO-GEO-BLOCK-DOMAIN,AXO-GEO-BLOCK-IP,AXO-CLIENT-AI,AXO-GEO-PROXY-DOMAIN,AXO-GEO-DOMAINS,AXO-GEO-IPS,AXO-GEO-IPV6-BLOCK,AXO-GEO-BT,AXO-GEO-DEFAULT") {
 		t.Fatal(tags)
 	}
 	p.ConfigureXray(doc, true)
