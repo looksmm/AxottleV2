@@ -26,9 +26,11 @@ import (
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
-const directDeliveryVersion = 24
+const directDeliveryVersion = 25
 
 // DirectCompile handles POST /api/v1/connection-units/<flow>/compile and
 // GET /api/v1/connection-units/<flow>/compile-plan directly in Go from Postgres
@@ -956,7 +958,7 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 			}
 		}
 		if ts, ok := eb.Data["transport_settings"].(map[string]any); ok && !cdn {
-			if extra, present := ts["extra"]; present && transportName(eb.Data, "transport") == "xhttp" {
+			if extra, present := ts["extra"]; present && normalizeCompileNetwork(transportName(eb.Data, "transport")) == "xhttp" {
 				var opt flowconfig.XHTTP
 				var err error
 				if extra == nil {
@@ -1218,8 +1220,8 @@ func buildDirectCompilePlan(in dcCompileInput) (map[string]any, bool, error) {
 		warpAdded := map[string]bool{}
 
 		for _, ex := range expanded {
-			if !validTransit(ex.data) {
-				issues = append(issues, protocolIssue(ex.compositeID, "Для транзита выберите VLESS + REALITY и TCP, XHTTP или gRPC. Hysteria2 доступен для прямого входа."))
+			if err := validateTransit(ex.data); err != nil {
+				issues = append(issues, protocolIssue(ex.compositeID, err.Error()))
 				continue
 			}
 			node := in.Nodes[ex.nodeID]
@@ -1878,25 +1880,10 @@ func buildTransitPair(memberOutTag, transitInTag string, data map[string]any, no
 		"publicKey":   "<secret:reality_public_key>",
 		"password":    "<secret:reality_public_key>",
 	}
-	outUser := map[string]any{
-		"id":         "<auto>",
-		"encryption": "none",
-	}
-	if flow != "" {
-		outUser["flow"] = flow
-	}
 	entryOut := map[string]any{
-		"tag":      memberOutTag,
-		"protocol": "vless",
-		"settings": map[string]any{
-			"vnext": []map[string]any{
-				{
-					"address": firstNonEmpty(dial, "<auto>"),
-					"port":    port,
-					"users":   []map[string]any{outUser},
-				},
-			},
-		},
+		"tag":            memberOutTag,
+		"protocol":       "vless",
+		"settings":       xraycfg.VLESS(firstNonEmpty(dial, "<auto>"), port, "<auto>", flow),
 		"streamSettings": outStream,
 	}
 	if sendThrough != "" {
@@ -1933,7 +1920,7 @@ func buildWarpArtifacts(warpBase, warpBlockID, nodeID string, data map[string]an
 	}
 
 	if backend == "psiphon" {
-		return []map[string]any{{"tag": warpBase, "protocol": "socks", "settings": map[string]any{"servers": []map[string]any{{"address": psiphonHost, "port": psiphonPort}}}}}, nil, req
+		return []map[string]any{{"tag": warpBase, "protocol": "socks", "settings": map[string]any{"address": psiphonHost, "port": psiphonPort}}}, nil, req
 	}
 	if !withPsiphon {
 		out := []map[string]any{
@@ -1984,14 +1971,7 @@ func buildWarpArtifacts(warpBase, warpBlockID, nodeID string, data map[string]an
 		{
 			"tag":      psiphonTag,
 			"protocol": "socks",
-			"settings": map[string]any{
-				"servers": []map[string]any{
-					{
-						"address": psiphonHost,
-						"port":    psiphonPort,
-					},
-				},
-			},
+			"settings": map[string]any{"address": psiphonHost, "port": psiphonPort},
 		},
 		{
 			"tag":      udpBlockTag,

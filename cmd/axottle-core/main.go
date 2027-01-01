@@ -49,8 +49,18 @@ func run() error {
 		return nil
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "--help" || os.Args[1] == "-h" || os.Args[1] == "help") {
-		fmt.Println("Usage: axottle serve | version | guard-sync | ssh-summary | telegram-import | franchise-gate | franchise-manager | franchise-bind DOMAIN REVISION | flow-probe [--dry-run|--scheduled|--check-access|--sync-access] | migrate | status | doctor | tui | logs | admin")
+		fmt.Println("Usage: axottle serve | version | guard-sync | ssh-summary | telegram-import | franchise-gate | franchise-manager | franchise-bind DOMAIN REVISION | flow-probe [--dry-run|--scheduled|--check-access|--sync-access] | xray-copy INPUT OUTPUT | migrate | status | doctor | tui | logs | admin")
 		return nil
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "xray-copy" {
+		if len(os.Args) != 4 {
+			return errors.New("usage: axottle xray-copy INPUT OUTPUT")
+		}
+		n, err := copySubscription(os.Args[2], os.Args[3])
+		if err == nil {
+			fmt.Printf("Создана отдельная копия. Преобразовано выходов VLESS — %d.\n", n)
+		}
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

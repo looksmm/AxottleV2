@@ -2,9 +2,7 @@ package watchdog
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -29,11 +27,15 @@ func (s siteSample) fresh(now time.Time) bool {
 type publishedSite struct {
 	node, binding string
 	target        sitehealth.Target
+	local         bool
+	agent         string
+	request       originCheck
 }
 
 func siteInventory(ctx context.Context, db *sql.DB) ([]publishedSite, error) {
-	rows, err := db.QueryContext(ctx, `SELECT node_id,deployment_id,version,domain,ip,digest
- FROM axottle_watch.sites ORDER BY node_id`)
+	rows, err := db.QueryContext(ctx, `SELECT node_id,deployment_id,version,domain,ip,digest,
+ coalesce((to_jsonb(s)->>'selfsteal')::boolean,false),coalesce(to_jsonb(s)->>'origin_agent','')
+ FROM axottle_watch.sites s ORDER BY node_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -43,11 +45,12 @@ func siteInventory(ctx context.Context, db *sql.DB) ([]publishedSite, error) {
 		var site publishedSite
 		var deployment, version string
 		t := &site.target
-		if err := rows.Scan(&site.node, &deployment, &version, &t.Host, &t.IP, &t.Digest); err != nil {
+		if err := rows.Scan(&site.node, &deployment, &version, &t.Host, &t.IP, &t.Digest, &site.local, &site.agent); err != nil {
 			return nil, err
 		}
 		// Retain only the identity of this publication and bounded diagnostics.
-		site.binding = fmt.Sprintf("%x", sha256.Sum256([]byte(deployment+"\x00"+version+"\x00"+t.Host+"\x00"+t.IP+"\x00"+t.Digest)))
+		site.binding = t.Binding(deployment, version)
+		site.request = originCheck{Deployment: deployment, Version: version, Domain: t.Host, SHA: t.Digest}
 		out = append(out, site)
 	}
 	return out, rows.Err()
@@ -68,13 +71,21 @@ func (s *State) measureSites(ctx context.Context, db *sql.DB, dry bool, probe fu
 		return err
 	}
 	s.missingSites = policy.Scheduler && policy.Front && !installed
-	if !policy.Scheduler || !policy.Front || !installed {
+	s.published = nil
+	if !policy.Scheduler || !installed {
 		s.Sites = nil
 		return nil
 	}
 	sites, err := siteInventory(ctx, db)
 	if err != nil {
 		return err
+	}
+	// Listener diagnostics use the service schedule independently of the
+	// external HTTPS check. The current binding is never restored from disk.
+	if !policy.Front {
+		s.Sites = nil
+		s.rememberSites(sites)
+		return nil
 	}
 	pending := make([]publishedSite, 0, len(sites))
 	for _, v := range sites {
@@ -137,5 +148,13 @@ func (s *State) measureSites(ctx context.Context, db *sql.DB, dry bool, probe fu
 		}
 	}
 	s.Sites = next
+	s.rememberSites(sites)
 	return nil
+}
+
+func (s *State) rememberSites(rows []publishedSite) {
+	s.published = make(map[string]publishedSite, len(rows))
+	for _, v := range rows {
+		s.published[v.node] = v
+	}
 }

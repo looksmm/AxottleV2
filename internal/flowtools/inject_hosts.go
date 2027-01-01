@@ -204,17 +204,14 @@ func extractInjectTopology(
 		if len(nids) == 0 {
 			continue
 		}
+		_, wantPort := transitEndpoint(o)
+		if wantPort == 0 || len(nids) != 1 {
+			topo.missingBindings = append(topo.missingBindings, tag)
+			continue
+		}
 		nid := nids[0]
 		nm := nodes[nid]
 		liveList := liveExits[nid]
-		wantPort := 0
-		if st, ok := o["settings"].(map[string]any); ok {
-			if vn := sliceAny(st["vnext"]); len(vn) > 0 {
-				if v0, ok := vn[0].(map[string]any); ok {
-					wantPort = intVal(v0["port"])
-				}
-			}
-		}
 		// Use the exact binding selected for the relay by the compiled block.
 		// Re-matching by SNI or short ID can silently change the exit role.
 		binding, ok := bindings[tag]
@@ -724,6 +721,9 @@ func reconcileConfiguratorClientDelivery(
 		doc = buildInjectTemplate(flowID, mode, topo, bundle.BalancerSettings, bundle.GeoDirect, custom...)
 	} else {
 		doc = buildServerTemplate(bundle.GeoDirect, custom...)
+	}
+	if err = keepClientConcurrency(tpl.before, doc); err != nil {
+		return "", 0, err
 	}
 	if err = checkCustomDestinations(doc, custom, inject); err != nil {
 		return "", 0, err

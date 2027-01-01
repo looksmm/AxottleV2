@@ -24,6 +24,7 @@ func TestDirectXHTTPTLSProbe(t *testing.T) {
 	if r.problem != "" || !r.directVLESSTLS() {
 		t.Fatal("missing XHTTP TLS", r.problem)
 	}
+	checkProbeWire(t, r)
 	data, e := xrayConfig(r, "192.0.2.1", 1080, "random")
 	if e != nil {
 		t.Fatal(e)
@@ -48,5 +49,33 @@ func TestDirectXHTTPTLSProbe(t *testing.T) {
 		if c.dial(t.Context(), v, "entry").problem == "" {
 			t.Fatal("accepted altered entry")
 		}
+	}
+}
+
+func TestProbeALPNMatchesMeasuredLeg(t *testing.T) {
+	s := stream{Network: "xhttp", Security: "tls"}
+	s.XHTTPSettings.Mode = "packet-up"
+	s.TLSSettings.ALPN = []string{"h2", "http/1.1"}
+	h := host{ALPN: json.RawMessage(`"http/1.1"`)}
+	if hostTransport(h, s) {
+		t.Fatal("Host only allows HTTP/1.1, probe uses h2")
+	}
+	h.ALPN = json.RawMessage(`["h2","http/1.1"]`)
+	if !hostTransport(h, s) {
+		t.Fatal("managed h2 entry rejected")
+	}
+	s.Network = "ws"
+	s.TLSSettings.ALPN = []string{"h2"}
+	if hostTransport(host{}, s) {
+		t.Fatal("WebSocket cannot use this origin")
+	}
+	s.Network, s.Security, h.SecurityLayer = "xhttp", "none", "TLS"
+	s.TLSSettings.ALPN = nil
+	if !hostTransport(h, s) {
+		t.Fatal("CDN must validate h2 at the edge")
+	}
+	h.ALPN = json.RawMessage(`"http/1.1"`)
+	if hostTransport(h, s) {
+		t.Fatal("CDN h2 probe would not exercise this Host")
 	}
 }

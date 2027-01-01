@@ -227,6 +227,13 @@ def subscription_cycle(root, headers, connection, token):
     print("Assigned and detached the service account without changing the subscription", flush=True)
     delivery_vm(root, token, short)
     check("ACTIVE")
+    # Last, so the synthetic XRAY_JSON policy and hidden Hosts cannot
+    # influence the earlier account, subscription page or recovery checks.
+    params = json.dumps({"token": token, "cert": (root / "cert").read_text()}).encode()
+    subprocess.run([root / "issued.test", "-test.v", "-test.count=1", "-test.timeout=90s",
+                    "-test.run=^TestRemnawaveIssuedProfiles$"],
+                   env={"AXOTTLE_TEST_REMNAWAVE_LOOPBACK": "1"}, cwd=root,
+                   input=params, timeout=100, check=True)
 
 
 def exercise(root, db, live):

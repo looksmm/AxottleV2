@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 func protocolIssue(block, msg string) map[string]any {
@@ -33,6 +35,25 @@ func validateVLESS(data map[string]any) error {
 	case "", "raw", "tcp", "ws", "grpc", "httpupgrade", "xhttp", "splithttp":
 	default:
 		return errors.New("Неизвестный транспорт. Сборка с заменой на RAW запрещена.")
+	}
+	network := normalizeCompileNetwork(transportName(data, "transport"))
+	security := firstNonEmpty(transportName(data, "security"), "reality")
+	if security == "reality" {
+		reality, _ := data["reality"].(map[string]any)
+		if !withoutProxyHeader(reality) {
+			return errors.New("Сборщик Flow не передаёт заголовок PROXY цели REALITY. Проверьте xver перед сохранением.")
+		}
+	}
+	flow, ok := data["flow"].(string)
+	if !ok && data["flow"] != nil || (flow != "none" && !xraycfg.ValidFlow(network, security, flow)) {
+		return errors.New("Vision поддерживается только для VLESS TCP с REALITY или TLS. Для другого транспорта отключите Vision.")
+	}
+	if network == "xhttp" {
+		ts, ok := data["transport_settings"].(map[string]any)
+		mode, typed := ts["mode"].(string)
+		if !ok && data["transport_settings"] != nil || !typed && ts["mode"] != nil || !xraycfg.ValidMode(mode) {
+			return errors.New("Проверьте режим XHTTP. Доступны auto, packet-up, stream-up и stream-one.")
+		}
 	}
 	return nil
 }

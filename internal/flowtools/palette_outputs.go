@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 type parkInventory struct {
@@ -191,7 +193,7 @@ func externalVLESS(raw string) (map[string]any, error) {
 		return nil, bad
 	}
 	mode := q.Get("mode")
-	if network == "xhttp" && !slices.Contains([]string{"", "auto", "stream-one", "stream-up", "packet-up"}, mode) {
+	if network == "xhttp" && !xraycfg.ValidMode(mode) {
 		return nil, bad
 	}
 	stream := buildStreamSettings(network, map[string]any{"path": q.Get("path"), "host": q.Get("host"), "serviceName": q.Get("serviceName"), "authority": q.Get("authority"), "multiMode": mode == "multi", "mode": mode})
@@ -209,7 +211,11 @@ func externalVLESS(raw string) (map[string]any, error) {
 			tls["fingerprint"] = q.Get("fp")
 		}
 		if q.Get("alpn") != "" {
-			tls["alpn"] = strings.Split(q.Get("alpn"), ",")
+			alpn := strings.Split(q.Get("alpn"), ",")
+			if !xraycfg.SupportsALPN(network, xraycfg.ClientMode(mode, sec, false), alpn) {
+				return nil, errors.New("Указанный ALPN несовместим с транспортом внешней ноды.")
+			}
+			tls["alpn"] = alpn
 		}
 		stream["tlsSettings"] = tls
 	case "reality":
@@ -221,11 +227,7 @@ func externalVLESS(raw string) (map[string]any, error) {
 	default:
 		return nil, bad
 	}
-	user := map[string]any{"id": u.User.Username(), "encryption": "none"}
-	if flow != "" {
-		user["flow"] = flow
-	}
-	return map[string]any{"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"address": u.Hostname(), "port": port, "users": []any{user}}}}, "streamSettings": stream}, nil
+	return map[string]any{"protocol": "vless", "settings": xraycfg.VLESS(u.Hostname(), port, u.User.Username(), flow), "streamSettings": stream}, nil
 }
 
 func isExitBlock(kind string) bool {
@@ -264,7 +266,7 @@ func (a *paletteCompiler) outbound(b dcBlock, path string) (map[string]any, erro
 		if !flowconfig.Endpoint(p.Address, p.Port) || (p.Type != "http" && p.Type != "socks") {
 			return nil, errors.New("Укажите публичный адрес, порт и тип HTTP или SOCKS.")
 		}
-		out = map[string]any{"protocol": p.Type, "settings": map[string]any{"servers": []any{map[string]any{"address": p.Address, "port": p.Port}}}}
+		out = map[string]any{"protocol": p.Type, "settings": map[string]any{"address": p.Address, "port": p.Port}}
 	default:
 		return nil, fmt.Errorf("неизвестный тип выхода")
 	}
@@ -275,6 +277,8 @@ func (a *paletteCompiler) outbound(b dcBlock, path string) (map[string]any, erro
 // Resolve credentials only for an approved plan, after checking project,
 // revision and the destination. Never copy credentials into plan responses.
 func (s *LocalReality) authorizeOutputs(ctx context.Context, project string, p *compiledPlanDoc, park parkInventory) error {
+	type authorized struct{ outbound, settings map[string]any }
+	var pending []authorized
 	for i := range p.Profiles {
 		for _, item := range sliceAny(p.Profiles[i].Body["outbounds"]) {
 			ob, _ := item.(map[string]any)
@@ -285,12 +289,12 @@ func (s *LocalReality) authorizeOutputs(ctx context.Context, project string, p *
 			proxy := park.Proxies[id]
 			fail := errors.New("Не удалось подтвердить учётные данные прокси. Обновите прокси и пересоберите план.")
 			settings, _ := ob["settings"].(map[string]any)
-			servers := sliceAny(settings["servers"])
-			if len(servers) != 1 || s.Secrets == nil || proxy.Secret != "flow-proxy:"+project+":"+id {
+			server, err := xraycfg.Single(proxy.Type, settings)
+			if err != nil || len(server) != 2 || s.Secrets == nil || proxy.Secret != "flow-proxy:"+project+":"+id {
 				return fail
 			}
-			server, _ := servers[0].(map[string]any)
-			if proxy.Type != stringVal(ob["protocol"]) || proxy.Port != intVal(server["port"]) || proxy.Address != stringVal(server["address"]) {
+			if (proxy.Type != "socks" && proxy.Type != "http") || proxy.Type != stringVal(ob["protocol"]) ||
+				proxy.Port != xraycfg.Port(server["port"]) || proxy.Address != stringVal(server["address"]) || !flowconfig.Endpoint(proxy.Address, proxy.Port) {
 				return fail
 			}
 			raw, meta, e := s.Secrets.Get(ctx, proxy.Secret)
@@ -298,8 +302,13 @@ func (s *LocalReality) authorizeOutputs(ctx context.Context, project string, p *
 			if e != nil || meta["project"] != project || meta["item"] != id || json.Unmarshal(raw, &pair) != nil || pair["user"] == "" || pair["pass"] == "" {
 				return fail
 			}
-			server["users"] = []any{pair}
+			server["user"], server["pass"] = pair["user"], pair["pass"]
+			pending = append(pending, authorized{ob, server})
 		}
+	}
+	// Do not leave credentials in a partially validated plan on error.
+	for _, v := range pending {
+		v.outbound["settings"] = v.settings
 	}
 	return nil
 }

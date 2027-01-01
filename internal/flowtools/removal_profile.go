@@ -30,21 +30,9 @@ func pruneEntry(cfg map[string]any, flow, vless string) (map[string]any, error) 
 		if !strings.HasPrefix(tag, "transit-member-") || ob["protocol"] != "vless" {
 			return nil, errUnsafeRemoval
 		}
-		settings, _ := ob["settings"].(map[string]any)
-		if settings["id"] != vless {
-			hops := sliceAny(settings["vnext"])
-			if len(hops) != 1 {
-				return nil, errUnsafeRemoval
-			}
-			hop, _ := hops[0].(map[string]any)
-			users := sliceAny(hop["users"])
-			if len(users) != 1 {
-				return nil, errUnsafeRemoval
-			}
-			user, _ := users[0].(map[string]any)
-			if user["id"] != vless {
-				return nil, errUnsafeRemoval
-			}
+		peer, err := transitPeer(ob)
+		if err != nil || peer["id"] != vless {
+			return nil, errUnsafeRemoval
 		}
 		gone[tag] = true
 	}

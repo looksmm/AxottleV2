@@ -63,12 +63,10 @@ func transitBindings(entry *compiledProfile, nodes map[string]nodeMeta) (map[str
 		if len(targets) == 0 || strings.HasPrefix(tag, "warp-") {
 			continue
 		}
-		settings, _ := out["settings"].(map[string]any)
-		peers := sliceAny(settings["vnext"])
-		if len(peers) != 1 {
-			continue
+		peer, port := transitEndpoint(out)
+		if port == 0 || len(targets) != 1 {
+			return nil, fmt.Errorf("Не удалось подтвердить адрес выхода %s. Пересоберите план.", tag)
 		}
-		peer, _ := peers[0].(map[string]any)
 		if entry.CDNRoutes != nil {
 			leg, ok := entry.CDNRoutes[tag]
 			if !ok || len(entry.NodeIDs) != 1 || !leg.valid(nodes[entry.NodeIDs[0]], nodes[targets[0]], stringVal(peer["address"]), stringVal(out["sendThrough"])) {

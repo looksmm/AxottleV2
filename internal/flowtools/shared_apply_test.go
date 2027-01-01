@@ -129,14 +129,13 @@ func TestRebindTransitOutboundsUsesLiveInboundCredentials(t *testing.T) {
 		t.Fatalf("unexpected counts: outs=%d rules=%d bals=%d sels=%d", len(outs), len(rules), len(bals), len(sels))
 	}
 	rebound := outs[1].(map[string]any)
-	vnext := rebound["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)
-	u0 := vnext["users"].([]any)[0].(map[string]any)
+	vnext := rebound["settings"].(map[string]any)
 	rs := rebound["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
 	if vnext["address"] != "ne1.hidenet.xyz" || intVal(vnext["port"]) != 2053 {
 		t.Fatalf("wrong endpoint: %+v", vnext)
 	}
-	if u0["id"] != "21b88467-4093-4dc4-a9e7-79557ee86c7b" || u0["flow"] != "xtls-rprx-vision" {
-		t.Fatalf("wrong client credentials: %+v", u0)
+	if vnext["id"] != "21b88467-4093-4dc4-a9e7-79557ee86c7b" || vnext["flow"] != "xtls-rprx-vision" {
+		t.Fatalf("wrong client credentials: %+v", vnext)
 	}
 	if rs["publicKey"] != wantPub || rs["password"] != wantPub || rs["shortId"] != "2d6a74b813f8fc8e" {
 		t.Fatalf("wrong reality credentials: %+v", rs)
@@ -883,7 +882,7 @@ func TestIPv6CascadePreservesIPv6AddressAndCustomPingConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vnext := outs[0].(map[string]any)["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)
+	vnext := outs[0].(map[string]any)["settings"].(map[string]any)
 	if vnext["address"] != "2a12:bec4:1460:468::2" {
 		t.Fatalf("expected IPv6 dial address 2a12:bec4:1460:468::2 when sendThrough is IPv6, got %v", vnext["address"])
 	}

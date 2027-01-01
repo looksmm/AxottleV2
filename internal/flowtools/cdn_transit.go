@@ -32,15 +32,10 @@ func checkCDNTransit(ctx context.Context, project, entryBlock string, n nodeMeta
 		if groups[block] == nil {
 			groups[block] = map[string]bool{}
 		}
-		settings, _ := o["settings"].(map[string]any)
-		peers := sliceAny(settings["vnext"])
+		peer, port := transitEndpoint(o)
 		nodes := pr.OutboundNodeIDs[tag]
 		ip, err := netip.ParseAddr(leg.Address)
-		supported := err == nil && len(nodes) == 1 && len(peers) == 1 && o["protocol"] == "vless"
-		if supported {
-			peer, _ := peers[0].(map[string]any)
-			supported = intVal(peer["port"]) == 2053 && stringVal(peer["address"]) == ip.String()
-		}
+		supported := err == nil && len(nodes) == 1 && port == 2053 && stringVal(peer["address"]) == ip.String()
 		if !supported {
 			skipped = true
 			groups[block][""] = true

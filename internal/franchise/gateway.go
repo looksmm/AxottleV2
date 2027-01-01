@@ -72,6 +72,7 @@ type brandContext struct{}
 type subscriptionRoute struct {
 	host, short string
 	branded     bool
+	flat        bool
 }
 
 func publicSupport(raw string) bool {
@@ -89,6 +90,12 @@ func pageResponse(res *http.Response) error {
 	route, ok := res.Request.Context().Value(brandContext{}).(subscriptionRoute)
 	if !ok {
 		return nil // static assets
+	}
+	res.Header.Del("X-Axottle-Xray-Format")
+	if route.flat {
+		if err := flatPageResponse(res); err != nil {
+			return err
+		}
 	}
 	res.Header.Del("Cache-Control") // gate already sends private, no-store
 	res.Header.Del("ETag")
@@ -283,8 +290,17 @@ func (g gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.branded(w, r, host, squad, v) {
 		return
 	}
-	route := subscriptionRoute{host, parts[0], w.Header().Get("Profile-Title") != ""}
+	route := subscriptionRoute{host: host, short: parts[0], branded: w.Header().Get("Profile-Title") != ""}
+	route.flat = r.Method == http.MethodGet && r.URL.RawQuery == "axottle_xray=flat" &&
+		!subscriptionBrowser(r) && v.Status == "ACTIVE" && v.ExpireAt.After(time.Now()) &&
+		!strings.Contains(strings.ToLower(strings.Join(r.Header.Values("Cache-Control"), ",")), "no-transform")
 	r = r.Clone(context.WithValue(r.Context(), brandContext{}, route))
+	if route.flat {
+		// Leave app selection, hardware limits and all authorization to
+		// Subscription Page. Only the response representation is requested.
+		r.URL.RawQuery = ""
+		r.Header.Set("Accept-Encoding", "identity")
+	}
 	r.Header.Del("If-None-Match")
 	r.Header.Del("If-Modified-Since")
 	if g.prefix != "" {

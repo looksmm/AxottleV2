@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/looksmm/AxottleV2/internal/flowtools"
-	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"slices"
+
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 // Build a proposal in memory only. Reuse the same host, selector, profile,
@@ -35,7 +35,11 @@ func (c *catalog) missingInbounds(ctx context.Context, f flow) ([]string, error)
 
 // SyncAccess is an explicit upgrade action for already published flows.
 // Scheduled probes and --dry-run never modify Remnawave.
-func SyncAccess(ctx context.Context, db *sql.DB, vault *secretstore.Service, project string, apply bool) error {
+func SyncAccess(ctx context.Context, db *sql.DB, vault *secretstore.Service, project string, apply bool,
+	grant func(context.Context, *sql.DB, string, string, string, string, []string) error) error {
+	if apply && grant == nil {
+		return errors.New("missing health access writer")
+	}
 	flows, err := inventory(ctx, db, project)
 	if err != nil || len(flows) == 0 {
 		return errors.New("cannot verify active flows")
@@ -91,7 +95,7 @@ func SyncAccess(ctx context.Context, db *sql.DB, vault *secretstore.Service, pro
 				return errors.New("published flow changed during inspection")
 			}
 		}
-		if err := flowtools.GrantPublishedHealth(ctx, db, g.base, g.token, key, g.squad, g.ids); err != nil {
+		if err := grant(ctx, db, g.base, g.token, key, g.squad, g.ids); err != nil {
 			return errors.New("cannot verify service squad update")
 		}
 	}

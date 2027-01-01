@@ -17,6 +17,7 @@ cleanup() {
   rm -rf -- "$lab"
 }
 trap cleanup EXIT
+go test -c -mod=readonly -trimpath -o "$lab/issued.test" ./internal/flowtools
 bash scripts/open-core/rehearsal/delivery-vm.sh "$lab"
 export PATH=/usr/lib/postgresql/16/bin:$(dirname "$(command -v node)"):/usr/bin:/bin
 # Remnawave 3.4.11, PostgreSQL 18.4 and Valkey 9 Alpine.

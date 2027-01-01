@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
 
 type entryBinding struct {
@@ -276,6 +276,9 @@ func historyDetail(f flow, res result, expected int, known bool, checked int) []
 	}
 	if res.Timing != nil {
 		d["timing"] = res.Timing
+	}
+	if res.Attempts > 0 {
+		d["attempts"] = res.Attempts
 	}
 	if res.SiteHTTP != 0 {
 		d["site_http"] = res.SiteHTTP

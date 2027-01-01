@@ -8,8 +8,9 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/looksmm/AxottleV2/internal/flowprobe"
 	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
+	"github.com/looksmm/AxottleV2/internal/flowprobe"
+	"github.com/looksmm/AxottleV2/internal/flowtools"
 )
 
 // The timer uses a separate, bounded process. Never bootstrap or migrate the
@@ -52,7 +53,7 @@ func probeFlows(parent context.Context, args []string) error {
 		return errors.New("cannot open secret store")
 	}
 	if access {
-		return flowprobe.SyncAccess(ctx, db, vault, project, args[0] == "--sync-access")
+		return flowprobe.SyncAccess(ctx, db, vault, project, args[0] == "--sync-access", flowtools.GrantPublishedHealth)
 	}
 	if scheduled {
 		return flowprobe.Scheduled(ctx, db, vault, project, binary)

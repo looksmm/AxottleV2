@@ -176,7 +176,7 @@ func TestCDNCascadeFamilies(t *testing.T) {
 					continue
 				}
 				exit := f.Nodes[targets[0]]
-				peer := o["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)
+				peer := o["settings"].(map[string]any)
 				rs := o["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
 				if rs["serverName"] != exit.Domain {
 					t.Fatal("SNI changed")

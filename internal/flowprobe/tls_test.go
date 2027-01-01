@@ -35,6 +35,7 @@ func TestManagedTLSTransports(t *testing.T) {
 			if r.problem != "" || r.address != h.Address || r.inbound != id {
 				t.Fatalf("managed TLS entry skipped: %s", r.problem)
 			}
+			checkProbeWire(t, r)
 			raw, err := xrayConfig(r, "192.0.2.1", 1080, "test")
 			if err != nil {
 				t.Fatal(err)
@@ -50,7 +51,7 @@ func TestManagedTLSTransports(t *testing.T) {
 				}
 			}
 			ss := r.outbound["streamSettings"].(map[string]any)
-			user := r.outbound["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)["users"].([]any)[0].(map[string]any)
+			user := r.outbound["settings"].(map[string]any)
 			if flow, _ := user["flow"].(string); flow != tc.wantFlow {
 				t.Fatalf("flow=%q", flow)
 			}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"fmt"
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 )
@@ -154,6 +155,11 @@ func TestTransportTransitValidation(t *testing.T) {
 	d := in.Pools["grp-ai"].Blocks[0].Data
 	d["reality"] = map[string]any{"serverNames": []any{"www.microsoft.com"}, "dest": "www.microsoft.com:443"}
 	d["transport"] = "xhttp"
+	d["flow"] = "xtls-rprx-vision"
+	if doc, _, _ := buildDirectCompilePlan(in); doc["status"] != "failed" || !strings.Contains(fmt.Sprint(doc["issues"]), "Vision") {
+		t.Fatal("incompatible Vision must be reported before Apply")
+	}
+	d["flow"] = ""
 	d["transport_settings"] = map[string]any{"extra": map[string]any{"xmux": map[string]any{"maxConnections": float64(4)}, "xPaddingBytes": "100-1000"}}
 	p := transportPlan(t, in)
 	var listener, client bool

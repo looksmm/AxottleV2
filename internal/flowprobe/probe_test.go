@@ -1,12 +1,16 @@
 package flowprobe
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/looksmm/AxottleV2/internal/xraytest"
 )
 
 func TestRouteIdentity(t *testing.T) {
@@ -99,6 +103,7 @@ func TestManagedEntryScope(t *testing.T) {
 	if p.routes[2].name != "d_exit" {
 		t.Fatal("wrong routes")
 	}
+	checkProbeWire(t, p.routes[1])
 	b, err := xrayConfig(p.routes[1], "203.0.113.1", 1080, "random")
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +186,10 @@ func TestHysteriaHealth(t *testing.T) {
 	if r.problem != "" || r.outbound["protocol"] != "hysteria" {
 		t.Fatal(r.problem)
 	}
+	if r.outbound["streamSettings"].(map[string]any)["tlsSettings"].(map[string]any)["fingerprint"] != "chrome" {
+		t.Fatal("lost the client TLS default emitted by Remnawave")
+	}
+	checkProbeWire(t, r)
 	b, e := xrayConfig(r, "192.0.2.1", 1080, "random")
 	if e != nil || !strings.Contains(string(b), user) || !strings.Contains(string(b), `"address":"192.0.2.1"`) || strings.Contains(string(b), "ignored") || strings.Contains(string(b), "allowInsecure") {
 		t.Fatal("wrong Hysteria probe")
@@ -222,7 +231,7 @@ func TestIndependentCatalogs(t *testing.T) {
 	}
 }
 func TestProbeHistoryContext(t *testing.T) {
-	res := result{Name: "r_exit", Kind: "websocket", Status: "failed", SiteHTTP: 200, Code: "ws_response_timeout"}
+	res := result{Name: "r_exit", Kind: "websocket", Status: "failed", SiteHTTP: 200, Attempts: 2, Code: "ws_response_timeout"}
 	values := []result{res, {Name: "template", Kind: "template", Status: "unknown", Code: "template_timeout"}}
 	expected, known := coverage(values, 5)
 	_, counts := summarize(values)
@@ -231,7 +240,7 @@ func TestProbeHistoryContext(t *testing.T) {
 	}
 	raw := historyDetail(flow{version: "v1", short: "private", address: "secret"}, res, expected, known, 1)
 	var d map[string]any
-	if json.Unmarshal(raw, &d) != nil || strings.Contains(string(raw), "private") || strings.Contains(string(raw), "secret") || d["site_http"] != float64(200) || d["node_source"] != "entry_fallback" || d["check_kind"] != "websocket" {
+	if json.Unmarshal(raw, &d) != nil || strings.Contains(string(raw), "private") || strings.Contains(string(raw), "secret") || d["attempts"] != float64(2) || d["site_http"] != float64(200) || d["node_source"] != "entry_fallback" || d["check_kind"] != "websocket" {
 		t.Fatal(string(raw))
 	}
 }
@@ -249,6 +258,7 @@ func TestManagedRealityTransports(t *testing.T) {
 	}{
 		{"tcp", nil, "xtls-rprx-vision", false}, {"raw", new(""), "", false}, {"raw", new("xtls-rprx-vision"), "xtls-rprx-vision", false},
 		{"grpc", nil, "", false}, {"raw", new("other"), "", true}, {"unknown", nil, "", true},
+		{"xhttp", new("xtls-rprx-vision"), "", true},
 	} {
 		p := profile{UUID: id, Inbounds: []ref{{UUID: id, Tag: "in"}}}
 		raw, _ := json.Marshal(map[string]any{"inbounds": []any{map[string]any{"tag": "in", "protocol": "vless", "settings": map[string]any{"decryption": "none", "flow": tc.flow},
@@ -270,8 +280,9 @@ func TestManagedRealityTransports(t *testing.T) {
 		if r.problem != "" {
 			t.Fatal(tc.net, r.problem)
 		}
+		checkProbeWire(t, r)
 		ss := r.outbound["streamSettings"].(map[string]any)
-		u := r.outbound["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)["users"].([]any)[0].(map[string]any)
+		u := r.outbound["settings"].(map[string]any)
 		flow, _ := u["flow"].(string)
 		if flow != tc.want || u["id"] != routeUser(id, 8) || ss["xhttpSettings"] != nil {
 			t.Fatal("wrong probe settings", tc.net)
@@ -283,6 +294,26 @@ func TestManagedRealityTransports(t *testing.T) {
 			}
 		} else if ss["network"] != "raw" || ss["grpcSettings"] != nil {
 			t.Fatal("not raw")
+		}
+	}
+}
+
+// These fixtures exercise the exact serialization passed to the scheduler's
+// child. The external parser is only run against synthetic, local test data.
+func checkProbeWire(t *testing.T, r route) {
+	t.Helper()
+	before, _ := json.Marshal(r.outbound)
+	for _, addr := range []string{"192.0.2.1", "2001:db8::1"} {
+		raw, err := xrayConfig(r, addr, 1080, "test-only")
+		if err != nil {
+			t.Fatal(err)
+		}
+		after, _ := json.Marshal(r.outbound)
+		if !bytes.Equal(before, after) || bytes.Contains(raw, []byte(`"vnext"`)) || !bytes.Contains(raw, []byte(`"address":"`+addr+`"`)) {
+			t.Fatal("invalid serialized route or changed probe plan")
+		}
+		if os.Getenv("XRAY_BIN") != "" {
+			xraytest.Check(t, raw)
 		}
 	}
 }

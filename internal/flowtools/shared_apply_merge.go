@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -47,10 +48,14 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 	if merged == nil {
 		merged = map[string]any{}
 	}
-	merged["log"] = map[string]any{"loglevel": "warning", "dnsLog": false}
-	merged["dns"] = map[string]any{
-		"servers":       []any{"1.1.1.1", "9.9.9.9"},
-		"queryStrategy": "UseIP",
+	if merged["log"] == nil {
+		merged["log"] = map[string]any{"loglevel": "warning", "dnsLog": false}
+	}
+	if merged["dns"] == nil {
+		merged["dns"] = map[string]any{
+			"servers":       []any{"1.1.1.1", "9.9.9.9"},
+			"queryStrategy": "UseIP",
+		}
 	}
 
 	newOutTags := map[string]bool{}
@@ -301,10 +306,13 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 	for _, r := range oldRules {
 		rm := cloneMap(r)
 		if rm == nil {
-			continue
+			return nil, "", errors.New("В профиле входа найдено неизвестное правило маршрутизации.")
 		}
 		inTags := sliceStrings(rm["inboundTag"])
-		if len(inTags) > 0 && strings.HasPrefix(inTags[0], "warp-") {
+		// Managed entry rules never have ruleTag. In particular a manually
+		// named block may share the same listener, route and target.
+		named := rm["ruleTag"] != nil
+		if !named && len(inTags) > 0 && strings.HasPrefix(inTags[0], "warp-") {
 			if hasExitInbounds {
 				keptWarpDispatchRules = append(keptWarpDispatchRules, rm)
 			}
@@ -325,17 +333,21 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 			keptOtherRules = append(keptOtherRules, rm)
 			continue
 		}
-		// Drop previous rules of THIS Flow (by vlessRoute OR by balancerTag OR by per-exit outboundTag OR by newEntryTag).
-		if vr := stringVal(rm["vlessRoute"]); vr != "" && ownRouteSet[vr] {
-			continue
-		}
-		if newBalTags[stringVal(rm["balancerTag"])] {
-			continue
-		}
-		if ot := stringVal(rm["outboundTag"]); ot != "" && newOutTags[ot] && ot != "DIRECT" && ot != "BLOCK" && ot != "AXOTTLE_FAIL_CLOSED" {
-			continue
-		}
-		if len(inTags) > 0 && slices.Contains(inTags, newEntryTag) && (activeTag != newEntryTag || stringVal(rm["vlessRoute"]) == "") {
+		// A distinct explicit route can share the same listener, balancer
+		// and exit as this Flow. A shared tag does not transfer ownership.
+		scoped := rm["vlessRoute"] != nil && rm["vlessRoute"] != ""
+		ownedListener := len(inTags) == 1 && (inTags[0] == newEntryTag || inTags[0] == activeTag || removedLoopbackTags[inTags[0]])
+		if scoped {
+			route := stringVal(rm["vlessRoute"])
+			if route == "" {
+				return nil, "", errors.New("Не удалось определить владельца правила vlessRoute. Проверьте профиль входа.")
+			}
+			if ownedListener && ownRouteSet[route] && entryRuleShape(rm, true) {
+				continue
+			}
+		} else if ownedListener && inTags[0] == newEntryTag && entryRuleShape(rm, vlessRoute == "") {
+			// A routed Flow emits only an unconditional legacy fallback
+			// without vlessRoute. Keep custom filters and multi-entry rules.
 			continue
 		}
 		// Rewrite any removed loopback tag to activeTag.
@@ -351,7 +363,7 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 			}
 			rm["inboundTag"] = anyTags
 		}
-		if slices.Contains(inTags, activeTag) && stringVal(rm["vlessRoute"]) == "" && stringVal(rm["network"]) == "tcp,udp" && len(sliceStrings(rm["domain"])) == 0 && len(sliceStrings(rm["ip"])) == 0 {
+		if !named && !scoped && len(inTags) == 1 && inTags[0] == activeTag && entryCatchAll(rm) {
 			legacyFallback = rm
 			continue
 		}
@@ -374,7 +386,7 @@ func mergeSharedEntryConfig(existingRaw map[string]any, fragment map[string]any,
 			rm["vlessRoute"] = vlessRoute
 		}
 		newFlowRules = append(newFlowRules, rm)
-		if stringVal(rm["vlessRoute"]) == vlessRoute && stringVal(rm["network"]) == "tcp,udp" && len(sliceStrings(rm["domain"])) == 0 && len(sliceStrings(rm["ip"])) == 0 {
+		if stringVal(rm["vlessRoute"]) == vlessRoute && entryCatchAll(rm) {
 			if bt := stringVal(rm["balancerTag"]); bt != "" {
 				ownDefaultBalancer = bt
 			} else if ot := stringVal(rm["outboundTag"]); ot != "" {
@@ -573,13 +585,35 @@ func isSafetyBlockRule(r map[string]any) bool {
 	if stringVal(r["outboundTag"]) != "BLOCK" {
 		return false
 	}
-	if slices.Equal(sliceStrings(r["ip"]), []string{"geoip:private"}) ||
-		slices.Equal(sliceStrings(r["domain"]), []string{"geosite:private"}) ||
-		slices.Equal(sliceStrings(r["protocol"]), []string{"bittorrent"}) ||
-		stringVal(r["port"]) == "25,465,587,2525" {
-		return true
+	// Regenerate only a complete standard rule. Matching a single private
+	// network, SMTP port list or protocol does not prove ownership.
+	return slices.ContainsFunc(ru5SafetyBlockRules(), func(standard map[string]any) bool {
+		return reflect.DeepEqual(r, standard)
+	})
+}
+
+func entryCatchAll(r map[string]any) bool {
+	return entryRuleShape(r, false)
+}
+
+// Only replace shapes emitted by applyEdgeConditions and the managed
+// fallback. Unknown fields (e.g. user, source or ruleTag) are operator-owned.
+func entryRuleShape(r map[string]any, conditions bool) bool {
+	if (!conditions || r["network"] != nil) && r["network"] != "tcp,udp" || (r["type"] != nil && r["type"] != "field") {
+		return false
 	}
-	return false
+	for k := range r {
+		switch k {
+		case "type", "inboundTag", "network", "vlessRoute", "outboundTag", "balancerTag":
+		case "domain", "ip", "protocol", "port":
+			if !conditions {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return (stringVal(r["outboundTag"]) != "") != (stringVal(r["balancerTag"]) != "")
 }
 
 func realityTargetOf(in map[string]any) string {

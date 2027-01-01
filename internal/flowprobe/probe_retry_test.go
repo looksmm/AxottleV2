@@ -36,7 +36,7 @@ func TestProbeHTTPSRetriesOnTheSameRoute(t *testing.T) {
 				return &http.Response{StatusCode: tc.response, Body: http.NoBody}, nil
 			})}
 			got := probeHTTPS(t.Context(), &c, nil, true)
-			if count != tc.calls || got.Status != tc.wantStatus || got.Code != tc.wantCode || got.Timing == nil || got.Timing.Family != "ipv6" {
+			if count != tc.calls || got.Attempts != count || got.Status != tc.wantStatus || got.Code != tc.wantCode || got.Timing == nil || got.Timing.Family != "ipv6" {
 				t.Fatal(count, got)
 			}
 			if got.Status == "ok" && (got.Latency < 1 || got.Timing.Phase != "complete") {

@@ -20,6 +20,24 @@ const (
 
 var errClientBinding = errors.New("Изменились привязки клиентского шаблона, хостов или входов. Проверьте действующую версию Flow.")
 
+// The operator can tune concurrency in the deployed client template.
+// Preserve an explicit choice in both Apply modes, including false. A switch
+// to leastLoad has no equivalent field on burstObservatory.
+func keepClientConcurrency(live, next map[string]any) error {
+	previous, _ := live["observatory"].(map[string]any)
+	saved, present := previous["enableConcurrency"]
+	if !present || next["observatory"] == nil {
+		return nil
+	}
+	enabled, ok := saved.(bool)
+	obs, valid := next["observatory"].(map[string]any)
+	if !ok || !valid || obs == nil {
+		return errClientBinding
+	}
+	obs["enableConcurrency"] = enabled
+	return nil
+}
+
 // This mode never provisions resources. Keep the live template's non-routing
 // fields, including customized inbounds and outbounds. Only the compiler can
 // supply the new probe and AI rule. Host selection must stay identical.
@@ -46,8 +64,11 @@ func clientDocument(flow string, live, compiled map[string]any, geo *geoassets.P
 		for _, k := range []string{"observatory", "burstObservatory"} {
 			delete(doc, k)
 			if compiled[k] != nil {
-				doc[k] = compiled[k]
+				doc[k] = cloneMap(compiled[k])
 			}
+		}
+		if err := keepClientConcurrency(live, doc); err != nil {
+			return nil, err
 		}
 		// A custom rule may appear between generated rules. Keep its original
 		// payload and let ConfigureXray position it in the appropriate layer.

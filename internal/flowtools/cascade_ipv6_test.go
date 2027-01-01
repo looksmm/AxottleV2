@@ -66,7 +66,7 @@ func TestCascadeIPv6SharedPoolBindsEachEntry(t *testing.T) {
 				continue
 			}
 			exit := in.Nodes[targets[0]]
-			peer := o["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)
+			peer := o["settings"].(map[string]any)
 			if peer["address"] != exit.IPv6 || intVal(peer["port"]) != 2053 || o["sendThrough"] != in.Nodes[id].IPv6 {
 				t.Fatalf("entry %s got %v -> %v port %v", id, o["sendThrough"], peer["address"], peer["port"])
 			}

@@ -70,6 +70,71 @@ func TestPreviewTransitChecksTerminalSiteOnce(t *testing.T) {
 	}
 }
 
+func TestManagedSiteProxyHeader(t *testing.T) {
+	x, n, remote, _, cfg := starterFixture()
+	in := sliceAny(cfg["inbounds"])[0].(map[string]any)
+	rs := in["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
+	g := &profileGuard{node: remote, meta: n, starter: &x}
+	for _, v := range []any{0, float64(0), json.Number("0"), 1, float64(2), "1", false, nil} {
+		rs["xVer"] = v
+		ok := v == 0 || v == float64(0) || v == json.Number("0")
+		if err := g.checkSiteHeaders(cfg); (err == nil) != ok {
+			t.Fatalf("starter xver %T(%v): %v", v, v, err)
+		}
+		if err := validateVLESS(map[string]any{"reality": rs}); (err == nil) != ok {
+			t.Fatalf("graph xver %T(%v): %v", v, v, err)
+		}
+	}
+	delete(rs, "xVer")
+	rs["xver"] = 1
+	g.starter = nil
+	if err := g.checkSiteHeaders(cfg); err != nil {
+		t.Fatal("unmanaged origin", err)
+	}
+	g.meta.siteVersion = x.Version
+	for _, target := range []string{"127.0.0.1:12053", "other.example.org:443"} {
+		setRealityTarget(in, target)
+		if err := g.checkSiteHeaders(cfg); err != nil {
+			t.Fatal("independent target", target, err)
+		}
+	}
+	for _, target := range []string{n.Domain + ":443", n.Domain + ":8443", localSiteTarget} {
+		setRealityTarget(in, target)
+		if err := g.checkSiteHeaders(cfg); err == nil || !strings.Contains(err.Error(), "PROXY") {
+			t.Fatal("incompatible target accepted", target, err)
+		}
+	}
+	g.live.Inbounds = []remnaInboundRef{{"disabled", "entry-test"}}
+	if err := g.checkSiteHeaders(cfg); err != nil {
+		t.Fatal("disabled inbound", err)
+	}
+	g.node.ConfigProfile.ActiveInbounds = g.live.Inbounds
+	if err := g.checkSiteHeaders(cfg); err == nil {
+		t.Fatal("active inbound with PROXY header accepted")
+	}
+}
+
+func TestExplicitLocalOriginRequiresLocalSite(t *testing.T) {
+	_, n, _, _, cfg := starterFixture()
+	n.siteVersion = "v1"
+	calls := 0
+	s := LocalReality{PostTask: func(r *http.Request, path string, body, out any) int {
+		calls++
+		p := body.(map[string]any)["payload"].(map[string]any)
+		if p["action"] != "flow_check" {
+			t.Fatal(p["action"])
+		}
+		result, _ := json.Marshal(map[string]any{"path": p["path"], "valid": true, "flow_mode": "public", "revision": strings.Repeat("a", 64)})
+		*out.(*firewallTask) = firewallTask{ID: "tk_test", Node: n.ID, Kind: "webserver.config", Status: "succeeded", Result: result}
+		return 200
+	}}
+	p := &compiledProfile{Role: "entry", Body: cfg, InboundNodeIDs: map[string][]string{"entry-test": {n.ID}}}
+	r := fixtureRequest("POST", "connection-units/test/compile", "{}")
+	if err := s.confirmLocalSites(r, nil, map[string]nodeMeta{n.ID: n}, nil, p); err == nil || !strings.Contains(err.Error(), localSiteTarget) || calls != 1 {
+		t.Fatalf("public site accepted for loopback target: %v, %d calls", err, calls)
+	}
+}
+
 func TestSitePortDependencies(t *testing.T) {
 	a := siteAddresses{}
 	for _, name := range []string{"192.0.2.3", "2001:db8::4", "site.example.org"} {

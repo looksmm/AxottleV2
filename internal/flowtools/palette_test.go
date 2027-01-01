@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 	"github.com/looksmm/AxottleV2-sdk/contracttest"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
 	"github.com/looksmm/AxottleV2/internal/nativeengine"
-	"github.com/looksmm/AxottleV2-engine/runtime/secretstore"
 )
 
 func simplePalette() dcCompileInput {
@@ -247,8 +247,35 @@ func TestPaletteParkPostgres(t *testing.T) {
 	}
 	plan := readPalette(t, in, "compiled")
 	s := LocalReality{Secrets: api.Secrets}
+	var main map[string]any
+	for _, profile := range plan.Profiles {
+		for _, raw := range sliceAny(profile.Body["outbounds"]) {
+			ob := raw.(map[string]any)
+			if plan.Palette.ProxyAuth[stringVal(ob["tag"])] == item.ID {
+				main = ob
+			}
+		}
+	}
+	empty := map[string]any{"address": "edge.example.org", "port": float64(8080)}
+	if main == nil || !reflect.DeepEqual(main["settings"], empty) {
+		t.Fatal("proxy plan must contain only the flat destination")
+	}
+	other := cloneMap(main)
+	other["settings"] = map[string]any{"servers": []any{empty}, "port": 8080}
+	plan.Profiles = append(plan.Profiles, compiledProfile{Body: map[string]any{"outbounds": []any{other}}})
+	if s.authorizeOutputs(ctx, "project", &plan, in.Park) == nil || !reflect.DeepEqual(main["settings"], empty) {
+		t.Fatal("ambiguous proxy accepted or credentials copied to a rejected plan")
+	}
+	other["settings"] = map[string]any{"servers": []any{empty}}
 	if e := s.authorizeOutputs(ctx, "project", &plan, in.Park); e != nil {
 		t.Fatal(e)
+	}
+	for _, ob := range []map[string]any{main, other} {
+		if !reflect.DeepEqual(ob["settings"], map[string]any{
+			"address": "edge.example.org", "port": float64(8080), "user": "fixture", "pass": "hidden-value",
+		}) {
+			t.Fatal("incorrect proxy settings after approval")
+		}
 	}
 	_, v, e := readPark(ctx, db, "other", graphResources(in))
 	if e != nil || plan.Palette.checkVersions(v) == nil {

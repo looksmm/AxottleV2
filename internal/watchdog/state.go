@@ -16,6 +16,7 @@ type retry struct {
 }
 type State struct {
 	Sites            map[string]siteSample `json:",omitempty"`
+	published        map[string]publishedSite
 	missingSites     bool
 	Backoff          map[string]retry    `json:",omitempty"`
 	TelegramRevision string              `json:",omitempty"`

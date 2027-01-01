@@ -228,17 +228,10 @@ func (a *transitAccess) verifyEntry(ctx context.Context, rw *remnawaveClient, pr
 		if _, ok := a.selected[tag]; !ok {
 			continue
 		}
-		settings, _ := out["settings"].(map[string]any)
-		targets := sliceAny(settings["vnext"])
-		if seen[tag] || stringVal(out["protocol"]) != "vless" || len(targets) != 1 {
+		user, err := transitPeer(out)
+		if seen[tag] || err != nil {
 			return fmt.Errorf("неоднозначный транзитный выход %s", tag)
 		}
-		target, _ := targets[0].(map[string]any)
-		users := sliceAny(target["users"])
-		if len(users) != 1 {
-			return fmt.Errorf("нет единственного служебного пользователя для выхода %s", tag)
-		}
-		user, _ := users[0].(map[string]any)
 		if stringVal(user["id"]) != a.vless {
 			return fmt.Errorf("неверный служебный пользователь на выходе %s", tag)
 		}

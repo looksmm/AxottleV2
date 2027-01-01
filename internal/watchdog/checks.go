@@ -38,6 +38,7 @@ type overdue struct {
 	Since        time.Time
 }
 type node struct {
+	Origin                               *originCheck
 	ID, Name, AgentID                    string
 	Heartbeat                            time.Time
 	Online, Collect, Paused, Muted, Busy bool
@@ -53,6 +54,7 @@ type target struct {
 	Protocol string `json:"protocol"`
 }
 type probe struct {
+	Origin        bool
 	RelayBackend  tcprelay.Backend
 	RelaySite     bool
 	Kind          string
@@ -182,7 +184,13 @@ func (n node) plan(now time.Time) ([]check, []probe) {
 		})
 		checks = append(checks, check{"inventory", "Не удалось проверить все входы Flow", now.String(), invalid || len(targets) > 64})
 		if len(targets) > 0 && len(targets) <= 64 {
-			p.Payload = map[string]any{"targets": targets}
+			opts := map[string]any{"targets": targets}
+			if n.Origin != nil {
+				p.Origin = true
+				opts["selfsteal"] = n.Origin
+				opts["axottle_expected_agent_id"] = n.AgentID
+			}
+			p.Payload = opts
 			probes = append(probes, p)
 		}
 	}

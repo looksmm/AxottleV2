@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/nodediag"
+
+	"github.com/looksmm/AxottleV2/internal/flowprobe"
 )
 
 type remotePanel struct{ base, token string }
@@ -119,16 +121,17 @@ var subscriptionHTTP = &http.Client{Timeout: 12 * time.Second, CheckRedirect: no
 	Transport: &http.Transport{DialContext: DialSubscription, DisableKeepAlives: true, MaxResponseHeaderBytes: 128 << 10, TLSHandshakeTimeout: 5 * time.Second}}
 
 type probeResult struct {
-	HTTP    int    `json:"http"`
-	Matched bool   `json:"matched"`
-	Detail  string `json:"detail"`
+	Delivery *flowprobe.Delivery `json:"delivery,omitempty"`
+	HTTP     int                 `json:"http"`
+	Matched  bool                `json:"matched"`
+	Detail   string              `json:"detail"`
 }
 
 func (p remotePanel) probe(ctx context.Context, username, os, want string, client *http.Client) (*probeResult, error) {
 	if want == "" {
-		return p.probeWith(ctx, username, os, "Happ", "", "AXO-GEO-", client)
+		return p.probeWith(ctx, username, os, "Happ", "", "AXO-GEO-", true, client)
 	}
-	return p.probeWith(ctx, username, os, "Happ", "routing", want, client)
+	return p.probeWith(ctx, username, os, "Happ", "routing", want, false, client)
 }
 func (p remotePanel) probeClient(ctx context.Context, user, os, app string, b *publication, client *http.Client) (*probeResult, error) {
 	agent := map[string]string{"happ": "Happ", "incy": "INCY", "mihomo": "mihomo", "clash": "clash", "stash": "Stash", "singbox": "sing-box", "xray": "v2rayNG"}[app]
@@ -157,9 +160,9 @@ func (p remotePanel) probeClient(ctx context.Context, user, os, app string, b *p
 	case "xray":
 		expected = "AXO-GEO-"
 	}
-	return p.probeWith(ctx, user, os, agent, header, expected, client)
+	return p.probeWith(ctx, user, os, agent, header, expected, b.Policy.Inline(), client)
 }
-func (p remotePanel) probeWith(ctx context.Context, username, os, agent, header, want string, client *http.Client) (*probeResult, error) {
+func (p remotePanel) probeWith(ctx context.Context, username, os, agent, header, want string, inline bool, client *http.Client) (*probeResult, error) {
 	if !subscriberName.MatchString(username) || username == "." || username == ".." {
 		return nil, errors.New("Введите логин тестового пользователя Remnawave.")
 	}
@@ -171,6 +174,11 @@ func (p remotePanel) probeWith(ctx context.Context, username, os, agent, header,
 	user, err := p.request(ctx, "users/by-username/"+url.PathEscape(username), nil)
 	if err != nil {
 		return nil, err
+	}
+	if header == "" && want == "AXO-GEO-" && !activeSubscriber(user, time.Now()) {
+		// Inactive users can receive a placeholder with no live routes.
+		// Do not fetch a subscription (or report a fictitious HTTP code).
+		return &probeResult{Detail: "Для проверки выдачи выберите активного тестового пользователя.", Delivery: &flowprobe.Delivery{Issue: "account"}}, nil
 	}
 	link, _ := user["subscriptionUrl"].(string)
 	u, err := url.Parse(link)
@@ -192,13 +200,18 @@ func (p remotePanel) probeWith(ctx context.Context, username, os, agent, header,
 	defer resp.Body.Close()
 	out := &probeResult{HTTP: resp.StatusCode}
 	if header == "" && resp.StatusCode == 200 {
-		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		out.Matched = err == nil && bytes.Contains(data, []byte(want)) && (want == "AXO-GEO-" || bytes.Contains(data, []byte(providerTag)))
-		out.Detail = "В ответе нет признаков правил Direct. Проверьте формат подписки, приоритет правил и применение Flow."
-		if want == "AXO-GEO-" && (len(resp.Header.Values("routing")) > 0 || len(resp.Header.Values("autorouting")) > 0) && (agent == "Happ" || agent == "INCY") {
-			out.Matched = false
-			out.Detail = "В ответе остался заголовок маршрутизации."
+		const limit = 8 << 20
+		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+		if err != nil || len(data) > limit {
+			out.Detail = "Не удалось полностью прочитать подписку. Проверьте размер ответа."
+			return out, nil
 		}
+		if want == "AXO-GEO-" {
+			p.checkIssuedProfiles(ctx, out, user, inline, resp.Header, data)
+			return out, nil
+		}
+		out.Matched = bytes.Contains(data, []byte(want)) && bytes.Contains(data, []byte(providerTag))
+		out.Detail = "В ответе нет признаков правил Direct. Проверьте формат подписки, приоритет правил и применение Flow."
 		if out.Matched {
 			out.Detail = "В ответе найден маркер Direct. Загрузку правил проверьте на устройстве."
 		}

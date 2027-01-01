@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/networkstatus"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 type cascadeFirewallPlan struct {
@@ -64,7 +66,7 @@ func publicHost(s string) netip.Addr {
 
 // Native UFW preflight can group the public and loopback roles in one rule.
 // The effective source is the entry outbound's sendThrough. The public bind
-// identifies the destination even when vnext.address is a compiler placeholder.
+// identifies the destination even when the destination address is a compiler placeholder.
 func (p *realityPlan) firewallGrants() ([]cascadeGrant, bool) {
 	if p.Firewall.Status == "ready" {
 		return nil, true
@@ -112,10 +114,11 @@ func (p *realityPlan) firewallGrants() ([]cascadeGrant, bool) {
 					if pr.OutboundBlocks[out.Tag] != block {
 						continue
 					}
-					if !slices.Equal(pr.SourceNodes, []string{r.Upstream}) || !slices.Equal(pr.DestNodes[out.Tag], []string{r.Node}) || len(out.Settings.VNext) != 1 || out.Settings.VNext[0].Port != r.Port {
+					peer, err := xraycfg.Single("vless", out.Settings)
+					if err != nil || out.Protocol != "vless" || !slices.Equal(pr.SourceNodes, []string{r.Upstream}) || !slices.Equal(pr.DestNodes[out.Tag], []string{r.Node}) || xraycfg.Port(peer["port"]) != r.Port {
 						return nil, false
 					}
-					address := out.Settings.VNext[0].Address
+					address := stringVal(peer["address"])
 					if address != "<auto>" && address != r.Target {
 						if !publicHost(address).Is6() || peerAddress != "" && peerAddress != address {
 							return nil, false

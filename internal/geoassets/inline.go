@@ -65,7 +65,11 @@ func CheckClientSelectors(v any) error {
 			return fmt.Errorf("Для условия %q нужна геобаза. Замените его доменом или подсетью в правилах Flow.", data)
 		}
 	case object:
-		for _, child := range data {
+		for key, child := range data {
+			// Xray's dns.hosts also accepts a selector as the key.
+			if fileSelector(key) {
+				return fmt.Errorf("Для ключа %q нужна геобаза. Замените его доменом.", key)
+			}
 			if e := CheckClientSelectors(child); e != nil {
 				return e
 			}
