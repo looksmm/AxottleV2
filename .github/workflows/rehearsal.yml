@@ -62,8 +62,16 @@ jobs:
           python3 -I candidate/scripts/open-core/test_rehearsal.py
           python3 -I candidate/scripts/open-core/test_release_host.py
           python3 -I candidate/scripts/open-core/test_ledger_totals.py
-          make -C baseline package-dev
-          make -C previous package-dev
+          # Keep each historical checkout's shallow Git metadata independent
+          # of the other revisions fetched by Go for the same module.
+          for tree in baseline previous; do
+            (
+              export GOMODCACHE="$RUNNER_TEMP/go-mod-$tree"
+              go -C "$tree" mod download
+              go -C "$tree" mod verify
+              make -C "$tree" package-dev
+            )
+          done
           make -C candidate verify-dev
       - name: Prepare disposable Linux services
         run: |
