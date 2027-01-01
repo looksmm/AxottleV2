@@ -27,6 +27,7 @@ func TestYandexRoute(t *testing.T) {
 	}
 	c := catalog{user: user, allowed: map[string]bool{"local": true}, profiles: map[string]profile{pid: p}}
 	r := c.dial(t.Context(), h, "test")
+	checkProbeWire(t, r)
 	raw, _ := json.Marshal(r.outbound)
 	if r.problem != "" || r.address != y.Address || !strings.Contains(string(raw), routeUser(user, 61111)) || !strings.Contains(string(raw), `"security":"tls"`) {
 		t.Fatalf("invalid CDN probe %s %s", r.problem, raw)

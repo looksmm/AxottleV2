@@ -121,10 +121,10 @@ func TestRoutingProbe(t *testing.T) {
 
 func TestClientsProbe(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer mock" || r.URL.Path != "/api/users/by-username/test" {
+		if r.Header.Get("Authorization") != "Bearer mock" || r.Method != "GET" {
 			t.Error("wrong api lookup")
 		}
-		fmt.Fprint(w, `{"response":{"subscriptionUrl":"https://subscription.example/sub/private"}}`)
+		testIssuedAPI(t, w, r.URL.Path)
 	}))
 	defer server.Close()
 	b := &publication{Key: strings.Repeat("a", 32), Options: clientOptions{Origin: "https://demo.com"}}
@@ -145,7 +145,7 @@ func TestClientsProbe(t *testing.T) {
 			case "incy":
 				h.Set("autorouting", "incy://autorouting/onadd/"+b.link()+"profile.json")
 			case "xray":
-				body += "AXO-GEO-DOMAINS"
+				body = issuedJSON
 			case "clash":
 				body += providerTag + " " + b.link() + "classic.yaml"
 			case "mihomo", "stash":

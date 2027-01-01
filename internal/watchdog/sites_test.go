@@ -215,4 +215,71 @@ func TestSiteWatchPostgres(t *testing.T) {
 	if sum := tick(false); sum.Sites != 0 || calls.Load() != 5 {
 		t.Fatal("disabled", sum)
 	}
+	// The internal origin follows listener scheduling even with the public
+	// monitor disabled. A stale revision must not opt in an unrelated site.
+	exec(`INSERT INTO connection_bundles(id,project_id,name,status,active_version_id)
+ VALUES('site-path','sites','Path','applied','revision');
+ INSERT INTO connection_bundle_versions(id,bundle_id,version_number,version_type) VALUES
+ ('revision','site-path',1,'applied'),('old-revision','site-path',2,'applied');
+ INSERT INTO node_config_contributions(id,node_id,bundle_id,version_id,profile_role,body_fragment_json) VALUES
+ ('fragment','sweden','site-path','old-revision','entry',
+ '{"inbounds":[{"port":443,"streamSettings":{"network":"raw","security":"reality","realitySettings":{
+ "target":"127.0.0.1:8443","serverNames":["se.example.org"],"privateKey":"never-export"}}}]}');
+ INSERT INTO node_services(id,node_id,agent_id,name,state,ts) VALUES (103,'sweden','se-agent','remnanode.service','active',now())`)
+	checkOrigin := func(local bool, agent string) {
+		t.Helper()
+		sites, err := siteInventory(ctx, db)
+		if err != nil || len(sites) != 1 || sites[0].local != local || sites[0].agent != agent {
+			t.Fatal(sites, err)
+		}
+	}
+	checkOrigin(false, "")
+	exec(`UPDATE node_config_contributions SET version_id='revision' WHERE id='fragment'`)
+	checkOrigin(true, "")
+	exec(`UPDATE agents SET capabilities_json='{"can_check_selfsteal":true}' WHERE id='se-agent'`)
+	checkOrigin(true, "se-agent")
+	checkHeader := func(want bool) {
+		t.Helper()
+		var got bool
+		if err := db.QueryRowContext(ctx, `SELECT proxy_header FROM axottle_watch.sites WHERE node_id='sweden'`).Scan(&got); err != nil || got != want {
+			t.Fatal("proxy_header", got, err)
+		}
+	}
+	checkHeader(false)
+	exec(`UPDATE node_config_contributions SET body_fragment_json=jsonb_set(body_fragment_json,
+ '{inbounds,0,streamSettings,realitySettings,xver}','2') WHERE id='fragment'`)
+	checkHeader(true)
+	exec(`UPDATE node_config_contributions SET body_fragment_json=jsonb_set(body_fragment_json,
+ '{inbounds,0,streamSettings,realitySettings,xver}','0') WHERE id='fragment'`)
+	checkHeader(false)
+	schedule, err := readState(m.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule.ServiceAt = time.Time{}
+	if err = schedule.save(m.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	if sum := tick(false); sum.Enqueued != 1 || calls.Load() != 5 {
+		t.Fatal("origin schedule", sum)
+	}
+	var sent string
+	if err = db.QueryRowContext(ctx, `SELECT payload_json::text FROM agent_tasks WHERE kind='listener.inspect' AND node_id='sweden'`).Scan(&sent); err != nil ||
+		!strings.Contains(sent, "se.example.org") || !strings.Contains(sent, "se-agent") || !strings.Contains(sent, "se-page") || strings.Contains(sent, "never-export") {
+		t.Fatal("origin payload", sent, err)
+	}
+	exec(`UPDATE agent_tasks SET agent_id='se-agent',status='succeeded',finished_at=now(),
+ result_json='{"read_only":true,"selfsteal":"index","targets":[{"port":443,"protocol":"tcp","supported":true,
+ "sockets":[{"local_addr":"0.0.0.0:443","owners":[{"process":"xray","exe":"/private/path"}]}]}]}'
+ WHERE kind='listener.inspect' AND node_id='sweden'`)
+	if sum := tick(false); sum.Enqueued != 0 || sum.Incidents != 0 || len(messages) != 2 {
+		t.Fatal("unexpected cascade", sum)
+	}
+	var data string
+	if err = db.QueryRowContext(ctx, `SELECT site_checks::text FROM axottle_watch.snapshot WHERE node_id='sweden'`).Scan(&data); err != nil ||
+		!strings.Contains(data, `"ok"`) || !strings.Contains(data, `"index"`) || strings.Contains(data, "private") {
+		t.Fatal(data, err)
+	}
+	exec(`ALTER TABLE axottle_watch.snapshot DROP COLUMN site_checks`)
+	tick(false) // rolling back the SQL must not prevent service monitoring
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 // Entry and pool drafts use the same origin semantics. In unmarked documents
@@ -67,10 +69,12 @@ func vlessSettings(client map[string]any, network, security string) map[string]a
 	return settings
 }
 
-func validTransit(data map[string]any) bool {
-	return !wantsHysteria(data) && validateVLESS(data) == nil &&
-		slices.Contains([]string{"", "reality"}, transportName(data, "security")) &&
-		slices.Contains([]string{"", "tcp", "raw", "grpc", "xhttp", "splithttp"}, transportName(data, "transport"))
+func validateTransit(data map[string]any) error {
+	if wantsHysteria(data) || !slices.Contains([]string{"", "reality"}, transportName(data, "security")) ||
+		!slices.Contains([]string{"", "tcp", "raw", "grpc", "xhttp", "splithttp"}, transportName(data, "transport")) {
+		return errors.New("Для транзита выберите VLESS + REALITY и TCP, XHTTP или gRPC. Hysteria2 доступен для прямого входа.")
+	}
+	return validateVLESS(data)
 }
 
 func configureTransitXHTTP(out, in map[string]any, data map[string]any, defaults flowconfig.XHTTP) error {
@@ -143,6 +147,21 @@ func checkSharedTransport(want, live map[string]any) error {
 		y, _ := live["settings"].(map[string]any)
 		if inboundVlessFlow("raw", x) != inboundVlessFlow("raw", y) {
 			return errors.New("На общем порту отличается настройка Vision. Согласуйте режим или укажите свободный TCP-порт.")
+		}
+	case "xhttp":
+		x, _ := a["xhttpSettings"].(map[string]any)
+		y, _ := b["xhttpSettings"].(map[string]any)
+		// Native TLS and CDN are checked against their own, stricter
+		// authority and path policies. A shared REALITY listener cannot
+		// safely serve an unrelated route with a different HTTP identity.
+		if a["security"] == "reality" {
+			if firstNonEmpty(stringVal(x["path"]), "/") != firstNonEmpty(stringVal(y["path"]), "/") || !strings.EqualFold(stringVal(x["host"]), stringVal(y["host"])) {
+				return errors.New("Host или путь XHTTP отличается от общего входа REALITY. Сверьте настройки или выберите свободный порт.")
+			}
+			client := xraycfg.ClientMode(stringVal(x["mode"]), "reality", false)
+			if !xraycfg.AcceptsMode(stringVal(y["mode"]), client) || xraycfg.ClientMode(stringVal(y["mode"]), "reality", false) != client {
+				return errors.New("Режим клиента XHTTP не совпадает с выдачей общего входа REALITY. Сверьте режимы или выберите свободный порт.")
+			}
 		}
 	case "grpc":
 		x, _ := a["grpcSettings"].(map[string]any)

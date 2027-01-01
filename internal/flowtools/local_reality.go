@@ -97,13 +97,8 @@ type realityPlan struct {
 		Nodes          map[string][]string `json:"inbound_node_ids"`
 		Body           struct {
 			Outbounds []struct {
-				Tag, SendThrough string
-				Settings         struct {
-					VNext []struct {
-						Port    int
-						Address string
-					}
-				}
+				Tag, SendThrough, Protocol string
+				Settings                   map[string]any
 			}
 			realityListeners
 		}

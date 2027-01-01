@@ -6,7 +6,7 @@ AxottleV2 — панель управления инфраструктурой R
 
 Это открытый форк [Axottle/axottle](https://github.com/Axottle/axottle). Он продолжает историю [looksmm/axottle v1.9.5](https://github.com/looksmm/axottle/tree/c15a1aec2f65bea1e32086b54d30781bc8647a36). Сохранены [авторство и лицензия MIT](LICENSE).
 
-> **[AxottleV2 1.26.13](https://github.com/looksmm/AxottleV2/releases/tag/v1.26.13)** возвращает точное правило BotGuard и убирает общие службы Google из старого набора доменов Gemini. [Порядок обновления](docs/release-1.26.13.ru.md). Сборки из исходников остаются на канале dev.
+> **[AxottleV2 1.27.0](https://github.com/looksmm/AxottleV2/releases/tag/v1.27.0)** читает оба формата выходов Xray, проверяет выдачу Remnawave и показывает действующие параметры XMUX. Agent flow-243 и Watch добавляют локальную проверку SelfSteal. [Порядок обновления и ограничения](docs/release-1.27.0.ru.md). Сборки из исходников остаются на канале dev.
 
 ## Компоненты
 

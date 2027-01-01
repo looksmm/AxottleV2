@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"github.com/looksmm/AxottleV2-sdk/tcprelay"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 // ---------- Pure helpers (covered by unit tests) ----------
@@ -107,6 +109,24 @@ func generateRealityCredentials() (privateKey, shortID string, err error) {
 	return base64.RawURLEncoding.EncodeToString(k.Bytes()), hex.EncodeToString(sid[:]), nil
 }
 
+// Transit destinations are selected by an explicit node binding. Both saved
+// plans and live profiles can still contain the original single-user layout.
+func transitPeer(out map[string]any) (map[string]any, error) {
+	if out["protocol"] != "vless" {
+		return nil, errors.New("неверный протокол транзитного выхода")
+	}
+	settings, _ := out["settings"].(map[string]any)
+	return xraycfg.Single("vless", settings)
+}
+
+func transitEndpoint(out map[string]any) (map[string]any, int) {
+	peer, err := transitPeer(out)
+	if err != nil || stringVal(peer["address"]) == "" {
+		return nil, 0
+	}
+	return peer, xraycfg.Port(peer["port"])
+}
+
 func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, active map[string][]activeTransitInbound, nodes map[string]nodeMeta, access *transitAccess) (outbounds []any, rules []any, balancers []any, obsSelectors []string, err error) {
 	rawOutbounds, _ := entryProfile.Body["outbounds"].([]any)
 	// Bind by the compiler's block identity before using credentials. A shared
@@ -146,6 +166,10 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 			outbounds = append(outbounds, o)
 			continue
 		}
+		peer, wantPort := transitEndpoint(o)
+		if len(nodeIDs) != 1 || wantPort == 0 {
+			return nil, nil, nil, nil, fmt.Errorf("неверная конфигурация транзитного выхода %s", tag)
+		}
 		targetNodeID := nodeIDs[0]
 		liveList := active[targetNodeID]
 		if len(liveList) == 0 {
@@ -158,17 +182,6 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 		if wantShortID == "<auto>" {
 			wantShortID = ""
 		}
-		settings, _ := o["settings"].(map[string]any)
-		vnextList, _ := settings["vnext"].([]any)
-		if len(vnextList) != 1 {
-			return nil, nil, nil, nil, fmt.Errorf("неверная конфигурация транзитного выхода %s", tag)
-		}
-		vnext, _ := vnextList[0].(map[string]any)
-		if vnext == nil {
-			return nil, nil, nil, nil, fmt.Errorf("нет адреса транзитного выхода %s", tag)
-		}
-		wantPort := intVal(vnext["port"])
-
 		if warp, known := roles[[2]string{entryProfile.OutboundBlockIDs[tag], targetNodeID}]; known {
 			var matched []activeTransitInbound
 			for _, candidate := range liveList {
@@ -199,9 +212,9 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 
 		nm := nodes[targetNodeID]
 		// Keep a selected secondary address and use the domain only for TLS SNI.
-		addr := cascadeIPv6(stringVal(vnext["address"]))
+		addr := cascadeIPv6(stringVal(peer["address"]))
 		if l, ok := entryProfile.CDNRoutes[tag]; ok && l.Family == "ipv4" {
-			if l.Address != nm.IP || !tcprelay.Public(nm.IP) || vnext["address"] != nm.IP {
+			if l.Address != nm.IP || !tcprelay.Public(nm.IP) || peer["address"] != nm.IP {
 				return nil, nil, nil, nil, fmt.Errorf("Изменился IPv4 выхода %s. Пересоберите план.", nm.Name)
 			}
 			addr = nm.IP
@@ -221,18 +234,11 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 			addr = nm.IP
 		}
 		if addr == "" {
-			addr, _ = vnext["address"].(string)
+			addr, _ = peer["address"].(string)
 		}
-		vnext["address"] = addr
-		vnext["port"] = chosen.Port
-		var u0 map[string]any
-		if users := sliceAny(vnext["users"]); len(users) > 0 {
-			u0, _ = users[0].(map[string]any)
-		}
-		if u0 == nil {
-			u0 = map[string]any{}
-		}
-		u0["id"] = access.vless
+		peer["address"] = addr
+		peer["port"] = chosen.Port
+		peer["id"] = access.vless
 		if access.selected == nil {
 			access.selected = make(map[string]transitBinding)
 		}
@@ -240,14 +246,14 @@ func rebindTransitOutbounds(entryProfile, transitProfile *compiledProfile, activ
 			return nil, nil, nil, nil, errors.New("неоднозначная метка транзитного выхода")
 		}
 		access.selected[tag] = transitBinding{node: targetNodeID, tag: chosen.Tag, profile: chosen.ProfileUUID, inbound: chosen.InboundUUID}
-		vnext["users"] = []any{u0}
+		o["settings"] = peer
 		if chosen.ClientFlow != "" {
-			u0["flow"] = chosen.ClientFlow
+			peer["flow"] = chosen.ClientFlow
 		} else {
-			delete(u0, "flow")
+			delete(peer, "flow")
 		}
-		if u0["encryption"] == nil {
-			u0["encryption"] = "none"
+		if peer["encryption"] == nil {
+			peer["encryption"] = "none"
 		}
 		if rs == nil {
 			rs = map[string]any{}

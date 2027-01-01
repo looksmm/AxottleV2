@@ -99,13 +99,16 @@ func (c *remnawaveClient) guardBinding(ctx context.Context, db *sql.DB, project,
 	if err != nil {
 		return nil, err
 	}
+	g.meta = n
+	if err := g.checkSiteHeaders(g.live.Config); err != nil {
+		return nil, err
+	}
 	if receipt.Profile != "" {
 		proof, e := profileProof(conn, remote, g.live)
 		if e != nil || !reflect.DeepEqual(proof, receipt) {
 			return nil, fmt.Errorf("%s · профиль изменён после прерванного применения. Проверьте привязку в Remnawave", n.Name)
 		}
 	}
-	g.meta = n
 	g.pending = !owned
 	return g, nil
 }
@@ -155,6 +158,15 @@ func sameBinding(a, b remnaNode) bool {
 	return a.UUID == b.UUID && a.ConfigProfile.ActiveInbounds != nil && b.ConfigProfile.ActiveInbounds != nil && a.ConfigProfile.ActiveConfigProfileUUID == b.ConfigProfile.ActiveConfigProfileUUID && slices.Equal(inboundIDs(a), inboundIDs(b))
 }
 
+// Validation and binding must agree on which inbounds will actually run.
+// Existing manually disabled inbounds stay disabled.
+func (g *profileGuard) willEnable(tag string) bool {
+	id := findInboundUUID(g.live.Inbounds, tag)
+	return id == "" || slices.ContainsFunc(g.node.ConfigProfile.ActiveInbounds, func(in remnaInboundRef) bool {
+		return in.UUID == id
+	})
+}
+
 // Refuse to overwrite a changed binding. Check the actual result even when
 // the PATCH response was lost. Restore only our own unchanged profile write.
 func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard, name string, config map[string]any) (remnaConfigProfile, error) {
@@ -162,6 +174,9 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 	drift := errors.New("назначение или активные входы изменились, нужна повторная сверка")
 	if g == nil || (g.starter == nil && !g.preserves(config)) || (g.starter != nil && !g.canReplace(config)) {
 		return zero, drift
+	}
+	if err := g.checkSiteHeaders(config); err != nil {
+		return zero, err
 	}
 	before, err := c.getNode(ctx, g.node.UUID)
 	if err != nil || !sameBinding(before, g.node) {
@@ -197,8 +212,7 @@ func (c *remnawaveClient) saveBoundProfile(ctx context.Context, g *profileGuard,
 		if in.UUID == "" || slices.Contains(ids, in.UUID) {
 			return zero, drift
 		}
-		// Do not re-enable a manually disabled inbound.
-		if prev := findInboundUUID(old.Inbounds, in.Tag); prev != "" && !slices.Contains(inboundIDs(before), prev) {
+		if !g.willEnable(in.Tag) {
 			continue
 		}
 		ids = append(ids, in.UUID)

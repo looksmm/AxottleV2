@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
+	"github.com/looksmm/AxottleV2/internal/sitehealth"
 	"time"
 )
 
@@ -42,7 +43,7 @@ func inventory(ctx context.Context, tx *sql.Tx) ([]node, error) {
 	return nodes, rows.Err()
 }
 
-func inspect(ctx context.Context, tx *sql.Tx, now time.Time, n node, p probe, write bool, interval time.Duration) ([]check, bool, error) {
+func inspect(ctx context.Context, tx *sql.Tx, now time.Time, n node, p probe, write bool, interval time.Duration, signals *sitehealth.Signals) ([]check, bool, error) {
 	payload, err := json.Marshal(p.Payload)
 	if err != nil {
 		return nil, false, err
@@ -81,6 +82,7 @@ func inspect(ctx context.Context, tx *sql.Tx, now time.Time, n node, p probe, wr
 		return nil, false, err
 	}
 	checks := p.evaluateWithin(now, last, done, 2*interval+time.Minute)
+	projectListener(signals, p, done, checks, 2*interval+time.Minute)
 	if !write || n.Busy || last.ID != "" || !done.Created.IsZero() && now.Sub(done.Created) < interval-time.Second {
 		return checks, false, nil
 	}
@@ -139,7 +141,8 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 			return summary, nil, errors.New("watch lock unavailable")
 		}
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT now()").Scan(&now); err != nil {
+	var installed bool
+	if err = tx.QueryRowContext(ctx, `SELECT now(),EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('axottle_watch.snapshot') AND attname='site_checks' AND NOT attisdropped)`).Scan(&now, &installed); err != nil {
 		return summary, nil, err
 	}
 	var raw []byte
@@ -207,9 +210,13 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 	}
 	for _, n := range nodes {
 		active[n.ID] = true
+		observation := s.signals(n)
+		if site := s.published[n.ID]; installed && site.local && site.agent != "" && site.agent == n.AgentID {
+			n.Origin = &site.request
+		}
 		checks, probes := n.plan(now)
 		for _, p := range probes {
-			extra, queued, err := inspect(ctx, tx, now, n, p, write && schedule, healthpolicy.Seconds(policy.Service))
+			extra, queued, err := inspect(ctx, tx, now, n, p, write && schedule, healthpolicy.Seconds(policy.Service), &observation)
 			if err != nil {
 				return summary, nil, fmt.Errorf("inspect: %w", err)
 			}
@@ -251,15 +258,7 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 			}
 		}
 		if write {
-			raw, err := json.Marshal(snapshot.Incidents)
-			if err != nil {
-				return summary, nil, err
-			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO axottle_watch.snapshot(node_id,health,services,warp,incidents)
-   VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT(node_id) DO UPDATE SET checked_at=now(),
-   health=excluded.health,services=excluded.services,warp=excluded.warp,incidents=excluded.incidents`,
-				n.ID, snapshot.Health, snapshot.Services, snapshot.Warp, raw)
-			if err != nil {
+			if err = saveSnapshot(ctx, tx, n.ID, snapshot, observation, installed); err != nil {
 				return summary, nil, err
 			}
 		}

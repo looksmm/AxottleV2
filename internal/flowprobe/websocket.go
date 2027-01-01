@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 type wsCheck struct {
@@ -45,10 +46,11 @@ func wsRoute(id, iid, name string, h host, s stream) route {
 	}
 	// Reconstruct from validated scalar values only. Never copy inbound TLS
 	// credentials, custom headers, dialers, socket options or DNS into a probe.
+	tls := map[string]any{"serverName": verified.Host, "alpn": []string{"http/1.1"}, "minVersion": "1.2", "fingerprint": first(h.Fingerprint, "chrome")}
 	return route{inbound: iid, name: name, address: h.Address, ws: &wsCheck{verified, h.Port}, outbound: map[string]any{
 		"protocol":       "vless",
-		"settings":       map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
-		"streamSettings": map[string]any{"network": "ws", "security": "tls", "tlsSettings": map[string]any{"serverName": verified.Host, "alpn": []string{"http/1.1"}, "minVersion": "1.2"}, "wsSettings": verified},
+		"settings":       xraycfg.VLESS("", h.Port, id, ""),
+		"streamSettings": map[string]any{"network": "ws", "security": "tls", "tlsSettings": tls, "wsSettings": verified},
 	}}
 }
 

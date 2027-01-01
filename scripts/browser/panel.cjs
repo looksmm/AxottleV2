@@ -570,8 +570,24 @@ const fixtures = {
       async function navigate(url) {
         // WebKit reports canceled Next.js prefetches as page errors when
         // the test replaces the document before the read has settled.
-        if (engine === 'webkit') await page.waitForLoadState('networkidle');
+        if (engine === 'webkit') {
+          // The editor replaces an opaque sandbox when it saves. WebKit
+          // can withhold networkidle after the old frame has detached even
+          // when the new document finished. Wait for its actual render.
+          const sample = page.locator('[data-primary-preview] iframe[src="/axottle-assets/subscription-preview.html"]');
+          if (await sample.count()) {
+            await sample.contentFrame().locator('#horizon[aria-busy=false]').waitFor({ state: 'attached' });
+          } else {
+            await page.waitForLoadState('networkidle');
+          }
+        }
         return url ? page.goto(url) : page.reload();
+      }
+      if (process.env.AXOTTLE_TEST_TRANSPORT_ONLY === '1') {
+        await require('./transport-scenarios.cjs').transportScenarios(page, fixtures, navigate, base, capture);
+        verifyActions(page);
+        assert.deepEqual(errors, []);
+        return;
       }
       for (const [route, selector] of [
         ['login', '#username'],

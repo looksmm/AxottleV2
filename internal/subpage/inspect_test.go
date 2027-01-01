@@ -263,6 +263,9 @@ func TestDeliveryRemnawaveClientFormats(t *testing.T) {
 		}
 	}
 	for _, outbound := range []string{
+		`{"protocol":"vless","settings":{"address":"edge.example.org","port":443,"id":"fixture"}}`,
+		`{"protocol":"trojan","settings":{"address":"edge.example.org","port":443}}`,
+		`{"protocol":"shadowsocks","settings":{"address":"edge.example.org","port":443}}`,
 		`{"protocol":"trojan","settings":{"servers":[{"address":"edge.example.org","port":443}]}}`,
 		`{"protocol":"shadowsocks","settings":{"servers":[{"address":"edge.example.org","port":443}]}}`,
 		`{"protocol":"hysteria","settings":{"address":"edge.example.org","port":443,"version":2}}`,
@@ -288,6 +291,23 @@ func TestDeliveryRemnawaveClientFormats(t *testing.T) {
 	} {
 		if got := clientContent([]byte(input), "EXPIRED", []string{"Expired"}); got != "unknown" {
 			t.Errorf("unrecognized client format classified as %s", got)
+		}
+	}
+}
+
+func TestFlatDeliveryNotices(t *testing.T) {
+	notice := []byte(`{"remarks":"Expired","outbounds":[{"protocol":"vless","settings":{"address":"0.0.0.0","port":1}}]}`)
+	if got := clientContent(notice, "EXPIRED", []string{"Expired"}); got != "remarks" {
+		t.Fatal(got)
+	}
+	for _, layout := range []string{
+		`"address":"edge.example.org","port":443,"vnext":[{"address":"0.0.0.0","port":1}]`,
+		`"vnext":[{"address":"0.0.0.0","port":1},{"address":"edge.example.org","port":443}]`,
+		`"vnext":null,"address":"edge.example.org","port":443`,
+	} {
+		raw := []byte(`{"remarks":"Expired","outbounds":[{"protocol":"vless","settings":{` + layout + `}}]}`)
+		if clientContent(raw, "ACTIVE", nil) != "unknown" || clientContent(raw, "EXPIRED", []string{"Expired"}) != "endpoints" {
+			t.Fatal("ambiguous response hid a live endpoint or certified an active profile")
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 func yandexRoute(id, iid, name string, h host, s stream, protocol, decryption string) route {
@@ -33,7 +34,7 @@ func yandexRoute(id, iid, name string, h host, s stream, protocol, decryption st
 		extra = expected
 	}
 	return route{cdnPath: x.Path, inbound: iid, name: name, address: h.Address, outbound: map[string]any{
-		"protocol": "vless", "settings": map[string]any{"vnext": []any{map[string]any{"port": 443, "users": []any{map[string]any{"id": id, "encryption": "none"}}}}},
+		"protocol": "vless", "settings": xraycfg.VLESS("", 443, id, ""),
 		"streamSettings": map[string]any{"network": "xhttp", "security": "tls", "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h2"}, "fingerprint": first(h.Fingerprint, "firefox")}, "xhttpSettings": map[string]any{"host": h.Address, "path": x.Path, "mode": x.Mode, "extra": extra}},
 	}}
 }

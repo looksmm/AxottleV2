@@ -23,7 +23,7 @@ func grantFixture(t *testing.T) string {
 	entry := map[string]any{"node_ids": []string{"ru"}, "outbound_block_ids": map[string]string{"a": "outer", "b": "inner"}, "outbound_node_ids": map[string][]string{"a": {"node"}, "b": {"node"}}}
 	outs := []any{}
 	for _, tag := range []string{"a", "b"} {
-		outs = append(outs, map[string]any{"tag": tag, "sendThrough": "2001:db8:2::1", "settings": map[string]any{"vnext": []any{map[string]any{"port": 2053, "address": "<auto>"}}}})
+		outs = append(outs, map[string]any{"tag": tag, "protocol": "vless", "sendThrough": "2001:db8:2::1", "settings": map[string]any{"vnext": []any{map[string]any{"port": 2053, "address": "<auto>"}}}})
 	}
 	entry["body"] = map[string]any{"outbounds": outs}
 	plan["profiles"] = append(plan["profiles"].([]any), entry)

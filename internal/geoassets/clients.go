@@ -198,7 +198,7 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		return out, nil
 	}
 	if in.Action == "verify" {
-		if b == nil || b.Key != in.Link || b.Pending || !b.Options.Detect || !b.Options.has(in.App) {
+		if b == nil || b.Key != in.Link || !b.current(current) || !b.Options.Detect || !b.Options.has(in.App) {
 			return nil, errChanged
 		}
 		panel, e := r.remote(ctx, project, b.Options.Connection)
@@ -209,8 +209,18 @@ func (r *Routing) clientAction(ctx context.Context, db *sql.DB, project, host st
 		if e != nil {
 			return nil, e
 		}
-		out["probe"] = probe
-		return out, nil
+		// Network I/O is outside a transaction. Never label an observation
+		// as current if the publication changed during the catalog read.
+		after, e := getPublication(ctx, db, project)
+		if e != nil {
+			return nil, e
+		}
+		var version int64
+		if after == nil || digest(after) != digest(b) ||
+			db.QueryRowContext(ctx, "SELECT version FROM core_geo_direct WHERE project_id=$1", project).Scan(&version) != nil || version != in.Version {
+			return nil, errChanged
+		}
+		return object{"project_id": project, "version": version, "probe": probe}, nil
 	}
 	if in.Action == "catalog" {
 		p, e := r.remote(ctx, project, in.Options.Connection)

@@ -94,6 +94,7 @@ CREATE TABLE IF NOT EXISTS axottle_watch.snapshot (
   node_id text PRIMARY KEY, checked_at timestamptz NOT NULL DEFAULT now(),
   health text NOT NULL, services text NOT NULL, warp text NOT NULL, incidents jsonb NOT NULL
 );
+ALTER TABLE axottle_watch.snapshot ADD COLUMN IF NOT EXISTS site_checks jsonb;
 GRANT USAGE ON SCHEMA axottle_watch TO axottle_watch;
 GRANT SELECT ON axottle_watch.inventory, axottle_watch.jobs TO axottle_watch;
 GRANT INSERT (id,node_id,kind,payload_json,created_by) ON axottle_watch.jobs TO axottle_watch;

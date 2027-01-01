@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -15,9 +17,12 @@ import (
 	"time"
 
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 type result struct {
+	Attempts int                        `json:"attempts,omitempty"`
 	Timing   *healthpolicy.TunnelTiming `json:"timing,omitempty"`
 	node     string
 	Kind     string `json:"check_kind,omitempty"`
@@ -38,18 +43,28 @@ func publicIP(a netip.Addr) bool {
 // Use one ephemeral, authenticated loopback listener per check. The child
 // receives no Core environment, no file and no alternate outbound.
 func xrayConfig(r route, ip string, port int, pass string) ([]byte, error) {
-	settings := r.outbound["settings"].(map[string]any)
-	if r.outbound["protocol"] == "hysteria" {
-		settings["address"] = ip
-	} else {
-		settings["vnext"].([]any)[0].(map[string]any)["address"] = ip
+	settings, _ := r.outbound["settings"].(map[string]any)
+	if xraycfg.Port(settings["port"]) == 0 || (r.outbound["protocol"] != "vless" && r.outbound["protocol"] != "hysteria") {
+		return nil, errors.New("invalid probe outbound")
 	}
+	if _, legacy := settings["vnext"]; legacy {
+		return nil, errors.New("legacy probe outbound")
+	}
+	if _, err := xraycfg.Single(r.outbound["protocol"].(string), settings); err != nil {
+		return nil, errors.New("invalid probe outbound")
+	}
+	// A route can be retried on another IP. Do not retain the last address
+	// or mutate the validated plan during serialization.
+	outbound := maps.Clone(r.outbound)
+	settings = maps.Clone(settings)
+	settings["address"] = ip
+	outbound["settings"] = settings
 	return json.Marshal(map[string]any{
 		"log": map[string]string{"loglevel": "none"},
 		"inbounds": []any{map[string]any{"listen": "127.0.0.1", "port": port, "protocol": "socks", "settings": map[string]any{
 			"auth": "password", "accounts": []any{map[string]string{"user": "probe", "pass": pass}},
 		}}},
-		"outbounds": []any{r.outbound},
+		"outbounds": []any{outbound},
 	})
 }
 
@@ -120,6 +135,7 @@ func check(ctx context.Context, binary string, r route, sites *siteChecks) (out 
 	if r.cdnPath != "" {
 		diagnosis := r.diagnoseCDN(parent, ip.String())
 		diagnosis.Timing = out.Timing
+		diagnosis.Attempts = out.Attempts
 		return diagnosis
 	}
 	if r.ws != nil {
@@ -152,7 +168,7 @@ func probeHTTPS(ctx context.Context, client *http.Client, done <-chan struct{}, 
 		req, _ := http.NewRequestWithContext(httptrace.WithClientTrace(reqCtx, trace.client()), http.MethodGet, target, nil)
 		resp, err := client.Do(req)
 		end := time.Now()
-		out = result{Status: "failed", Timing: trace.snapshot(ipv6, end, err == nil)}
+		out = result{Status: "failed", Attempts: attempt + 1, Timing: trace.snapshot(ipv6, end, err == nil)}
 		if err == nil {
 			resp.Body.Close()
 			cancel()

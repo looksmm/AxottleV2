@@ -14,6 +14,8 @@ import (
 
 	"github.com/looksmm/AxottleV2/internal/geoassets"
 	"github.com/looksmm/AxottleV2/internal/remnapage"
+
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 // The public client has no cookies, API credentials, proxies or redirect
@@ -225,18 +227,11 @@ func clientContent(body []byte, status string, messages []string) string {
 	} else if b, e := base64.RawStdEncoding.DecodeString(raw); e == nil {
 		raw = string(b)
 	}
-	type endpoint struct {
-		Address string
-		Port    int
-	}
 	var profiles []struct {
 		Remarks   string
 		Outbounds []struct {
 			Protocol string
-			Settings struct {
-				endpoint
-				Servers, Vnext []endpoint
-			}
+			Settings map[string]any
 		}
 	}
 	var remarks []string
@@ -263,28 +258,44 @@ func clientContent(body []byte, status string, messages []string) string {
 			for _, out := range profile.Outbounds {
 				// The native Xray JSON generator uses a distinct settings
 				// shape per protocol. DNS and local routes are not nodes.
-				s := out.Settings
-				var hosts []endpoint
-				var mixed, vless bool
-				switch out.Protocol {
-				case "vless", "": // Older templates only expose vnext.
-					hosts, vless = s.Vnext, true
-					mixed = s.Servers != nil || s.Address != ""
-				case "trojan", "shadowsocks":
-					hosts = s.Servers
-					mixed = s.Vnext != nil || s.Address != ""
-				case "hysteria":
-					hosts = []endpoint{s.endpoint}
-					mixed = s.Vnext != nil || s.Servers != nil
+				settings := out.Settings
+				protocol := out.Protocol
+				switch protocol {
 				case "blackhole", "freedom", "dns", "loopback":
 					continue
-				}
-				if len(hosts) == 0 || mixed {
+				case "": // A legacy notice may have vnext without protocol.
+					if _, ok := settings["vnext"]; !ok {
+						unknown = true
+						continue
+					}
+					protocol = "vless"
+				case "vless", "trojan", "shadowsocks", "hysteria":
+				default:
 					unknown = true
+					continue
 				}
-				for _, host := range hosts {
+				// For a malformed or mixed layout never certify active delivery.
+				// Still flag any remaining live address in an expired account.
+				check := func(m map[string]any) {
 					found = true
-					observe(host.Address, host.Port, profile.Remarks, vless)
+					host, _ := m["address"].(string)
+					observe(host, xraycfg.Port(m["port"]), profile.Remarks, protocol == "vless")
+				}
+				peer, err := xraycfg.Single(protocol, settings)
+				if err == nil {
+					check(peer)
+					continue
+				}
+				unknown = true
+				if _, ok := settings["address"]; ok {
+					check(settings)
+				}
+				for _, field := range []string{"vnext", "servers"} {
+					list, _ := settings[field].([]any)
+					for _, item := range list {
+						m, _ := item.(map[string]any)
+						check(m)
+					}
 				}
 			}
 			if !found {

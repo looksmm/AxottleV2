@@ -24,6 +24,7 @@ func TestWebSocketManagedProbe(t *testing.T) {
 	const user = "12345678-4321-5678-abcd-0123456789ab"
 	h := host{UUID: id, Address: "web.example.org", Port: 443, SecurityLayer: "DEFAULT", VlessRouteID: 61500, SNI: "web.example.org", Path: "/events", Host: "web.example.org"}
 	h.Inbound.ConfigProfileUUID, h.Inbound.ConfigProfileInboundUUID = id, id
+	h.Fingerprint = "chrome"
 	var p profile
 	if err := json.Unmarshal([]byte(`{"uuid":"`+id+`","inbounds":[{"uuid":"`+id+`","tag":"ws"}],"config":{"inbounds":[{"tag":"ws","protocol":"vless","port":8443,"settings":{"decryption":"none"},"streamSettings":{"security":"tls","network":"ws","wsSettings":{"host":"web.example.org","path":"/events","headers":{"Authorization":"ignored"}},"tlsSettings":{"serverName":"origin.example.org","allowInsecure":true},"sockopt":{"dialerProxy":"ignored"}}}]}}`), &p); err != nil {
 		t.Fatal(err)
@@ -33,6 +34,7 @@ func TestWebSocketManagedProbe(t *testing.T) {
 	if r.problem != "" || r.ws == nil {
 		t.Fatal(r.problem)
 	}
+	checkProbeWire(t, r)
 	b, e := xrayConfig(r, "192.0.2.1", 1080, "random")
 	if e != nil {
 		t.Fatal(e)
@@ -42,7 +44,7 @@ func TestWebSocketManagedProbe(t *testing.T) {
 			t.Fatal("unreviewed setting copied", s)
 		}
 	}
-	for _, s := range []string{routeUser(user, h.VlessRouteID), "192.0.2.1", "/events", "web.example.org", "http/1.1"} {
+	for _, s := range []string{routeUser(user, h.VlessRouteID), "192.0.2.1", "/events", "web.example.org", "http/1.1", `"fingerprint":"chrome"`} {
 		if !strings.Contains(string(b), s) {
 			t.Fatal("missing", s)
 		}

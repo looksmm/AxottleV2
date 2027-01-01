@@ -19,11 +19,13 @@ import (
 
 	"github.com/looksmm/AxottleV2-engine/runtime/pointjson"
 	"github.com/looksmm/AxottleV2-sdk/flowconfig"
+	"github.com/looksmm/AxottleV2/internal/xraycfg"
 )
 
 type getFunc func(context.Context, string, any) error
 
 type host struct {
+	ALPN                                                                                     json.RawMessage
 	VerifyPeerCertByName                                                                     string
 	AllowInsecure                                                                            bool
 	XHTTPExtra                                                                               json.RawMessage `json:"xhttpExtraParams"`
@@ -39,6 +41,7 @@ type stream struct {
 	RealitySettings   struct {
 		PrivateKey            string
 		ServerNames, ShortIDs []string
+		Target, Dest          json.RawMessage
 	}
 	HysteriaSettings struct{ Version int }
 	TLSSettings      struct {
@@ -165,8 +168,20 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 	var tag string
 	for _, in := range p.Inbounds {
 		if in.UUID == iid {
+			if tag != "" || in.Tag == "" {
+				return skip("entry_changed")
+			}
 			tag = in.Tag
 		}
+	}
+	count := 0
+	for _, in := range p.Config.Inbounds {
+		if in.Tag == tag {
+			count++
+		}
+	}
+	if count > 1 {
+		return skip("entry_changed")
 	}
 	for _, in := range p.Config.Inbounds {
 		if tag == "" || in.Tag != tag {
@@ -175,13 +190,23 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		s := in.StreamSettings
 		r := s.RealitySettings
 		id := routeUser(c.user, h.VlessRouteID)
+		if in.Settings.Flow != nil && !xraycfg.ValidFlow(s.Network, s.Security, *in.Settings.Flow) {
+			return skip("unsupported")
+		}
+		if h.AllowInsecure || !hostTransport(h, s) {
+			return skip("entry_changed")
+		}
 		if in.Protocol == "hysteria" {
 			if id == "" || h.VlessRouteID != 0 || h.Port < 1 || h.Port > 65535 || in.Port != h.Port || s.Network != "hysteria" || s.Security != "tls" || s.HysteriaSettings.Version != 2 || in.Settings.Version != 2 || !slices.Contains(s.TLSSettings.ALPN, "h3") || h.SecurityLayer != "DEFAULT" || h.KeepSniBlank || h.OverrideSniFromAddress || !strings.EqualFold(h.Address, s.TLSSettings.ServerName) || !strings.EqualFold(h.Address, first(h.SNI, s.TLSSettings.ServerName)) {
 				return skip("unsupported")
 			}
+			// Remnawave resolves an unset client TLS fingerprint to chrome
+			// even on Hysteria2. Match the wire field without copying inbound
+			// certificates or changing QUIC's required h3 ALPN.
+			tls := map[string]any{"serverName": h.Address, "alpn": []string{"h3"}, "minVersion": "1.3", "fingerprint": first(h.Fingerprint, "chrome")}
 			return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 				"protocol": "hysteria", "settings": map[string]any{"port": h.Port, "version": 2},
-				"streamSettings": map[string]any{"network": "hysteria", "security": "tls", "tlsSettings": map[string]any{"serverName": h.Address, "alpn": []string{"h3"}, "minVersion": "1.3"}, "hysteriaSettings": map[string]any{"version": 2, "auth": id}},
+				"streamSettings": map[string]any{"network": "hysteria", "security": "tls", "tlsSettings": tls, "hysteriaSettings": map[string]any{"version": 2, "auth": id}},
 			}}
 		}
 		if h.SecurityLayer == "TLS" && in.Listen == "127.0.0.1" && in.Port == flowconfig.YandexPort && s.Security == "none" && s.Network == "xhttp" {
@@ -196,7 +221,7 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		if !slices.Contains([]string{"xhttp", "raw", "tcp", "grpc"}, s.Network) {
 			return skip("unsupported")
 		}
-		user := map[string]any{"id": id, "encryption": "none"}
+		clientFlow := ""
 		ss := map[string]any{"network": s.Network, "security": s.Security}
 		switch s.Security {
 		case "tls":
@@ -211,7 +236,8 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 				return skip("reality")
 			}
 			key, err := ecdh.X25519().NewPrivateKey(raw)
-			if err != nil || len(r.ShortIDs) == 0 || len(r.ServerNames) == 0 {
+			if err != nil || len(r.ShortIDs) == 0 || len(r.ServerNames) == 0 ||
+				(h.SNI != "" && !slices.ContainsFunc(r.ServerNames, func(name string) bool { return strings.EqualFold(name, h.SNI) })) {
 				return skip("reality")
 			}
 			sid := r.ShortIDs[0]
@@ -228,14 +254,11 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 			ss["network"] = "raw"
 			switch flow := in.Settings.Flow; {
 			case flow == nil || *flow == "xtls-rprx-vision":
-				user["flow"] = "xtls-rprx-vision"
+				clientFlow = "xtls-rprx-vision"
 			case *flow != "":
 				return skip("unsupported")
 			}
 		case "grpc":
-			if flow := in.Settings.Flow; flow != nil && *flow != "" {
-				return skip("unsupported")
-			}
 			g := s.GRPCSettings
 			ss["grpcSettings"] = map[string]any{"serviceName": g.ServiceName, "authority": g.Authority, "multiMode": g.MultiMode}
 		case "xhttp":
@@ -243,11 +266,58 @@ func (c *catalog) dial(ctx context.Context, h host, name string) route {
 		}
 		return route{inbound: iid, name: name, address: h.Address, outbound: map[string]any{
 			"protocol":       "vless",
-			"settings":       map[string]any{"vnext": []any{map[string]any{"port": h.Port, "users": []any{user}}}},
+			"settings":       xraycfg.VLESS("", h.Port, id, clientFlow),
 			"streamSettings": ss,
 		}}
 	}
 	return skip("inbound_missing")
+}
+
+// Do not treat a conflicting Host override as a successful server probe.
+func hostTransport(h host, s stream) bool {
+	var alpn []string
+	if len(h.ALPN) > 0 && json.Unmarshal(h.ALPN, &alpn) != nil {
+		var raw string
+		if json.Unmarshal(h.ALPN, &raw) != nil {
+			return false
+		}
+		if raw != "" {
+			alpn = strings.Split(raw, ",")
+		}
+	}
+	mode := ""
+	if s.Network == "xhttp" {
+		x := s.XHTTPSettings
+		mode = xraycfg.ClientMode(x.Mode, s.Security, false)
+		if !xraycfg.AcceptsMode(x.Mode, mode) || h.Path != "" && h.Path != first(x.Path, "/") ||
+			x.Host != "" && h.Host != "" && !strings.EqualFold(x.Host, h.Host) {
+			return false
+		}
+	}
+	if s.Security == "tls" && !xraycfg.SupportsALPN(s.Network, mode, s.TLSSettings.ALPN) {
+		return false
+	}
+	if len(alpn) == 0 {
+		return true
+	}
+	if !xraycfg.SupportsALPN(s.Network, mode, alpn) {
+		return false
+	}
+	// Match the protocol the synthetic client actually offers. Merely
+	// sharing *some* ALPN can mask a Host that only uses HTTP/1.1 when the
+	// managed direct or CDN probe always tests h2.
+	if s.Security == "tls" || h.SecurityLayer == "TLS" {
+		protocol := "h2"
+		switch s.Network {
+		case "ws":
+			protocol = "http/1.1"
+		case "hysteria":
+			protocol = "h3"
+		}
+		return slices.Contains(alpn, protocol) &&
+			(s.Security != "tls" || len(s.TLSSettings.ALPN) == 0 || slices.Contains(s.TLSSettings.ALPN, protocol))
+	}
+	return true
 }
 
 // Direct TLS terminates on the managed entry. Bind the probe to the

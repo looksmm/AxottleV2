@@ -4,12 +4,12 @@ GO_BUILD = go build -mod=readonly -trimpath -buildvcs=false
 VERSION_PKG = github.com/looksmm/AxottleV2-sdk/version
 FLOW_PKG = github.com/looksmm/AxottleV2/internal/flowtools
 PAIRED_AGENT = -X $(FLOW_PKG).agentBuild=229 -X $(FLOW_PKG).agentCommit=391911a7c1b0d347cc82393686d273e30e1d4171
-RELEASE_AGENT = -X $(FLOW_PKG).agentBuild=242 -X $(FLOW_PKG).agentCommit=3aa306ffb60fc1a2328cb2799de5c33efd61ab2b
+RELEASE_AGENT = -X $(FLOW_PKG).agentBuild=243 -X $(FLOW_PKG).agentCommit=ff83e4d9b9e336c95eadafbe1f2b425975d350e5
 EMBEDDED = -X $(VERSION_PKG).EngineBase=v2.0.5 -X $(VERSION_PKG).EngineRequired=embedded
 BUILD_AGENT = python3 -I scripts/open-core/package_agent.py build
 ENGINE = github.com/looksmm/AxottleV2-engine
 
-.PHONY: build web test integration check browser linux linux-amd64 linux-arm64 package-dev verify-dev package-release migrate-1.9.5-amd64
+.PHONY: build web test integration check check-xray browser linux linux-amd64 linux-arm64 package-dev verify-dev package-release migrate-1.9.5-amd64
 
 build: web
 	$(GO_BUILD) -ldflags="$(EMBEDDED)" -o axottle ./cmd/axottle-core
@@ -25,6 +25,7 @@ test: web
 	python3 -I scripts/open-core/test_rehearsal.py
 	python3 -I scripts/open-core/test_release_host.py
 	python3 -I scripts/open-core/test_ledger_totals.py
+	python3 -I scripts/open-core/test_check_xray.py
 	python3 -m unittest discover -s packaging/security -p test_install_local.py
 	python3 -B -m unittest discover -s packaging/subscription-pages -p 'test_*.py'
 	node --test packaging/subscription-pages/partner-edge/health.test.cjs
@@ -37,6 +38,11 @@ test: web
 
 integration:
 	go run -mod=readonly ./scripts/open-core/integration
+
+# Deliberately opt-in. The ordinary source build must not fetch extra kernels.
+check-xray:
+	test -n "$(XRAY_LAB_DIR)"
+	python3 -I scripts/open-core/check_xray.py "$(XRAY_LAB_DIR)" $(if $(XRAY_SUMS),--checksums "$(XRAY_SUMS)")
 
 browser: web
 	npm --prefix scripts/browser ci --ignore-scripts --no-fund --no-audit

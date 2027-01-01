@@ -182,15 +182,9 @@ func (s *LocalReality) ensureSharedTransitUFW(r *http.Request, read Reader, entr
 		if len(nids) == 0 {
 			continue
 		}
-		settings, _ := o["settings"].(map[string]any)
-		vnextList, _ := settings["vnext"].([]any)
-		if len(vnextList) == 0 {
-			continue
-		}
-		vnext, _ := vnextList[0].(map[string]any)
-		port := intVal(vnext["port"])
-		if port <= 0 {
-			continue
+		_, port := transitEndpoint(o)
+		if port == 0 || len(nids) != 1 {
+			return fmt.Errorf("не удалось подтвердить адрес транзитного выхода %s", tag)
 		}
 		for _, tid := range nids {
 			key := targetPair{nodeID: tid, port: port}

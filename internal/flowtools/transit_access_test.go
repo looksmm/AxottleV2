@@ -163,7 +163,7 @@ func TestCascadeUsesCurrentFlowServiceOnEveryExit(t *testing.T) {
 					continue
 				}
 				count++
-				user := out["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)["users"].([]any)[0].(map[string]any)
+				user := out["settings"].(map[string]any)
 				if user["id"] != testServiceID {
 					t.Fatal("inherited stale transit credentials")
 				}

@@ -182,8 +182,12 @@ func (a *APIPlane) handleGetNodeSelfsteal(w http.ResponseWriter, r *http.Request
 		dep = list[0]
 		v.SiteFirewall = a.canPublishSiteHTTPS(r.Context(), op, v)
 	}
+	response := map[string]any{"validation": v, "deployment": dep, "deployments": list, "items": list}
+	if dep != nil && (op.Can("health.view") || op.Can("health.manage")) {
+		response["diagnostics"] = a.siteChecks(r.Context(), v)
+	}
 	w.Header().Set("X-Axottle-Engine", "native-go")
-	writeJSON(w, 200, map[string]any{"validation": v, "deployment": dep, "deployments": list, "items": list})
+	writeJSON(w, 200, response)
 }
 
 var errSiteBusy = errors.New("На этой ноде уже выполняется установка или удаление сайта.")

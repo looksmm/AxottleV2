@@ -3,6 +3,7 @@ package flowtools
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -196,6 +197,58 @@ func (n nodeMeta) ownsSiteTarget(in map[string]any) bool {
 	return n.Domain != "" && (strings.EqualFold(target, n.Domain+":443") || strings.EqualFold(target, n.Domain+":8443"))
 }
 
+// The registered Nginx template and its direct TLS check both expect a TLS
+// ClientHello as the first bytes. Only check terminal site hops. Another
+// REALITY listener or an independently operated target has its own contract.
+func (n nodeMeta) siteHeader(in map[string]any) error {
+	if n.siteVersion == "" || (realityTargetOf(in) != localSiteTarget && !n.ownsSiteTarget(in)) {
+		return nil
+	}
+	ss, _ := in["streamSettings"].(map[string]any)
+	if !strings.EqualFold(stringVal(ss["security"]), "reality") {
+		return nil
+	}
+	settings, _ := ss["realitySettings"].(map[string]any)
+	if !withoutProxyHeader(settings) {
+		return fmt.Errorf("%s · управляемый Nginx ожидает TLS без заголовка PROXY. Сверьте xver в REALITY и настройки сайта.", n.Name)
+	}
+	return nil
+}
+
+func withoutProxyHeader(settings map[string]any) bool {
+	for key, value := range settings {
+		if !strings.EqualFold(key, "xver") {
+			continue
+		}
+		switch value {
+		case 0, float64(0), json.Number("0"):
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (g *profileGuard) checkSiteHeaders(config map[string]any) error {
+	n := g.meta
+	if g.starter != nil && n.siteVersion == "" {
+		n.siteVersion = g.starter.Version
+	}
+	if n.siteVersion == "" {
+		return nil
+	}
+	for _, raw := range sliceAny(config["inbounds"]) {
+		in, _ := raw.(map[string]any)
+		if !g.willEnable(stringVal(in["tag"])) {
+			continue
+		}
+		if err := n.siteHeader(in); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Only rewrite the terminal site hop. Intermediate loopback destinations
 // are other REALITY listeners, not aliases for the public site.
 func (n nodeMeta) resolveSiteTarget(in map[string]any, port int) {
@@ -240,14 +293,29 @@ func (s *LocalReality) visitLocalSites(r *http.Request, read Reader, nodes map[s
 			tag := stringVal(in["tag"])
 			for _, id := range p.InboundNodeIDs[tag] {
 				n := nodes[id]
-				if checked[id] || n.siteVersion == "" || !n.ownsSiteTarget(in) {
+				if err := n.siteHeader(in); err != nil {
+					if preview == nil {
+						return err
+					}
+					bindingIssue(preview, n, p.InboundBlockIDs[tag], "flow.profile_conflict", "error", err.Error())
 					continue
 				}
-				checked[id] = true
+				pinned := realityTargetOf(in) == localSiteTarget
+				if n.siteVersion == "" || (!pinned && !n.ownsSiteTarget(in)) {
+					continue
+				}
 				if g := guards[id]; g != nil && g.starter != nil && g.starter.movesSite(in) {
 					continue
 				}
-				local, err := s.checkLocalSite(r, read, n)
+				local := n.localSite
+				var err error
+				if !checked[id] {
+					local, err = s.checkLocalSite(r, read, n)
+					checked[id] = true
+				}
+				if err == nil && pinned && !local {
+					err = fmt.Errorf("%s · в плане указан 127.0.0.1:8443, но агент не подтвердил локальный режим сайта.", n.Name)
+				}
 				if err != nil {
 					if preview != nil {
 						bindingIssue(preview, n, p.InboundBlockIDs[tag], "flow.profile_conflict", "error", err.Error())
