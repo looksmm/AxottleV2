@@ -48,18 +48,21 @@ func inspect(ctx context.Context, tx *sql.Tx, now time.Time, n node, p probe, wr
 	if err != nil {
 		return nil, false, err
 	}
-	// A pending task must not conceal the previous result. Ignore results
-	// from a replaced agent or an older set of target ports. The Core
-	// re-leases expired leases, but will not replay a lost running task.
-	// Only our read-only probes may be replaced after 15 minutes.
+	// Look up pending work separately so it cannot hide a finished check.
+	// Core re-leases expired leases. Only lost running probes may be replaced
+	// after 15 minutes. Compare the agent and payload AFTER the latest
+	// completed request is selected: a changed probe must neither search
+	// the entire history nor reuse an earlier result after a rollback.
 	rows, err := tx.QueryContext(ctx, `(SELECT id,status,created_at,finished_at,result_json FROM axottle_watch.jobs
  WHERE node_id=$1 AND kind=$2 AND finished_at IS NULL
  AND (status IN ('pending','leased') OR (status='running' AND created_at>=now()-interval '15 minutes'))
  ORDER BY created_at DESC LIMIT 1)
  UNION ALL
- (SELECT id,status,created_at,finished_at,result_json FROM axottle_watch.jobs
- WHERE node_id=$1 AND kind=$2 AND agent_id=$4 AND payload_json=$3::jsonb AND finished_at IS NOT NULL
- ORDER BY created_at DESC LIMIT 1)`, n.ID, p.Kind, payload, n.AgentID)
+ SELECT id,status,created_at,finished_at,result_json FROM (
+   SELECT id,status,created_at,finished_at,result_json,agent_id,payload_json FROM axottle_watch.jobs
+   WHERE node_id=$1 AND kind=$2 AND finished_at IS NOT NULL
+   ORDER BY created_at DESC LIMIT 1
+ ) AS latest WHERE agent_id=$4 AND payload_json=$3::jsonb`, n.ID, p.Kind, payload, n.AgentID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -96,12 +99,16 @@ func inspect(ctx context.Context, tx *sql.Tx, now time.Time, n node, p probe, wr
 type Summary struct {
 	Nodes, Live, Services, Listeners, Warp, Psiphon, Enqueued, Overdue, Incidents int
 	Sites, HealthySites                                                           int
+	Origins, HealthyOrigins, PendingOrigins                                       int
 	MissingSites                                                                  bool
 }
 
 func (s Summary) String() string {
 	report := fmt.Sprintf("Агенты на связи %d/%d · службы подтверждены на %d нодах\nВходы Xray подтверждены на %d нодах · WARP %d · Psiphon %d\nПросроченные задачи %d · открытые проблемы %d",
 		s.Live, s.Nodes, s.Services, s.Listeners, s.Warp, s.Psiphon, s.Overdue, s.Incidents)
+	if s.Origins > 0 {
+		report += fmt.Sprintf("\nSelfSteal · подтверждено %d/%d · ожидают результата %d", s.HealthyOrigins, s.Origins, s.PendingOrigins)
+	}
 	if s.MissingSites {
 		return report + "\nПроверка сайтов HTTPS недоступна · требуется sites.sql"
 	}
@@ -213,6 +220,7 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 		observation := s.signals(n)
 		if site := s.published[n.ID]; installed && site.local && site.agent != "" && site.agent == n.AgentID {
 			n.Origin = &site.request
+			summary.Origins++
 		}
 		checks, probes := n.plan(now)
 		for _, p := range probes {
@@ -222,6 +230,13 @@ func (s *State) scan(ctx context.Context, db *sql.DB, write bool, telegramReady 
 			}
 			if queued {
 				summary.Enqueued++
+			}
+			if p.Origin {
+				if len(extra) == 0 {
+					summary.PendingOrigins++
+				} else if observation.Local.Current(now, s.Running).Status == "ok" {
+					summary.HealthyOrigins++
+				}
 			}
 			checks = append(checks, extra...)
 		}

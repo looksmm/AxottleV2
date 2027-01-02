@@ -5,15 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/looksmm/AxottleV2/internal/sitehealth"
 )
 
@@ -62,16 +59,7 @@ func TestSiteHTTPSIncident(t *testing.T) {
 }
 
 func TestSiteWatchPostgres(t *testing.T) {
-	url := os.Getenv("TEST_NOTIFICATION_WATCH_URL")
-	if url == "" {
-		t.Skip("requires disposable Watch database")
-	}
-	cfg, err := pgx.ParseConfig(url)
-	if err != nil || !strings.HasPrefix(cfg.Database, "axottle_watch_test_") {
-		t.Fatal("expected disposable Watch database")
-	}
-	db := stdlib.OpenDB(*cfg)
-	defer db.Close()
+	db := openWatchFixture(t)
 	db.SetMaxOpenConns(1)
 	ctx := t.Context()
 	exec := func(q string) {
@@ -185,7 +173,7 @@ func TestSiteWatchPostgres(t *testing.T) {
 		t.Fatal(sum, messages)
 	}
 	var degraded bool
-	if err = db.QueryRowContext(ctx, `SELECT health='degraded' AND incidents->0->>'key'='site_https' FROM axottle_watch.snapshot WHERE node_id='sweden'`).Scan(&degraded); err != nil || !degraded {
+	if err := db.QueryRowContext(ctx, `SELECT health='degraded' AND incidents->0->>'key'='site_https' FROM axottle_watch.snapshot WHERE node_id='sweden'`).Scan(&degraded); err != nil || !degraded {
 		t.Fatal("missing dashboard incident", err)
 	}
 	if sum := tick(false); sum.Incidents != 1 || len(messages) != 1 {
@@ -260,7 +248,10 @@ func TestSiteWatchPostgres(t *testing.T) {
 	if err = schedule.save(m.StateFile); err != nil {
 		t.Fatal(err)
 	}
-	if sum := tick(false); sum.Enqueued != 1 || calls.Load() != 5 {
+	if sum := tick(true); sum.Enqueued != 0 || sum.Origins != 1 || sum.PendingOrigins != 1 || sum.HealthyOrigins != 0 {
+		t.Fatal("expected a pending origin in dry run", sum)
+	}
+	if sum := tick(false); sum.Enqueued != 1 || sum.PendingOrigins != 1 || calls.Load() != 5 {
 		t.Fatal("origin schedule", sum)
 	}
 	var sent string
@@ -272,13 +263,22 @@ func TestSiteWatchPostgres(t *testing.T) {
  result_json='{"read_only":true,"selfsteal":"index","targets":[{"port":443,"protocol":"tcp","supported":true,
  "sockets":[{"local_addr":"0.0.0.0:443","owners":[{"process":"xray","exe":"/private/path"}]}]}]}'
  WHERE kind='listener.inspect' AND node_id='sweden'`)
-	if sum := tick(false); sum.Enqueued != 0 || sum.Incidents != 0 || len(messages) != 2 {
+	if sum := tick(false); sum.Enqueued != 0 || sum.Incidents != 0 || sum.PendingOrigins != 0 || sum.HealthyOrigins != 0 || len(messages) != 2 {
 		t.Fatal("unexpected cascade", sum)
 	}
 	var data string
 	if err = db.QueryRowContext(ctx, `SELECT site_checks::text FROM axottle_watch.snapshot WHERE node_id='sweden'`).Scan(&data); err != nil ||
 		!strings.Contains(data, `"ok"`) || !strings.Contains(data, `"index"`) || strings.Contains(data, "private") {
 		t.Fatal(data, err)
+	}
+	exec(`UPDATE agent_tasks SET result_json = result_json || '{"selfsteal":"ok"}'
+ WHERE kind='listener.inspect' AND node_id='sweden'`)
+	if sum := tick(true); sum.Listeners != 1 || sum.HealthyOrigins != 1 || sum.PendingOrigins != 0 {
+		t.Fatal("fresh origin missing", sum)
+	}
+	exec(`UPDATE agent_tasks SET created_at=now()-interval '1 day' WHERE node_id='sweden' AND kind='listener.inspect'`)
+	if sum := tick(true); sum.HealthyOrigins != 0 || sum.PendingOrigins != 0 || sum.Listeners != 0 {
+		t.Fatal("expired result counted as fresh or awaiting first check", sum)
 	}
 	exec(`ALTER TABLE axottle_watch.snapshot DROP COLUMN site_checks`)
 	tick(false) // rolling back the SQL must not prevent service monitoring

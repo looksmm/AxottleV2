@@ -1,6 +1,7 @@
 package watchdog
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,17 +13,23 @@ import (
 	"github.com/looksmm/AxottleV2-sdk/healthpolicy"
 )
 
-func TestNotificationFilterViews(t *testing.T) {
+func openWatchFixture(t *testing.T) *sql.DB {
+	t.Helper()
 	url := os.Getenv("TEST_NOTIFICATION_WATCH_URL")
 	if url == "" {
 		t.Skip("requires disposable Watch database")
 	}
 	cfg, err := pgx.ParseConfig(url)
-	if err != nil {
-		t.Fatal("fixture URL")
+	if err != nil || !strings.HasPrefix(cfg.Database, "axottle_watch_test_") {
+		t.Fatal("expected disposable Watch database")
 	}
 	db := stdlib.OpenDB(*cfg)
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestNotificationFilterViews(t *testing.T) {
+	db := openWatchFixture(t)
 	ctx := t.Context()
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
